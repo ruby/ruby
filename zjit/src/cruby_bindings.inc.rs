@@ -630,7 +630,6 @@ pub struct rb_iseq_location_struct {
     pub code_location: rb_code_location_t,
 }
 pub type rb_iseq_location_t = rb_iseq_location_struct;
-pub type iseq_bits_t = usize;
 pub const ISEQ_TYPE_TOP: rb_iseq_type = 0;
 pub const ISEQ_TYPE_METHOD: rb_iseq_type = 1;
 pub const ISEQ_TYPE_BLOCK: rb_iseq_type = 2;
@@ -671,10 +670,6 @@ pub type rb_iseq_events_t = u16;
 pub struct iseq_insn_info {
     pub _bindgen_opaque_blob: [u32; 2usize],
 }
-pub const ISEQ_CREF_UNBOUND: rb_iseq_cref_binding = 0;
-pub const ISEQ_CREF_BOUND: rb_iseq_cref_binding = 1;
-pub const ISEQ_CREF_REBOUND: rb_iseq_cref_binding = 2;
-pub type rb_iseq_cref_binding = u32;
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
 pub struct rb_iseq_param_flags {
@@ -1300,12 +1295,6 @@ pub union rb_iseq_constant_body__bindgen_ty_2 {
     pub single: [u8; 8usize],
 }
 #[repr(C)]
-#[derive(Copy, Clone)]
-pub union rb_iseq_constant_body__bindgen_ty_3 {
-    pub list: *mut iseq_bits_t,
-    pub single: iseq_bits_t,
-}
-#[repr(C)]
 pub struct rb_iseq_struct {
     pub flags: VALUE,
     pub body: *mut rb_iseq_constant_body,
@@ -1328,6 +1317,13 @@ pub struct rb_iseq_struct__bindgen_ty_1__bindgen_ty_1 {
 pub struct rb_iseq_struct__bindgen_ty_1__bindgen_ty_2 {
     pub local_hooks_cnt: ::std::os::raw::c_uint,
     pub global_trace_events: rb_iseq_events_t,
+    pub jit_data: *mut rb_iseq_jit_data,
+}
+#[repr(C)]
+#[repr(align(8))]
+#[derive(Debug, Copy, Clone)]
+pub struct rb_iseq_jit_data {
+    pub _bindgen_opaque_blob: [u64; 4usize],
 }
 #[repr(C)]
 pub struct rb_captured_block {
@@ -2040,20 +2036,14 @@ pub struct iseq_compile_data {
     pub _bindgen_opaque_blob: [u64; 25usize],
 }
 #[repr(C)]
-#[derive(Copy, Clone)]
-pub union iseq_compile_data__bindgen_ty_1 {
-    pub list: *mut iseq_bits_t,
-    pub single: iseq_bits_t,
-}
-#[repr(C)]
 #[derive(Debug, Copy, Clone)]
-pub struct iseq_compile_data__bindgen_ty_2 {
+pub struct iseq_compile_data__bindgen_ty_1 {
     pub storage_head: *mut iseq_compile_data_storage,
     pub storage_current: *mut iseq_compile_data_storage,
 }
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
-pub struct iseq_compile_data__bindgen_ty_3 {
+pub struct iseq_compile_data__bindgen_ty_2 {
     pub storage_head: *mut iseq_compile_data_storage,
     pub storage_current: *mut iseq_compile_data_storage,
 }
@@ -2118,6 +2108,8 @@ pub type rb_iseq_callback = ::std::option::Option<
 >;
 pub const RUBY_OFFSET_THREAD_RACTOR: zjit_struct_offsets = 24;
 pub type zjit_struct_offsets = u32;
+pub const RSTRING_DEPENDANT_MASK: zjit_string_flags = 1074288640;
+pub type zjit_string_flags = u32;
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
 pub struct rb_zjit_runtime_offsets {
@@ -2382,6 +2374,7 @@ unsafe extern "C" {
     pub fn rb_gvar_get(arg1: ID) -> VALUE;
     pub fn rb_gvar_set(arg1: ID, arg2: VALUE) -> VALUE;
     pub fn rb_vm_barrier();
+    pub fn rb_refinement_module_get_refined_class(module: VALUE) -> VALUE;
     pub fn rb_to_hash_type(obj: VALUE) -> VALUE;
     pub fn rb_hash_stlike_foreach(
         hash: VALUE,

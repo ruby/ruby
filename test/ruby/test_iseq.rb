@@ -980,6 +980,32 @@ class TestISeq < Test::Unit::TestCase
     assert_iseq_to_binary("@x ||= (1..2)")
   end
 
+  def test_load_from_binary_static_symbol_loaded_as_dynamic_symbol
+    bin = iseq_to_binary(compile("def foo = :iseq_load_dsym_operand\n"))
+    assert_separately(%w[-robjspace], <<~RUBY)
+      dsym = ("iseq_load_dsym_" + "operand").to_sym
+      RubyVM::InstructionSequence.load_from_binary(#{bin.dump}).eval
+      assert_same(dsym, foo)
+      wrapper = RubyVM::InstructionSequence.of(method(:foo))
+      iseq = ObjectSpace.reachable_objects_from(wrapper).grep(ObjectSpace::InternalObjectWrapper).first
+      assert_include(ObjectSpace.reachable_objects_from(iseq), dsym)
+    RUBY
+  end
+
+  def test_load_from_binary_dynamic_symbol_loaded_as_static_symbol
+    ("iseq_dump_dsym_" + "operand").to_sym
+    dsym_bin = iseq_to_binary(compile("def dsym = :iseq_dump_dsym_operand\n"))
+    ssym_bin = iseq_to_binary(compile("def ssym = :iseq_dump_ssym_operand\n"))
+    assert_separately(%w[-robjspace], <<~RUBY)
+      RubyVM::InstructionSequence.load_from_binary(#{dsym_bin.dump}).eval
+      RubyVM::InstructionSequence.load_from_binary(#{ssym_bin.dump}).eval
+      dsym_iseq = RubyVM::InstructionSequence.of(method(:dsym))
+      ssym_iseq = RubyVM::InstructionSequence.of(method(:ssym))
+      assert_equal(ObjectSpace.memsize_of(ssym_iseq), ObjectSpace.memsize_of(dsym_iseq))
+      assert_equal(:iseq_dump_dsym_operand, dsym)
+    RUBY
+  end
+
   def test_to_binary_with_many_keywords
     # More keyword parameters than fit in the packed parameter word.
     req = Array.new(128) {|i| "r#{i}:" }.join(", ")
@@ -1442,6 +1468,29 @@ class TestISeq < Test::Unit::TestCase
     RUBY
   end
 
+  def test_return_value_preserves_stack_in_rescue
+    ["return yield(:a, :b) rescue :fallback",
+     "begin; return yield(:a, :b); rescue; :fallback; end"].each do |expression|
+      source = <<~RUBY
+        Class.new do
+          def run(prefix)
+            [prefix, (#{expression})]
+          end
+        end.new
+      RUBY
+
+      run = compile(source).eval.method(:run)
+      # The array element must stay live while both arguments to yield are on the stack.
+      assert_operator(ISeq.of(run).to_a[4][:stack_max], :>=, 3, expression)
+      assert_equal([:a, :b], run.call(:prefix) { |a, b| [a, b] })
+    end
+  end
+
+  def test_top_level_return_with_rescue_modifier
+    assert_equal(12, compile('return Integer("12") rescue :fallback').eval)
+    assert_equal(:fallback, compile('return Integer("x") rescue :fallback').eval)
+  end
+
   def test_return_in_argument_with_rescue_and_ensure
     source = <<~RUBY
       runner = Class.new do
@@ -1527,6 +1576,17 @@ class TestISeq < Test::Unit::TestCase
 
   def test_unreachable_find_pattern_in_else_branch
     assert_in_out_err([], "if []; else; a => [*, 42, *]; end")
+  end
+
+  def test_unreachable_nested_find_pattern_keeps_its_input
+    iseq = compile(<<~RUBY)
+      emit(file, line, column, message, true || (rows in [*, [*, ^(needle), *], *]))
+    RUBY
+
+    # The optimizer may drop the entire match. If it keeps the inner loop,
+    # it must also keep the call that supplies the outer loop's input.
+    calls = iseq.to_a.last.grep(Array).filter_map { |_, operand| operand[:mid] if Hash === operand }
+    assert_not_include(calls.take_while { |mid| mid != :rows }, :needle)
   end
 
   def test_serialize_outer_variable_access

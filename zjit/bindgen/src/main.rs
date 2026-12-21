@@ -49,6 +49,7 @@ fn main() {
         .header("shape.h")
         .header("vm_core.h")
         .header("vm_callinfo.h")
+        .header("internal/eval.h")
 
         // Our C file for glue code
         .header(src_root.join(c_file).to_str().unwrap())
@@ -368,9 +369,11 @@ fn main() {
         .allowlist_function("rb_zjit_print_exception")
         .allowlist_function("rb_zjit_singleton_class_p")
         .allowlist_function("rb_zjit_iclass_for_refinement_p")
+        .allowlist_function("rb_refinement_module_get_refined_class")
         .allowlist_function("rb_zjit_defined_ivar")
         .allowlist_function("rb_zjit_insn_leaf")
         .allowlist_type("jit_bindgen_constants")
+        .allowlist_type("zjit_string_flags")
         .allowlist_type("zjit_struct_offsets")
         .allowlist_var("rb_zjit_runtime_offsets")
         .allowlist_var("ZJIT_STACK_MAP_.*")
@@ -527,6 +530,7 @@ fn main() {
         .blocklist_item("rb_thread_struct.*")
         .opaque_type("rb_thread_struct.*")
         .opaque_type("iseq_compile_data")
+        .opaque_type("rb_iseq_jit_data")
         .blocklist_type("iseq_insn_info_.*")
         .opaque_type("iseq_insn_info")
 

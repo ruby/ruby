@@ -160,6 +160,7 @@ class JSONFloatParserFallbackTest < Test::Unit::TestCase
 
   def test_large_exponent_numbers
     assert_equal Float::INFINITY, JSON.parse("1e4294967296")
+    assert_equal(-Float::INFINITY, JSON.parse("-1e400"))
     assert_equal 0.0, JSON.parse("1e-4294967296")
     assert_equal 0.0, JSON.parse("99999999999999999e-4294967296")
     assert_equal Float::INFINITY, JSON.parse("1e4294967295")
@@ -178,11 +179,101 @@ class JSONFloatParserFallbackTest < Test::Unit::TestCase
     assert_equal(Float::INFINITY, JSON.parse("1e184467440737095516160"))
     assert_equal 0.0, JSON.parse("1e-18446744073709551615")
     assert_equal 0.0, JSON.parse("1e-9223372036854775809")
+    assert_equal 0.0, JSON.parse("1.00e-9223372036854775807")
+    assert_equal 0.0, JSON.parse("-1.00e-9223372036854775807")
+    assert_equal 0.0, JSON.parse("0.00e2147483648")
   end
+
+  def test_zero_mantissa_with_large_exponent
+    assert_positive_zero JSON.parse("0e-2147483647")
+    assert_negative_zero JSON.parse("-0e-2147483647")
+    assert_negative_zero JSON.parse("-0e999")
+
+    # TruffleRuby's String#to_f returns Infinity for "0e1000" and larger exponents.
+    unless RUBY_ENGINE == "truffleruby"
+      assert_positive_zero JSON.parse("0e2147483647")
+      assert_negative_zero JSON.parse("-0e2147483647")
+      assert_positive_zero JSON.parse("0.0e9999999999")
+      assert_negative_zero JSON.parse("-0.0e9999999999")
+      assert_positive_zero JSON.parse("0.00000000000000000000e9999999999")
+      assert_negative_zero JSON.parse("-0.00000000000000000000e9999999999")
+      assert_positive_zero JSON.parse("0e99999999999999999999")
+      assert_negative_zero JSON.parse("-0e99999999999999999999")
+    end
+
+    # Non-zero mantissas whose uint64 accumulation wraps to 0 (2^64 = 18446744073709551616)
+    assert_float_parsing "18446744073709551616.0"
+    assert_float_parsing "18446744073709551616e0"
+    assert_float_parsing "0.18446744073709551616"
+    assert_equal Float::INFINITY, JSON.parse("18446744073709551616e2147483647")
+    assert_equal(-Float::INFINITY, JSON.parse("-18446744073709551616e2147483647"))
+    assert_equal Float::INFINITY, JSON.parse("0.18446744073709551616e9999999999")
+  end
+
+  def test_leading_zero_exponents
+    assert_equal 10.0, JSON.parse("1e00000000000000000001")
+    assert_equal 1.0, JSON.parse("1e00000000000000000000")
+    assert_equal 0.1, JSON.parse("1e-00000000000000000001")
+    assert_equal 1.0, JSON.parse("1e-00000000000000000000")
+    assert_equal 10.0, JSON.parse("1e+00000000000000000001")
+    assert_equal 1.0, JSON.parse("1e+00000000000000000000")
+    assert_equal 1e308, JSON.parse("1e00000000000000000000308")
+    assert_equal 1e-308, JSON.parse("1e-00000000000000000000308")
+
+    # Clamp boundaries without and with leading zeros
+    %w[
+      2147483646
+      2147483647
+      2147483648
+      9223372036854775807
+      9223372036854775808
+      10000000000000000000
+    ].each do |exp|
+      ["", "0" * 20].each do |zeros|
+        assert_equal Float::INFINITY, JSON.parse("1e#{zeros}#{exp}")
+        assert_equal(-Float::INFINITY, JSON.parse("-1e#{zeros}#{exp}"))
+        assert_positive_zero JSON.parse("1e-#{zeros}#{exp}")
+        assert_negative_zero JSON.parse("-1e-#{zeros}#{exp}")
+      end
+    end
+
+    assert_raise(JSON::ParserError) { JSON.parse("1e-") }
+  end
+
+  def test_decimal_class_with_zero_mantissa_and_leading_zero_exponents
+    res = JSON.parse("0e2147483647", decimal_class: BigDecimal)
+    assert_instance_of BigDecimal, res
+    assert_equal BigDecimal("0"), res
+
+    res = JSON.parse("-0e2147483647", decimal_class: BigDecimal)
+    assert_instance_of BigDecimal, res
+    assert_equal BigDecimal("-0"), res
+    assert_equal(-1, res.sign)
+
+    res = JSON.parse("1e00000000000000000001", decimal_class: BigDecimal)
+    assert_instance_of BigDecimal, res
+    assert_equal BigDecimal("10"), res
+
+    res = JSON.parse("1e-00000000000000000001", decimal_class: BigDecimal)
+    assert_instance_of BigDecimal, res
+    assert_equal BigDecimal("0.1"), res
+  end if defined?(::BigDecimal)
 
   private
 
   def assert_float_parsing(number)
     assert_equal(Float(number), JSON.parse(number), "Failed to parse #{number} correctly")
+  end
+
+  def assert_positive_zero(actual)
+    assert_instance_of(Float, actual)
+    assert_equal(0.0, actual)
+    assert_equal(Float::INFINITY, 1.0 / actual, "Expected +0.0, got #{actual.inspect}")
+  end
+
+  def assert_negative_zero(actual)
+    assert_instance_of(Float, actual)
+    assert_equal(0.0, actual)
+    assert_equal(-Float::INFINITY, 1.0 / actual, "Expected -0.0, got #{actual.inspect}")
   end
 end

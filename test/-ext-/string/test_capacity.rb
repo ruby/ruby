@@ -101,6 +101,31 @@ class Test_StringCapacity < Test::Unit::TestCase
     refute(Bug::String.no_gvl_safe_acquire_embedded?(s))
   end
 
+  def test_no_gvl_safe_acquire_terminated
+    [
+      # Embedded.
+      +"a",
+      # Embedded, filling its slot.
+      "a" * (pool_slot_size(0) - embed_header_size - 1),
+      # Heap allocated.
+      "a" * 10_000,
+      # Shared with a heap allocated root.
+      ("a" * 10_000)[-5_000, 5_000],
+      # Shared middle substring followed by a NUL byte.
+      ("a" * 5_000 + "\0" + "a" * 5_000)[0, 5_000],
+      # Middle substring, shared only with SHARABLE_MIDDLE_SUBSTRING.
+      ("a" * 10_000)[0, 5_000],
+      # Shared with an embedded root.
+      ("a" * 300).dup.freeze,
+      # Shared with an embedded root, with a multibyte terminator.
+      ("a" * 100).encode("UTF-16LE").dup.freeze,
+      # Interned.
+      -("a" * 5_000),
+    ].each do |s|
+      assert(Bug::String.no_gvl_safe_acquire_terminated?(s), "#{s.encoding} #{s.bytesize}")
+    end
+  end
+
   def test_encode_bang_capacity_with_multibyte_terminator
     s = smallest_slot_utf16le_string
     assert(Bug::String.cstr_embedded?(s))
@@ -112,6 +137,22 @@ class Test_StringCapacity < Test::Unit::TestCase
 
     # and sized precisely
     assert_equal(s.bytesize, capa(s))
+  end
+
+  # String#initialize sizes the buffer before it switches to the new encoding.
+  # A capacity that needs the same buffer size under the new encoding's wider
+  # terminator skips the reallocation, and the capacity must still be updated.
+  def test_initialize_capacity_with_wider_terminator
+    s = Bug::String.cstr_noembed("a" * 10_000)
+    assert_equal(10_000, capa(s))
+
+    # 9,997 bytes plus UTF-32LE's 4-byte terminator need the same 10,001 bytes.
+    s.send(:initialize, capacity: 9_997, encoding: "UTF-32LE")
+    assert_equal(9_997, capa(s))
+
+    # Going back to a 1-byte terminator hands its 3 extra bytes to the capacity.
+    s.force_encoding("BINARY")
+    assert_equal(10_000, capa(s))
   end
 
   private

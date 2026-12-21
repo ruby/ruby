@@ -1739,8 +1739,8 @@ enum_sort_by(VALUE obj)
     rb_block_call(obj, id_each, 0, 0, sort_by_i, (VALUE)memo);
     ary = data->ary;
     buf = data->buf;
+    rb_ary_resize(buf, data->n*2);
     if (data->n) {
-        rb_ary_resize(buf, data->n*2);
         rb_ary_concat(ary, buf);
     }
     if (RARRAY_LEN(ary) > 2) {
@@ -1951,19 +1951,29 @@ struct nmin_data {
     rb_len_t n;
     rb_len_t bufmax;
     rb_len_t curlen;
+    rb_len_t mod_count; /* number of times buf was modified */
     int (*cmpfunc)(const void *, const void *, void *);
     int rev: 1; /* max if 1 */
     int by: 1; /* min_by if 1 */
+    unsigned int finished: 1; /* #each has returned */
 };
+
+NORETURN(static void nmin_reentered(struct nmin_data *data));
+
+static void
+nmin_reentered(struct nmin_data *data)
+{
+    rb_raise(rb_eRuntimeError, "%s%s reentered",
+             data->rev ? "max" : "min",
+             data->by ? "_by" : "");
+}
 
 static int
 cmpint_reenter_check(struct nmin_data *data, VALUE cmp, VALUE a, VALUE b)
 {
     int val = rb_cmpint(cmp, a, b);
     if (RBASIC(data->buf)->klass) {
-        rb_raise(rb_eRuntimeError, "%s%s reentered",
-                 data->rev ? "max" : "min",
-                 data->by ? "_by" : "");
+        nmin_reentered(data);
     }
     return val;
 }
@@ -1999,6 +2009,7 @@ nmin_filter(struct nmin_data *data)
     rb_len_t store_index;
 
     rb_len_t i, j;
+    rb_len_t mod_count = data->mod_count;
 
     if (data->curlen <= data->n)
         return;
@@ -2031,6 +2042,10 @@ nmin_filter(struct nmin_data *data)
         i = left;
         while (i <= right-num_pivots) {
             int c = data->cmpfunc(GETPTR(i), GETPTR(pivot_index), data);
+            /* The comparison may have called the block, which #each can
+             * retain, and the block modifies buf: beg would be stale. */
+            if (data->mod_count != mod_count)
+                nmin_reentered(data);
             if (data->rev)
                 c = -c;
             if (c == 0) {
@@ -2067,6 +2082,7 @@ nmin_filter(struct nmin_data *data)
 
     data->limit = RARRAY_AREF(data->buf, store_index*eltsize); /* the last pivot */
     data->curlen = data->n;
+    data->mod_count++;
     rb_ary_resize(data->buf, data->n * eltsize);
 }
 
@@ -2088,6 +2104,10 @@ nmin_i_ary(VALUE i, struct nmin_data *data, int argc)
             return Qnil;
     }
 
+    if (data->finished)
+        return Qnil;
+
+    data->mod_count++;
     if (data->by)
         rb_ary_push(data->buf, cmpv);
     rb_ary_push(data->buf, i);
@@ -2124,6 +2144,7 @@ rb_nmin_run(VALUE obj, VALUE num, int by, int rev, int ary)
         rb_raise(rb_eArgError, "too big size");
     data.bufmax = data.n * 4;
     data.curlen = 0;
+    data.mod_count = 0;
     data.buf = rb_ary_hidden_new(data.bufmax * (by ? 2 : 1));
     data.limit = Qundef;
     data.cmpfunc = by ? nmin_cmp :
@@ -2131,6 +2152,7 @@ rb_nmin_run(VALUE obj, VALUE num, int by, int rev, int ary)
                    nmin_cmp;
     data.rev = rev;
     data.by = by;
+    data.finished = 0;
 
     VALUE memo;
     struct nmin_data *m = &data;
@@ -2146,18 +2168,17 @@ rb_nmin_run(VALUE obj, VALUE num, int by, int rev, int ary)
     else {
         rb_block_call(obj, id_each, 0, 0, nmin_i, memo);
     }
-    if (m != &data) data = *m;
-    RB_GC_GUARD(memo);
 
-    nmin_filter(&data);
-    result = data.buf;
+    m->finished = 1;
+    result = m->buf;
+    nmin_filter(m);
     if (by) {
         rb_len_t i;
         RARRAY_PTR_USE(result, ptr, {
             ruby_qsort(ptr,
                        RARRAY_LEN(result)/2,
                        sizeof(VALUE)*2,
-                       data.cmpfunc, (void *)&data);
+                       m->cmpfunc, (void *)m);
             for (i=1; i<RARRAY_LEN(result); i+=2) {
                 ptr[i/2] = ptr[i];
             }
@@ -2167,13 +2188,14 @@ rb_nmin_run(VALUE obj, VALUE num, int by, int rev, int ary)
     else {
         RARRAY_PTR_USE(result, ptr, {
             ruby_qsort(ptr, RARRAY_LEN(result), sizeof(VALUE),
-                       data.cmpfunc, (void *)&data);
+                       m->cmpfunc, (void *)m);
         });
     }
     if (rev) {
         rb_ary_reverse(result);
     }
     RBASIC_SET_CLASS(result, rb_cArray);
+    RB_GC_GUARD(memo);
     return result;
 
 }

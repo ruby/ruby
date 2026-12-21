@@ -841,6 +841,18 @@ class JSONGeneratorTest < Test::Unit::TestCase
     assert_raise(TypeError) { generate too_deep_ary, max_nesting: "garbage" }
   end
 
+  if RUBY_ENGINE == "ruby"
+    def test_stack_overflow_without_max_nesting
+      ary = []
+      ary << ary
+      th = Thread.new do
+        Thread.current.report_on_exception = false
+        generate ary, max_nesting: false
+      end
+      assert_raise(SystemStackError) { th.join }
+    end
+  end
+
   def test_script_safe_ascii_only
     run_script_safe_test(true)
   end

@@ -37,8 +37,18 @@
 // support one scheme for simplicity.
 STATIC_ASSERT(pointer_tagging_scheme, USE_FLONUM);
 
+// ZJIT's hand-written control frame size doesn't include bp_check, so ZJIT would get the size of
+// a control frame wrong in a build that has it.
+#if VM_DEBUG_BP_CHECK
+#error "ZJIT does not support VM_DEBUG_BP_CHECK"
+#endif
+
 enum zjit_struct_offsets {
     RUBY_OFFSET_THREAD_RACTOR = offsetof(rb_thread_t, ractor),
+};
+
+enum zjit_string_flags {
+    RSTRING_DEPENDANT_MASK = STR_DEPENDANT_MASK,
 };
 
 // Struct offsets that cannot be constants in the checked-in bindgen output
@@ -162,7 +172,7 @@ rb_zjit_compile_iseq(const rb_iseq_t *iseq, rb_execution_context_t *ec, bool jit
         uintptr_t code_ptr = (uintptr_t)rb_zjit_iseq_gen_entry_point(iseq, ec, jit_exception);
 
         if (jit_exception) {
-            ISEQ_BODY(iseq)->jit_exception = (rb_jit_func_t)code_ptr;
+            rb_iseq_jit_data_must(iseq)->jit_exception = (rb_jit_func_t)code_ptr;
         }
         else {
             ISEQ_BODY(iseq)->jit_entry = (rb_jit_func_t)code_ptr;
@@ -187,7 +197,7 @@ rb_zjit_profile_enable(const rb_iseq_t *iseq)
     const void *const *insn_table = rb_vm_get_insns_address_table();
 
     unsigned int insn_idx = 0;
-    while (insn_idx < ISEQ_BODY(iseq)->iseq_size) {
+    while (insn_idx < iseq_body_iseq_size(ISEQ_BODY(iseq))) {
         int insn = rb_vm_insn_addr2opcode((void *)ISEQ_BODY(iseq)->iseq_encoded[insn_idx]);
         int zjit_insn = vm_bare_insn_to_zjit_insn(insn);
         if (insn != zjit_insn) {
@@ -202,19 +212,19 @@ rb_zjit_profile_enable(const rb_iseq_t *iseq)
 bool
 rb_zjit_iseq_has_profiled_enough(const rb_iseq_t *iseq)
 {
-    struct rb_iseq_constant_body *body = ISEQ_BODY(iseq);
+    struct rb_iseq_jit_data *jit_data = rb_iseq_jit_data_must(iseq);
 
-    if (body->jit_entry_calls < rb_zjit_profile_threshold) {
+    if (jit_data->entry_calls < rb_zjit_profile_threshold) {
         // Skip the unprofiled warmup. The compiled caller already establishes
         // that the callee is hot, so go straight to the profiling window.
-        body->jit_entry_calls = rb_zjit_profile_threshold;
+        jit_data->entry_calls = rb_zjit_profile_threshold;
         rb_zjit_profile_enable(iseq);
     }
     else {
-        body->jit_entry_calls++;
+        jit_data->entry_calls++;
     }
 
-    return body->jit_entry_calls >= rb_zjit_call_threshold;
+    return jit_data->entry_calls >= rb_zjit_call_threshold;
 }
 
 // Convert a given ISEQ's ZJIT instructions to bare instructions
@@ -225,7 +235,7 @@ rb_zjit_profile_disable(const rb_iseq_t *iseq)
     const void *const *insn_table = rb_vm_get_insns_address_table();
 
     unsigned int insn_idx = 0;
-    while (insn_idx < ISEQ_BODY(iseq)->iseq_size) {
+    while (insn_idx < iseq_body_iseq_size(ISEQ_BODY(iseq))) {
         int insn = rb_vm_insn_addr2opcode((void *)ISEQ_BODY(iseq)->iseq_encoded[insn_idx]);
         int bare_insn = vm_zjit_insn_to_bare_insn(insn);
         if (insn != bare_insn) {
@@ -506,20 +516,14 @@ rb_zjit_cme_cref(const rb_callable_method_entry_t *cme)
 void
 rb_zjit_iseq_cref_bound(const rb_iseq_t *iseq)
 {
-    // A method ISEQ may not be loaded yet
-    struct rb_iseq_constant_body *body = ISEQ_BODY(rb_iseq_check(iseq));
     // Two Ractors may bind the same ISEQ at once, and both must not see it unbound
     RB_VM_LOCKING() {
-        switch (body->cref_binding) {
-          case ISEQ_CREF_UNBOUND:
-            body->cref_binding = ISEQ_CREF_BOUND;
-            break;
-          case ISEQ_CREF_BOUND:
-            body->cref_binding = ISEQ_CREF_REBOUND;
+        if (!FL_TEST_RAW((VALUE)iseq, ISEQ_CREF_BOUND)) {
+            FL_SET_RAW((VALUE)iseq, ISEQ_CREF_BOUND);
+        }
+        else if (!FL_TEST_RAW((VALUE)iseq, ISEQ_CREF_REBOUND)) {
+            FL_SET_RAW((VALUE)iseq, ISEQ_CREF_REBOUND);
             rb_zjit_iseq_cref_rebound(iseq);
-            break;
-          case ISEQ_CREF_REBOUND:
-            break;
         }
     }
 }
@@ -530,7 +534,7 @@ bool
 rb_zjit_iseq_cref_rebound_p(const rb_iseq_t *iseq)
 {
     const rb_iseq_t *local_iseq = ISEQ_LOCAL(iseq);
-    return ISEQ_BODY(local_iseq ? local_iseq : iseq)->cref_binding == ISEQ_CREF_REBOUND;
+    return FL_TEST_RAW((VALUE)(local_iseq ? local_iseq : iseq), ISEQ_CREF_REBOUND);
 }
 
 // Return true if a constant lookup in the lexical scope `cref` may search `klass`. It checks the
@@ -557,6 +561,9 @@ void rb_zjit_handle_weak_references(void *objspace); // in Rust
 static void
 zjit_weak_references_handle(void *ptr, void *objspace)
 {
+    // If there are multiple Ractors, shareable weakref handling need to be skipped until global GC.
+    if (!rb_gc_during_global_gc_p() && !rb_gc_single_objspace_p()) return;
+
     rb_zjit_handle_weak_references(objspace);
 }
 
@@ -573,6 +580,8 @@ rb_zjit_weak_references_new(void)
 {
     VALUE obj = TypedData_Wrap_Struct(0, &zjit_weak_references_type, NULL);
     rb_gc_declare_weak_references(obj);
+    // The weakref values are all shareable, so this is okay.
+    RB_OBJ_SET_SHAREABLE(obj);
     return obj;
 }
 

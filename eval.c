@@ -704,10 +704,7 @@ static int
 extract_raise_options(int argc, VALUE *argv, VALUE *cause)
 {
     // Keyword arguments:
-    static ID keywords[1] = {0};
-    if (!keywords[0]) {
-        CONST_ID(keywords[0], "cause");
-    }
+    ID keywords[1] = {id_cause};
 
     if (argc > 0) {
         VALUE options;

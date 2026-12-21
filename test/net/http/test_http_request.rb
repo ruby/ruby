@@ -144,4 +144,20 @@ class HTTPRequestTest < Test::Unit::TestCase
     assert_match(/Transfer-Encoding: chunked/i, header)
     assert_no_match(/Content-Length/i, header)
   end
+
+  def test_header_field_name_should_be_token
+    req = Net::HTTP::Get.new('/')
+    assert_warning(/should be a token/) { req['Transfer-Encoding '] = 'chunked' }
+    assert_warning(/should be a token/) { req['X Foo'] = 'a' }
+    assert_warning(/should be a token/) { req[''] = 'a' }
+    assert_warning(/should be a token/) { req["X-F\u00f6o"] = 'a' }
+    assert_warning(/should be a token/) { req.add_field('X(Foo)', 'a') }
+    assert_warning(/should be a token/) { Net::HTTP::Get.new('/', 'Transfer-Encoding ' => 'chunked') }
+
+    name = 'X-Foo_1!#$%&\'*+.^`|~'
+    assert_warning('') { req[name] = 'a' }
+    assert_equal 'a', req[name]
+    assert_warning('') { req = Net::HTTP::Get.new('/', x_foo: 'a') }
+    assert_equal 'a', req['x_foo']
+  end
 end

@@ -72,5 +72,24 @@ class TestMethodCache < Test::Unit::TestCase
 
     assert_equal :c0, c0.new.foo
   end
+
+  def test_redefinition_after_warmup
+    assert_separately([], <<~'RUBY')
+      c0 = Class.new { def foo = :old; def bar = :old }
+      c1 = Class.new(c0)
+      Class.new(c1)
+      Process.warmup
+
+      call_foo = ->(o) { o.foo }
+      assert_equal :old, call_foo.(c1.new)
+      EnvUtil.suppress_warning { c0.class_eval { def foo = :new } }
+      assert_equal :new, call_foo.(c1.new)
+
+      call_bar = ->(o) { o.bar }
+      assert_equal :old, call_bar.(c1.new)
+      c1.class_eval { def bar = :shadowed }
+      assert_equal :shadowed, call_bar.(c1.new)
+    RUBY
+  end
 end
 

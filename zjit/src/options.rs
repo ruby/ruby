@@ -22,8 +22,8 @@ pub const DEFAULT_MAX_VERSIONS: usize = 4;
 const DEFAULT_NUM_PROFILES: NumProfiles = 5;
 pub type NumProfiles = u16;
 
-/// Default --zjit-num-exits-until-invalidate
-const DEFAULT_NUM_EXITS_UNTIL_INVALIDATE: NumExits = 5;
+/// Minimum default --zjit-num-exits-until-invalidate.
+const MIN_DEFAULT_NUM_EXITS_UNTIL_INVALIDATE: NumExits = 5;
 pub type NumExits = u32;
 
 /// Default --zjit-call-threshold. This should be large enough to avoid compiling
@@ -47,12 +47,12 @@ pub type InlineBudget = usize;
 /// Default --zjit-inline-max-iterations
 pub const DEFAULT_INLINE_MAX_ITERATIONS: InlineDepth = 10;
 /// Inlining nesting depth. Shared by `FrameState::depth` and the
-/// `inline_max_iterations` cap: the inliner adds at most two levels per
-/// fixed-point iteration (a method, and a literal block that may throw, inlined
-/// in the same iteration as the method that yields to it), so the maximum
-/// reachable depth is twice `inline_max_iterations`. A `usize` because depth is
-/// consumed as a JITFrame stack-slot index and as a term in native stack size
-/// computations, where every consumer is already `usize`.
+/// `inline_max_iterations` cap: the inliner adds at most three levels per
+/// fixed-point iteration (a method, a callee it passes a returning literal
+/// block to, and that block), so the maximum reachable depth is three times
+/// `inline_max_iterations`. A `usize` because depth is consumed as a JITFrame
+/// stack-slot index and as a term in native stack size computations, where
+/// every consumer is already `usize`.
 pub type InlineDepth = usize;
 
 /// Number of calls to start profiling YARV instructions.
@@ -85,7 +85,8 @@ pub struct Options {
     /// Number of times YARV instructions should be profiled.
     pub num_profiles: NumProfiles,
 
-    /// Number of recompile exits before invalidating the current version. See `exit_recompile`.
+    /// Number of recompile exits an ISEQ version can take before it is invalidated.
+    /// See [`crate::codegen::exit_recompile`].
     pub num_exits_until_invalidate: NumExits,
 
     /// Enable ZJIT statistics
@@ -213,7 +214,7 @@ impl Default for Options {
             exec_mem_bytes: 64 * 1024 * 1024,
             mem_bytes: 128 * 1024 * 1024,
             num_profiles: DEFAULT_NUM_PROFILES,
-            num_exits_until_invalidate: DEFAULT_NUM_EXITS_UNTIL_INVALIDATE,
+            num_exits_until_invalidate: default_num_exits_until_invalidate(DEFAULT_CALL_THRESHOLD),
             stats: false,
             print_stats: false,
             print_stats_file: None,
@@ -452,6 +453,7 @@ fn parse_option(str_ptr: *const std::os::raw::c_char) -> Option<()> {
             Ok(n) => {
                 unsafe { rb_zjit_call_threshold = n; }
                 update_profile_threshold();
+                update_num_exits_until_invalidate();
             },
             Err(_) => return None,
         },
@@ -465,7 +467,10 @@ fn parse_option(str_ptr: *const std::os::raw::c_char) -> Option<()> {
         },
 
         ("num-exits-until-invalidate", _) => match opt_val.parse() {
-            Ok(n) => options.num_exits_until_invalidate = n,
+            Ok(n) => {
+                options.num_exits_until_invalidate = n;
+                unsafe { NUM_EXITS_UNTIL_INVALIDATE_SET = true; }
+            },
             Err(_) => return None,
         },
 
@@ -702,19 +707,41 @@ fn update_profile_threshold() {
     }
 }
 
+/// Whether --zjit-num-exits-until-invalidate was explicitly set.
+static mut NUM_EXITS_UNTIL_INVALIDATE_SET: bool = false;
+
+/// Default --zjit-num-exits-until-invalidate for a given --zjit-call-threshold.
+fn default_num_exits_until_invalidate(call_threshold: CallThreshold) -> NumExits {
+    // By default, recompile only after as many exits as --zjit-call-threshold (at least 5), so code
+    // that runs in a burst and goes cold keeps its version instead of filling the code region.
+    call_threshold.max(MIN_DEFAULT_NUM_EXITS_UNTIL_INVALIDATE)
+}
+
+/// Update options.num_exits_until_invalidate from rb_zjit_call_threshold unless set explicitly.
+fn update_num_exits_until_invalidate() {
+    if unsafe { !NUM_EXITS_UNTIL_INVALIDATE_SET } {
+        let num_exits = default_num_exits_until_invalidate(unsafe { rb_zjit_call_threshold });
+        unsafe { OPTIONS.as_mut().unwrap().num_exits_until_invalidate = num_exits; }
+    }
+}
+
 /// Update --zjit-call-threshold for testing
 #[cfg(test)]
 pub fn set_call_threshold(call_threshold: CallThreshold) {
     unsafe { rb_zjit_call_threshold = call_threshold; }
     rb_zjit_prepare_options();
     update_profile_threshold();
+    update_num_exits_until_invalidate();
 }
 
 /// Update --zjit-num-exits-until-invalidate for testing
 #[cfg(test)]
 pub fn set_num_exits_until_invalidate(num_exits_until_invalidate: NumExits) {
     rb_zjit_prepare_options();
-    unsafe { OPTIONS.as_mut().unwrap().num_exits_until_invalidate = num_exits_until_invalidate; }
+    unsafe {
+        OPTIONS.as_mut().unwrap().num_exits_until_invalidate = num_exits_until_invalidate;
+        NUM_EXITS_UNTIL_INVALIDATE_SET = true;
+    }
 }
 
 /// Update --zjit-max-versions for testing
@@ -918,5 +945,69 @@ mod tests {
 
         // Rejected values must not modify the option.
         assert_eq!(get_option!(exec_mem_bytes), 4095 * 1024 * 1024);
+    }
+
+    fn reset_options() {
+        unsafe {
+            OPTIONS = None;
+            rb_zjit_call_threshold = DEFAULT_CALL_THRESHOLD;
+            rb_zjit_profile_threshold = DEFAULT_CALL_THRESHOLD - CallThreshold::from(DEFAULT_NUM_PROFILES);
+            NUM_EXITS_UNTIL_INVALIDATE_SET = false;
+        }
+    }
+
+    fn parse(option: &str) -> bool {
+        let option = CString::new(option).unwrap();
+        parse_option(option.as_ptr()).is_some()
+    }
+
+    #[test]
+    fn parse_num_exits_until_invalidate_defaults_to_call_threshold() {
+        reset_options();
+        rb_zjit_prepare_options();
+        assert_eq!(get_option!(num_exits_until_invalidate), DEFAULT_CALL_THRESHOLD);
+
+        assert!(parse("call-threshold=100"));
+        assert_eq!(get_option!(num_exits_until_invalidate), 100);
+
+        assert!(parse("call-threshold=2"));
+        assert_eq!(get_option!(num_exits_until_invalidate), MIN_DEFAULT_NUM_EXITS_UNTIL_INVALIDATE);
+
+        assert!(parse("call-threshold=40"));
+        assert_eq!(get_option!(num_exits_until_invalidate), 40);
+    }
+
+    #[test]
+    fn parse_num_exits_until_invalidate_order_independent() {
+        reset_options();
+        assert!(parse("call-threshold=100"));
+        assert!(parse("num-exits-until-invalidate=1"));
+        assert_eq!(get_option!(num_exits_until_invalidate), 1);
+
+        reset_options();
+        assert!(parse("num-exits-until-invalidate=1"));
+        assert!(parse("call-threshold=100"));
+        assert_eq!(get_option!(num_exits_until_invalidate), 1);
+
+        reset_options();
+        assert!(!parse("num-exits-until-invalidate=invalid"));
+        assert!(parse("call-threshold=100"));
+        assert_eq!(get_option!(num_exits_until_invalidate), 100);
+    }
+
+    #[test]
+    fn set_call_threshold_respects_explicit_num_exits_until_invalidate() {
+        reset_options();
+        set_call_threshold(40);
+        assert_eq!(get_option!(num_exits_until_invalidate), 40);
+        set_call_threshold(2);
+        assert_eq!(get_option!(num_exits_until_invalidate), MIN_DEFAULT_NUM_EXITS_UNTIL_INVALIDATE);
+        set_num_exits_until_invalidate(1);
+        assert_eq!(get_option!(num_exits_until_invalidate), 1);
+
+        reset_options();
+        set_num_exits_until_invalidate(1);
+        set_call_threshold(40);
+        assert_eq!(get_option!(num_exits_until_invalidate), 1);
     }
 }

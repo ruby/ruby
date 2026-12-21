@@ -469,10 +469,10 @@ dump_object(VALUE obj, struct dump_config *dc)
             {
                 unsigned int jit_call_threshold = rb_jit_call_threshold();
                 if (jit_call_threshold > 0) {
-                    const struct rb_iseq_constant_body *body = ISEQ_BODY((const rb_iseq_t *)obj);
+                    unsigned int jit_calls = rb_jit_iseq_entry_calls((const rb_iseq_t *)obj);
                     dump_append(dc, ", \"jit_calls\":");
-                    dump_append_lu(dc, body->jit_entry_calls);
-                    if (body->jit_entry_calls >= jit_call_threshold) {
+                    dump_append_lu(dc, jit_calls);
+                    if (jit_calls >= jit_call_threshold) {
                         dump_append(dc, ", \"jit_threshold_reached\":true");
                     }
                 }

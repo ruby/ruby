@@ -13,7 +13,7 @@
 **********************************************************************/
 
 static const char *const
-STRINGIO_VERSION = "3.2.1.dev";
+STRINGIO_VERSION = "3.2.3";
 
 #include <stdbool.h>
 
@@ -97,7 +97,7 @@ struct StringIO {
 };
 
 static struct StringIO *get_strio_for_read(VALUE self);
-static VALUE strio_init(int, VALUE *, struct StringIO *, VALUE);
+static VALUE strio_init(int, VALUE *, VALUE);
 static VALUE strio_unget_bytes(struct StringIO *, const char *, rb_len_t);
 static rb_len_t strio_write(VALUE self, VALUE str);
 
@@ -175,15 +175,44 @@ get_strio_for_read(VALUE self)
     return ptr;
 }
 
+/* Whether p is on a character boundary of a valid string from s to e.
+ * Only checks that need no backward scan are done, so this may return
+ * false for a character boundary. */
+static bool
+char_boundary_p(const char *s, const char *p, const char *e, rb_encoding *enc)
+{
+    if (p == s || p == e) return true;
+    if (rb_enc_mbmaxlen(enc) == 1) return true;
+    if (rb_enc_to_index(enc) == rb_utf8_encindex()) {
+	/* not a continuation byte */
+	return (*p & 0xC0) != 0x80;
+    }
+    if (rb_enc_asciicompat(enc)) {
+	/* In the ASCII-compatible encodings of Ruby, a byte below 0x30 is
+	 * always a single-byte character, and never a part of a multibyte
+	 * character. */
+	return (unsigned char)*p < 0x30 || (unsigned char)p[-1] < 0x30;
+    }
+    return false;
+}
+
 static VALUE
 enc_subseq(VALUE str, rb_len_t pos, rb_len_t len, rb_encoding *enc)
 {
-    str = rb_str_subseq(str, pos, len);
+    VALUE sub = rb_str_subseq(str, pos, len);
     /* rb_str_subseq keeps the valid coderange of the whole string, but pos
-     * is a byte offset and the piece may start or end inside a character. */
-    if (ENC_CODERANGE(str) == ENC_CODERANGE_VALID) ENC_CODERANGE_CLEAR(str);
-    rb_enc_associate(str, enc);
-    return str;
+     * is a byte offset and the piece may start or end inside a character.
+     * Keep it only when both ends are known to be on character
+     * boundaries. */
+    if (ENC_CODERANGE(sub) == ENC_CODERANGE_VALID) {
+	const char *s = RSTRING_PTR(str), *e = RSTRING_END(str);
+	if (!char_boundary_p(s, s + pos, e, enc) ||
+	    !char_boundary_p(s, s + pos + len, e, enc)) {
+	    ENC_CODERANGE_CLEAR(sub);
+	}
+    }
+    rb_enc_associate(sub, enc);
+    return sub;
 }
 
 static VALUE
@@ -199,12 +228,12 @@ strio_substr(struct StringIO *ptr, rb_len_t pos, rb_len_t len, rb_encoding *enc)
 }
 
 static VALUE
-strio_readbuf(struct StringIO *ptr, VALUE str)
+strio_readbuf(VALUE self, VALUE str)
 {
     if (!NIL_P(str)) {
 	StringValue(str);
 	rb_str_modify(str);
-	if (str == ptr->string) {
+	if (str == get_strio_for_read(self)->string) {
 	    rb_raise(rb_eArgError, "cannot read into the underlying string");
 	}
     }
@@ -236,15 +265,25 @@ typedef char strio_flags_check[(STRIO_READABLE/FMODE_READABLE == STRIO_WRITABLE/
 #define WRITABLE(strio) STRIO_MODE_SET_P(strio, WRITABLE)
 
 static VALUE sym_exception;
+static VALUE sym_SET, sym_CUR, sym_END;
 
+/* Unlike readable(), this doesn't check the frozen state.  Use this only
+ * in methods that don't change the stream. */
 static struct StringIO*
-readable(VALUE strio)
+readable_for_query(VALUE strio)
 {
     struct StringIO *ptr = StringIOForRead(strio);
     if (!READABLE(strio)) {
 	rb_raise(rb_eIOError, "not opened for reading");
     }
     return ptr;
+}
+
+static struct StringIO*
+readable(VALUE strio)
+{
+    rb_check_frozen(strio);
+    return readable_for_query(strio);
 }
 
 static struct StringIO*
@@ -257,8 +296,42 @@ writable(VALUE strio)
     return ptr;
 }
 
+struct snapshot {
+    VALUE string;
+    rb_len_t len;
+    bool chilled;
+};
+
+static struct snapshot
+modification_begin(VALUE self, struct StringIO *ptr)
+{
+    struct snapshot result;
+    VALUE string = ptr->string;
+    result.string = string;
+    if (!NIL_P(string)){
+	result.len = RSTRING_LEN(string);
+	result.chilled = str_chilled_p(string);
+    }
+    return result;
+}
+
 static void
-check_modifiable(struct StringIO *ptr)
+check_modified(VALUE self, struct StringIO *ptr, struct snapshot shot)
+{
+    if (StringIO(self) == ptr) {
+	if (NIL_P(shot.string)) return;
+	if (shot.string == ptr->string &&
+	    (!shot.chilled || shot.len == RSTRING_LEN(shot.string))) return;
+    }
+    rb_raise(rb_eIOError, "StringIO modified");
+}
+
+#define unmodified_during(self, ptr) \
+    for (struct snapshot shot = modification_begin(self, ptr), *during = &shot; \
+	 during; check_modified(self, ptr, shot), during = 0)
+
+static void
+check_modifiable(VALUE self, struct StringIO *ptr)
 {
     if (NIL_P(ptr->string)) {
 	/* Null device StringIO */
@@ -267,7 +340,9 @@ check_modifiable(struct StringIO *ptr)
 	rb_raise(rb_eIOError, "not modifiable string");
     }
     else {
-	rb_str_modify(ptr->string);
+	unmodified_during(self, ptr) {
+	    rb_str_modify(ptr->string);
+	}
     }
 }
 
@@ -323,13 +398,11 @@ strio_s_allocate(VALUE klass)
 static VALUE
 strio_initialize(int argc, VALUE *argv, VALUE self)
 {
-    struct StringIO *ptr = check_strio(self);
-
-    if (!ptr) {
-	DATA_PTR(self) = ptr = strio_alloc();
+    if (!check_strio(self)) {
+	DATA_PTR(self) = strio_alloc();
     }
     rb_call_super(0, 0);
-    return strio_init(argc, argv, ptr, self);
+    return strio_init(argc, argv, self);
 }
 
 static int
@@ -383,26 +456,39 @@ detect_bom(VALUE str, int *bomlen)
     return 0;
 }
 
-static rb_encoding *
-set_encoding_by_bom(struct StringIO *ptr)
+static struct StringIO *
+set_encoding_by_bom(VALUE self)
 {
-    int bomlen, idx = detect_bom(ptr->string, &bomlen);
+    struct StringIO *ptr;
+    VALUE string;
+    int bomlen, idx;
     rb_encoding *extenc = NULL;
+
+    /* Finding an encoding may load it, and that may call back into
+     * Ruby code.  Detect again if the underlying string is changed. */
+    do {
+	string = StringIO(self)->string;
+	idx = detect_bom(string, &bomlen);
+	ptr = StringIO(self);
+    } while (ptr->string != string);
 
     if (idx) {
 	extenc = rb_enc_from_index(idx);
 	ptr->pos = bomlen;
 	if (ptr->flags & FMODE_WRITABLE) {
-	    rb_enc_associate_index(ptr->string, idx);
+	    unmodified_during(self, ptr) {
+		rb_enc_associate_index(string, idx);
+	    }
 	}
     }
     ptr->enc = extenc;
-    return extenc;
+    return ptr;
 }
 
 static VALUE
-strio_init(int argc, VALUE *argv, struct StringIO *ptr, VALUE self)
+strio_init(int argc, VALUE *argv, VALUE self)
 {
+    struct StringIO *ptr;
     VALUE string, vmode, opt;
     int oflags;
     rb_io_mode_t fmode;
@@ -416,8 +502,8 @@ strio_init(int argc, VALUE *argv, struct StringIO *ptr, VALUE self)
     else if (!argc) {
 	string = rb_enc_str_new("", 0, rb_default_external_encoding());
     }
-    /* The conversions above may freeze this stream. */
-    rb_check_frozen(self);
+    /* The conversions above may freeze or reopen this stream. */
+    ptr = StringIO(self);
     ptr->flags = fmode;
 
     if (!NIL_P(string) && readonly_string_p(string)) {
@@ -431,7 +517,9 @@ strio_init(int argc, VALUE *argv, struct StringIO *ptr, VALUE self)
 	}
     }
     if (!NIL_P(string) && (ptr->flags & FMODE_TRUNC)) {
-	rb_str_resize(string, 0);
+	unmodified_during(self, ptr) {
+	    rb_str_resize(string, 0);
+	}
     }
     RB_OBJ_WRITE(self, &ptr->string, string);
     if (argc == 1 && !NIL_P(string)) {
@@ -442,7 +530,7 @@ strio_init(int argc, VALUE *argv, struct StringIO *ptr, VALUE self)
     }
     ptr->pos = 0;
     ptr->lineno = 0;
-    if (ptr->flags & FMODE_SETENC_BY_BOM) set_encoding_by_bom(ptr);
+    if (ptr->flags & FMODE_SETENC_BY_BOM) ptr = set_encoding_by_bom(self);
     RB_FL_SET_RAW(self, (ptr->flags & FMODE_READWRITE) * (STRIO_READABLE / FMODE_READABLE));
     return self;
 }
@@ -607,11 +695,12 @@ strio_get_string(VALUE self)
 static VALUE
 strio_set_string(VALUE self, VALUE string)
 {
-    struct StringIO *ptr = StringIO(self);
+    struct StringIO *ptr;
 
     rb_io_taint_check(self);
-    ptr->flags &= ~FMODE_READWRITE;
     StringValue(string);
+    /* The conversion above may reopen this stream. */
+    ptr = StringIO(self);
     ptr->flags = readonly_string_p(string) ? FMODE_READABLE : FMODE_READWRITE;
     ptr->pos = 0;
     ptr->lineno = 0;
@@ -789,8 +878,8 @@ strio_to_read(VALUE self)
 static VALUE
 strio_eof(VALUE self)
 {
-    if (strio_to_read(self)) return Qfalse;
-    return Qtrue;
+    if (eos_p(readable_for_query(self))) return Qtrue;
+    return Qfalse;
 }
 
 /* :nodoc: */
@@ -842,7 +931,12 @@ strio_get_lineno(VALUE self)
 static VALUE
 strio_set_lineno(VALUE self, VALUE lineno)
 {
-    StringIO(self)->lineno = NUM2LEN(lineno);
+    /* Check the frozen state and readability before the conversion, as
+     * IO does. */
+    readable(self);
+    rb_len_t n = NUM2LEN(lineno);
+    /* The conversion above may reopen this stream. */
+    readable(self)->lineno = n;
     return lineno;
 }
 
@@ -904,7 +998,7 @@ strio_reopen(int argc, VALUE *argv, VALUE self)
     if (argc == 1 && !RB_TYPE_P(*argv, T_STRING)) {
 	return strio_copy(self, *argv);
     }
-    return strio_init(argc, argv, StringIO(self), self);
+    return strio_init(argc, argv, self);
 }
 
 /*
@@ -930,8 +1024,8 @@ strio_get_pos(VALUE self)
 static VALUE
 strio_set_pos(VALUE self, VALUE pos)
 {
-    struct StringIO *ptr = StringIO(self);
     rb_len_t p = NUM2LEN(pos);
+    struct StringIO *ptr = StringIO(self);
     if (p < 0) {
 	error_inval(0);
     }
@@ -956,6 +1050,15 @@ strio_rewind(VALUE self)
     return INT2FIX(0);
 }
 
+static long
+interpret_seek_whence(VALUE whence)
+{
+    if (NIL_P(whence) || whence == sym_SET) return 0;
+    if (whence == sym_CUR) return 1;
+    if (whence == sym_END) return 2;
+    return NUM2LONG(whence);
+}
+
 /*
  * call-seq:
  *   seek(offset, whence = SEEK_SET) -> 0
@@ -968,15 +1071,20 @@ static VALUE
 strio_seek(int argc, VALUE *argv, VALUE self)
 {
     VALUE whence;
-    struct StringIO *ptr = StringIO(self);
+    struct StringIO *ptr;
     rb_len_t amount, offset;
+    long w;
 
     rb_scan_args(argc, argv, "11", NULL, &whence);
     amount = NUM2LEN(argv[0]);
+    w = interpret_seek_whence(whence);
+    /* Check the frozen and closed state after the conversions above, as
+     * IO does. */
+    ptr = StringIO(self);
     if (CLOSED(self)) {
 	rb_raise(rb_eIOError, "closed stream");
     }
-    switch (NIL_P(whence) ? 0 : NUM2LONG(whence)) {
+    switch (w) {
       case 0:
 	offset = 0;
 	break;
@@ -1120,7 +1228,13 @@ strio_getc(VALUE self)
 	return Qnil;
     }
     p = RSTRING_PTR(str)+pos;
-    len = rb_enc_mbclen(p, RSTRING_END(str), enc);
+    len = rb_enc_precise_mbclen(p, RSTRING_END(str), enc);
+    if (MBCLEN_NEEDMORE_P(len)) {
+	len = (int)(RSTRING_END(str) - p);
+    }
+    else if (MBCLEN_INVALID_P(len)) {
+	len = 1;
+    }
     ptr->pos += len;
     return enc_subseq(str, pos, len, enc);
 }
@@ -1168,14 +1282,14 @@ strio_getbyte(VALUE self)
 }
 
 static void
-strio_extend(struct StringIO *ptr, rb_len_t pos, rb_len_t len)
+strio_extend(VALUE self, struct StringIO *ptr, rb_len_t pos, rb_len_t len)
 {
     rb_len_t olen;
 
     if (len > RB_LEN_MAX - pos)
 	rb_raise(rb_eArgError, "string size too big");
 
-    check_modifiable(ptr);
+    check_modifiable(self, ptr);
     olen = RSTRING_LEN(ptr->string);
     if (pos + len > olen) {
 	rb_str_resize(ptr->string, pos + len);
@@ -1209,7 +1323,7 @@ strio_ungetc(VALUE self, VALUE c)
     struct StringIO *ptr = readable(self);
     rb_encoding *enc, *enc2;
 
-    check_modifiable(ptr);
+    check_modifiable(self, ptr);
     if (NIL_P(ptr->string)) return Qnil;
     if (NIL_P(c)) return Qnil;
     if (RB_INTEGER_TYPE_P(c)) {
@@ -1227,11 +1341,19 @@ strio_ungetc(VALUE self, VALUE c)
     }
     else {
 	StringValue(c);
+	/* The conversion above may reopen this stream. */
+	ptr = readable(self);
+	check_modifiable(self, ptr);
+	if (NIL_P(ptr->string)) return Qnil;
 	if (RSTRING_LEN(c) == 0) return Qnil;
 	enc = rb_enc_get(ptr->string);
 	enc2 = rb_enc_get(c);
 	if (enc != enc2 && enc != rb_ascii8bit_encoding()) {
 	    c = rb_str_conv_enc(c, enc2, enc);
+	    /* Loading a transcoder may call back into Ruby code. */
+	    ptr = readable(self);
+	    check_modifiable(self, ptr);
+	    if (NIL_P(ptr->string)) return Qnil;
 	}
 	strio_unget_string(ptr, c);
 	return Qnil;
@@ -1250,19 +1372,23 @@ strio_ungetbyte(VALUE self, VALUE c)
 {
     struct StringIO *ptr = readable(self);
 
-    check_modifiable(ptr);
+    check_modifiable(self, ptr);
     if (NIL_P(ptr->string)) return Qnil;
     if (NIL_P(c)) return Qnil;
     if (RB_INTEGER_TYPE_P(c)) {
 	/* rb_int_and() not visible from exts */
 	VALUE v = rb_funcall(c, '&', 1, INT2FIX(0xff));
 	const char cc = NUM2INT(v) & 0xFF;
-	strio_unget_bytes(ptr, &cc, 1);
+	c = rb_str_new(&cc, 1);
     }
     else {
 	StringValue(c);
-	strio_unget_string(ptr, c);
     }
+    /* The conversions above may reopen this stream. */
+    ptr = readable(self);
+    check_modifiable(self, ptr);
+    if (NIL_P(ptr->string)) return Qnil;
+    strio_unget_string(ptr, c);
     return Qnil;
 }
 
@@ -1478,9 +1604,10 @@ struct getline_arg {
     unsigned int chomp: 1;
 };
 
-static struct getline_arg *
-prepare_getline_args(struct StringIO *ptr, struct getline_arg *arg, int argc, VALUE *argv)
+static struct StringIO *
+prepare_getline_args(VALUE self, struct getline_arg *arg, int argc, VALUE *argv)
 {
+    struct StringIO *ptr;
     VALUE rs, lim, opts;
     rb_len_t limit = -1;
     int respect_chomp;
@@ -1510,6 +1637,8 @@ prepare_getline_args(struct StringIO *ptr, struct getline_arg *arg, int argc, VA
 	if (!NIL_P(lim)) limit = NUM2LEN(lim);
 	break;
     }
+    /* Check readability after the conversions above, as IO does. */
+    ptr = readable(self);
     if (!NIL_P(ptr->string) && !NIL_P(rs)) {
 	rb_encoding *enc_rs, *enc_io;
 	enc_rs = rb_enc_get(rs);
@@ -1542,7 +1671,7 @@ prepare_getline_args(struct StringIO *ptr, struct getline_arg *arg, int argc, VA
 	    arg->chomp = (vchomp != Qundef) && RTEST(vchomp);
 	}
     }
-    return arg;
+    return ptr;
 }
 
 static inline int
@@ -1555,10 +1684,22 @@ chomp_newline_width(const char *s, const char *e)
     return 0;
 }
 
+static inline const char *
+getline_limit_end(struct StringIO *ptr, const char *s, const char *e, rb_len_t limit)
+{
+    if (limit > 0 && (size_t)limit < (size_t)(e - s)) {
+	const char *const end = e;
+	e = rb_enc_right_char_head(s, s + limit, e, get_enc(ptr));
+	/* a fixed-width encoding may step past a truncated last character */
+	if (e > end) e = end;
+    }
+    return e;
+}
+
 static VALUE
 strio_getline(struct getline_arg *arg, struct StringIO *ptr)
 {
-    const char *s, *e, *p;
+    const char *s, *e, *p, *end;
     rb_len_t n, limit = arg->limit;
     VALUE str = arg->rs;
     rb_len_t w = 0;
@@ -1568,13 +1709,10 @@ strio_getline(struct getline_arg *arg, struct StringIO *ptr)
 	return Qnil;
     }
     s = RSTRING_PTR(ptr->string);
-    e = s + RSTRING_LEN(ptr->string);
+    end = e = s + RSTRING_LEN(ptr->string);
     s += ptr->pos;
-    if (limit > 0 && (size_t)limit < (size_t)(e - s)) {
-	const char *const end = e;
-	e = rb_enc_right_char_head(s, s + limit, e, get_enc(ptr));
-	/* a fixed-width encoding may step past a truncated last character */
-	if (e > end) e = end;
+    if (NIL_P(str) || RSTRING_LEN(str) != 0) {
+	e = getline_limit_end(ptr, s, e, limit);
     }
     if (NIL_P(str)) {
 	if (arg->chomp) {
@@ -1583,36 +1721,43 @@ strio_getline(struct getline_arg *arg, struct StringIO *ptr)
 	str = strio_substr(ptr, ptr->pos, e - s - w, enc);
     }
     else if ((n = RSTRING_LEN(str)) == 0) {
-	const char *paragraph_end = NULL;
+	/* like IO, only "\n\n" separates paragraphs, and "\r\n" isn't a
+	 * newline here */
 	p = s;
-	while (p[(p + 1 < e) && (*p == '\r') && 0] == '\n') {
-	    p += *p == '\r';
+	while (*p == '\n') {
 	    if (++p == e) {
+		ptr->pos = e - RSTRING_PTR(ptr->string);
 		return Qnil;
 	    }
 	}
 	s = p;
-	while ((p = memchr(p, '\n', e - p)) && (p != e)) {
-	    p++;
-	    if (!((p < e && *p == '\n') ||
-		  (p + 1 < e && *p == '\r' && *(p+1) == '\n'))) {
-		continue;
+	/* like IO, the limit counts from the first non-newline character */
+	e = getline_limit_end(ptr, s, e, limit);
+	while ((p = memchr(p, '\n', e - p)) && ++p < e) {
+	    if (*p == '\n') {
+		/* like IO, return the paragraph with only one empty line */
+		e = p + 1;
+		w = arg->chomp ? 2 : 0;
+		break;
 	    }
-	    paragraph_end = p - ((*(p-2) == '\r') ? 2 : 1);
-	    while ((p < e && *p == '\n') ||
-		   (p + 1 < e && *p == '\r' && *(p+1) == '\n')) {
-		p += (*p == '\r') ? 2 : 1;
-	    }
-	    e = p;
-	    break;
-	}
-	if (arg->chomp && paragraph_end) {
-	    w = e - paragraph_end;
 	}
 	str = strio_substr(ptr, s - RSTRING_PTR(ptr->string), e - s - w, enc);
+	/* like IO, skip the following empty lines, even past the limit */
+	while (e < end && *e == '\n') {
+	    e++;
+	}
     }
     else if (n == 1) {
-	if ((p = memchr(s, RSTRING_PTR(str)[0], e - s)) != 0) {
+	const char *q = s;
+	while ((p = memchr(q, RSTRING_PTR(str)[0], e - q)) != 0 &&
+	       (q = rb_enc_right_char_head(q, p, e, enc)) != p) {
+	    /* matched in the middle of a character */
+	    if (q >= e) {
+		p = 0;
+		break;
+	    }
+	}
+	if (p != 0) {
 	    e = p + 1;
 	    w = (arg->chomp ? (p > s && *(p-1) == '\r') + 1 : 0);
 	}
@@ -1623,7 +1768,8 @@ strio_getline(struct getline_arg *arg, struct StringIO *ptr)
 	    /* unless chomping, RS at the end does not matter */
 	    if (e - s < 1024 || n == e - s) {
 		for (p = s; p + n <= e; ++p) {
-		    if (MEMCMP(p, RSTRING_PTR(str), char, n) == 0) {
+		    if (MEMCMP(p, RSTRING_PTR(str), char, n) == 0 &&
+			rb_enc_left_char_head(s, p, e, enc) == p) {
 			e = p + n;
 			w = (arg->chomp ? n : 0);
 			break;
@@ -1632,11 +1778,19 @@ strio_getline(struct getline_arg *arg, struct StringIO *ptr)
 	    }
 	    else {
 		rb_len_t skip[1 << CHAR_BIT], pos;
+		const char *q = s, *t;
 		p = RSTRING_PTR(str);
 		bm_init_skip(skip, p, n);
-		if ((pos = bm_search(p, n, s, e - s, skip)) >= 0) {
-		    e = s + pos + n;
-		    if (arg->chomp) w = n;
+		while ((pos = bm_search(p, n, q, e - q, skip)) >= 0) {
+		    t = rb_enc_right_char_head(q, q + pos, e, enc);
+		    if (t == q + pos) {
+			e = t + n;
+			if (arg->chomp) w = n;
+			break;
+		    }
+		    /* matched in the middle of a character */
+		    if (t >= e) break;
+		    q = t;
 		}
 	    }
 	}
@@ -1757,11 +1911,12 @@ strio_getline(struct getline_arg *arg, struct StringIO *ptr)
 static VALUE
 strio_gets(int argc, VALUE *argv, VALUE self)
 {
-    struct StringIO *ptr = readable(self);
+    struct StringIO *ptr;
     struct getline_arg arg;
     VALUE str;
 
-    if (prepare_getline_args(ptr, &arg, argc, argv)->limit == 0) {
+    ptr = prepare_getline_args(self, &arg, argc, argv);
+    if (arg.limit == 0) {
 	if (NIL_P(ptr->string)) return Qnil;
 	return rb_enc_str_new(0, 0, get_enc(ptr));
     }
@@ -1991,16 +2146,18 @@ static VALUE
 strio_each(int argc, VALUE *argv, VALUE self)
 {
     VALUE line;
-    struct StringIO *ptr = readable(self);
     struct getline_arg arg;
 
     RETURN_ENUMERATOR(self, argc, argv);
 
-    if (prepare_getline_args(ptr, &arg, argc, argv)->limit == 0) {
+    prepare_getline_args(self, &arg, argc, argv);
+    if (arg.limit == 0) {
 	rb_raise(rb_eArgError, "invalid limit: 0 for each_line");
     }
 
-    while (!NIL_P(line = strio_getline(&arg, ptr))) {
+    /* Check readability for each line, since the block may close or
+     * reopen this stream. */
+    while (!NIL_P(line = strio_getline(&arg, readable(self)))) {
 	rb_yield(line);
     }
     return self;
@@ -2018,10 +2175,11 @@ static VALUE
 strio_readlines(int argc, VALUE *argv, VALUE self)
 {
     VALUE ary, line;
-    struct StringIO *ptr = readable(self);
+    struct StringIO *ptr;
     struct getline_arg arg;
 
-    if (prepare_getline_args(ptr, &arg, argc, argv)->limit == 0) {
+    ptr = prepare_getline_args(self, &arg, argc, argv);
+    if (arg.limit == 0) {
 	rb_raise(rb_eArgError, "invalid limit: 0 for readlines");
     }
 
@@ -2056,14 +2214,16 @@ strio_write_m(int argc, VALUE *argv, VALUE self)
 static rb_len_t
 strio_write(VALUE self, VALUE str)
 {
-    struct StringIO *ptr = writable(self);
+    struct StringIO *ptr;
     rb_len_t len, olen;
     rb_encoding *enc, *enc2;
     rb_encoding *const ascii8bit = rb_ascii8bit_encoding();
     rb_encoding *usascii = 0;
 
+    /* Convert the argument before checking writability, as IO does. */
     if (!RB_TYPE_P(str, T_STRING))
 	str = rb_obj_as_string(str);
+    ptr = writable(self);
     if (NIL_P(ptr->string)) return 0;
     enc = get_enc(ptr);
     enc2 = rb_enc_get(str);
@@ -2073,10 +2233,13 @@ strio_write(VALUE self, VALUE str)
 	    rb_enc_check(rb_enc_from_encoding(enc), str);
 	}
 	str = converted;
+	/* Loading a transcoder may call back into Ruby code. */
+	ptr = writable(self);
+	if (NIL_P(ptr->string)) return 0;
     }
     len = RSTRING_LEN(str);
     if (len == 0) return 0;
-    check_modifiable(ptr);
+    check_modifiable(self, ptr);
     olen = RSTRING_LEN(ptr->string);
     if (ptr->flags & FMODE_APPEND) {
 	ptr->pos = olen;
@@ -2090,7 +2253,7 @@ strio_write(VALUE self, VALUE str)
 	}
     }
     else {
-	strio_extend(ptr, ptr->pos, len);
+	strio_extend(self, ptr, ptr->pos, len);
 	rb_str_modify(ptr->string);
 	memmove(RSTRING_PTR(ptr->string)+ptr->pos, RSTRING_PTR(str), len);
     }
@@ -2215,19 +2378,20 @@ strio_write(VALUE self, VALUE str)
 static VALUE
 strio_putc(VALUE self, VALUE ch)
 {
-    struct StringIO *ptr = writable(self);
+    struct StringIO *ptr;
     VALUE str;
 
-    check_modifiable(ptr);
+    /* Convert the argument before checking writability, as IO does. */
     if (RB_TYPE_P(ch, T_STRING)) {
-	if (NIL_P(ptr->string)) return ch;
 	str = rb_str_substr(ch, 0, 1);
     }
     else {
 	char c = NUM2CHR(ch);
-	if (NIL_P(ptr->string)) return ch;
 	str = rb_str_new(&c, 1);
     }
+    ptr = writable(self);
+    check_modifiable(self, ptr) ;
+    if (NIL_P(ptr->string)) return ch;
     strio_write(self, str);
     return ch;
 }
@@ -2332,34 +2496,38 @@ strio_putc(VALUE self, VALUE ch)
 static VALUE
 strio_read(int argc, VALUE *argv, VALUE self)
 {
-    struct StringIO *ptr = readable(self);
-    VALUE str = Qnil;
-    rb_len_t len;
+    struct StringIO *ptr;
+    VALUE length, str;
+    rb_len_t len = 0;
     int binary = 0;
 
-    switch (argc) {
-      case 2:
-	str = strio_readbuf(ptr, argv[1]);
-	/* fall through */
-      case 1:
-	if (!NIL_P(argv[0])) {
-	    len = NUM2LEN(argv[0]);
-	    if (len < 0) {
-		rb_raise(rb_eArgError, "negative length %"PRIdLEN" given", len);
-	    }
-	    if (eos_p(ptr)) {
-		if (!NIL_P(str)) rb_str_resize(str, 0);
-		if (len == 0) {
-		    if (NIL_P(str)) str = rb_str_new(0, 0);
-		    return str;
-		}
-		return Qnil;
-	    }
-	    binary = 1;
-	    break;
+    /* Convert the arguments before checking readability, as IO does. */
+    rb_scan_args(argc, argv, "02", &length, &str);
+    if (NIL_P(length)) {
+	/* IO checks readability before converting the buffer in this case. */
+	readable(self);
+    }
+    else {
+	len = NUM2LEN(length);
+	if (len < 0) {
+	    rb_raise(rb_eArgError, "negative length %"PRIdLEN" given", len);
 	}
-	/* fall through */
-      case 0:
+	binary = 1;
+    }
+    str = strio_readbuf(self, str);
+    ptr = readable(self);
+
+    if (binary) {
+	if (eos_p(ptr)) {
+	    if (!NIL_P(str)) rb_str_resize(str, 0);
+	    if (len == 0) {
+		if (NIL_P(str)) str = rb_str_new(0, 0);
+		return str;
+	    }
+	    return Qnil;
+	}
+    }
+    else {
 	if (NIL_P(ptr->string)) return Qnil;
 	len = RSTRING_LEN(ptr->string);
 	if (len <= ptr->pos) {
@@ -2373,12 +2541,7 @@ strio_read(int argc, VALUE *argv, VALUE self)
 	    rb_enc_associate(str, enc);
 	    return str;
 	}
-	else {
-	    len -= ptr->pos;
-	}
-	break;
-      default:
-	rb_error_arity(argc, 0, 2);
+	len -= ptr->pos;
     }
     if (NIL_P(str)) {
 	rb_encoding *enc = binary ? rb_ascii8bit_encoding() : get_enc(ptr);
@@ -2471,21 +2634,21 @@ static VALUE
 strio_pread(int argc, VALUE *argv, VALUE self)
 {
     VALUE rb_len, rb_offset, rb_buf;
-    struct StringIO *ptr = readable(self);
+    struct StringIO *ptr;
 
+    /* Convert the arguments before checking readability, as IO does. */
     rb_scan_args(argc, argv, "21", &rb_len, &rb_offset, &rb_buf);
     rb_len_t len = NUM2LEN(rb_len);
-    rb_len_t offset = NUM2LEN(rb_offset);
-
     if (len < 0) {
 	rb_raise(rb_eArgError, "negative string size (or size too big): %" PRIsVALUE, rb_len);
     }
+    rb_len_t offset = NUM2LEN(rb_offset);
+    rb_buf = strio_readbuf(self, rb_buf);
+    ptr = readable_for_query(self);
 
     if (offset < 0) {
 	rb_syserr_fail_str(EINVAL, rb_sprintf("pread: Invalid offset argument: %" PRIsVALUE, rb_offset));
     }
-
-    rb_buf = strio_readbuf(ptr, rb_buf);
 
     if (len == 0) {
 	if (NIL_P(rb_buf)) {
@@ -2613,8 +2776,8 @@ strio_size(VALUE self)
 static VALUE
 strio_truncate(VALUE self, VALUE len)
 {
-    VALUE string = writable(self)->string;
     rb_len_t l = NUM2LEN(len);
+    VALUE string = writable(self)->string;
     rb_len_t plen;
     if (l < 0) {
 	error_inval("negative length");
@@ -2679,9 +2842,15 @@ static VALUE
 strio_set_encoding(int argc, VALUE *argv, VALUE self)
 {
     rb_encoding* enc;
-    struct StringIO *ptr = StringIO(self);
+    struct StringIO *ptr;
     VALUE ext_enc, int_enc, opt;
 
+    /* Check the frozen and closed state before the conversions, as IO
+     * does. */
+    StringIO(self);
+    if (CLOSED(self)) {
+	rb_raise(rb_eIOError, "closed stream");
+    }
     argc = rb_scan_args(argc, argv, "11:", &ext_enc, &int_enc, &opt);
 
     if (NIL_P(ext_enc)) {
@@ -2697,6 +2866,11 @@ strio_set_encoding(int argc, VALUE *argv, VALUE self)
 	    rb_io_extract_modeenc(&vmode, 0, Qnil, &oflags, &fmode, &convconfig);
 	    enc = convconfig.enc2;
 	}
+    }
+    /* The conversions above may reopen this stream. */
+    ptr = StringIO(self);
+    if (CLOSED(self)) {
+	rb_raise(rb_eIOError, "closed stream");
     }
     ptr->enc = enc;
     if (!NIL_P(ptr->string) && WRITABLE(self) && !str_chilled_p(ptr->string)) {
@@ -2718,9 +2892,9 @@ strio_set_encoding(int argc, VALUE *argv, VALUE self)
 static VALUE
 strio_set_encoding_by_bom(VALUE self)
 {
-    struct StringIO *ptr = StringIO(self);
+    struct StringIO *ptr = set_encoding_by_bom(self);
 
-    if (!set_encoding_by_bom(ptr)) return Qnil;
+    if (!ptr->enc) return Qnil;
     return rb_enc_from_encoding(ptr->enc);
 }
 
@@ -3553,4 +3727,7 @@ Init_stringio(void)
     }
 
     sym_exception = ID2SYM(rb_intern("exception"));
+    sym_SET = ID2SYM(rb_intern("SET"));
+    sym_CUR = ID2SYM(rb_intern("CUR"));
+    sym_END = ID2SYM(rb_intern("END"));
 }

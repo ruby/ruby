@@ -18,6 +18,8 @@ uint8_t *rb_jit_reserve_addr_space(uint32_t mem_size);
 /* vm.c */
 RUBY_SYMBOL_EXPORT_BEGIN
 unsigned int rb_jit_call_threshold(void);
+/* jit.c */
+unsigned int rb_jit_iseq_entry_calls(const rb_iseq_t *iseq);
 RUBY_SYMBOL_EXPORT_END
 
 #endif /* INTERNAL_JIT_H */

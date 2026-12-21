@@ -56,6 +56,7 @@ struct generate_json_data {
     VALUE obj;
     generator_func func;
     size_t depth;
+    size_t stack_checked;
 };
 
 #if defined(HAVE_SIMD) && defined(HAVE_SIMD_SSE2)
@@ -1091,6 +1092,18 @@ static inline size_t increase_depth(struct generate_json_data *data)
     JSON_Generator_State *state = data->state;
     if (RB_UNLIKELY(data->depth >= state->max_nesting && state->max_nesting)) {
         rb_raise(eNestingError, "nesting of %"PRIuSIZE" is too deep. Did you try to serialize objects with circular references?", data->depth + 1);
+    }
+    // A passing check leaves a 16KB reserve, so check again only after the stack grows 4KB past the deepest point
+    // checked, measured from data on the caller's stack. Counting bytes instead of levels matters because a hash level
+    // uses several times more than an array level.
+    char here;
+    uintptr_t sp = (uintptr_t)&here, base = (uintptr_t)data;
+    size_t used = sp < base ? base - sp : sp - base;
+    if (RB_UNLIKELY(used > data->stack_checked + 4096)) {
+        if (ruby_stack_check()) {
+            rb_raise(rb_eSysStackError, "stack level too deep");
+        }
+        data->stack_checked = used;
     }
     return ++data->depth;
 }

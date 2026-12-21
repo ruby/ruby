@@ -374,11 +374,19 @@ module URI
       # allowed too.  Here is a replacement.
       #
       # IPv4address = 1*3DIGIT "." 1*3DIGIT "." 1*3DIGIT "." 1*3DIGIT
-      dig3 = "\\d\\d?\\d?"
+      #
+      # The optional digits of dig3 and hex4 are nested, so that each of
+      # them can match a run of digits in only one way.  "h h? h? h?" can
+      # match "12" in three ways, and "(?:hex4:)*" then takes exponential
+      # time where the regexp match cache does not apply (JRuby, CRuby 3.1
+      # and older, regexps with look-arounds on CRuby 3.2).  A bounded
+      # repeat such as "h{1,4}" would keep these regexps out of the match
+      # cache on CRuby 3.3+; see test_rfc2396_regexp_linear_time.
+      dig3 = "\\d(?:\\d\\d?)?"
       ret[:IPV4ADDR] = ipv4addr = "#{dig3}\\.#{dig3}\\.#{dig3}\\.#{dig3}"
       # hex4     = 1*4HEXDIG
       hex = "[#{PATTERN::HEX}]"
-      hex4 = "#{hex}#{hex}?#{hex}?#{hex}?"
+      hex4 = "#{hex}(?:#{hex}(?:#{hex}#{hex}?)?)?"
       # lastpart = hex4 | IPv4address
       lastpart = "(?:#{hex4}|#{ipv4addr})"
       # hexseq1  = *( hex4 ":" ) hex4

@@ -809,19 +809,8 @@ rb_strftime_with_timespec(VALUE ftime, const char *format, size_t format_len,
                         }
                         else {
                                 VALUE subsec = mod(timev, INT2FIX(1));
-                                int ww;
-                                long n;
 
-                                ww = precision;
-                                while (9 <= ww) {
-                                        subsec = mul(subsec, INT2FIX(1000000000));
-                                        ww -= 9;
-                                }
-                                n = 1;
-                                for (; 0 < ww; ww--)
-                                        n *= 10;
-                                if (n != 1)
-                                        subsec = mul(subsec, INT2FIX(n));
+                                subsec = mul(subsec, rb_int_positive_pow(10, precision));
                                 subsec = div(subsec, INT2FIX(1));
 
                                 if (FIXNUM_P(subsec)) {

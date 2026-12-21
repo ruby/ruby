@@ -60,7 +60,7 @@ class TestRipper::Ripper < Test::Unit::TestCase
   end
 
   def test_parse
-    assert_nil @ripper.parse
+    2.times { assert_nil @ripper.parse }
   end
 
   def test_yydebug

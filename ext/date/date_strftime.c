@@ -18,6 +18,10 @@
 
 #undef strchr	/* avoid AIX weirdness */
 
+#ifndef HAVE_RB_INT_POSITIVE_POW
+RUBY_EXTERN VALUE rb_int_positive_pow(long x, unsigned long y);
+#endif
+
 #define range(low, item, hi)	(item)
 
 #define add(x,y) (rb_funcall((x), '+', 1, (y)))
@@ -285,19 +289,8 @@ date_strftime_with_tmx(char *s, const size_t maxsize, const char *format,
 
 	    {
 		VALUE subsec = tmx_sec_fraction;
-		int ww;
-		long n;
 
-		ww = precision;
-		while (9 <= ww) {
-		    subsec = mul(subsec, INT2FIX(1000000000));
-		    ww -= 9;
-		}
-		n = 1;
-		for (; 0 < ww; ww--)
-		    n *= 10;
-		if (n != 1)
-		    subsec = mul(subsec, INT2FIX(n));
+		subsec = mul(subsec, rb_int_positive_pow(10, precision));
 		subsec = div(subsec, INT2FIX(1));
 
 		if (FIXNUM_P(subsec)) {
@@ -442,38 +435,36 @@ date_strftime_with_tmx(char *s, const size_t maxsize, const char *format,
 		if (flags & BIT_OF(LEFT) && hl == 1)
 		    hw = 1;
 
+#define NEEDS_FOR_ZONE(fmt) do {					\
+		    const int zone_size = rb_strlen_lit(fmt) - rb_strlen_lit("hh") + hw; \
+		    if (precision < zone_size) precision = zone_size;	\
+		    NEEDS(precision);					\
+		    precision -= zone_size - hw;			\
+		} while (0)
+
 		switch (colons) {
 		  case 0: /* %z -> +hhmm */
-		    precision = precision <= (3 + hw) ? hw : precision - 3;
-		    NEEDS(precision + 3);
+		    NEEDS_FOR_ZONE("+hhmm");
 		    break;
 
 		  case 1: /* %:z -> +hh:mm */
-		    precision = precision <= (4 + hw) ? hw : precision - 4;
-		    NEEDS(precision + 4);
+		    NEEDS_FOR_ZONE("+hh:mm");
 		    break;
 
 		  case 2: /* %::z -> +hh:mm:ss */
-		    precision = precision <= (7 + hw) ? hw : precision - 7;
-		    NEEDS(precision + 7);
+		    NEEDS_FOR_ZONE("+hh:mm:ss");
 		    break;
 
 		  case 3: /* %:::z -> +hh[:mm[:ss]] */
 		    {
 			if (aoff % 3600 == 0) {
-			    precision = precision <= (1 + hw) ?
-				hw : precision - 1;
-			    NEEDS(precision + 3);
+			    NEEDS_FOR_ZONE("+hh");
 			}
 			else if (aoff % 60 == 0) {
-			    precision = precision <= (4 + hw) ?
-				hw : precision - 4;
-			    NEEDS(precision + 4);
+			    NEEDS_FOR_ZONE("+hh:mm");
 			}
 			else {
-			    precision = precision <= (7 + hw) ?
-				hw : precision - 7;
-			    NEEDS(precision + 7);
+			    NEEDS_FOR_ZONE("+hh:mm:ss");
 			}
 		    }
 		    break;

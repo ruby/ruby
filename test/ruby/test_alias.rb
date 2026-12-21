@@ -315,6 +315,17 @@ class TestAlias < Test::Unit::TestCase
     2.times { assert_equal(1, call.(o)) }
   end
 
+  def test_realias_same_definition_after_cache_clear
+    a = Class.new(Class.new { def m = [:p] }) { def m = [:a, *super] }
+    b = Class.new(a)
+    c = Class.new(b)
+    b.define_method(:n, a.instance_method(:m))
+    b.send(:private, :n)
+    c.new.send(:n)
+    b.alias_method :n, :m
+    assert_equal([:a, :p], b.new.n)
+  end
+
   def test_alias_memory_leak
     assert_no_memory_leak([], "#{<<~"begin;"}", "#{<<~'end;'}", rss: true)
     begin;
@@ -382,6 +393,21 @@ class TestAlias < Test::Unit::TestCase
       obj.define_singleton_method(:b) { 2 }
       obj.singleton_class.alias_method :a, :b
       assert_equal 2, obj.a
+    end;
+  end
+
+  def test_alias_object_method_in_module_and_refine
+    assert_separately([], "#{<<~"begin;"}\n#{<<~'end;'}")
+    begin;
+      Warning[:deprecated] = false
+      m = Module.new { alias_method :my_id, :__id__; alias_method :my_id2, :__id__ }
+      c = Class.new { include m }
+      Class.new(c)
+      o = c.new
+      assert_equal o.__id__, o.my_id
+      Process.warmup
+      r = Module.new { refine(c) { def my_id = :refined; def my_id2 = :refined2 } }
+      assert_equal [:refined, :refined2], Module.new { using r; break [o.my_id, o.my_id2] }
     end;
   end
 

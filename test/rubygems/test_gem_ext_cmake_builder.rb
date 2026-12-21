@@ -37,13 +37,14 @@ install (FILES test.txt DESTINATION bin)
 
     FileUtils.touch File.join(@ext, "test.txt")
 
-    output = []
+    # Build in a fresh Ruby, as clients such as Bundler do without loading the gem command.
+    script = <<~RUBY
+      require "rubygems/ext"
+      puts Gem::Ext::CmakeBuilder.new.build(nil, ARGV.first, [])
+    RUBY
+    output, status = Open3.capture2e(*ruby_with_rubygems_in_load_path, "-rrubygems", "-e", script, @dest_path, chdir: @ext)
 
-    builder = Gem::Ext::CmakeBuilder.new
-    builder.build nil, @dest_path, output, [], @dest_path, @ext
-
-    output = output.join "\n"
-
+    assert status.success?, output
     assert_match(/^current directory: #{Regexp.escape @ext}/, output)
     assert_match(/cmake.*-DCMAKE_RUNTIME_OUTPUT_DIRECTORY\\=#{Regexp.escape @dest_path}/, output)
     assert_match(/cmake.*-DCMAKE_LIBRARY_OUTPUT_DIRECTORY\\=#{Regexp.escape @dest_path}/, output)

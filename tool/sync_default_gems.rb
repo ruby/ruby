@@ -576,6 +576,16 @@ module SyncDefaultGems
     prerelease
   end
 
+  def interpret_trailers(input, *args)
+    IO.popen(["git", "interpret-trailers", *args], "r+b") do |io|
+      io.write(input)
+      io.close_write
+      io.read
+    end
+  end
+
+  MESSAGE_ABBREVIATION_LENGTH = 12
+
   def message_filter(repo, sha, log, context: nil)
     unless repo.count("/") == 1 and /\A\S+\z/ =~ repo
       raise ArgumentError, "invalid repository: #{repo}"
@@ -598,7 +608,7 @@ module SyncDefaultGems
         "#{repo_url}/pull/"
       }
       mod |= true if s.gsub!(%r{(?<![-\[\](){}\w@/])(?:(\w+(?:-\w+)*/\w+(?:-\w+)*)@)?(\h{10,40})\b}) {|c|
-        "https://github.com/#{$1 || repo}/commit/#{$2[0,12]}"
+        "https://github.com/#{$1 || repo}/commit/#{$2[0, MESSAGE_ABBREVIATION_LENGTH]}"
       }
       mod
     end
@@ -609,18 +619,26 @@ module SyncDefaultGems
         subject.gsub!(/\G.{,67}[^\s.,][.,]*\K\s+/, "\n")
       end
     end
-    commit_url = "#{repo_url}/commit/#{sha[0,10]}\n"
-    sync_note = context ? "#{commit_url}\n#{context}" : commit_url
+
     if log and !log.empty?
       log.sub!(/(?<=\n)\n+\z/, '') # drop empty lines at the last
       conv[log]
-      log.sub!(/(?:(\A\s*)|\s*\n)(?=((?i:^Co-authored-by:.*\n?)+)?\Z)/) {
-        ($~.begin(1) ? "" : "\n\n") + sync_note + ($~.begin(2) ? "\n" : "")
-      }
+      log = "#{subject}\n\n#{log}"
     else
-      log = sync_note
+      log = subject
     end
-    "#{subject}\n\n#{log}"
+
+    log = interpret_trailers(log, "--only-input")
+    trailers = interpret_trailers(log, "--only-trailers", "--only-input")
+    if context and !(context = context.chomp).empty?
+      log.delete_suffix!(trailers)
+      log = "#{log}\n\n#{context}"
+      log = "#{log}\n\n#{trailers}" unless trailers.empty?
+    end
+    abbr = sha[0, MESSAGE_ABBREVIATION_LENGTH]
+    log = interpret_trailers(log, "--trailer", "Upstream-commit: #{repo_url}/commit/#{abbr}")
+    log.delete_suffix!("\n") if trailers.empty?
+    log
   end
 
   def log_format(format, args, &block)
@@ -866,6 +884,25 @@ module SyncDefaultGems
     return true
   end
 
+  def extract_last_sha(repo)
+    pattern = "https://github\\.com/#{Regexp.escape(repo).gsub(/\\-/, "-")}/commit/([0-9a-f]+)$"
+
+    # Search Upstream-commit trailer first
+    log_format(
+      "%(trailers:key=Upstream-commit,valueonly,separator=%x0a)",
+      ["--grep=^Upstream-commit: #{pattern}$", *%w[-E -i -z --]]
+    ) do |io|
+      re = /^#{pattern}/
+      io.each_line("\x00", chomp: true) do |trailers|
+        sha = trailers[re, 1]
+        return sha if sha
+      end
+    end
+
+    log = log_format('%B', ["--grep=#{pattern}$", *%W"-E -i -n1 --"], &:read)
+    log && log[%r[#{pattern}([0-9a-f]+)\n\s*(?i:co-authored-by:.*\n)*\s*\Z], 1]
+  end
+
   # @param gem [String] A gem name, also used as a git remote name. REPOSITORIES converts it to the appropriate GitHub repository.
   # @param ranges [Array<String>, true] "commit", "before..after", or true. Note that it will NOT sync "before" (but commits after that).
   # @param edit [TrueClass] Set true if you want to resolve conflicts. Obviously, update-default-gem.sh doesn't use this.
@@ -884,10 +921,9 @@ module SyncDefaultGems
 
     # If -a is given, discover all commits since the last picked commit
     if ranges == true
-      pattern = "https://github\.com/#{Regexp.quote(repo)}/commit/([0-9a-f]+)$"
-      log = log_format('%B', %W"-E --grep=#{pattern} -n1 --", &:read)
-      ranges = ["#{log[%r[#{pattern}\n\s*(?i:co-authored-by:.*)*\s*\Z], 1]}..#{gem}/#{default_branch}"]
+      ranges = ["#{extract_last_sha(repo)}..#{gem}/#{default_branch}"]
     end
+
     commits = commits_in_ranges(ranges)
     if commits.empty?
       puts "No commits to pick"

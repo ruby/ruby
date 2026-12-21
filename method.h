@@ -72,17 +72,19 @@ typedef struct rb_callable_method_entry_struct { /* same fields with rb_method_e
 #define METHOD_ENTRY_BASIC(me) (int)                   (((me)->flags & (IMEMO_FL_USER2                 )) >> (IMEMO_FL_USHIFT+2))
 #define METHOD_ENTRY_COMPLEMENTED(me)        ((me)->flags & IMEMO_FL_USER3)
 #define METHOD_ENTRY_COMPLEMENTED_SET(me)    ((me)->flags |= IMEMO_FL_USER3)
-#define METHOD_ENTRY_CACHED(me)              ((me)->flags & IMEMO_FL_USER4)
+/* Set by Process.warmup: from then on every entry counts as cached, so caching
+ * one no longer writes to it and copy-on-write pages stay shared after fork. */
+extern bool rb_method_entries_assumed_cached;
+#define METHOD_ENTRY_CACHED(me)              (rb_method_entries_assumed_cached || ((me)->flags & IMEMO_FL_USER4))
 #define METHOD_ENTRY_INVALIDATED(me)         ((me)->flags & IMEMO_FL_USER5)
 #define METHOD_ENTRY_INVALIDATED_SET(me)     ((me)->flags |= IMEMO_FL_USER5)
 
-static inline void
-METHOD_ENTRY_CACHED_SET(rb_callable_method_entry_t *me)
-{
-    if (!METHOD_ENTRY_CACHED(me)) {
-        me->flags |= IMEMO_FL_USER4;
-    }
-}
+#define METHOD_ENTRY_CACHED_SET(me) do { \
+    const rb_callable_method_entry_t *rbimpl_cached_me = (me); \
+    if (!METHOD_ENTRY_CACHED(rbimpl_cached_me)) { \
+        rb_obj_flags_update_atomic((VALUE)rbimpl_cached_me, IMEMO_FL_USER4, 0); \
+    } \
+} while (0)
 
 static inline void
 METHOD_ENTRY_VISI_SET(rb_method_entry_t *me, rb_method_visibility_t visi)
@@ -96,23 +98,20 @@ METHOD_ENTRY_BASIC_SET(rb_method_entry_t *me, unsigned int basic)
     VM_ASSERT(basic <= 1);
     me->flags = (me->flags & ~(IMEMO_FL_USER2                 )) | (basic << (IMEMO_FL_USHIFT+2));
 }
-static inline void
-METHOD_ENTRY_FLAGS_SET(rb_method_entry_t *me, rb_method_visibility_t visi, unsigned int basic)
-{
-    VM_ASSERT((int)visi >= 0 && visi <= 3);
-    VM_ASSERT(basic <= 1);
-    me->flags =
-      (me->flags & ~(IMEMO_FL_USER0|IMEMO_FL_USER1|IMEMO_FL_USER2)) |
-        ((visi << (IMEMO_FL_USHIFT+0)) | (basic << (IMEMO_FL_USHIFT+2)));
-}
-static inline void
-METHOD_ENTRY_FLAGS_COPY(rb_method_entry_t *dst, const rb_method_entry_t *src)
-{
-    dst->flags =
-      (dst->flags & ~(IMEMO_FL_USER0|IMEMO_FL_USER1|IMEMO_FL_USER2
-      |IMEMO_FL_USER3)) |
-        (src->flags & (IMEMO_FL_USER0|IMEMO_FL_USER1|IMEMO_FL_USER2|IMEMO_FL_USER3));
-}
+#define METHOD_ENTRY_FLAGS_SET(me, visi, basic) do { \
+    VALUE rbimpl_flags_me = (VALUE)(me); \
+    rb_method_visibility_t rbimpl_flags_visi = (visi); \
+    unsigned int rbimpl_flags_basic = (basic); \
+    VM_ASSERT((int)rbimpl_flags_visi >= 0 && rbimpl_flags_visi <= 3); \
+    VM_ASSERT(rbimpl_flags_basic <= 1); \
+    rb_obj_flags_update_atomic(rbimpl_flags_me, \
+        (rbimpl_flags_visi << (IMEMO_FL_USHIFT+0)) | (rbimpl_flags_basic << (IMEMO_FL_USHIFT+2)), \
+        IMEMO_FL_USER0|IMEMO_FL_USER1|IMEMO_FL_USER2); \
+} while (0)
+#define METHOD_ENTRY_FLAGS_COPY(dst, src) \
+    rb_obj_flags_update_atomic((VALUE)(dst), \
+        (src)->flags & (IMEMO_FL_USER0|IMEMO_FL_USER1|IMEMO_FL_USER2|IMEMO_FL_USER3), \
+        IMEMO_FL_USER0|IMEMO_FL_USER1|IMEMO_FL_USER2|IMEMO_FL_USER3)
 
 typedef enum {
     VM_METHOD_TYPE_ISEQ,      /*!< Ruby method */
@@ -239,6 +238,17 @@ rb_method_alias_original_me(const rb_method_definition_t *def)
     ((def)->type == VM_METHOD_TYPE_REFINED && \
      UNDEFINED_METHOD_ENTRY_P((def)->body.refined.orig_me))
 
+#define METHOD_ENTRY_CFUNC_EQL_P(me, func) \
+    METHOD_DEF_CFUNC_EQL_P((me)->def, (rb_cfunc_t)(func))
+#define METHOD_DEF_CFUNC_EQL_P(def, func) \
+    RBIMPL_METHOD_DEF_CFUNC_EQL_P(def, (rb_cfunc_t)(func))
+static inline bool
+RBIMPL_METHOD_DEF_CFUNC_EQL_P(const rb_method_definition_t *def, rb_cfunc_t func)
+{
+    return (def->type == VM_METHOD_TYPE_CFUNC &&
+            def->body.cfunc.func == func);
+}
+
 void rb_add_method(VALUE klass, ID mid, rb_method_type_t type, void *option, rb_method_visibility_t visi);
 void rb_add_method_cfunc(VALUE klass, ID mid, VALUE (*func)(ANYARGS), int argc, rb_method_visibility_t visi);
 void rb_add_method_iseq(VALUE klass, ID mid, const rb_iseq_t *iseq, rb_cref_t *cref, rb_method_visibility_t visi);
@@ -290,7 +300,7 @@ void rb_vm_insert_cc_refinement(const struct rb_callcache *cc);
 
 void rb_clear_method_cache(VALUE klass_or_module, ID mid);
 void rb_clear_all_refinement_method_cache(void);
-void rb_invalidate_method_caches(struct rb_id_table *cm_tbl, VALUE cc_tbl);
+void rb_invalidate_method_caches(VALUE cm_tbl, VALUE cc_tbl);
 struct rb_hook_list_struct *rb_method_def_local_hooks(rb_method_definition_t *def, struct rb_ractor_struct *cr, bool create);
 void rb_method_definition_addref(rb_method_definition_t *def);
 void rb_method_definition_release(rb_method_definition_t *def);

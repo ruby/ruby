@@ -1197,6 +1197,36 @@ class TestYJIT < Test::Unit::TestCase
     RUBY
   end
 
+  def test_super_in_block_self_switch
+    # [Bug #22562] Compile `super` in a block with a `self` that passes the
+    # is-a check, then run the same code with `self` switched to an Integer.
+    test_src = <<~'RUBY'
+      module SelfSwitchFirst
+        def first(new_self) = new_self.instance_exec { super() }
+      end
+
+      class SuperSelfSwitch < Array
+        include SelfSwitchFirst
+      end
+
+      obj = SuperSelfSwitch.new.push(:elem)
+      obj.first(obj)
+      result = [obj.first(obj)]
+      begin
+        obj.first(0)
+      rescue TypeError => e
+        result << e.message[/\w+ \(expected \w+\)/]
+      end
+      result
+    RUBY
+    stats = assert_compiles(
+      test_src,
+      result: [:elem, "Integer (expected Array)"],
+      exits: { invokesuper: 1 }
+    )
+    assert_equal(1, stats[:guard_invokesuper_self_not_kind_of])
+  end
+
   def test_bmethod_super_block_forwarding
     # super() in a block method forwards the block handler of environment
     # it is in. In this test, the block is in a class, which never has
@@ -2406,6 +2436,84 @@ class TestYJIT < Test::Unit::TestCase
 
       call_site(B.new, false)
       call_site(A.new, true)
+    RUBY
+  end
+
+  def test_invalidate_block_shrunk_by_fallthrough
+    # [Bug #22617]
+    # --yjit-stats masks this bug due to layout change.
+    assert_ruby_status(%w[--disable-all --yjit-call-threshold=2], <<~RUBY)
+      # This is a regression test; the following commentary
+      # is about what happened on a buggy version on x86-64.
+      A = 1
+
+      def run(x, switch)
+        binding if switch == :escape
+        (if switch
+           x #  true-arm: getlocal x; jump
+         else
+           x # false-arm: getlocal x
+         end) + A       # opt_getconstant_path; opt_plus
+      end
+
+      3.times { run(1, true) }
+      run(1, false)
+      # At this point, we have for machine code:
+      #            +--------------------------------------------+
+      #            v                                            ^
+      # true-arm   opt_getconstant_path  ...  leave  [false-arm jump]
+
+      Object.send(:remove_const, :A)
+      def Object.const_missing(_) = 2
+      # The block for opt_getconstant_path was invalidated, and the false-arm
+      # jump now targets a stub.
+
+      run(1, false)
+      # The false-arm jump shrunk to zero bytes because it sits where the write
+      # cursor was when its stub was hit. The false-arm block is now too small
+      # to house a jump for invalidation.
+
+      run(1, :escape) # invalidate the false-arm block, inducing a panic
+
+      raise "wrong result" unless run(1, false) == 3
+    RUBY
+  end
+
+  def test_invlidation_relinking_after_hitting_empty_defer_stub
+    # [Bug #22617]
+    assert_compiles(<<~RUBY, result: [1, 1, 1, 2, 2, 2, 2], exits: {})
+      class String
+        def foo = 1
+      end
+
+      class Obj
+        def to_s = "obj"
+      end
+
+      a = [Obj.new]
+
+      def run(a) = a.join.foo
+
+      # Array#join calls to_s, and we end up with the following code layout:
+      #
+      #     send-to-join  defer-compilation  Obj#to_s-body  send-to-foo
+      #
+      # At one point, delete_empty_defer_block() made a bookkeeping error
+      # which prevented the proper relinking to `def foo = 2` below. The
+      # test took a side-exit every iteration.
+
+      results = []
+      i = 0
+      while i < 7
+        if i == 3
+          class String
+            def foo = 2 # invalidates the block for `foo`
+          end
+        end
+        results << run(a)
+        i += 1
+      end
+      results
     RUBY
   end
 

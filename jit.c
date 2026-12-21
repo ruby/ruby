@@ -72,7 +72,7 @@ const shape_id_t rb_invalid_shape_id = INVALID_SHAPE_ID;
 unsigned int
 rb_iseq_encoded_size(const rb_iseq_t *iseq)
 {
-    return ISEQ_BODY(iseq)->iseq_size;
+    return iseq_body_iseq_size(ISEQ_BODY(iseq));
 }
 
 // Get the PC for a given index in an iseq
@@ -80,7 +80,7 @@ VALUE *
 rb_iseq_pc_at_idx(const rb_iseq_t *iseq, uint32_t insn_idx)
 {
     RUBY_ASSERT_ALWAYS(IMEMO_TYPE_P(iseq, imemo_iseq));
-    RUBY_ASSERT_ALWAYS(insn_idx < ISEQ_BODY(iseq)->iseq_size);
+    RUBY_ASSERT_ALWAYS(insn_idx < iseq_body_iseq_size(ISEQ_BODY(iseq)));
     VALUE *encoded = ISEQ_BODY(iseq)->iseq_encoded;
     VALUE *pc = &encoded[insn_idx];
     return pc;
@@ -245,18 +245,19 @@ rb_jit_iseq_builtin_attrs(const rb_iseq_t *iseq)
     return ISEQ_BODY(iseq)->builtin_attrs;
 }
 
-// Relaxed memory ordering, but called by the JIT with VM lock and barrier.
+// Called by the JIT with VM lock and barrier, so no other Ractor writes the flags.
 void
 rb_jit_iseq_mark_ep_escape_recorded(const rb_iseq_t *iseq)
 {
-    rbimpl_atomic_store(&ISEQ_BODY(iseq)->jit_ep_escape_recorded, 1, RBIMPL_ATOMIC_RELAXED);
+    ASSERT_vm_locking();
+    FL_SET_RAW((VALUE)iseq, ISEQ_JIT_EP_ESCAPE_RECORDED);
 }
 
 // Whether an EP escape of this iseq has been reported to the enabled JIT.
 bool
 rb_jit_iseq_ep_escape_recorded_p(const rb_iseq_t *iseq)
 {
-    return rbimpl_atomic_load(&ISEQ_BODY(iseq)->jit_ep_escape_recorded, RBIMPL_ATOMIC_RELAXED) != 0;
+    return FL_TEST_RAW((VALUE)iseq, ISEQ_JIT_EP_ESCAPE_RECORDED);
 }
 
 int
@@ -672,41 +673,50 @@ void *
 rb_iseq_get_jit_payload(const rb_iseq_t *iseq)
 {
     RUBY_ASSERT_ALWAYS(IMEMO_TYPE_P(iseq, imemo_iseq));
-    if (ISEQ_BODY(iseq)) {
-        return ISEQ_BODY(iseq)->jit_payload;
-    }
-    else {
-        return NULL;
-    }
+    struct rb_iseq_jit_data *jit_data = rb_iseq_jit_data(iseq);
+    return jit_data ? jit_data->payload : NULL;
 }
 
 void
 rb_iseq_set_jit_payload(const rb_iseq_t *iseq, void *payload)
 {
     RUBY_ASSERT_ALWAYS(IMEMO_TYPE_P(iseq, imemo_iseq));
-    RUBY_ASSERT_ALWAYS(ISEQ_BODY(iseq));
-    RUBY_ASSERT_ALWAYS(NULL == ISEQ_BODY(iseq)->jit_payload);
-    ISEQ_BODY(iseq)->jit_payload = payload;
+    RUBY_ASSERT_ALWAYS(ISEQ_EXECUTABLE_P(iseq));
+    struct rb_iseq_jit_data *jit_data = rb_iseq_jit_data_ensure(iseq);
+    RUBY_ASSERT_ALWAYS(NULL == jit_data->payload);
+    jit_data->payload = payload;
 }
 
 void
 rb_iseq_clear_jit_payload(const rb_iseq_t *iseq)
 {
     RUBY_ASSERT_ALWAYS(IMEMO_TYPE_P(iseq, imemo_iseq));
-    RUBY_ASSERT_ALWAYS(ISEQ_BODY(iseq));
-    ISEQ_BODY(iseq)->jit_payload = NULL;
+    struct rb_iseq_jit_data *jit_data = rb_iseq_jit_data(iseq);
+    if (jit_data) jit_data->payload = NULL;
 }
 
 void
 rb_iseq_reset_jit_func(const rb_iseq_t *iseq)
 {
     RUBY_ASSERT_ALWAYS(IMEMO_TYPE_P(iseq, imemo_iseq));
-    ISEQ_BODY(iseq)->jit_entry = NULL;
-    ISEQ_BODY(iseq)->jit_exception = NULL;
-    // Enable re-compiling this ISEQ. Event when it's invalidated for TracePoint,
-    // we'd like to re-compile ISEQs that haven't been converted to trace_* insns.
-    ISEQ_BODY(iseq)->jit_entry_calls = 0;
-    ISEQ_BODY(iseq)->jit_exception_calls = 0;
+    if (ISEQ_BODY(iseq)) {
+        ISEQ_BODY(iseq)->jit_entry = NULL;
+    }
+    struct rb_iseq_jit_data *jit_data = rb_iseq_jit_data(iseq);
+    if (jit_data) {
+        jit_data->jit_exception = NULL;
+        // Enable re-compiling this ISEQ. Event when it's invalidated for TracePoint,
+        // we'd like to re-compile ISEQs that haven't been converted to trace_* insns.
+        jit_data->entry_calls = 0;
+        jit_data->exception_calls = 0;
+    }
+}
+
+unsigned int
+rb_jit_iseq_entry_calls(const rb_iseq_t *iseq)
+{
+    struct rb_iseq_jit_data *jit_data = rb_iseq_jit_data(iseq);
+    return jit_data ? jit_data->entry_calls : 0;
 }
 
 // Callback data for rb_jit_for_each_iseq

@@ -25,16 +25,15 @@ module Test_SyncDefaultGems
   class TestMessageFilter < Test::Unit::TestCase
     def assert_message_filter(expected, trailers, input, repo = "ruby/test", sha = "0123456789")
       subject, *expected = expected
+      expected.reject!(&:empty?)
       expected = [
         "[#{repo}] #{subject}\n",
+        *("\n" unless expected.empty?),
         *expected.map {_1+"\n"},
         "\n",
-        "https://github.com/#{repo}/commit/#{sha[0, 10]}\n",
+        *trailers&.map {_1+"\n"},
+        "Upstream-commit: https://github.com/#{repo}/commit/#{sha[0, 10]}\n",
       ]
-      if trailers
-        expected << "\n"
-        expected.concat(trailers.map {_1+"\n"})
-      end
 
       out = SyncDefaultGems.message_filter(repo, sha, input)
       assert_pattern_list(expected, out)
@@ -75,6 +74,21 @@ module Test_SyncDefaultGems
       assert_message_filter(expected, trailers, [expected, "", trailers, ""].join("\n"))
     end
 
+    def test_other_trailers
+      expected = [
+        "commit something",
+      ]
+      trailers = [
+        "Reported-by: nobody",
+        "Signed-off-by: svn <svn@ruby-lang.org>",
+        "Reviewed-by: reviewer <reviewer@ruby-lang.org>",
+        "Refs: #1",
+        "Fixes: [Bug #0]",
+        "Co-Authored-By: git <git@ruby-lang.org>",
+      ]
+      assert_message_filter(expected, trailers, [expected, "", trailers, ""].join("\n"))
+    end
+
     def test_co_authored_by_no_newline
       expected = [
         "commit something",
@@ -92,6 +106,13 @@ module Test_SyncDefaultGems
         "- next body line",
       ]
       assert_message_filter(expected, nil, [expected[0], expected[2], ""].join("\n"))
+    end
+
+    def test_multiline_subject
+      expected = [
+        "folded subject lines",
+      ]
+      assert_message_filter(expected, nil, "folded subject\n  lines")
     end
   end
 
@@ -226,7 +247,7 @@ module Test_SyncDefaultGems
       assert_equal("# OK!\n", File.read("src/lib/common.rb"))
       log = top_commit("src", format: "%B").lines
       assert_equal("[ruby/#@target] OK\n", log.first, out)
-      assert_match(%r[/ruby/#{@target}/commit/\h+$], log.last, out)
+      assert_match(%r[Upstream-commit: https://github.com/ruby/#{@target}/commit/\h+$], log.last, out)
       assert_operator(top_commit(@target), :start_with?, log.last[/\h+$/], out)
     end
 
@@ -410,6 +431,28 @@ module Test_SyncDefaultGems
       assert_include(body, "Commit in branch", out)
     end
 
+    def test_sync_all_after_commit_with_multiple_co_authors
+      trailers = <<~LOG
+        Co-Authored-By: one <one@example.com>
+        Co-Authored-By: two <two@example.com>
+      LOG
+
+      File.write("#@target/lib/common.rb", "# First change\n", mode: "a")
+      git(*%W"add lib/common.rb", chdir: @target)
+      git(*%W"commit -q -m", "First change", "-m", trailers, chdir: @target)
+
+      out = assert_sync()
+      log = top_commit("src", format: "%B")
+      assert_include(log, trailers, out)
+
+      File.write("#@target/lib/common.rb", "# Next change\n", mode: "a")
+      git(*%W"add lib/common.rb", chdir: @target)
+      git(*%W"commit -q -m", "Next change", chdir: @target)
+
+      out = assert_sync(true)
+      assert_include(File.read("src/lib/common.rb"), "# Next change\n", out)
+    end
+
     def test_no_upstream_file
       group = SyncDefaultGems::Repository.group(%w[
           lib/un.rb
@@ -426,63 +469,63 @@ module Test_SyncDefaultGems
     end
   end if /darwin|linux/ =~ RUBY_PLATFORM
 
-class TestPrismFixup < Test::Unit::TestCase
-  def test_rewrite_ruby_namespace
-    src = <<~RUBY
-      module Prism
-        class Compiler < ::Prism::Compiler; end
-        autoload :Visitor, "prism/visitor"
-        require "prism/serialize"
-        require_relative "prism/node"
-        Prism.parse(source) #: Prism::node
-        NotPrism::Prism
-      end
-    RUBY
-    expected = <<~RUBY
-      module Ruby::Prism
-        class Compiler < ::Ruby::Prism::Compiler; end
-        autoload :Visitor, "ruby/prism/visitor"
-        require "ruby/prism/serialize"
-        require_relative "prism/node"
-        Ruby::Prism.parse(source) #: Ruby::Prism::node
-        NotPrism::Prism
-      end
-    RUBY
-    assert_equal(expected, SyncDefaultGems.prism_rewrite_ruby(src))
-    assert_equal(%[require "ruby/prism"\n], SyncDefaultGems.prism_rewrite_ruby(%[require "prism"\n]))
-  end
+  class TestPrismFixup < Test::Unit::TestCase
+    def test_rewrite_ruby_namespace
+      src = <<~RUBY
+        module Prism
+          class Compiler < ::Prism::Compiler; end
+          autoload :Visitor, "prism/visitor"
+          require "prism/serialize"
+          require_relative "prism/node"
+          Prism.parse(source) #: Prism::node
+          NotPrism::Prism
+        end
+      RUBY
+      expected = <<~RUBY
+        module Ruby::Prism
+          class Compiler < ::Ruby::Prism::Compiler; end
+          autoload :Visitor, "ruby/prism/visitor"
+          require "ruby/prism/serialize"
+          require_relative "prism/node"
+          Ruby::Prism.parse(source) #: Ruby::Prism::node
+          NotPrism::Prism
+        end
+      RUBY
+      assert_equal(expected, SyncDefaultGems.prism_rewrite_ruby(src))
+      assert_equal(%[require "ruby/prism"\n], SyncDefaultGems.prism_rewrite_ruby(%[require "prism"\n]))
+    end
 
-  def test_rewrite_ruby_is_idempotent
-    src = %[module Ruby::Prism\n  Ruby::Prism.parse(x)\nend\n]
-    assert_equal(src, SyncDefaultGems.prism_rewrite_ruby(src))
-  end
+    def test_rewrite_ruby_is_idempotent
+      src = %[module Ruby::Prism\n  Ruby::Prism.parse(x)\nend\n]
+      assert_equal(src, SyncDefaultGems.prism_rewrite_ruby(src))
+    end
 
-  def test_rewrite_c_namespace
-    src = %[rb_cPrism = rb_define_module("Prism"); /* Prism::Scope */ rb_cPrismNode\n]
-    expected = %[VALUE mRuby = rb_define_module("Ruby"); rb_cPrism = rb_define_module_under(mRuby, "Prism"); /* Prism::Scope */ rb_cPrismNode\n]
-    assert_equal(expected, SyncDefaultGems.prism_rewrite_c(src))
-  end
+    def test_rewrite_c_namespace
+      src = %[rb_cPrism = rb_define_module("Prism"); /* Prism::Scope */ rb_cPrismNode\n]
+      expected = %[VALUE mRuby = rb_define_module("Ruby"); rb_cPrism = rb_define_module_under(mRuby, "Prism"); /* Prism::Scope */ rb_cPrismNode\n]
+      assert_equal(expected, SyncDefaultGems.prism_rewrite_c(src))
+    end
 
-  def test_rewrite_erb_template
-    src = <<~ERB
-      module Prism
-        <%- nodes.each do |node| -%>
-        <%- if node.is_a?(Prism::Template::NodeField) -%>
-        class <%= node.name %> < Node; end #: Prism::node
-        <%- end -%>
-      end
-    ERB
-    expected = <<~ERB
-      module Ruby::Prism
-        <%- nodes.each do |node| -%>
-        <%- if node.is_a?(Ruby::Prism::Template::NodeField) -%>
-        class <%= node.name %> < Node; end #: Ruby::Prism::node
-        <%- end -%>
-      end
-    ERB
-    assert_equal(expected, SyncDefaultGems.prism_rewrite_ruby(src))
+    def test_rewrite_erb_template
+      src = <<~ERB
+        module Prism
+          <%- nodes.each do |node| -%>
+          <%- if node.is_a?(Prism::Template::NodeField) -%>
+          class <%= node.name %> < Node; end #: Prism::node
+          <%- end -%>
+        end
+      ERB
+      expected = <<~ERB
+        module Ruby::Prism
+          <%- nodes.each do |node| -%>
+          <%- if node.is_a?(Ruby::Prism::Template::NodeField) -%>
+          class <%= node.name %> < Node; end #: Ruby::Prism::node
+          <%- end -%>
+        end
+      ERB
+      assert_equal(expected, SyncDefaultGems.prism_rewrite_ruby(src))
+    end
   end
-end
 
   class TestReplaceRdocRef < Test::Unit::TestCase
     DOCS = "https://docs.ruby-lang.org/en/master"

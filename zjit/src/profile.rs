@@ -255,6 +255,11 @@ fn profile_block_handler(profiler: &mut Profiler, profile: &mut IseqProfile) {
 
 fn profile_invokesuper(profiler: &mut Profiler, profile: &mut IseqProfile) {
     let cme = unsafe { rb_vm_frame_method_entry(profiler.cfp) };
+    // `super` outside of a method, e.g. in a block at the top level, has no method entry. It raises
+    // NoMethodError, so there's nothing to profile.
+    if cme.is_null() {
+        return;
+    }
     let cme_value = VALUE(cme as usize);  // CME is a T_IMEMO, which is a VALUE
 
     profile.super_cme.entry(profiler.insn_idx)

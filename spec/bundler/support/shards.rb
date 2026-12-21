@@ -205,6 +205,7 @@ module Spec
         "spec/bundler/lockfile_generator_spec.rb",
         "spec/bundler/self_manager_spec.rb",
         "spec/install/gemfile/content_addressable_spec.rb",
+        "spec/update/security_policy_spec.rb",
       ],
     }.freeze
   end

@@ -1139,6 +1139,8 @@ raise_load_if_failed(rb_execution_context_t *ec, enum ruby_tag_type state)
 static void
 rb_load_internal(VALUE fname, VALUE wrap)
 {
+    RUBY_ASSERT(rb_ractor_main_p());
+
     VALUE box_value;
     rb_execution_context_t *ec = GET_EC();
     const rb_box_t *box = rb_loading_box();
@@ -1162,7 +1164,13 @@ rb_load_internal(VALUE fname, VALUE wrap)
 void
 rb_load(VALUE fname, int wrap)
 {
-    VALUE tmp = rb_find_file(FilePathValue(fname));
+    fname = FilePathValue(fname);
+    if (!rb_ractor_main_p()) {
+        rb_ractor_load(fname, RBOOL(wrap), false);
+        return;
+    }
+
+    VALUE tmp = rb_find_file(fname);
     if (!tmp) load_failed(fname);
     rb_load_internal(tmp, RBOOL(wrap));
 }
@@ -1187,6 +1195,10 @@ rb_load_entrypoint(VALUE fname, VALUE wrap)
     VALUE path, orig_fname;
 
     orig_fname = rb_get_path_check_to_string(fname);
+    if (!rb_ractor_main_p()) {
+        return rb_ractor_load(orig_fname, wrap, true);
+    }
+
     fname = rb_str_encode_ospath(orig_fname);
     RUBY_DTRACE_HOOK(LOAD_ENTRY, RSTRING_PTR(orig_fname));
 

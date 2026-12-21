@@ -25,6 +25,12 @@ RUBY_EXTERN const int ruby_api_version[];
 #define ISEQ_MBITS_SET_P(buf, i) ((buf[(i) / ISEQ_MBITS_BITLENGTH] >> ((i) % ISEQ_MBITS_BITLENGTH)) & 0x1)
 #define ISEQ_MBITS_BUFLEN(size) roomof(size, ISEQ_MBITS_BITLENGTH)
 
+static inline iseq_bits_t *
+ISEQ_MARK_BITS(const struct rb_iseq_constant_body *body)
+{
+    return body->has_mark_bits ? (iseq_bits_t *)(body->iseq_encoded + iseq_body_iseq_size(body)) : NULL;
+}
+
 #define ISEQ_LVAR_STATE_BITS 2
 #define ISEQ_LVAR_STATES_PER_BYTE (CHAR_BIT / ISEQ_LVAR_STATE_BITS)
 #define ISEQ_LVAR_STATES_BUFLEN(size) roomof(size, ISEQ_LVAR_STATES_PER_BYTE)
@@ -127,6 +133,9 @@ void rb_iseq_coverage_set(rb_iseq_t *iseq, VALUE cov);
 void rb_iseq_pc2branchindex_set(rb_iseq_t *iseq, VALUE h);
 rb_snum_t rb_iseq_flip_cnt_increment(const rb_iseq_t *iseq);
 void rb_iseq_mandatory_only_iseq_set(rb_iseq_t *iseq, const rb_iseq_t *mandatory_only_iseq);
+void rb_iseq_set_iseq_size(rb_iseq_t *iseq, unsigned int iseq_size);
+void rb_iseq_set_cache_sizes(rb_iseq_t *iseq, unsigned int ic_size, unsigned int ivc_size,
+                             unsigned int icvarc_size, unsigned int ci_size);
 
 /* Short macros for reading variable fields. */
 #define ISEQ_VARIABLE(iseq)           ISEQ_BODY_VARIABLE(iseq)
@@ -156,7 +165,7 @@ ISEQ_ORIGINAL_ISEQ_CLEAR(const rb_iseq_t *iseq)
         VALUE *ptr = v->original_iseq;
         if (ptr) {
             v->original_iseq = NULL;
-            SIZED_FREE_N(ptr, ISEQ_BODY(iseq)->iseq_size);
+            SIZED_FREE_N(ptr, iseq_body_iseq_size(ISEQ_BODY(iseq)));
         }
     }
 }
@@ -184,9 +193,51 @@ STATIC_ASSERT(iseq_trace_events_fit_in_iseq_events_t, (rb_iseq_events_t)ISEQ_TRA
 
 /* TOP or class body without locals or script lines, referenced weakly by the
  * iseqs and envs under it once built */
-#define ISEQ_WEAKLY_REFERENCED FL_USER12
+#define ISEQ_WEAKLY_REFERENCED FL_USER13
 
 #define ISEQ_EXECUTABLE_P(iseq) (FL_TEST_RAW(((VALUE)iseq), ISEQ_NOT_LOADED_YET | ISEQ_USE_COMPILE_DATA) == 0)
+
+#if USE_YJIT || USE_ZJIT
+/* set once an EP escape of this iseq has been reported to the enabled JIT */
+#define ISEQ_JIT_EP_ESCAPE_RECORDED IMEMO_FL_USER0
+#endif
+
+#if USE_ZJIT
+/* defineclass or a method definition bound this iseq to a cref; REBOUND when
+ * it happened again, e.g. a class body that runs twice, so it has no single
+ * lexical scope */
+#define ISEQ_CREF_BOUND       IMEMO_FL_USER5
+#define ISEQ_CREF_REBOUND     IMEMO_FL_USER6
+#endif
+
+#if USE_YJIT || USE_ZJIT
+static inline struct rb_iseq_jit_data *
+rb_iseq_jit_data(const rb_iseq_t *iseq)
+{
+    if (!ISEQ_EXECUTABLE_P(iseq)) return NULL;
+    return rbimpl_atomic_ptr_load((void **)&iseq->aux.exec.jit_data, RBIMPL_ATOMIC_RELAXED);
+}
+
+static inline struct rb_iseq_jit_data *
+rb_iseq_jit_data_must(const rb_iseq_t *iseq)
+{
+    RUBY_ASSERT(ISEQ_EXECUTABLE_P(iseq));
+    struct rb_iseq_jit_data *data = rbimpl_atomic_ptr_load((void **)&iseq->aux.exec.jit_data, RBIMPL_ATOMIC_RELAXED);
+    RUBY_ASSERT(data);
+    return data;
+}
+
+struct rb_iseq_jit_data *rb_iseq_jit_data_alloc(const rb_iseq_t *iseq);
+
+static inline struct rb_iseq_jit_data *
+rb_iseq_jit_data_ensure(const rb_iseq_t *iseq)
+{
+    RUBY_ASSERT(ISEQ_EXECUTABLE_P(iseq));
+    struct rb_iseq_jit_data *data = rb_iseq_jit_data(iseq);
+    if (RB_LIKELY(data)) return data;
+    return rb_iseq_jit_data_alloc(iseq);
+}
+#endif
 
 struct iseq_compile_data {
     /* GC is needed */
@@ -195,13 +246,7 @@ struct iseq_compile_data {
 
     /* Mirror fields from ISEQ_BODY so they are accessible during iseq setup */
     unsigned int iseq_size;
-    VALUE *iseq_encoded; /* half-encoded iseq (insn addr and operands) */
-    bool is_single_mark_bit; /* identifies whether mark bits are single or a list */
-
-    union {
-        iseq_bits_t * list; /* Find references for GC */
-        iseq_bits_t single;
-    } mark_bits;
+    VALUE *iseq_encoded; /* half-encoded iseq (insn addr and operands), NULL unless it has mark bits */
 
     /* GC is not needed */
     struct iseq_label_data *start_label;
@@ -219,12 +264,18 @@ struct iseq_compile_data {
       struct iseq_compile_data_storage *storage_current;
     } insn;
     bool in_rescue;
+    bool for_loop_block;
     int loopval_popped;	/* used by NODE_BREAK */
     int last_line;
     int label_no;
     int node_level;
     int isolated_depth;
     unsigned int ci_index;
+    /* Counted while compiling, then set with rb_iseq_set_cache_sizes() */
+    unsigned int ic_size;
+    unsigned int ivc_size;
+    unsigned int icvarc_size;
+    unsigned int ci_size;
     const rb_compile_option_t *option;
     struct rb_id_table *ivar_cache_table;
     const struct rb_builtin_function *builtin_function_table;
@@ -293,8 +344,9 @@ RUBY_SYMBOL_EXPORT_BEGIN
 VALUE rb_iseq_compile_node(rb_iseq_t *iseq, const NODE *node);
 VALUE rb_iseq_compile_callback(rb_iseq_t *iseq, const struct rb_iseq_new_with_callback_callback_func * ifunc);
 VALUE *rb_iseq_original_iseq(const rb_iseq_t *iseq);
-VALUE *rb_iseq_encoded_alloc(const struct rb_iseq_constant_body *body, unsigned int iseq_size, bool zero);
-void rb_iseq_encoded_free(const struct rb_iseq_constant_body *body, VALUE *iseq_encoded, unsigned int iseq_size);
+VALUE *rb_iseq_encoded_alloc(const struct rb_iseq_constant_body *body, unsigned int iseq_size, bool mark_bits);
+void rb_iseq_encoded_free(const struct rb_iseq_constant_body *body, VALUE *iseq_encoded, unsigned int iseq_size, bool mark_bits);
+VALUE *rb_iseq_encoded_add_mark_bits(struct rb_iseq_constant_body *body);
 ID *rb_iseq_local_table_alloc(unsigned int size, unsigned int kw_default_values_size);
 void rb_iseq_local_table_reserve_kw_default_values(struct rb_iseq_constant_body *body, unsigned int kw_default_values_size);
 void rb_iseq_build_from_ary(rb_iseq_t *iseq, VALUE misc,

@@ -3745,7 +3745,7 @@ rb_io_buffer_clear(VALUE self, uint8_t value, size_t offset, size_t length)
  *    #   <IO::Buffer 0x00007fca40087c38+4 INTERNAL>
  *    #   0x00000000  00 00 00 00         ....
  *
- *    buf.clear(1) # fill with 1
+ *    buffer.clear(1) # fill with 1
  *    # =>
  *    #   <IO::Buffer 0x00007fca40087c38+4 INTERNAL>
  *    #   0x00000000  01 01 01 01         ....

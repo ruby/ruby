@@ -236,6 +236,58 @@ class TestPack < Test::Unit::TestCase
     assert_equal a, (a.pack("p") << "d").unpack("p*")
   end
 
+  def test_pack_p_address_survives_compaction
+    omit "compaction is not supported on this platform" unless GC.respond_to?(:compact)
+
+    embedded = +"alpha"
+    reembeddable = String.new("bravo", capacity: 100)
+    frozen = "charlie".freeze
+    packed_p = [embedded, reembeddable, frozen].pack("p*")
+    packed_P = [embedded].pack("P5")
+    packed_dup = packed_p.dup
+
+    GC.verify_compaction_references(expand_heap: true, toward: :empty)
+
+    unpacked = packed_p.unpack("p*")
+    assert_equal [embedded, reembeddable, frozen], unpacked
+    assert_same embedded, unpacked[0]
+    assert_same reembeddable, unpacked[1]
+    assert_same frozen, unpacked[2]
+    assert_equal [embedded, reembeddable, frozen], packed_dup.unpack("p*")
+    assert_equal [embedded], packed_P.unpack("P5")
+    assert_equal ["alp"], packed_P.unpack("P3")
+  end
+
+  def test_pack_p_survives_compaction_during_pack
+    omit "compaction is not supported on this platform" unless GC.respond_to?(:compact)
+
+    first = +"alpha"
+    trigger = Object.new
+    trigger.define_singleton_method(:to_str) do
+      GC.verify_compaction_references(expand_heap: true, toward: :empty)
+      +"beta"
+    end
+
+    packed = [first, trigger].pack("pp")
+    unpacked = packed.unpack("p*")
+    assert_equal ["alpha", "beta"], unpacked
+    assert_same first, unpacked[0]
+  end
+
+  def test_pack_p_make_shareable
+    embedded = +"alpha"
+    packed = [embedded].pack("p")
+    Ractor.make_shareable(packed)
+
+    assert_predicate packed, :frozen?
+    assert_predicate embedded, :frozen?
+    assert_same embedded, packed.unpack1("p")
+    if GC.respond_to?(:compact)
+      GC.verify_compaction_references(expand_heap: true, toward: :empty)
+      assert_same embedded, packed.unpack1("p")
+    end
+  end
+
   def test_format_string_modified
     fmt = "CC"
     o = Object.new
@@ -897,6 +949,13 @@ EXPECTED
     end;
   end
 
+  def test_unpack_M_invalid_escape_coderange
+    s = "ab=ZZ\xFF".b.unpack1("M")
+    assert_equal("ab=ZZ\xFF".b, s)
+    assert_not_predicate(s, :ascii_only?)
+    assert_predicate("ab=ZZ".b.unpack1("M"), :ascii_only?)
+  end
+
   def test_pack_with_buffer
     buf = String.new(capacity: 100)
 
@@ -920,6 +979,10 @@ EXPECTED
     assert_equal "\xDE\xAD\xBE\xEF\xBA\xBE\xF0\x0D\0\0\xBA\xAD\xFA\xCE", buf
 
     assert_equal addr, [buf].pack('p')
+
+    s = [].pack("", buffer: "\xB0".b)
+    assert_not_predicate(s, :ascii_only?)
+    assert_predicate([].pack("", buffer: "ab".b), :ascii_only?)
 
     assert_packing_buffer_fail("b*")
     assert_packing_buffer_fail("B*")

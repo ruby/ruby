@@ -137,6 +137,28 @@ class TestWeakKeyMap < Test::Unit::TestCase
     end;
   end
 
+  def test_no_eql_call_during_gc
+    assert_separately([], <<-'end;')
+      class Key
+        def hash = 1
+        def eql?(other)
+          $eql_called = true
+          false
+        end
+      end
+
+      wm = ObjectSpace::WeakKeyMap.new
+      key = Key.new
+      wm[key] = true
+      100.times { wm[Key.new] = true }
+
+      $eql_called = false
+      GC.start
+      assert_false($eql_called)
+      assert_true(wm[key])
+    end;
+  end
+
   def test_gc_compact_stress
     EnvUtil.under_gc_compact_stress { ObjectSpace::WeakKeyMap.new }
   end

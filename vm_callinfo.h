@@ -535,7 +535,7 @@ vm_cc_call_set(const struct rb_callcache *cc, vm_call_handler call)
 static inline void
 set_vm_cc_ivar(const struct rb_callcache *cc)
 {
-    *(VALUE *)&cc->flags |= VM_CALLCACHE_IVAR;
+    rb_obj_flags_update_atomic((VALUE)cc, VM_CALLCACHE_IVAR, 0);
 }
 
 static inline bool
@@ -583,7 +583,7 @@ vm_cc_bf_set(const struct rb_callcache *cc, const struct rb_builtin_function *bf
     VM_ASSERT(IMEMO_TYPE_P(cc, imemo_callcache));
     VM_ASSERT(cc != vm_cc_empty());
     *(const struct rb_builtin_function **)&cc->aux_.bf = bf;
-    *(VALUE *)&cc->flags |= VM_CALLCACHE_BF;
+    rb_obj_flags_update_atomic((VALUE)cc, VM_CALLCACHE_BF, 0);
 }
 
 static inline bool
