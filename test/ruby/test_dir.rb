@@ -235,6 +235,11 @@ class TestDir < Test::Unit::TestCase
     d.close
     assert_nothing_raised(IOError) { d.close }
     assert_raise(IOError) { d.read }
+
+    d = Dir.open(@root).freeze
+    assert_nothing_raised(FrozenError) { d.close }
+    assert_nothing_raised(FrozenError) { d.close }
+    assert_nil(Dir.allocate.freeze.close)
   end
 
   def test_glob

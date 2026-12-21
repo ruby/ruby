@@ -1108,9 +1108,8 @@ dir_rewind(VALUE dir)
 static VALUE
 dir_close(VALUE dir)
 {
-    struct dir_data *dirp;
+    struct dir_data *dirp = rb_check_typeddata(dir, &dir_data_type);
 
-    dirp = dir_get(dir);
     if (!dirp->dir) return Qnil;
     close_dir_data(dirp);
 
