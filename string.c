@@ -10621,17 +10621,30 @@ check_case_options(int argc, VALUE *argv, OnigCaseFoldType flags)
     return flags;
 }
 
+/* Returns true if ASCII single-byte case mapping suffices. As a side effect,
+ * memoizes ENC_CODERANGE_7BIT when an unknown-coderange ASCII-compatible string
+ * is found to contain only 7-bit bytes. */
 static inline bool
 case_option_single_p(OnigCaseFoldType flags, rb_encoding *enc, VALUE str)
 {
     if ((flags & ONIGENC_CASE_ASCII_ONLY) && (enc==rb_utf8_encoding() || rb_enc_mbmaxlen(enc) == 1))
         return true;
-    return !(flags & ONIGENC_CASE_FOLD_TURKISH_AZERI) &&
-           (ENC_CODERANGE(str) == ENC_CODERANGE_7BIT || rb_is_ascii8bit_enc(enc));
+    if (flags & ONIGENC_CASE_FOLD_TURKISH_AZERI)
+        return false;
+    int cr = ENC_CODERANGE(str);
+    if (cr == ENC_CODERANGE_7BIT || rb_is_ascii8bit_enc(enc))
+        return true;
+    if (cr == ENC_CODERANGE_UNKNOWN && rb_enc_asciicompat(enc) &&
+        !search_nonascii(RSTRING_PTR(str), RSTRING_END(str))) {
+        str_memoize_coderange(str, ENC_CODERANGE_7BIT);
+        return true;
+    }
+    return false;
 }
 
 /* 16 should be long enough to absorb any kind of single character length increase */
 #define CASE_MAPPING_ADDITIONAL_LENGTH 20
+#define CASE_MAPPING_STACK_BUF_SIZE 256
 #ifndef CASEMAP_DEBUG
 # define CASEMAP_DEBUG 0
 #endif
@@ -10674,6 +10687,8 @@ rb_str_casemap(VALUE source, OnigCaseFoldType *flags, rb_encoding *enc)
     mapping_buffer **pre_buffer;
     size_t buffer_count = 0;
     int buffer_length_or_invalid;
+    OnigUChar stack_buf[CASE_MAPPING_STACK_BUF_SIZE];
+    int stack_used = 0;
 
     if (RSTRING_LEN(source) == 0) return str_duplicate(rb_cString, source);
     if (RSTRING_LEN(source) > INT_MAX - CASE_MAPPING_ADDITIONAL_LENGTH)
@@ -10681,6 +10696,23 @@ rb_str_casemap(VALUE source, OnigCaseFoldType *flags, rb_encoding *enc)
 
     source_current = (OnigUChar*)RSTRING_PTR(source);
     source_end = (OnigUChar*)RSTRING_END(source);
+
+    if ((size_t)(source_end - source_current) <= CASE_MAPPING_STACK_BUF_SIZE - CASE_MAPPING_ADDITIONAL_LENGTH) {
+        stack_used = enc->case_map(flags,
+                                   &source_current, source_end,
+                                   stack_buf, stack_buf + CASE_MAPPING_STACK_BUF_SIZE, enc);
+        if (stack_used < 0)
+            rb_raise(rb_eArgError, "input string invalid");
+        if (source_current == source_end) {
+            RB_GC_GUARD(source);
+            return str_enc_new(rb_cString, (const char *)stack_buf, stack_used, enc);
+        }
+        /* The mapped output exceeded stack_buf; keep the mapped prefix and continue below. */
+        if (stack_used > 0) {
+            target_length = stack_used;
+            buffer_count = 1;
+        }
+    }
 
     buffer_anchor = TypedData_Wrap_Struct(0, &mapping_buffer_type, 0);
     pre_buffer = (mapping_buffer **)&DATA_PTR(buffer_anchor);
@@ -10726,6 +10758,10 @@ rb_str_casemap(VALUE source, OnigCaseFoldType *flags, rb_encoding *enc)
 
         target = str_enc_new(rb_cString, 0, target_length, enc);
         target_current = RSTRING_PTR(target);
+        if (stack_used > 0) {
+            memcpy(target_current, stack_buf, stack_used);
+            target_current += stack_used;
+        }
         current_buffer = DATA_PTR(buffer_anchor);
         while (current_buffer) {
             memcpy(target_current, current_buffer->space, current_buffer->used);
@@ -10882,6 +10918,7 @@ rb_str_upcase(int argc, VALUE *argv, VALUE str)
     if (case_option_single_p(flags, enc, str)) {
         ret = rb_str_new(RSTRING_PTR(str), RSTRING_LEN(str));
         str_enc_copy_direct(ret, str);
+        ENC_CODERANGE_SET(ret, ENC_CODERANGE(str));
         upcase_single(ret);
     }
     else if (flags&ONIGENC_CASE_ASCII_ONLY) {
@@ -10988,6 +11025,7 @@ rb_str_downcase(int argc, VALUE *argv, VALUE str)
     if (case_option_single_p(flags, enc, str)) {
         ret = rb_str_new(RSTRING_PTR(str), RSTRING_LEN(str));
         str_enc_copy_direct(ret, str);
+        ENC_CODERANGE_SET(ret, ENC_CODERANGE(str));
         downcase_single(ret);
     }
     else if (flags&ONIGENC_CASE_ASCII_ONLY) {
@@ -11111,6 +11149,7 @@ rb_str_capitalize(int argc, VALUE *argv, VALUE str)
     if (case_option_single_p(flags, enc, str)) {
         ret = rb_str_new(RSTRING_PTR(str), RSTRING_LEN(str));
         str_enc_copy_direct(ret, str);
+        ENC_CODERANGE_SET(ret, ENC_CODERANGE(str));
         capitalize_single(ret);
     }
     else if (flags&ONIGENC_CASE_ASCII_ONLY) {
