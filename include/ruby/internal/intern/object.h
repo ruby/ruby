@@ -182,10 +182,11 @@ VALUE rb_obj_clone(VALUE obj);
 /**
  * Duplicates  the  given   object.   This  does  almost  the   same  thing  as
  * rb_obj_clone() do.  However  it does not copy the singleton  class (if any).
- * It also doesn't copy frozen-ness.
+ * It also does  not copy the frozen state.  As  with rb_obj_clone(), immutable
+ * objects such as integers and symbols are returned unchanged.
  *
  * @param[in]  obj            Arbitrary ruby object.
- * @exception  rb_eException  `#initialize_copy` can raise anything.
+ * @exception  rb_eException  `#initialize_dup` can raise anything.
  * @return     A shallow copy of `obj`.
  */
 VALUE rb_obj_dup(VALUE obj);
