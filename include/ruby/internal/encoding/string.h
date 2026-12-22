@@ -252,12 +252,14 @@ VALUE rb_str_conv_enc(VALUE str, rb_encoding *from, rb_encoding *to);
  * options.  The extra arguments  can be constructed using io_extract_modeenc()
  * etc.
  *
- * @param[in]  str      String to convert.
- * @param[in]  from     Source encoding.
- * @param[in]  to       Destination encoding.
- * @param[in]  ecflags  A set of enum ::ruby_econv_flag_type.
- * @param[in]  ecopts   Optional hash.
- * @return     A copy of `str`, with conversion from `from` to `to` applied.
+ * @param[in]  str        String to convert.
+ * @param[in]  from       Source encoding.
+ * @param[in]  to         Destination encoding.
+ * @param[in]  ecflags    A set of enum ::ruby_econv_flag_type.
+ * @param[in]  ecopts     Optional hash.
+ * @retval     str        Conversion failed, or was unnecessary.
+ * @retval     otherwise  A copy of `str`, with  conversion from `from` to `to`
+ *                        applied.
  * @note       `from` can be a null pointer.  `str`'s encoding is taken then.
  * @note       `to` can be a null pointer.  No-op then.
  * @note       `ecopts` can be  ::RUBY_Qnil, which is equivalent  to passing an
