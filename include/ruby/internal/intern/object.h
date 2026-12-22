@@ -165,10 +165,11 @@ VALUE rb_obj_alloc(VALUE klass);
 /**
  * Produces a shallow copy of the given object.  Its list of instance variables
  * are copied, but  not the objects they reference.  It  also copies the frozen
- * value state.
+ * value state and the singleton class,  if any.  For immutable objects such as
+ * integers and symbols, returns the object itself without copying it.
  *
  * @param[in]  obj            Arbitrary ruby object.
- * @exception  rb_eException  `#initialize_copy` can raise anything.
+ * @exception  rb_eException  `#initialize_clone` can raise anything.
  * @return     A "clone" of `obj`.
  *
  * @internal
