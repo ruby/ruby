@@ -278,10 +278,11 @@ typedef struct rb_internal_thread_event_hook rb_internal_thread_event_hook_t;
 /**
  * Registers a thread event hook function.
  *
- * @param[in]  func    A callback.
- * @param[in]  events  A set of events that `func` should run.
- * @param[in]  data    Passed as-is to `func`.
- * @return     An opaque pointer to the hook, to unregister it later.
+ * @param[in]  func       A callback.
+ * @param[in]  events     A set of events that `func` should run.
+ * @param[in]  data       Passed as-is to `func`.
+ * @retval     NULL       Thread event hooks are unsupported on Windows.
+ * @retval     otherwise  An opaque pointer to the hook, to unregister it later.
  * @note       This functionality is a noop on Windows and WebAssembly.
  * @note       The callback will be called without the GVL held, except for the
  *             RESUMED event.
