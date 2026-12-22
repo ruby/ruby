@@ -398,8 +398,9 @@ int rb_const_defined(VALUE space, ID name);
 int rb_const_defined_at(VALUE space, ID name);
 
 /**
- * Identical  to  rb_const_defined(),  except  it  returns  false  for  private
- * constants.
+ * Identical  to  rb_const_defined(), except  it  excludes  constants found  in
+ * rb_cObject unless  `space` itself is rb_cObject,  and does not fall  back to
+ * rb_cObject for modules.  Private constants are included.
  *
  * @param[in]  space        Target namespace.
  * @param[in]  name         Target name to query.
