@@ -221,9 +221,9 @@ typedef VALUE (*rb_alloc_func_t)(VALUE klass);
 /**
  * Sets the allocator function of a class.
  *
- * @param[out]  klass  The class to modify.
- * @param[in]   func   An allocator function for the class.
- * @pre         `klass` must be an instance of Class.
+ * @param[out]  klass          The class to modify.
+ * @param[in]   func           An allocator function for the class.
+ * @exception   rb_eTypeError  `klass` is not a Class or is a singleton class.
  */
 void rb_define_alloc_func(VALUE klass, rb_alloc_func_t func);
 
