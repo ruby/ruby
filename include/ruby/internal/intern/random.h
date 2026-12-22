@@ -72,7 +72,10 @@ VALUE rb_random_bytes(VALUE rnd, rb_len_t n);
 /**
  * Identical to rb_genrand_int32(), except it generates using the passed RNG.
  *
- * @param[in,out]  rnd  An instance of ::rb_cRandom.
+ * @param[in,out]  rnd             An object of  a ::rb_random_t descendant, or
+ *                                 an RNG-like object responding to `#bytes`.
+ * @exception      rb_eTypeError   `bytes(4)` returned a non-String.
+ * @exception      rb_eRangeError  `bytes(4)` returned the wrong byte length.
  * @return         A random number.
  */
 unsigned int rb_random_int32(VALUE rnd);
