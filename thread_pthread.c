@@ -1383,13 +1383,13 @@ native_reset_timer_thread(void)
 
 #ifdef HAVE_SIGALTSTACK
 int
-ruby_stack_overflowed_p(const rb_thread_t *th, const void *addr)
+ruby_stack_overflowed_p(const rb_execution_context_t *ec, const void *addr)
 {
     STACK_GROW_DIR_DETECTION;
     /* Called from the SIGSEGV handler, so only use the stack bounds recorded
-     * in th: get_stack() is not async-signal-safe. */
-    size_t size = th->ec->machine.stack_maxsize;
-    void *base = (char *)th->ec->machine.stack_start - STACK_DIR_UPPER(0, size);
+     * in ec: get_stack() is not async-signal-safe. */
+    size_t size = ec->machine.stack_maxsize;
+    void *base = (char *)ec->machine.stack_start - STACK_DIR_UPPER(0, size);
     const size_t water_mark = RB_THREAD_PAGE_SIZE;
 
     if (size > water_mark) size = water_mark;
