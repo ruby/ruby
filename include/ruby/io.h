@@ -1012,13 +1012,15 @@ VALUE rb_io_wait(VALUE io, VALUE events, VALUE timeout);
  * @param[in]  error                System errno.
  * @param[in]  io                   An IO object to wait.
  * @param[in]  events               An integer set of interests.
- * @param[in]  timeout              Time, or numeric seconds since UNIX epoch.
+ * @param[in]  timeout              A duration in seconds, as for rb_io_wait().
  * @exception  rb_eIOError          `io` is not open.
  * @exception  rb_eRangeError       `timeout` is out of range.
  * @exception  rb_eSystemCallError  `select(2)` failed for some reason.
  * @retval     RUBY_Qfalse          Operation timed out.
- * @retval     RUBY_Qnil            Operation failed for some other reason (errno).
- * @retval     Otherwise            Actual events reached.
+ * @retval     RUBY_Qnil            Operation  failed  for  some  other  reason
+ *                                  (errno can be checked for details).
+ * @retval     otherwise            Ready events, or  the requested events when
+ *                                  retrying an interrupted operation.
  *
  */
 VALUE rb_io_maybe_wait(int error, VALUE io, VALUE events, VALUE timeout);
