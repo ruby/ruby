@@ -171,6 +171,98 @@ define_split_jumps! {
     jz => Jz,
 }
 
+/// A condition on the flags set by the preceding `cmp` or `test`
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Cond {
+    E,
+    NE,
+    Z,
+    NZ,
+}
+
+impl Cond {
+    /// The condition that holds exactly when this one doesn't
+    fn negate(self) -> Cond {
+        match self {
+            Cond::E => Cond::NE,
+            Cond::NE => Cond::E,
+            Cond::Z => Cond::NZ,
+            Cond::NZ => Cond::Z,
+        }
+    }
+
+    /// The jump to `target` taken when this condition holds
+    fn jump(self, target: Target) -> lir::Insn {
+        match self {
+            Cond::E => lir::Insn::Je(target),
+            Cond::NE => lir::Insn::Jne(target),
+            Cond::Z => lir::Insn::Jz(target),
+            Cond::NZ => lir::Insn::Jnz(target),
+        }
+    }
+}
+
+/// Where control goes once a test has been decided, as in destination-driven code generation
+/// (Dybvig, Hieb, and Butler). The code that emits a test doesn't decide what to do with the
+/// answer; its consumer passes the destination down, so a single test implementation serves
+/// guards (true falls through, false side-exits) and two-way branches (both sides jump) without
+/// ever materializing a boolean in between. `None` means falling through to the code emitted
+/// next. A consumer that wants a value instead uses [`Assembler::csel`] on the same [`Cond`].
+struct ControlDest {
+    if_true: Option<Target>,
+    if_false: Option<Target>,
+}
+
+impl ControlDest {
+    /// Jump either way. This terminates the current block.
+    fn branch(if_true: Target, if_false: Target) -> Self {
+        ControlDest { if_true: Some(if_true), if_false: Some(if_false) }
+    }
+
+    /// Jump to `if_true` if the test passes and fall through otherwise
+    fn jump_if_true(if_true: Target) -> Self {
+        ControlDest { if_true: Some(if_true), if_false: None }
+    }
+
+    /// Fall through if the test passes and jump to `if_false` otherwise, like a guard does
+    fn jump_if_false(if_false: Target) -> Self {
+        ControlDest { if_true: None, if_false: Some(if_false) }
+    }
+}
+
+impl Assembler {
+    /// Send control to `dest` depending on whether `cond` holds for the flags set by the
+    /// preceding `cmp` or `test`
+    fn branch_on(&mut self, jit: &mut JITState, cond: Cond, dest: ControlDest) {
+        match (dest.if_true, dest.if_false) {
+            (Some(if_true), Some(if_false)) => {
+                self.push_insn(cond.jump(if_true));
+                self.jmp(if_false);
+            }
+            (Some(if_true), None) => {
+                self.split_block_jump(jit, |asm, target| asm.push_insn(cond.jump(target)), if_true);
+            }
+            (None, Some(if_false)) => {
+                self.split_block_jump(jit, |asm, target| asm.push_insn(cond.negate().jump(target)), if_false);
+            }
+            // Nobody is interested in the answer
+            (None, None) => {}
+        }
+    }
+
+    /// Select `truthy` if `cond` holds for the flags set by the preceding `cmp` or `test` and
+    /// `falsy` otherwise. This is the destination for a test whose consumer wants a value.
+    #[must_use]
+    fn csel(&mut self, cond: Cond, truthy: Opnd, falsy: Opnd) -> Opnd {
+        match cond {
+            Cond::E => self.csel_e(truthy, falsy),
+            Cond::NE => self.csel_ne(truthy, falsy),
+            Cond::Z => self.csel_z(truthy, falsy),
+            Cond::NZ => self.csel_nz(truthy, falsy),
+        }
+    }
+}
+
 /// Record on the ISEQ payload whether `self` is guaranteed to be a heap object,
 /// derived from the owning class of the method entry on `cfp`. Called from compile
 /// triggers before the HIR is built so the `self`-producing instructions can be
@@ -538,25 +630,21 @@ fn gen_function(cb: &mut CodeBlock, iseq: IseqPtr, version: IseqVersionRef, func
                 let symbol_range = perf::hir_symbol_range_start(&mut asm, &insn);
 
                 asm_comment!(asm, "Insn: {insn_id} {insn}");
+                // The destination of a two-way branch: both sides of the test jump to an HIR block.
+                let branch_dest = |jit: &JITState, if_true: &hir::BranchEdge, if_false: &hir::BranchEdge| {
+                    let target = |edge: &hir::BranchEdge| Target::Block(Box::new(lir::BranchEdge {
+                        target: hir_to_lir[edge.target].unwrap(),
+                        args: edge.args.iter().map(|insn_id| jit.get_opnd(*insn_id)).collect()
+                    }));
+                    ControlDest::branch(target(if_true), target(if_false))
+                };
                 let result = match &insn {
                     Insn::CondBranch { val, if_true, if_false } => {
                         let val_opnd = jit.get_opnd(*val);
-                        let true_target = hir_to_lir[if_true.target].unwrap();
-                        let false_target = hir_to_lir[if_false.target].unwrap();
+                        let dest = branch_dest(&jit, if_true, if_false);
 
-                        let true_branch = lir::BranchEdge {
-                            target: true_target,
-                            args: if_true.args.iter().map(|insn_id| jit.get_opnd(*insn_id)).collect()
-                        };
-
-                        let false_branch = lir::BranchEdge {
-                            target: false_target,
-                            args: if_false.args.iter().map(|insn_id| jit.get_opnd(*insn_id)).collect()
-                        };
-
-                        asm.test(val_opnd, val_opnd);
-                        asm.push_insn(lir::Insn::Jnz(Target::Block(Box::new(true_branch))));
-                        asm.jmp(Target::Block(Box::new(false_branch)));
+                        let cond = gen_cbool_cond(&mut asm, val_opnd);
+                        asm.branch_on(&mut jit, cond, dest);
 
                         assert!(asm.current_block().insns.last().unwrap().is_terminator());
                         Ok(())
@@ -565,36 +653,20 @@ fn gen_function(cb: &mut CodeBlock, iseq: IseqPtr, version: IseqVersionRef, func
                         let CondBranchHasTypeData { val, expected, if_true, if_false } = &**cond_branch;
                         let val_opnd = jit.get_opnd(*val);
                         let val_type = function.type_of(*val);
+                        let dest = branch_dest(&jit, if_true, if_false);
 
-                        let true_branch = lir::BranchEdge {
-                            target: hir_to_lir[if_true.target].unwrap(),
-                            args: if_true.args.iter().map(|insn_id| jit.get_opnd(*insn_id)).collect()
-                        };
-
-                        let false_branch = lir::BranchEdge {
-                            target: hir_to_lir[if_false.target].unwrap(),
-                            args: if_false.args.iter().map(|insn_id| jit.get_opnd(*insn_id)).collect()
-                        };
-
-                        gen_cond_branch_has_type(&mut jit, &mut asm, val_opnd, val_type, *expected, true_branch, false_branch);
+                        gen_type_test(&mut jit, &mut asm, val_opnd, val_type, *expected, dest);
 
                         assert!(asm.current_block().insns.last().unwrap().is_terminator());
                         Ok(())
                     }
                     Insn::CondBranchTest { val, if_true, if_false } => {
                         let val_opnd = jit.get_opnd(*val);
+                        let dest = branch_dest(&jit, if_true, if_false);
 
-                        let true_branch = lir::BranchEdge {
-                            target: hir_to_lir[if_true.target].unwrap(),
-                            args: if_true.args.iter().map(|insn_id| jit.get_opnd(*insn_id)).collect()
-                        };
-
-                        let false_branch = lir::BranchEdge {
-                            target: hir_to_lir[if_false.target].unwrap(),
-                            args: if_false.args.iter().map(|insn_id| jit.get_opnd(*insn_id)).collect()
-                        };
-
-                        gen_cond_branch_test(&mut asm, val_opnd, true_branch, false_branch);
+                        // Branch on the flags without materializing 0/1 like gen_test does
+                        let cond = gen_truthy_cond(&mut asm, val_opnd);
+                        asm.branch_on(&mut jit, cond, dest);
 
                         assert!(asm.current_block().insns.last().unwrap().is_terminator());
                         Ok(())
@@ -2740,16 +2812,16 @@ fn gen_dup_array_include(
 fn gen_is_a(jit: &mut JITState, asm: &mut Assembler, obj: Opnd, class: Opnd) -> lir::Opnd {
     // nil, true, and false are the only instances of their classes.
     let special_const = match class {
-        Opnd::Value(value) if value == unsafe { rb_cNilClass } => Some((Qnil, "nil")),
-        Opnd::Value(value) if value == unsafe { rb_cTrueClass } => Some((Qtrue, "true")),
-        Opnd::Value(value) if value == unsafe { rb_cFalseClass } => Some((Qfalse, "false")),
+        Opnd::Value(value) if value == unsafe { rb_cNilClass } => Some((types::NilClass, "nil")),
+        Opnd::Value(value) if value == unsafe { rb_cTrueClass } => Some((types::TrueClass, "true")),
+        Opnd::Value(value) if value == unsafe { rb_cFalseClass } => Some((types::FalseClass, "false")),
         _ => None
     };
     if let Some((special_const, name)) = special_const {
         asm_comment!(asm, "IsA by matching {name}");
         let val = asm.load_mem(obj);
-        asm.cmp(val, special_const.into());
-        return asm.csel_e(Qtrue.into(), Qfalse.into());
+        let cond = gen_immediate_test(asm, val, special_const).expect("special constants should have an immediate test");
+        return asm.csel(cond, Qtrue.into(), Qfalse.into());
     }
 
     // Instances of these classes are the immediates of the type, if any, and heap objects of the builtin type.
@@ -2777,34 +2849,15 @@ fn gen_is_a(jit: &mut JITState, asm: &mut Assembler, obj: Opnd, class: Opnd) -> 
 
         let val = asm.load_mem(obj);
 
-        // Same checks as gen_guard_type
+        // An immediate of the type -> definitely an instance; anything else falls through
         if let Some(immediate) = immediate {
-            if immediate.is_subtype(types::Fixnum) {
-                asm.test(val, Opnd::UImm(RUBY_FIXNUM_FLAG as u64));
-                asm.jnz(jit, result_edge(Qtrue.into()));
-            } else if immediate.is_subtype(types::Flonum) {
-                let masked = asm.and(val, Opnd::UImm(RUBY_FLONUM_MASK as u64));
-                asm.cmp(masked, Opnd::UImm(RUBY_FLONUM_FLAG as u64));
-                asm.je(jit, result_edge(Qtrue.into()));
-            } else {
-                asm.cmp(val.with_num_bits(8), Opnd::UImm(RUBY_SYMBOL_FLAG as u64));
-                asm.je(jit, result_edge(Qtrue.into()));
-            }
+            let cond = gen_immediate_test(asm, val, immediate).expect("immediate types should have an immediate test");
+            asm.branch_on(jit, cond, ControlDest::jump_if_true(result_edge(Qtrue.into())));
         }
 
-        // Other immediates -> definitely not the class
-        asm.test(val, Opnd::UImm(RUBY_IMMEDIATE_MASK as u64));
-        asm.jnz(jit, result_edge(Qfalse.into()));
-
-        // Qfalse -> definitely not the class
-        asm.cmp(val, Qfalse.into());
-        asm.je(jit, result_edge(Qfalse.into()));
-
-        // Heap object -> check builtin type
-        let flags = asm.load(Opnd::mem(VALUE_BITS, val, RUBY_OFFSET_RBASIC_FLAGS));
-        let obj_builtin_type = asm.and(flags, Opnd::UImm(RUBY_T_MASK as u64));
-        asm.cmp(obj_builtin_type, Opnd::UImm(builtin_type as u64));
-        let result = asm.csel_e(Qtrue.into(), Qfalse.into());
+        // Other immediates and Qfalse -> definitely not an instance. Heap object -> check builtin type
+        let cond = gen_builtin_type_test(jit, asm, val, types::BasicObject, builtin_type, &result_edge(Qfalse.into()));
+        let result = asm.csel(cond, Qtrue.into(), Qfalse.into());
         asm.jmp(result_edge(result));
 
         // Result block -- receives the value via block parameter (phi node)
@@ -3243,9 +3296,16 @@ fn gen_is_bit_not_equal(asm: &mut Assembler, left: lir::Opnd, right: lir::Opnd) 
     asm.csel_ne(Opnd::Imm(1), Opnd::Imm(0))
 }
 
-fn gen_box_bool(asm: &mut Assembler, val: lir::Opnd) -> lir::Opnd {
+/// Set the condition flags for whether the CBool `val` is true and return the condition under
+/// which it is
+fn gen_cbool_cond(asm: &mut Assembler, val: lir::Opnd) -> Cond {
     asm.test(val, val);
-    asm.csel_nz(Opnd::Value(Qtrue), Opnd::Value(Qfalse))
+    Cond::NZ
+}
+
+fn gen_box_bool(asm: &mut Assembler, val: lir::Opnd) -> lir::Opnd {
+    let cond = gen_cbool_cond(asm, val);
+    asm.csel(cond, Opnd::Value(Qtrue), Opnd::Value(Qfalse))
 }
 
 fn gen_box_fixnum(jit: &mut JITState, asm: &mut Assembler, function: &Function, val: lir::Opnd, state: &FrameState) -> lir::Opnd {
@@ -3268,202 +3328,156 @@ fn gen_fixnum_to_string(asm: &mut Assembler, val: lir::Opnd, state: &FrameState)
     asm_ccall!(asm, rb_fix_to_s, val)
 }
 
-/// Evaluate if a value is truthy
-/// Produces a CBool type (0 or 1)
-/// In Ruby, only nil and false are falsy
-/// Everything else evaluates to true
-fn gen_test(asm: &mut Assembler, val: lir::Opnd) -> lir::Opnd {
+/// Set the condition flags for whether `val` is truthy and return the condition under which it
+/// is. In Ruby, only nil and false are falsy. Everything else evaluates to true.
+fn gen_truthy_cond(asm: &mut Assembler, val: lir::Opnd) -> Cond {
     // Test if any bit (outside of the Qnil bit) is on
     // See RB_TEST(), include/ruby/internal/special_consts.h
     asm.test(val, Opnd::Imm(!Qnil.as_i64()));
-    asm.csel_e(0.into(), 1.into())
+    Cond::NZ
+}
+
+/// Evaluate if a value is truthy
+/// Produces a CBool type (0 or 1)
+fn gen_test(asm: &mut Assembler, val: lir::Opnd) -> lir::Opnd {
+    let cond = gen_truthy_cond(asm, val);
+    asm.csel(cond, 1.into(), 0.into())
 }
 
 fn gen_bool_negate(asm: &mut Assembler, val: lir::Opnd, val_type: Type) -> lir::Opnd {
     if val_type.is_subtype(types::BoolExact) {
         asm.xor(val, Qtrue.into())
     } else {
-        asm.test(val, Opnd::Imm(!Qnil.as_i64()));
-        asm.csel_e(Qtrue.into(), Qfalse.into())
+        let cond = gen_truthy_cond(asm, val);
+        asm.csel(cond, Qfalse.into(), Qtrue.into())
     }
 }
 
-/// Branch to `if_true` if `val` is truthy (neither nil nor false) and to `if_false` otherwise,
-/// using only the condition flags like gen_test does, without materializing 0/1 and testing it again.
-fn gen_cond_branch_test(asm: &mut Assembler, val: lir::Opnd, if_true: lir::BranchEdge, if_false: lir::BranchEdge) {
-    // Test if any bit (outside of the Qnil bit) is on. See RB_TEST().
-    asm.test(val, Opnd::Imm(!Qnil.as_i64()));
-    asm.push_insn(lir::Insn::Jnz(Target::Block(Box::new(if_true))));
-    asm.jmp(Target::Block(Box::new(if_false)));
-}
-
-/// Branch to `if_true` if `val` has type `ty` and to `if_false` otherwise, using only the
-/// condition flags -- the test result is never materialized as a boolean. Terminates the
-/// current block.
-fn gen_cond_branch_has_type(jit: &mut JITState, asm: &mut Assembler, val: lir::Opnd, val_type: Type, ty: Type, if_true: lir::BranchEdge, if_false: lir::BranchEdge) {
-    let true_target = Target::Block(Box::new(if_true));
-    let false_target = Target::Block(Box::new(if_false));
-
-    // Each arm sets the flags and picks the conditional jump taken when `val` has type `ty`;
-    // the not-taken path falls to the unconditional jmp to `false_target` below.
-    let jcc: fn(Target) -> lir::Insn = if ty.is_subtype(types::Fixnum) {
+/// Set the condition flags for whether `val` is an immediate of type `ty` and return the
+/// condition under which it is. Returns None if `ty` is not a type that a single tag test or
+/// comparison can recognize.
+fn gen_immediate_test(asm: &mut Assembler, val: lir::Opnd, ty: Type) -> Option<Cond> {
+    let cond = if ty.is_subtype(types::Fixnum) {
         asm.test(val, Opnd::UImm(RUBY_FIXNUM_FLAG as u64));
-        lir::Insn::Jnz
+        Cond::NZ
     } else if ty.is_subtype(types::Flonum) {
         // Flonum: (val & RUBY_FLONUM_MASK) == RUBY_FLONUM_FLAG
         let masked = asm.and(val, Opnd::UImm(RUBY_FLONUM_MASK as u64));
         asm.cmp(masked, Opnd::UImm(RUBY_FLONUM_FLAG as u64));
-        lir::Insn::Je
+        Cond::E
     } else if ty.is_subtype(types::StaticSymbol) {
         // Static symbols have (val & 0xff) == RUBY_SYMBOL_FLAG
         // Use 8-bit comparison like YJIT does.
         // If `val` is a constant (rare but possible), put it in a register to allow masking.
         let val = asm.load_imm(val);
         asm.cmp(val.with_num_bits(8), Opnd::UImm(RUBY_SYMBOL_FLAG as u64));
-        lir::Insn::Je
+        Cond::E
     } else if ty.is_subtype(types::NilClass) {
         asm.cmp(val, Qnil.into());
-        lir::Insn::Je
+        Cond::E
     } else if ty.is_subtype(types::TrueClass) {
         asm.cmp(val, Qtrue.into());
-        lir::Insn::Je
+        Cond::E
     } else if ty.is_subtype(types::FalseClass) {
         asm.cmp(val, Qfalse.into());
-        lir::Insn::Je
-    } else if ty.is_immediate() {
-        // All immediate types' guard should have been handled above
-        panic!("unexpected immediate guard type: {ty}");
-    } else if let Some(expected_class) = ty.runtime_exact_ruby_class() {
-        // If val isn't in a register, load it to use it as the base of Opnd::mem later.
-        // TODO: Max thinks codegen should not care about the shapes of the operands except to create them. (Shopify/ruby#685)
-        let val = asm.load_mem(val);
+        Cond::E
+    } else {
+        return None;
+    };
+    Some(cond)
+}
 
-        let is_known_heap_basic_object = val_type.is_subtype(types::HeapBasicObject);
-        if !is_known_heap_basic_object {
-            // Immediate -> definitely not the class
-            asm.test(val, (RUBY_IMMEDIATE_MASK as u64).into());
-            asm.jnz(jit, false_target.clone());
+/// Jump to `if_false` if `val` has no RBasic header to look at, unless `val_type` says that it's
+/// a heap object already. Returns `val` in a register so it can be the base of an Opnd::mem.
+fn gen_heap_object_or(jit: &mut JITState, asm: &mut Assembler, val: lir::Opnd, val_type: Type, if_false: &Target) -> lir::Opnd {
+    // TODO: Max thinks codegen should not care about the shapes of the operands except to create them. (Shopify/ruby#685)
+    let val = asm.load_mem(val);
 
-            // Qfalse -> definitely not the class
-            asm.cmp(val, Qfalse.into());
-            asm.je(jit, false_target.clone());
-        }
+    if !val_type.is_subtype(types::HeapBasicObject) {
+        // Immediate -> definitely not the type
+        asm.test(val, Opnd::UImm(RUBY_IMMEDIATE_MASK as u64));
+        asm.jnz(jit, if_false.clone());
 
-        // Heap object -> check klass field
-        let klass = asm.load(Opnd::mem(64, val, RUBY_OFFSET_RBASIC_KLASS));
-        asm.cmp(klass, Opnd::Value(expected_class));
-        lir::Insn::Je
+        // Qfalse -> definitely not the type
+        asm.cmp(val, Qfalse.into());
+        asm.je(jit, if_false.clone());
+    }
+    val
+}
+
+/// Set the condition flags for whether `val` is a heap object whose class is exactly
+/// `expected_class` and return the condition under which it is. Jumps to `if_false` early for
+/// values that aren't heap objects.
+fn gen_class_test(jit: &mut JITState, asm: &mut Assembler, val: lir::Opnd, val_type: Type, expected_class: VALUE, if_false: &Target) -> Cond {
+    let val = gen_heap_object_or(jit, asm, val, val_type, if_false);
+    let klass = asm.load(Opnd::mem(64, val, RUBY_OFFSET_RBASIC_KLASS));
+    asm.cmp(klass, Opnd::Value(expected_class));
+    Cond::E
+}
+
+/// Set the condition flags for whether `val` is a heap object of `builtin_type` and return the
+/// condition under which it is. Jumps to `if_false` early for values that aren't heap objects.
+fn gen_builtin_type_test(jit: &mut JITState, asm: &mut Assembler, val: lir::Opnd, val_type: Type, builtin_type: ruby_value_type, if_false: &Target) -> Cond {
+    let val = gen_heap_object_or(jit, asm, val, val_type, if_false);
+    let flags = asm.load(Opnd::mem(VALUE_BITS, val, RUBY_OFFSET_RBASIC_FLAGS));
+    let tag   = asm.and(flags, Opnd::UImm(RUBY_T_MASK as u64));
+    asm.cmp(tag, Opnd::UImm(builtin_type as u64));
+    Cond::E
+}
+
+/// Send control to `dest` depending on whether `val`, statically known to be a `val_type`, has
+/// type `ty` at run time. The result is never materialized as a boolean. This is the one place
+/// that knows how to check a type; GuardType, CondBranchHasType, and friends only differ in the
+/// destination they pass.
+fn gen_type_test(jit: &mut JITState, asm: &mut Assembler, val: lir::Opnd, val_type: Type, ty: Type, dest: ControlDest) {
+    if let Some(cond) = gen_immediate_test(asm, val, ty) {
+        return asm.branch_on(jit, cond, dest);
+    }
+    if ty.is_immediate() {
+        // All immediate types should have been handled above
+        panic!("unexpected immediate type: {ty}");
+    }
+
+    // The remaining tests take more than one step and leave early when they find out that the
+    // answer is no, so the false side needs a target. If it's the code that follows, start a
+    // block for that code.
+    let ControlDest { if_true, if_false } = dest;
+    let hir_block_id = asm.current_block().hir_block_id;
+    let rpo_idx = asm.current_block().rpo_index;
+    let join_block = if_false.is_none().then(|| asm.new_block(hir_block_id, false, rpo_idx));
+    let join_edge = || join_block.map(|target| Target::Block(Box::new(lir::BranchEdge { target, args: vec![] })));
+    let if_false = if_false.or_else(join_edge).unwrap();
+
+    let cond = if let Some(expected_class) = ty.runtime_exact_ruby_class() {
+        gen_class_test(jit, asm, val, val_type, expected_class, &if_false)
     } else if let Some(builtin_type) = ty.builtin_type_equivalent() {
-        // If val isn't in a register, load it to use it as the base of Opnd::mem later.
-        let val = asm.load_mem(val);
-
-        let is_known_heap_basic_object = val_type.is_subtype(types::HeapBasicObject);
-        if !is_known_heap_basic_object {
-            // Immediate -> definitely not the type
-            asm.test(val, (RUBY_IMMEDIATE_MASK as u64).into());
-            asm.jnz(jit, false_target.clone());
-
-            // Qfalse -> definitely not the type
-            asm.cmp(val, Qfalse.into());
-            asm.je(jit, false_target.clone());
-        }
-
-        // Heap object
-        // Mask and check the builtin type
-        let flags = asm.load(Opnd::mem(VALUE_BITS, val, RUBY_OFFSET_RBASIC_FLAGS));
-        let tag   = asm.and(flags, Opnd::UImm(RUBY_T_MASK as u64));
-        asm.cmp(tag, Opnd::UImm(builtin_type as u64));
-        lir::Insn::Je
+        gen_builtin_type_test(jit, asm, val, val_type, builtin_type, &if_false)
+    } else if ty.bit_equal(types::HeapBasicObject) {
+        asm.cmp(val, Opnd::Value(Qfalse));
+        asm.je(jit, if_false.clone());
+        asm.test(val, (RUBY_IMMEDIATE_MASK as u64).into());
+        Cond::Z
     } else {
         unimplemented!("unsupported type: {ty}");
     };
 
-    asm.push_insn(jcc(true_target));
-    asm.jmp(false_target);
+    match join_block {
+        None => asm.branch_on(jit, cond, ControlDest { if_true, if_false: Some(if_false) }),
+        Some(join_block) => {
+            let if_true = if_true.or_else(join_edge).unwrap();
+            asm.branch_on(jit, cond, ControlDest::branch(if_true, if_false));
+            asm.set_current_block(join_block);
+            let label = jit.get_label(asm, join_block, hir_block_id);
+            asm.write_label(label);
+        }
+    }
 }
 
 /// Compile a type check with a side exit
 fn gen_guard_type(jit: &mut JITState, asm: &mut Assembler, function: &Function, val: lir::Opnd, val_type: Type, guard_type: Type, recompile: Option<Recompile>, state: &FrameState) -> lir::Opnd {
-    let is_known_heap_basic_object = val_type.is_subtype(types::HeapBasicObject);
     gen_incr_counter(asm, Counter::guard_type_count);
-    if guard_type.is_subtype(types::Fixnum) {
-        asm.test(val, Opnd::UImm(RUBY_FIXNUM_FLAG as u64));
-        asm.jz(jit, side_exit_with_recompile(jit, function, state, GuardType(guard_type), recompile));
-    } else if guard_type.is_subtype(types::Flonum) {
-        // Flonum: (val & RUBY_FLONUM_MASK) == RUBY_FLONUM_FLAG
-        let masked = asm.and(val, Opnd::UImm(RUBY_FLONUM_MASK as u64));
-        asm.cmp(masked, Opnd::UImm(RUBY_FLONUM_FLAG as u64));
-        asm.jne(jit, side_exit_with_recompile(jit, function, state, GuardType(guard_type), recompile));
-    } else if guard_type.is_subtype(types::StaticSymbol) {
-        // Static symbols have (val & 0xff) == RUBY_SYMBOL_FLAG
-        // Use 8-bit comparison like YJIT does.
-        // If `val` is a constant (rare but possible), put it in a register to allow masking.
-        let val = asm.load_imm(val);
-        asm.cmp(val.with_num_bits(8), Opnd::UImm(RUBY_SYMBOL_FLAG as u64));
-        asm.jne(jit, side_exit_with_recompile(jit, function, state, GuardType(guard_type), recompile));
-    } else if guard_type.is_subtype(types::NilClass) {
-        asm.cmp(val, Qnil.into());
-        asm.jne(jit, side_exit_with_recompile(jit, function, state, GuardType(guard_type), recompile));
-    } else if guard_type.is_subtype(types::TrueClass) {
-        asm.cmp(val, Qtrue.into());
-        asm.jne(jit, side_exit_with_recompile(jit, function, state, GuardType(guard_type), recompile));
-    } else if guard_type.is_subtype(types::FalseClass) {
-        asm.cmp(val, Qfalse.into());
-        asm.jne(jit, side_exit_with_recompile(jit, function, state, GuardType(guard_type), recompile));
-    } else if guard_type.is_immediate() {
-        // All immediate types' guard should have been handled above
-        panic!("unexpected immediate guard type: {guard_type}");
-    } else if let Some(expected_class) = guard_type.runtime_exact_ruby_class() {
-        asm_comment!(asm, "guard exact class for non-immediate types");
-
-        // If val isn't in a register, load it to use it as the base of Opnd::mem later.
-        // TODO: Max thinks codegen should not care about the shapes of the operands except to create them. (Shopify/ruby#685)
-        let val = asm.load_mem(val);
-
-        let side_exit = side_exit_with_recompile(jit, function, state, GuardType(guard_type), recompile);
-        if !is_known_heap_basic_object {
-            // Check if it's a special constant
-            asm.test(val, (RUBY_IMMEDIATE_MASK as u64).into());
-            asm.jnz(jit, side_exit.clone());
-
-            // Check if it's false
-            asm.cmp(val, Qfalse.into());
-            asm.je(jit, side_exit.clone());
-        }
-
-        // Load the class from the object's klass field
-        let klass = asm.load(Opnd::mem(64, val, RUBY_OFFSET_RBASIC_KLASS));
-
-        asm.cmp(klass, Opnd::Value(expected_class));
-        asm.jne(jit, side_exit);
-    } else if let Some(builtin_type) = guard_type.builtin_type_equivalent() {
-        let side = side_exit_with_recompile(jit, function, state, GuardType(guard_type), recompile);
-
-        if !is_known_heap_basic_object {
-            // Check special constant
-            asm.test(val, Opnd::UImm(RUBY_IMMEDIATE_MASK as u64));
-            asm.jnz(jit, side.clone());
-
-            // Check false
-            asm.cmp(val, Qfalse.into());
-            asm.je(jit, side.clone());
-        }
-
-        // Mask and check the builtin type
-        let val = asm.load_mem(val);
-        let flags = asm.load(Opnd::mem(VALUE_BITS, val, RUBY_OFFSET_RBASIC_FLAGS));
-        let tag   = asm.and(flags, Opnd::UImm(RUBY_T_MASK as u64));
-        asm.cmp(tag, Opnd::UImm(builtin_type as u64));
-        asm.jne(jit, side);
-    } else if guard_type.bit_equal(types::HeapBasicObject) {
-        let side_exit = side_exit_with_recompile(jit, function, state, GuardType(guard_type), recompile);
-        asm.cmp(val, Opnd::Value(Qfalse));
-        asm.je(jit, side_exit.clone());
-        asm.test(val, (RUBY_IMMEDIATE_MASK as u64).into());
-        asm.jnz(jit, side_exit);
-    } else {
-        unimplemented!("unsupported type: {guard_type}");
-    }
+    let exit = side_exit_with_recompile(jit, function, state, GuardType(guard_type), recompile);
+    gen_type_test(jit, asm, val, val_type, guard_type, ControlDest::jump_if_false(exit));
     val
 }
 
