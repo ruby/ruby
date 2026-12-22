@@ -2690,6 +2690,23 @@ name_err_mesg_receiver_name(VALUE obj)
     return Qundef;
 }
 
+/* Call +func+ ignoring any non-local exit, without disturbing errinfo.
+ * errinfo can be a throw data, not only an exception, so it must be
+ * restored even if a subsequent call succeeds. */
+static VALUE
+name_err_mesg_protect(VALUE (*func)(VALUE), VALUE obj)
+{
+    rb_execution_context_t *ec = GET_EC();
+    const VALUE errinfo = ec->errinfo;
+    int state;
+    VALUE result = rb_protect(func, obj, &state);
+    if (state) {
+        ec->errinfo = errinfo;
+        return Qnil;
+    }
+    return result;
+}
+
 /* :nodoc: */
 static VALUE
 name_err_mesg_to_str(VALUE obj)
@@ -2702,7 +2719,6 @@ name_err_mesg_to_str(VALUE obj)
     else {
         struct RString s_str = {RBASIC_INIT}, c_str = {RBASIC_INIT}, d_str = {RBASIC_INIT};
         VALUE c, s, d = 0, args[4], c2;
-        int state = 0;
         rb_encoding *usascii = rb_usascii_encoding();
 
 #define rb_memsearch_lit(str, v) \
@@ -2722,12 +2738,9 @@ name_err_mesg_to_str(VALUE obj)
             break;
           default:
             if (rb_memsearch_lit("%2$s", mesg) >= 0) {
-                d = rb_protect(name_err_mesg_receiver_name, obj, &state);
-                if (state || NIL_OR_UNDEF_P(d))
-                    d = rb_protect(rb_inspect, obj, &state);
-                if (state) {
-                    rb_set_errinfo(Qnil);
-                }
+                d = name_err_mesg_protect(name_err_mesg_receiver_name, obj);
+                if (NIL_OR_UNDEF_P(d))
+                    d = name_err_mesg_protect(rb_inspect, obj);
                 d = rb_check_string_type(d);
                 if (NIL_P(d)) {
                     d = rb_any_to_s(obj);
@@ -2767,12 +2780,9 @@ name_err_mesg_to_str(VALUE obj)
                     c = rb_class_real(klass);
                 }
             }
-            c2 = rb_protect(name_err_mesg_receiver_name, c, &state);
-            if (state || NIL_OR_UNDEF_P(c2))
-                c2 = rb_protect(rb_inspect, c, &state);
-            if (state) {
-                rb_set_errinfo(Qnil);
-            }
+            c2 = name_err_mesg_protect(name_err_mesg_receiver_name, c);
+            if (NIL_OR_UNDEF_P(c2))
+                c2 = name_err_mesg_protect(rb_inspect, c);
             c2 = rb_check_string_type(c2);
             if (NIL_P(c2)) {
                 c2 = rb_any_to_s(c);
