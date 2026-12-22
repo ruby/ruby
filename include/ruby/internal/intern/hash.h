@@ -186,7 +186,7 @@ VALUE rb_hash_lookup2(VALUE hash, VALUE key, VALUE def);
  *
  * @param[in]  hash          Hash table to look into.
  * @param[in]  key           Hash key to look for.
- * @exception  rb_eKeyError  No block given.
+ * @exception  rb_eKeyError  The key is absent and no block is given.
  * @return     Either  the value  associated with  the key,  or what  the block
  *             evaluates to if absent.
  */
