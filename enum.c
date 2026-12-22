@@ -21,6 +21,7 @@
 #include "internal/rational.h"
 #include "internal/re.h"
 #include "internal/set.h"
+#include "internal/util.h"
 #include "ruby/util.h"
 #include "ruby_assert.h"
 #include "symbol.h"
@@ -1769,8 +1770,8 @@ enum_sort_by(VALUE obj)
         }
         else {
             RARRAY_PTR_USE(ary, ptr,
-                           ruby_qsort(ptr, RARRAY_LEN(ary)/2, 2*sizeof(VALUE),
-                                      sort_by_cmp, (void *)ary));
+                           rb_qsort_in_place(ptr, RARRAY_LEN(ary)/2, 2*sizeof(VALUE),
+                                             sort_by_cmp, (void *)ary));
         }
     }
     if (RBASIC(ary)->klass) {

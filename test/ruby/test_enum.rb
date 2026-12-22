@@ -490,6 +490,43 @@ class TestEnumerable < Test::Unit::TestCase
     assert_equal([[3, 2], [2, 1], [2, 4], [1, 0], [1, 3]], @obj.each_with_index.sort_by(&cond))
   end
 
+  def test_sort_by_with_raise
+    # Large enough for qsort_r in glibc to allocate a buffer, which used to leak
+    ary = [*1..1000, nil]
+    assert_raise(ArgumentError) {ary.each_entry.sort_by {|x| x}}
+    assert_raise(ArgumentError) {ary.sort_by {|x| x}}
+    assert_raise(ArgumentError) {ary.dup.sort_by! {|x| x}}
+  end
+
+  def assert_sorted_with_gc_compact(sort)
+    omit "compaction is not supported on this platform" unless GC.respond_to?(:compact)
+    # Sorting must not keep elements where the GC cannot update them
+    assert_separately([], "#{<<~"begin;"}\n#{<<~'end;'}", timeout: 60)
+      sort = #{sort.dump}
+    begin;
+      key = Struct.new(:value) do
+        def <=>(other)
+          $n += 1
+          GC.verify_compaction_references(expand_heap: true, toward: :empty) if $n % 700 == 0
+          value <=> other.value
+        end
+      end
+      sort = eval("proc {|ary, key| #{sort}}")
+      expected = Array.new(500) {|i| "%05d" % i}
+      3.times do
+        ary = Array.new(500) {|i| Array.new(20) {+""}; "%05d" % (i * 7919 % 500)}
+        $n = 0
+        assert_equal(expected, sort.call(ary, key))
+        assert_operator($n, :>, 700)
+      end
+    end;
+  end
+  private :assert_sorted_with_gc_compact
+
+  def test_sort_by_with_gc_compact
+    assert_sorted_with_gc_compact("ary.sort_by {|x| key.new(x)}")
+  end
+
   def test_sort_by_saved_block
     blk = nil
     key = Object.new
