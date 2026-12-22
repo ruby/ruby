@@ -1294,6 +1294,7 @@ ractor_sched_cancel_enq(rb_vm_t *vm, struct rb_thread_sched *sched)
                 ccan_list_del_init(&sched->grq_node);
                 VM_ASSERT(vm->ractor.sched.grq_cnt > 0);
                 vm->ractor.sched.grq_cnt--;
+                vm->ractor.sched.grq_taken++;
             }
         }
         ractor_sched_unlock(vm, NULL);
@@ -1329,12 +1330,10 @@ ractor_sched_enq(rb_vm_t *vm, rb_ractor_t *r)
 
         rb_native_cond_signal(&vm->ractor.sched.cond);
 
-        // The signal reaches a parked snt, and a running one revisits the
-        // queue in ractor_sched_deq before it can wait (same lock as here).
-        // With every snt dedicated or retired, only the timer thread's
-        // timeout branch can serve the entry or widen the pool: wake it
-        // (a no-op unless it sleeps untimed).
-        if (RUBY_ATOMIC_LOAD(vm->ractor.sched.snt_cnt) == 0) {
+        // Each waiting snt takes one entry.  For any more, the other snts may be
+        // computing or dedicated for long: have the timer thread watch the grq
+        // and widen the pool (a no-op unless it sleeps untimed).
+        if (vm->ractor.sched.grq_cnt > vm->ractor.sched.grq_waiting_cnt) {
             timer_thread_wakeup_locked(vm);
         }
 
@@ -1386,9 +1385,12 @@ ractor_sched_deq(rb_vm_t *vm, rb_ractor_t *cr, bool can_retire)
                 break;   // returning NULL ends this nt; see the caller
             }
 
+            // a signalled nt stays counted until it is back here to take an entry
+            vm->ractor.sched.grq_waiting_cnt++;
             ractor_sched_set_unlocked(vm, cr);
             rb_native_cond_wait(&vm->ractor.sched.cond, &vm->ractor.sched.lock);
             ractor_sched_set_locked(vm, cr);
+            vm->ractor.sched.grq_waiting_cnt--;
 
             RUBY_DEBUG_LOG("wakeup grq_cnt:%d", (int)vm->ractor.sched.grq_cnt);
         }
@@ -1399,6 +1401,7 @@ ractor_sched_deq(rb_vm_t *vm, rb_ractor_t *cr, bool can_retire)
             ccan_list_node_init(&r->threads.sched.grq_node); // back to self-linked
             VM_ASSERT(vm->ractor.sched.grq_cnt > 0);
             vm->ractor.sched.grq_cnt--;
+            vm->ractor.sched.grq_taken++;
             RUBY_DEBUG_LOG("r:%d grq_cnt:%u", (int)rb_ractor_id(r), vm->ractor.sched.grq_cnt);
         }
         else {
@@ -1756,6 +1759,7 @@ thread_sched_atfork(struct rb_thread_sched *sched)
 
     ccan_list_head_init(&vm->ractor.sched.grq);
     vm->ractor.sched.grq_cnt = 0; // the list was just emptied; reset the count with it
+    vm->ractor.sched.grq_waiting_cnt = 0; // those nts are gone
     vm->ractor.sched.tick_at = 0; // the child's timer thread starts over
     // A fork during a VM barrier leaves the child with barrier state that can
     // never complete (the other ractors are gone); reset it like the rest.
@@ -1868,18 +1872,10 @@ native_thread_dedicated_inc(rb_vm_t *vm, rb_ractor_t *cr, struct rb_native_threa
     // native_thread_dedicated_dec); taking it out again would leave the pool
     // looking a thread short, and the timer thread would make another.
     if (nt->dedicated == 0 && !nt->retiring) {
-        // Lock-free; pairs with ractor_sched_enq (enq: grq_cnt up then read
-        // snt_cnt / here: snt_cnt down then read grq_cnt) against lost wakeups.
-        if (RUBY_ATOMIC_FETCH_SUB(vm->ractor.sched.snt_cnt, 1) == 1) {
-            // the last snt went dedicated; pending entries need the timer thread
-            ractor_sched_lock(vm, cr);
-            {
-                if (vm->ractor.sched.grq_cnt > 0) {
-                    timer_thread_wakeup_locked(vm);
-                }
-            }
-            ractor_sched_unlock(vm, cr);
-        }
+        // Entries this leaves behind are the timer thread's: it does not sleep
+        // untimed while the grq has more than the waiting snts take (see
+        // ractor_sched_enq).
+        RUBY_ATOMIC_DEC(vm->ractor.sched.snt_cnt);
     }
 #if USE_RUBY_DEBUG_LOG
     if (nt->dedicated == 0) vm->ractor.sched.dnt_cnt++; // _dec takes every nt out
@@ -2444,6 +2440,30 @@ static bool ubf_threads_empty(void) { return true; }
 
 #define TIMER_TICK_MSEC 10
 
+/* Entries are left in the grq at a tick.  If the shared nts took fewer than
+ * this many during the tick, entries wait for long: widen the pool.  If more,
+ * the shared nts come back to the grq often, and one more would only be woken
+ * and put to sleep again -- unless some are away (snt_away_p). */
+#define GRQ_TAKEN_FEW 100
+
+#if USE_MN_THREADS
+// Some nts of the pool are out of it, in a blocking region or retiring.
+static bool
+snt_away_p(rb_vm_t *vm)
+{
+    unsigned int n = 0;
+    const struct rb_native_thread *nt;
+
+    rb_native_mutex_lock(&vm->ractor.sched.ntlist.lock);
+    {
+        ccan_list_for_each(&vm->ractor.sched.ntlist.snts, nt, snts_node) n++;
+    }
+    rb_native_mutex_unlock(&vm->ractor.sched.ntlist.lock);
+
+    return n > RUBY_ATOMIC_LOAD(vm->ractor.sched.snt_cnt);
+}
+#endif
+
 // Do the periodic checks if their time has come, and return how long (ms) the
 // timer thread may sleep.  The time is kept across waits: fd events and
 // sleepers end a wait early, which must neither put the checks off nor add one.
@@ -2451,14 +2471,16 @@ static int
 timer_thread_set_timeout(rb_vm_t *vm)
 {
     int timeout = -1;
-    bool tick;
+    bool left = false, few = false;
 
     ractor_sched_lock(vm, NULL);
     {
         const rb_hrtime_t now = rb_hrtime_now();
-        tick = vm->ractor.sched.tick_at != 0 && now >= vm->ractor.sched.tick_at;
+        const bool tick = vm->ractor.sched.tick_at != 0 && now >= vm->ractor.sched.tick_at;
 
         if (tick && vm->ractor.sched.grq_cnt > 0) {
+            left = vm->ractor.sched.grq_cnt > vm->ractor.sched.grq_waiting_cnt;
+            few = vm->ractor.sched.grq_taken < GRQ_TAKEN_FEW;
             rb_native_cond_signal(&vm->ractor.sched.cond);           // (1-4) Lazy GRQ deq
         }
 
@@ -2473,6 +2495,7 @@ timer_thread_set_timeout(rb_vm_t *vm)
 
             if (tick || vm->ractor.sched.tick_at == 0) {
                 vm->ractor.sched.tick_at = now + TIMER_TICK_MSEC * RB_HRTIME_PER_MSEC;
+                vm->ractor.sched.grq_taken = 0;
             }
             timeout = (int)((vm->ractor.sched.tick_at - now + RB_HRTIME_PER_MSEC - 1) / RB_HRTIME_PER_MSEC);
         }
@@ -2483,9 +2506,11 @@ timer_thread_set_timeout(rb_vm_t *vm)
     ractor_sched_unlock(vm, NULL);
 
 #if USE_MN_THREADS
-    if (tick) native_thread_check_and_create_shared(vm);             // (1-2) Check NT shortage
+    if (left && (few || snt_away_p(vm))) {
+        native_thread_check_and_create_shared(vm);                   // (1-2) Check NT shortage
+    }
 #else
-    (void)tick; // no shared nts
+    (void)left, (void)few; // no shared nts
 #endif
 
     timeout = timer_wheel_timeout(timeout);
