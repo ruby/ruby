@@ -324,16 +324,17 @@ VALUE rb_convert_type(VALUE val, int type, const char *name, const char *mid);
 RBIMPL_ATTR_NONNULL(())
 /**
  * Identical  to rb_convert_type(),  except it  returns ::RUBY_Qnil  instead of
- * raising  exceptions,  in  case  of  conversion  failure.   It  still  raises
- * exceptions  for various  reasons,  like when  the  conversion method  itself
- * raises, though.
+ * raising an exception,  when the conversion method is absent  or returns nil.
+ * Exceptions  raised  by  the  conversion  method  itself  propagate.   Unlike
+ * rb_convert_type(),  this  function  attempts  conversion even  if  both  the
+ * requested and actual type are #RUBY_T_DATA.
  *
  * @param[in]  val            An object to convert.
  * @param[in]  type           A value of enum ::ruby_value_type.
  * @param[in]  name           Name to display on error (e.g. "Array").
  * @param[in]  mid            Conversion method (e.g. "to_ary").
- * @exception  rb_eTypeError  The `mid` does not generate `type`.
- * @retval     RUBY_Qnil      No conversion defined.
+ * @exception  rb_eTypeError  The `mid` returns a wrong type.
+ * @retval     RUBY_Qnil      No conversion defined, or conversion returns nil.
  * @retval     otherwise      An object of the specified type.
  */
 VALUE rb_check_convert_type(VALUE val, int type, const char *name, const char *mid);
