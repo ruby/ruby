@@ -419,14 +419,13 @@ int rb_const_defined_from(VALUE space, ID name);
 /**
  * Identical to rb_const_defined(), except it returns the actual defined value.
  *
- * @param[in]  space          Target namespace.
- * @param[in]  name           Target name to query.
- * @exception  rb_eNameError  No such constant.
+ * @param[in]  space                   Target namespace.
+ * @param[in]  name                    Target name to query.
+ * @exception  rb_eNameError           No such constant.
+ * @exception  Ractor::IsolationError  The  constant  is  unshareable,  and  is
+ *                                     defined in  a foreign Ractor's  class or
+ *                                     module.
  * @return     The defined constant.
- *
- * @internal
- *
- * Above description is in fact inaccurate.  This API interfaces with Ractors.
  */
 VALUE rb_const_get(VALUE space, ID name);
 
