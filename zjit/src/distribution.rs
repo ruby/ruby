@@ -49,6 +49,28 @@ impl<T: Copy + PartialEq + Default, const N: usize> Distribution<T, N> {
         }
     }
 
+    /// Drop the items `keep` rejects. Their counts move to `other`, as if all buckets had been
+    /// taken by other items when they were observed.
+    pub fn retain(&mut self, keep: impl Fn(&T) -> bool) {
+        let mut len = 0;
+        for i in 0..N {
+            if self.counts[i] == 0 {
+                continue;
+            }
+            let (bucket, count) = (self.buckets[i], self.counts[i]);
+            self.buckets[i] = Default::default();
+            self.counts[i] = 0;
+            if keep(&bucket) {
+                self.buckets[len] = bucket;
+                self.counts[len] = count;
+                len += 1;
+            } else {
+                self.other = self.other.saturating_add(count);
+            }
+        }
+        self.bubble_up();
+    }
+
     pub fn each_item(&self) -> impl Iterator<Item = T> + '_ {
         self.buckets.iter().zip(self.counts.iter())
             .filter_map(|(&bucket, &count)| if count > 0 { Some(bucket) } else { None })

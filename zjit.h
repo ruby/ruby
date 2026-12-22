@@ -73,6 +73,7 @@ void rb_zjit_iseq_method_bound(const rb_iseq_t *iseq, VALUE klass);
 void rb_zjit_iseq_cref_rebound(const rb_iseq_t *iseq, bool had_self_is_heap_object);
 void rb_zjit_iseq_mark(void *payload);
 void rb_zjit_iseq_update_references(void *payload);
+bool rb_zjit_iseq_handle_weak_references(void *payload, void *objspace);
 void rb_zjit_mark_all_writable(void);
 void rb_zjit_mark_all_executable(void);
 void rb_zjit_iseq_free(const rb_iseq_t *iseq);

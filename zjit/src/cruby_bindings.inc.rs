@@ -2325,6 +2325,7 @@ unsafe extern "C" {
         buff_size: usize,
         obj: VALUE,
     ) -> *const ::std::os::raw::c_char;
+    pub fn rb_gc_declare_weak_references(obj: VALUE);
     pub fn rb_gc_handle_weak_references_alive_p(
         objspace: *mut ::std::os::raw::c_void,
         obj: VALUE,

@@ -191,7 +191,20 @@ fn observe_profiled_type(profiler: &Profiler, distribution: &mut TypeDistributio
         return;
     }
 
-    VALUE::from(profiler.iseq).write_barrier(class);
+    observe_weakly(profiler, distribution, ty);
+}
+
+/// Record `ty` without retaining its object. The ISEQ references it weakly:
+/// [`crate::gc::rb_zjit_iseq_handle_weak_references`] drops it from the profile when it dies.
+fn observe_weakly(profiler: &Profiler, distribution: &mut TypeDistribution, ty: ProfiledType) {
+    let iseq = VALUE::from(profiler.iseq);
+    if !ty.class.special_const_p() {
+        if iseq.builtin_flags() & RUBY_FL_WEAK_REFERENCE as usize == 0 {
+            unsafe { rb_gc_declare_weak_references(iseq) };
+        }
+        // Like a WeakMap, remember the ISEQ so that a minor GC handles its weak references too
+        iseq.write_barrier(ty.class);
+    }
     distribution.observe(ty);
 }
 
@@ -260,8 +273,7 @@ fn profile_block_handler(profiler: &mut Profiler, profile: &mut IseqProfile) {
         entry.opnd_types = vec![TypeDistribution::new()];
     }
     let ty = ProfiledType::block_handler(profiler.peek_at_block_handler());
-    VALUE::from(profiler.iseq).write_barrier(ty.class());
-    entry.opnd_types[0].observe(ty);
+    observe_weakly(profiler, &mut entry.opnd_types[0], ty);
 }
 
 fn profile_invokesuper(profiler: &mut Profiler, profile: &mut IseqProfile) {
@@ -559,17 +571,37 @@ impl IseqProfile {
         self.entry(insn_idx).is_some_and(|e| e.super_saw_block)
     }
 
-    /// Run a given callback with every object in IseqProfile
-    pub fn each_object(&self, callback: impl Fn(VALUE)) {
-        for entry in &self.entries {
-            for distribution in &entry.opnd_types {
-                for profiled_type in distribution.each_item() {
-                    // If the type is a GC object, call the callback
-                    callback(profiled_type.class);
+    /// Drop the operand types whose object `alive` rejects. They are weak references: neither the
+    /// profile nor the ISEQ keeps the profiled classes and block handlers alive. Return true if
+    /// the profile still references an object.
+    pub fn retain_operand_types(&mut self, alive: impl Fn(VALUE) -> bool) -> bool {
+        let mut weak = false;
+        for entry in &mut self.entries {
+            for distribution in &mut entry.opnd_types {
+                // Dead objects are rare, so only write to the profile when there is one
+                if !distribution.each_item().all(|profiled_type| alive(profiled_type.class)) {
+                    distribution.retain(|profiled_type| alive(profiled_type.class));
                 }
+                weak |= distribution.each_item().any(|profiled_type| !profiled_type.class.special_const_p());
             }
         }
+        weak
+    }
 
+    /// The heap objects that the operand types reference weakly
+    #[cfg(test)]
+    pub fn weak_objects(&self) -> Vec<VALUE> {
+        self.entries.iter()
+            .flat_map(|entry| entry.opnd_types.iter())
+            .flat_map(|distribution| distribution.each_item())
+            .map(|profiled_type| profiled_type.class)
+            .filter(|object| !object.special_const_p())
+            .collect()
+    }
+
+    /// Run a given callback with every object that IseqProfile retains. Operand types are not
+    /// retained (see [`Self::retain_operand_types`]).
+    pub fn each_object(&self, callback: impl Fn(VALUE)) {
         for super_cme_values in self.super_cme.values() {
             for profiled_type in super_cme_values.each_item() {
                 callback(profiled_type.class)
