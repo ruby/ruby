@@ -187,6 +187,37 @@ class TestGemCommandsUnpackCommand < Gem::TestCase
     assert File.exist?(File.join(@tempdir, target, "a-3.a"))
   end
 
+  def test_execute_gem_path_with_tilde
+    gem_path = util_build_renamed_gem "~.gem"
+    target = File.join @tempdir, "with_target"
+
+    @cmd.options[:args] = [gem_path]
+    @cmd.options[:target] = target
+
+    use_ui @ui do
+      @cmd.execute
+    end
+
+    assert_path_exist File.join(target, "~", "lib", "code.rb")
+    assert_path_not_exist File.join(Dir.home, "lib", "code.rb")
+  end
+
+  def test_execute_gem_path_with_dots
+    target = File.join @tempdir, "parent", "with_target"
+
+    @cmd.options[:args] = [util_build_renamed_gem("..gem"), util_build_renamed_gem("...gem")]
+    @cmd.options[:target] = target
+
+    use_ui @ui do
+      @cmd.execute
+    end
+
+    assert_empty @ui.output
+    assert_match(%r{Cannot unpack '.*/\.\.gem'}, @ui.error)
+    assert_match(%r{Cannot unpack '.*/\.\.\.gem'}, @ui.error)
+    assert_path_not_exist File.join(@tempdir, "parent")
+  end
+
   def test_execute_exact_match
     foo_spec = util_spec "foo"
     foo_bar_spec = util_spec "foo_bar"
@@ -220,5 +251,26 @@ class TestGemCommandsUnpackCommand < Gem::TestCase
     @cmd.send :handle_options, %w[--spec a]
 
     assert @cmd.options[:spec]
+  end
+
+  private
+
+  def util_build_renamed_gem(file_name)
+    spec = util_spec "a", 1 do |s|
+      s.files = %w[lib/code.rb]
+    end
+    write_file File.join(@tempdir, "lib", "code.rb")
+
+    gem_path = File.join @tempdir, "renamed", file_name
+    FileUtils.mkdir_p File.dirname(gem_path)
+
+    use_ui @ui do
+      Dir.chdir @tempdir do
+        FileUtils.mv Gem::Package.build(spec), gem_path
+      end
+    end
+    @ui = Gem::MockGemUi.new
+
+    gem_path
   end
 end

@@ -107,7 +107,14 @@ command help for an example.
         end
       else
         basename = File.basename path, ".gem"
-        target_dir = File.expand_path basename, options[:target]
+
+        if [".", ".."].include?(basename)
+          alert_error "Cannot unpack '#{name}' because its file name doesn't give a directory name."
+          next
+        end
+
+        # Use the file name literally as the directory name
+        target_dir = File.expand_path "./#{basename}", options[:target]
 
         package = Gem::Package.new path, security_policy
         package.extract_files target_dir
