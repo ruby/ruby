@@ -392,8 +392,8 @@ VALUE rb_to_int(VALUE val);
  * Identical to rb_check_to_integer(), except it uses `#to_int` for conversion.
  *
  * @param[in]  val            An object to convert.
- * @exception  rb_eTypeError  `#to_int` does not return an integer.
- * @retval     RUBY_Qnil      No conversion defined.
+ * @exception  rb_eException  The conversion method can raise exceptions.
+ * @retval     RUBY_Qnil      No conversion defined, or a non-Integer result.
  * @retval     otherwise      An instance of ::rb_cInteger.
  */
 VALUE rb_check_to_int(VALUE val);
