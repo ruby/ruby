@@ -821,12 +821,7 @@ timer_thread_polling(rb_vm_t *vm)
     DWORD ret = WaitForSingleObject(timer_th.wakeup_event, msec);
 
     switch (ret) {
-      case WAIT_TIMEOUT:
-        ractor_sched_lock(vm, NULL);
-        {
-            timer_thread_check_timeslice(vm);
-        }
-        ractor_sched_unlock(vm, NULL);
+      case WAIT_TIMEOUT: // timer_thread_set_timeout does the periodic checks
         break;
 
       case WAIT_OBJECT_0:
