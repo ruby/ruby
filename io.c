@@ -7890,12 +7890,6 @@ rb_close_before_exec(int lowfd, int maxhint, VALUE noclose_fds)
 #if defined(HAVE_FCNTL) && defined(F_GETFD) && defined(F_SETFD) && defined(FD_CLOEXEC)
     int fd, ret;
     int max = (int)max_file_descriptor;
-# if defined(HAVE_CLOSE_RANGE) && defined(CLOSE_RANGE_CLOEXEC)
-    /* close_range() may fail with ENOSYS or EINVAL on old kernels, or be
-     * rejected by a seccomp filter.  Scan file descriptors in that case. */
-    if (cloexec_range_from(lowfd, maxhint, noclose_fds) == 0)
-        return;
-# endif
 # ifdef F_MAXFD
     /* F_MAXFD is available since NetBSD 2.0. */
     ret = fcntl(0, F_MAXFD); /* async-signal-safe */
@@ -7909,6 +7903,12 @@ rb_close_before_exec(int lowfd, int maxhint, VALUE noclose_fds)
 # endif
     if (max < maxhint)
         max = maxhint;
+# if defined(HAVE_CLOSE_RANGE) && defined(CLOSE_RANGE_CLOEXEC)
+    /* close_range() may fail with ENOSYS or EINVAL on old kernels, or be
+     * rejected by a seccomp filter.  Scan file descriptors in that case. */
+    if (cloexec_range_from(lowfd, max, noclose_fds) == 0)
+        return;
+# endif
     for (fd = lowfd; fd <= max; fd++) {
         if (!NIL_P(noclose_fds) &&
             RTEST(rb_hash_lookup(noclose_fds, INT2FIX(fd)))) /* async-signal-safe */
