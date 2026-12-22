@@ -981,13 +981,17 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
 ### ZJIT
 
 * Status
-    * ZJIT is now faster than YJIT on many benchmarks, but we expect that
-      ZJIT can be still slower than YJIT on larger benchmarks or applications
-      as of Ruby 4.1.0 preview releases. Stay tuned for the Ruby 4.1.0 release.
+    * ZJIT is now ready for production use, and it is faster than YJIT on many
+      benchmarks. YJIT can still be faster on some workloads, especially larger
+      applications. We encourage YJIT users to try ZJIT and keep whichever is
+      faster for their application.
 * Major optimizations
     * Method inlining: small Ruby methods, including methods that yield to
       a block, are inlined into their callers, so that the optimizer can see
       across method boundaries. [[GH-16966]]
+    * Block inlining: blocks are also inlined into the methods that yield to
+      them, e.g. `Array#each`, including blocks that use `break` or `return`.
+      [[GH-20137]] [[GH-20197]] [[GH-20687]]
     * Lightweight frames: method calls in JIT code no longer write a full
       VM control frame. Frame metadata used by backtraces and GC is
       materialized only when needed. [[GH-16262]]
@@ -1009,6 +1013,10 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
     * `--zjit-stats=FILE` writes stats as JSON when `FILE` ends with `.json`.
       [[GH-18228]]
 * Ruby API
+    * Add `RubyVM::ZJIT.max_compile_time_ns`,
+      `RubyVM::ZJIT.max_compile_time_ns=` and
+      `RubyVM::ZJIT.total_compile_time_ns` to give ZJIT a compilation time
+      budget, like the YJIT methods below. [[Feature #22236]]
     * `RubyVM::ZJIT.exit_locations` and `RubyVM::ZJIT.dump_exit_locations`
       are removed along with the Stackprof output of `--zjit-trace-exits`.
       [[GH-16470]]
@@ -1192,6 +1200,9 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
 [GH-19890]: https://github.com/ruby/ruby/pull/19890
 [GH-19921]: https://github.com/ruby/ruby/pull/19921
 [GH-19947]: https://github.com/ruby/ruby/pull/19947
+[GH-20137]: https://github.com/ruby/ruby/pull/20137
+[GH-20197]: https://github.com/ruby/ruby/pull/20197
+[GH-20687]: https://github.com/ruby/ruby/pull/20687
 [GH-net-http #355]: https://github.com/ruby/net-http/pull/355
 [GH-openssl #1061]: https://github.com/ruby/openssl/pull/1061
 [GH-openssl #1062]: https://github.com/ruby/openssl/pull/1062
