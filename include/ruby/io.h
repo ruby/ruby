@@ -1057,12 +1057,15 @@ int rb_io_maybe_wait_readable(int error, VALUE io, VALUE timeout);
  *
  * @param[in]  error                System errno.
  * @param[in]  io                   An IO object to wait.
- * @param[in]  timeout              Time, or numeric seconds since UNIX epoch.
+ * @param[in]  timeout              A duration in seconds, as for rb_io_wait().
  * @exception  rb_eIOError          `io` is not open.
  * @exception  rb_eRangeError       `timeout` is out of range.
  * @exception  rb_eSystemCallError  `select(2)` failed for some reason.
  * @exception  rb_eIOTimeoutError   The wait operation timed out.
- * @retval     Otherwise            Always returns ::RUBY_IO_WRITABLE.
+ * @retval     0                    No wait is applicable to the given error.
+ * @retval     otherwise            Event mask returned by rb_io_maybe_wait():
+ *                                  actual events reached, or requested events
+ *                                  if the syscall should be retried.
  */
 int rb_io_maybe_wait_writable(int error, VALUE io, VALUE timeout);
 
