@@ -648,11 +648,12 @@ VALUE rb_str_dup_frozen(VALUE);
  * the passed strings to create a new one instead.
  *
  * @param[in]  lhs                 Source string #1.
- * @param[in]  rhs                 Source string #2.
+ * @param[in]  rhs                 Source #2, String-alike object.
+ * @exception  rb_eTypeError      `rhs` has no implicit conversion to String.
  * @exception  rb_eEncCompatError  Can't mix the encodings.
  * @exception  rb_eArgError        Result string too big.
  * @return     A new string containing `rhs` concatenated to `lhs`.
- * @pre        Both objects must not be any arbitrary objects except ::RString.
+ * @pre        `lhs` must be a String.
  * @note       This  operation  doesn't commute.   Don't  get  confused by  the
  *             "plus"  terminology.   For  historical reasons  there  are  some
  *             noncommutative `+`s in Ruby.  This is one of such things.  There
