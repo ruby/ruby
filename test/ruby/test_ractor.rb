@@ -2426,6 +2426,35 @@ class TestRactor < Test::Unit::TestCase
     RUBY
   end
 
+  # With one of two shared native threads in a blocking region and the other
+  # computing, a third must be made for a Ractor which becomes runnable
+  # (without it, this does not end).
+  def test_runnable_ractor_gets_a_native_thread_while_another_computes
+    assert_ractor(<<~'RUBY', args: [{ "RUBY_MAX_CPU" => "2" }], timeout: 60)
+      require "tempfile"
+      Tempfile.create("ractor_snt") do |held|
+        held.flock(File::LOCK_EX)
+        receiver = Ractor.new { Ractor.receive }
+        blocker = Ractor.new(held.path) { |path| Ractor.receive; File.open(path) { |f| f.flock(File::LOCK_EX) } }
+        computer = Ractor.new(receiver) do |receiver|
+          Ractor.receive
+          now = -> { Process.clock_gettime(Process::CLOCK_MONOTONIC) }
+          t = now.() + 0.3
+          nil while now.() < t # the others are blocked by now
+          count = Ractor.count
+          receiver << true
+          nil while Ractor.count == count
+          true
+        end
+        blocker << true
+        computer << true
+        assert_equal true, computer.value
+        held.flock(File::LOCK_UN)
+        blocker.value
+      end
+    RUBY
+  end
+
   def test_symbol_proc_is_shareable
     pr = :symbol.to_proc
     assert_make_shareable(pr)
