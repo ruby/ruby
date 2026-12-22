@@ -589,6 +589,9 @@ EOM
       raise Gem::Package::SymlinkError.new(name, real_destination, destination_dir) unless
         normalize_path(real_destination).start_with? normalize_path(destination_dir + "/")
 
+      # Check the parent at the point of use, as for the other entries.
+      verify_extraction_dir File.dirname(destination), destination_dir
+
       create_symlink(target, destination)
     end
 
