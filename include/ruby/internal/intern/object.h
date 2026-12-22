@@ -361,16 +361,20 @@ VALUE rb_check_to_integer(VALUE val, const char *mid);
  *   - When  the passed  object is  something  numeric, the  function tries  to
  *     convert it using `#to_f` method.
  *
- *       - If that conversion fails (this happens for instance when the numeric
- *         is a complex) it returns ::RUBY_Qnil.
+ *       - If `#to_f` is missing or returns nil, returns ::RUBY_Qnil.
  *
- *       - Otherwise returns the conversion result.
+ *       - If `#to_f` returns a non-nil non-Float value, raises rb_eTypeError.
+ *
+ *       - Otherwise returns  the conversion  result.  Exceptions  from `#to_f`
+ *         (for example, RangeError for non-real Complex values) propagate.
  *
  *   - Otherwise it also returns ::RUBY_Qnil.
  *
- * @param[in]  val        An object to convert.
- * @retval     RUBY_Qnil  Conversion from `val` to float is undefined.
- * @retval     otherwise  Converted result.
+ * @param[in]  val            An object to convert.
+ * @exception  rb_eTypeError  `#to_f` returns a non-nil non-Float.
+ * @exception  rb_eException  Exceptions from `#to_f`.
+ * @retval     RUBY_Qnil      Conversion from `val` to float is undefined.
+ * @retval     otherwise      Converted result.
  */
 VALUE rb_check_to_float(VALUE val);
 
