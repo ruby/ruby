@@ -356,6 +356,7 @@ size_t rb_gc_count(void);
  *
  * @param[in,out]  key_or_buf       A Symbol, or a Hash.
  * @exception      rb_eTypeError    Neither Symbol nor Hash.
+ * @exception      rb_eArgError     Unknown statistic key.
  * @exception      rb_eFrozenError  Frozen hash is passed.
  * @return         In  case a  Hash  is  passed it  returns  0.  Otherwise  the
  *                 profile value associated with the given key is returned.
@@ -375,6 +376,7 @@ size_t rb_gc_stat(VALUE key_or_buf);
  *
  * @param[in,out]  key_or_buf       A Symbol, or a Hash.
  * @exception      rb_eTypeError    Neither Symbol nor Hash.
+ * @exception      rb_eArgError     Unknown statistic key.
  * @exception      rb_eFrozenError  Frozen hash is passed.
  * @return         In case  a Hash is  passed it returns that  hash.  Otherwise
  *                 the profile value associated with the given key is returned.

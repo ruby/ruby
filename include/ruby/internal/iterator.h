@@ -176,7 +176,9 @@ VALUE rb_yield_values_kw(int n, const VALUE *argv, int kw_splat);
  * Identical to  rb_yield_values(), except it  splats an array to  generate the
  * list of parameters.
  *
- * @param[in]  ary                 Array to splat.
+ * @param[in]  ary                 Array or object convertible to Array.
+ * @exception  rb_eArgError        No implicit conversion to Array.
+ * @exception  rb_eTypeError       `to_ary` returned a non-nil non-Array.
  * @exception  rb_eLocalJumpError  There is no block given.
  * @return     Evaluated value of the given block.
  */
@@ -186,11 +188,13 @@ VALUE rb_yield_splat(VALUE ary);
  * Identical to rb_yield_splat(), except you can specify how to handle the last
  * element of the given array.
  *
- * @param[in]  ary                 Array to splat.
+ * @param[in]  ary                 Array or object convertible to Array.
  * @param[in]  kw_splat            Handling of keyword parameters:
  *   - RB_NO_KEYWORDS              `ary`'s last is not a keyword argument.
  *   - RB_PASS_KEYWORDS            `ary`'s last is a keyword argument.
  *   - RB_PASS_CALLED_KEYWORDS     makes no sense here.
+ * @exception  rb_eArgError        No implicit conversion to Array.
+ * @exception  rb_eTypeError       `to_ary` returned a non-nil non-Array.
  * @exception  rb_eLocalJumpError  There is no block given.
  * @return     Evaluated value of the given block.
  */

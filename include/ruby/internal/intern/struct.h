@@ -120,7 +120,8 @@ VALUE rb_struct_getmember(VALUE self, ID key);
 /**
  * Queries the list of the names of the fields of the given struct class.
  *
- * @param[in]  klass  A subclass of ::rb_cStruct.
+ * @param[in]  klass          A subclass of ::rb_cStruct.
+ * @exception  rb_eTypeError  `klass` is not an initialized struct class.
  * @return     The list of the names of the fields of `klass`.
  */
 VALUE rb_struct_s_members(VALUE klass);

@@ -55,6 +55,7 @@ RBIMPL_ATTR_NONNULL((1))
  *
  * @param[in]  ptr             A C string.
  * @param[in]  enc             Encoding of `ptr`.
+ * @exception  rb_eArgError    `enc` has a minimum character width other than 1.
  * @exception  rb_eNoMemError  Failed to allocate memory.
  * @return     An instance  of ::rb_cString, of `enc`  encoding, whose contents
  *             are verbatim copy of `ptr`.

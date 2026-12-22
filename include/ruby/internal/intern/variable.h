@@ -301,7 +301,9 @@ VALUE rb_obj_instance_variables(VALUE obj);
  * @param[out]  obj   Target object.
  * @param[in]   name  Variable name to remove, either in Symbol or String.
  * @return      What was removed.
- * @pre         Instance variable named `name` is deleted from `obj`.
+ * @exception   rb_eFrozenError  `obj` is frozen.
+ * @exception   rb_eNameError    `name` is invalid or not defined on `obj`.
+ * @post        Instance variable named `name` is deleted from `obj`.
  */
 VALUE rb_obj_remove_instance_variable(VALUE obj, VALUE name);
 
@@ -352,7 +354,9 @@ VALUE rb_mod_constants(int argc, const VALUE *argv, VALUE recv);
  * @param[out]  space  Target namespace.
  * @param[in]   name   Variable name to remove, either in Symbol or String.
  * @return      What was removed.
- * @pre         Constant named `space::name` is deleted.
+ * @exception   rb_eFrozenError  `space` is frozen.
+ * @exception   rb_eNameError    `name` is invalid or not defined in `space`.
+ * @post        Constant named `space::name` is deleted.
  * @note        In case what was removed was in  fact a module or a class, this
  *              operation does  not affect its  name.  Which means  when people
  *              for instance  look at  it using `p`  etc., it  still introduces
@@ -478,9 +482,11 @@ void rb_const_set(VALUE space, ID name, VALUE val);
  * of ::VALUE.
  *
  * @param[out]  space  Target namespace.
- * @param[in]   name   Variable name to remove, either in Symbol or String.
+ * @param[in]   name   Constant name to remove.
  * @return      What was removed.
- * @pre         Constant named `space::name` is deleted.
+ * @exception   rb_eFrozenError  `space` is frozen.
+ * @exception   rb_eNameError    No such constant directly in `space`.
+ * @post        Constant named `space::name` is deleted.
  * @note        In case what was removed was in  fact a module or a class, this
  *              operation does  not affect its  name.  Which means  when people
  *              for instance  look at  it using `p`  etc., it  still introduces
@@ -620,7 +626,9 @@ VALUE rb_mod_class_variables(int argc, const VALUE *argv, VALUE recv);
  * @param[out]  mod   Target class.
  * @param[in]   name  Variable name to remove, either in Symbol or String.
  * @return      What was removed.
- * @pre         Instance variable named `name` is deleted from `obj`.
+ * @exception   rb_eFrozenError  `mod` is frozen.
+ * @exception   rb_eNameError    `name` is invalid or not defined in `mod`.
+ * @post        Class variable named `name` is deleted from `mod`.
  */
 VALUE rb_mod_remove_cvar(VALUE mod, VALUE name);
 
