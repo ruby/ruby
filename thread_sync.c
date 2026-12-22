@@ -376,21 +376,15 @@ do_mutex_lock(struct mutex_args *args, int interruptible_p)
                 }
             }
             else {
-                // clear interrupt information
+                // clear interrupts so native_sleep() can block again; restore them after locking
                 if (RUBY_VM_INTERRUPTED(th->ec)) {
-                    // reset interrupts
-                    if (saved_ints == 0) {
-                        saved_ints = threadptr_get_interrupts(th);
-                    }
-                    else {
-                        // ignore additional interrupts
-                        threadptr_get_interrupts(th);
-                    }
+                    saved_ints |= threadptr_get_interrupts(th);
                 }
             }
         }
 
-        if (saved_ints) th->ec->interrupt_flag = saved_ints;
+        // OR, not store: keep interrupts set by other threads meanwhile
+        if (saved_ints) ATOMIC_OR(th->ec->interrupt_flag, saved_ints);
         if (mutex->ec_serial == ec_serial) mutex_locked(mutex, th, ec_serial);
     }
 
