@@ -541,13 +541,16 @@ VALUE rb_ary_concat(VALUE lhs, VALUE rhs);
  * found, returns ::RUBY_Qnil.
  *
  * Although this  function expects the passed  array be an array  of arrays, it
- * can happily accept non-array elements; it just ignores such things.
+ * can  happily  accept  non-array  elements.   They  are  tried  for  implicit
+ * conversion to Array.  Elements with no such conversion are skipped.
  *
  * @param[in]  alist      An array of arrays.
  * @param[in]  key        Needle.
  * @retval     RUBY_Qnil  Nothing was found.
- * @retval     otherwise  An element in `alist` whose  first element is in `==`
- *                        relationship with `key`.
+ * @retval     otherwise  First matching association whose  first element is in
+ *                        `==` relationship with `key`.
+ * @note       The return  value may be  the result  of calling `to_ary`  on an
+ *             element of `alist`.
  */
 VALUE rb_ary_assoc(VALUE alist, VALUE key);
 
