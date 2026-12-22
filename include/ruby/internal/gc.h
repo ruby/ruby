@@ -184,18 +184,28 @@ void rb_gc_mark(VALUE obj);
  * scheme  is   called  "Mostly-Copying"  garbage  collector.    Authors  of  C
  * extensions,  however,   can  extremely   carefully  write  them   to  become
  * compaction-aware.  To do so avoid referring  to a Ruby object from inside of
- * your struct  in the  first place.   But if  that is  not possible,  use this
- * function  from your  ::rb_data_type_struct::dmark  then.   This way  objects
- * marked using it are  considered movable.  If you chose this  way you have to
- * manually fix up locations of such  moved pointers using rb_gc_update_moved()
- * or rb_gc_location().
+ * your struct  in the  first place.  But  if that is  not possible,  call this
+ * function for each strong reference stored directly in your C struct that you
+ * can update during compaction in your ::rb_data_type_struct::dmark then.
+ *
+ * This  marks  `obj`  without  pinning  it.  The  GC  may  move  `obj`  during
+ * compaction  unless  another reference  pins  it.   If  you cannot  update  a
+ * reference, use rb_gc_mark() instead to pin its target.
+ *
+ * In your `dcompact` callback, update each reference you marked this way using
+ * rb_gc_update_moved() or rb_gc_location().
+ *
+ * The  GC traces  the references  held by  `obj` according  to its  type.  For
+ * example, if `obj` is a Ruby array, the GC marks its elements and updates the
+ * array's references  to any elements that  move.  Each element can  be pinned
+ * independently of the array.
  *
  * @see  Bartlett,  Joel  F.,  "Compacting Garbage  Collection  with  Ambiguous
  *       Roots",  ACM  SIGPLAN  Lisp  Pointers  Volume  1  Issue  6  pp.  3-12,
  *       April-May-June, 1988. https://doi.org/10.1145/1317224.1317225
  *
- * @param[in]  obj  Object that is movable.
- * @post       Values stored in `tbl` are marked.
+ * @param[in]  obj  The Ruby object referenced by your C struct.
+ * @post       This call marks `obj` without pinning it.
  */
 void rb_gc_mark_movable(VALUE obj);
 
