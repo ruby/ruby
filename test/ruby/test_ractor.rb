@@ -2471,6 +2471,158 @@ class TestRactor < Test::Unit::TestCase
     assert_unshareable(pr, /can not make a shareable Proc from #<Proc:/)
   end
 
+  # Traversing a T_DATA replays its GC marking, which reaches the imemo holding its
+  # fields. That imemo used to fail the lazy shareable check.
+  def test_shareable_p_frozen_data_with_object_id
+    set = Set[1, 2].freeze
+    set.object_id
+    assert Ractor.shareable?(set)
+  end
+
+  def test_shareable_p_frozen_data_with_ivar
+    set = Set[1, 2]
+    set.instance_variable_set(:@x, 1)
+    set.freeze
+    assert Ractor.shareable?(set)
+  end
+
+  # Another Ractor must never see a shareable T_OBJECT gain its object_id: that could
+  # move its fields out of full embedded slots or st_insert into its complex table
+  # under lock-free ivar readers (torn reads, segfaults), and object_id reads the id
+  # of a shareable T_OBJECT without the VM lock. With a single Ractor there is no such
+  # reader, so sharing leaves the object alone and creating the first Ractor adds the ids.
+  # assert_ractor starts a Ractor first, so the single-Ractor tests use assert_separately.
+  def test_object_id_not_created_by_make_shareable_with_single_ractor
+    assert_separately(%w[-robjspace], <<~RUBY)
+      #{SHAREABLE_OBJECT_ID_OBJECTS}
+      counts.each do |n|
+        obj = new_obj.(n)
+        local = layout(obj)
+        Ractor.make_shareable(obj)
+        assert_equal local, layout(obj), "\#{n} ivars"
+      end
+    RUBY
+  end
+
+  def test_object_id_not_created_by_lazy_shareable_check_with_single_ractor
+    assert_separately(%w[-robjspace], <<~RUBY)
+      #{SHAREABLE_OBJECT_ID_OBJECTS}
+      counts.each do |n|
+        obj = new_obj.(n)
+        local = layout(obj)
+        assert Ractor.shareable?(obj.freeze)
+        assert_equal local, layout(obj), "\#{n} ivars"
+      end
+    RUBY
+  end
+
+  def test_object_id_created_for_shareable_objects_by_first_ractor
+    assert_separately(%w[-robjspace], <<~RUBY)
+      #{SHAREABLE_OBJECT_ID_OBJECTS}
+      objs = counts.map { |n| Ractor.make_shareable(new_obj.(n)) }
+      Warning[:experimental] = false
+      Ractor.new {}.join
+      counts.zip(objs) { |n, obj| assert_object_id_created(n, obj) }
+    RUBY
+  end
+
+  def test_object_id_created_by_make_shareable_after_first_ractor
+    assert_ractor(<<~RUBY, require: "objspace")
+      #{SHAREABLE_OBJECT_ID_OBJECTS}
+      Ractor.new {}.join
+      counts.each { |n| assert_object_id_created(n, Ractor.make_shareable(new_obj.(n))) }
+    RUBY
+  end
+
+  def test_object_id_created_by_lazy_shareable_check_after_first_ractor
+    assert_ractor(<<~RUBY, require: "objspace")
+      #{SHAREABLE_OBJECT_ID_OBJECTS}
+      Ractor.new {}.join
+      counts.each do |n|
+        obj = new_obj.(n).freeze
+        assert Ractor.shareable?(obj)
+        assert_object_id_created(n, obj)
+      end
+    RUBY
+  end
+
+  SHAREABLE_OBJECT_ID_OBJECTS = <<~'RUBY'
+    def layout(obj) = ObjectSpace.dump(obj).scan(/"(?:embedded|ivars|complex_shape)":[^,}]*/)
+    def assert_object_id_created(n, obj)
+      shared = layout(obj)
+      assert_include shared, %("ivars":#{n + 1}), "#{n} ivars"
+      obj.object_id
+      assert_equal shared, layout(obj), "object_id changed a shared object with #{n} ivars"
+    end
+    counts = [*1..10, 300]
+    new_obj = ->(n) do
+      klass = Class.new do
+        define_method(:initialize) { n.times { instance_variable_set(:"@i#{it}", it) } }
+      end
+      3.times { klass.new }
+      klass.new
+    end
+  RUBY
+
+  # A reader that makes a dead, unabsorbed Ractor's object shareable creates its
+  # object_id only where that allocates no fields object, which would be born in the
+  # reader's objspace: in a free slot or in the complex table.
+  def test_object_id_created_in_free_slot_when_sharing_zombie_object
+    omit 'per-Ractor objspace semantics of the default GC' unless GC.config[:implementation] == 'default'
+    assert_ractor(<<~RUBY, require: "objspace")
+      #{ZOMBIE_OBJECT_ID_LAYOUTS}
+      roomy = layouts.select { |n, before, after| !before.include?('"complex_shape":true') && after.include?(%("ivars":\#{n + 1})) }
+      refute_empty roomy
+      roomy.each { |n, before, after| assert_equal before.grep(/embedded/), after.grep(/embedded/), "\#{n} ivars" }
+    RUBY
+  end
+
+  def test_object_id_created_in_complex_table_when_sharing_zombie_object
+    assert_ractor(<<~RUBY, require: "objspace")
+      #{ZOMBIE_OBJECT_ID_LAYOUTS}
+      n, before, after = layouts.last
+      assert_include before, '"complex_shape":true'
+      assert_include after, %("ivars":\#{n + 1})
+    RUBY
+  end
+
+  def test_object_id_not_created_when_sharing_full_zombie_object
+    omit 'per-Ractor objspace semantics of the default GC' unless GC.config[:implementation] == 'default'
+    assert_ractor(<<~RUBY, require: "objspace")
+      #{ZOMBIE_OBJECT_ID_LAYOUTS}
+      full = layouts.select { |n, before, after| after.include?(%("ivars":\#{n})) }
+      refute_empty full
+      full.each { |n, before, after| assert_equal before, after, "\#{n} ivars" }
+    RUBY
+  end
+
+  # layouts: [ivar count, layout in the owner before it died, layout once main shared it]
+  ZOMBIE_OBJECT_ID_LAYOUTS = <<~'RUBY'
+    def layout(obj) = ObjectSpace.dump(obj).scan(/"(?:shape_id|embedded|ivars|complex_shape)":[^,}]*/)
+    counts = [*1..10, 300]
+    port = Ractor::Port.new
+    r = Ractor.new(port, counts) do |p, counts|
+      klass = Class.new
+      before = counts.map do |n|
+        holder = Class.new do
+          define_method(:initialize) { n.times { instance_variable_set(:"@i#{it}", it) } }
+        end
+        3.times { holder.new }
+        klass.const_set(:"OBJ#{n}", holder.new.freeze)
+        layout(klass.const_get(:"OBJ#{n}"))
+      end
+      p.send([klass, before])
+      nil
+    end
+    klass, before = port.receive
+    r.join
+    layouts = counts.each_with_index.map do |n, i|
+      obj = klass.const_get(:"OBJ#{n}")
+      assert Ractor.shareable?(obj)
+      [n, before[i], layout(obj)]
+    end
+  RUBY
+
   def test_copy_unshareable_object_error_message
     assert_ractor(<<~'RUBY')
       pr = proc {}
