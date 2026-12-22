@@ -197,8 +197,10 @@ void  rb_ractor_local_storage_ptr_set(rb_ractor_local_key_t key, void *ptr);
  * and @ko1  says the definition  can still change.  However  extension library
  * authors might interest to learn how to use #RUBY_TYPED_FROZEN_SHAREABLE.
  *
- * @param[out]  obj              Arbitrary ruby object to modify.
- * @exception   rb_eRactorError  Ractors cannot share `obj` by nature.
+ * @param[out]  obj                     Arbitrary ruby object to modify.
+ * @exception   rb_eRactorError         Ractors cannot share `obj` by nature.
+ * @exception   Ractor::IsolationError  A reachable unshareable object is owned
+ *                                      by another Ractor.
  * @return      Passed `obj`.
  * @post        Multiple Ractors can share `obj`.
  *
