@@ -6094,6 +6094,35 @@ pub(crate) mod hir_build_tests {
     }
 
     #[test]
+    fn throw_return_in_method_rescue() {
+        eval("
+            def test(x)
+              return x
+            rescue StandardError
+              :rescued
+            end
+        ");
+        assert_contains_opcode("test", YARVINSN_throw);
+        assert_snapshot!(hir_string("test"), @"
+        fn test@<compiled>:3:
+        bb1():
+          EntryPoint interpreter
+          v1:BasicObject = LoadSelf
+          v2:CPtr = LoadSP
+          v3:BasicObject = LoadField v2, :x@0x1000
+          Jump bb3(v1, v3)
+        bb2():
+          EntryPoint JIT(0)
+          v6:BasicObject = LoadArg :self@0
+          v7:BasicObject = LoadArg :x@1
+          Jump bb3(v6, v7)
+        bb3(v9:BasicObject, v10:BasicObject):
+          CheckInterrupts
+          Return v10
+        ");
+    }
+
+    #[test]
     fn test_invokeblock() {
         eval(r#"
             def test

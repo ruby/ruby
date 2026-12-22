@@ -32123,4 +32123,168 @@ mod hir_opt_tests {
           Return v10
         ");
     }
+
+    #[test]
+    fn test_method_throw_return_in_rescue_becomes_return() {
+        eval(r"
+            def test(x)
+              return x if x
+              nil
+            rescue StandardError
+              :rescued
+            end
+            test(1)
+        ");
+        assert_snapshot!(hir_string("test"), @"
+        fn test@<compiled>:3:
+        bb1():
+          EntryPoint interpreter
+          v1:BasicObject = LoadSelf
+          v2:CPtr = LoadSP
+          v3:BasicObject = LoadField v2, :x@0x1000
+          Jump bb3(v1, v3)
+        bb2():
+          EntryPoint JIT(0)
+          v6:BasicObject = LoadArg :self@0
+          v7:BasicObject = LoadArg :x@1
+          Jump bb3(v6, v7)
+        bb3(v9:BasicObject, v10:BasicObject):
+          v15:Falsy = RefineType v10, Falsy
+          CondBranchTest v10, bb5(), bb4()
+        bb5():
+          v17:Truthy = RefineType v10, Truthy
+          CheckInterrupts
+          Return v17
+        bb4():
+          v28:NilClass = Const Value(nil)
+          CheckInterrupts
+          Return v28
+        ");
+    }
+
+    #[test]
+    fn test_method_throw_return_in_rescue_inlined_becomes_jump() {
+        eval(r"
+            def inner(x)
+              return x if x
+              nil
+            rescue StandardError
+              :rescued
+            end
+            def test(x) = inner(x)
+            test(1)
+        ");
+        assert_snapshot!(hir_string("test"), @"
+        fn test@<compiled>:8:
+        bb1():
+          EntryPoint interpreter
+          v1:BasicObject = LoadSelf
+          v2:CPtr = LoadSP
+          v3:BasicObject = LoadField v2, :x@0x1000
+          Jump bb3(v1, v3)
+        bb2():
+          EntryPoint JIT(0)
+          v6:BasicObject = LoadArg :self@0
+          v7:BasicObject = LoadArg :x@1
+          Jump bb3(v6, v7)
+        bb3(v9:BasicObject, v10:BasicObject):
+          PatchPoint MethodRedefined(#<Class:#<Object>>@0x1008, inner@0x1010, cme:0x1018)
+          v25:ObjectSubclass[class_exact:#<Class:#<Object>>] = GuardType v9, ObjectSubclass[class_exact:#<Class:#<Object>>] recompile
+          PushInlineFrame :inner, v25 (0x1040), num_args=1
+          v34:Falsy = RefineType v10, Falsy
+          CondBranchTest v10, bb7(), bb6()
+        bb7():
+          v36:Truthy = RefineType v10, Truthy
+          Jump bb4(v36)
+        bb6():
+          v46:NilClass = Const Value(nil)
+          Jump bb4(v46)
+        bb4(v51:Truthy|NilClass):
+          PopInlineFrame
+          PatchPoint NoEPEscape(test)
+          CheckInterrupts
+          Return v51
+        ");
+    }
+
+    #[test]
+    fn test_method_throw_return_in_ensure_stays_throw() {
+        eval(r"
+            def test(x)
+              return x if x
+              nil
+            rescue StandardError
+              :rescued
+            ensure
+              $ensured = true
+            end
+            test(1)
+        ");
+        assert_snapshot!(hir_string("test"), @"
+        fn test@<compiled>:3:
+        bb1():
+          EntryPoint interpreter
+          v1:BasicObject = LoadSelf
+          v2:CPtr = LoadSP
+          v3:BasicObject = LoadField v2, :x@0x1000
+          Jump bb3(v1, v3)
+        bb2():
+          EntryPoint JIT(0)
+          v6:BasicObject = LoadArg :self@0
+          v7:BasicObject = LoadArg :x@1
+          Jump bb3(v6, v7)
+        bb3(v9:BasicObject, v10:BasicObject):
+          v15:Falsy = RefineType v10, Falsy
+          CondBranchTest v10, bb5(), bb4()
+        bb5():
+          v17:Truthy = RefineType v10, Truthy
+          Throw TAG_RETURN, v17
+        bb4():
+          v26:NilClass = Const Value(nil)
+          v30:TrueClass = Const Value(true)
+          SetGlobal :$ensured, v30
+          PatchPoint NoEPEscape(test)
+          CheckInterrupts
+          Return v26
+        ");
+    }
+
+    #[test]
+    fn test_method_throw_return_traced_stays_throw() {
+        eval(r"
+            tp = TracePoint.new(:return) {}
+            tp.enable
+            tp.disable
+            def test(x)
+              return x if x
+              nil
+            rescue StandardError
+              :rescued
+            end
+            test(1)
+        ");
+        assert_snapshot!(hir_string("test"), @"
+        fn test@<compiled>:6:
+        bb1():
+          EntryPoint interpreter
+          v1:BasicObject = LoadSelf
+          v2:CPtr = LoadSP
+          v3:BasicObject = LoadField v2, :x@0x1000
+          Jump bb3(v1, v3)
+        bb2():
+          EntryPoint JIT(0)
+          v6:BasicObject = LoadArg :self@0
+          v7:BasicObject = LoadArg :x@1
+          Jump bb3(v6, v7)
+        bb3(v9:BasicObject, v10:BasicObject):
+          v15:Falsy = RefineType v10, Falsy
+          CondBranchTest v10, bb5(), bb4()
+        bb5():
+          v17:Truthy = RefineType v10, Truthy
+          Throw TAG_RETURN, v17
+        bb4():
+          v26:NilClass = Const Value(nil)
+          SideExit UnhandledYARVInsn(trace_leave)
+        ");
+    }
 }

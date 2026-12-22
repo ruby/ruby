@@ -11169,6 +11169,24 @@ fn add_iseq_to_hir(
                 YARVINSN_throw => {
                     let throw_state = get_arg(pc, 0).as_u32();
                     let val = state.stack_pop()?;
+                    // In a method frame with no covering ensure and no return TracePoint,
+                    // `throw TAG_RETURN` returns from this frame like `leave`.
+                    if throw_state == RUBY_TAG_RETURN
+                        && unsafe { rb_get_iseq_body_type(iseq) } == ISEQ_TYPE_METHOD
+                        && !unsafe { rb_zjit_iseq_ensure_covers_p(iseq, insn_idx) }
+                        && !unsafe { rb_zjit_iseq_return_traced_p(iseq) } {
+                        fun.push_insn(block, Insn::PatchPoint { invariant: Invariant::NoTracePoint, state: exit_id });
+                        match mode {
+                            AddIseqMode::Standalone => {
+                                fun.push_insn(block, Insn::CheckInterrupts { state: exit_id });
+                                fun.push_insn(block, Insn::Return { val });
+                            }
+                            AddIseqMode::Inlined { return_block, .. } => {
+                                fun.push_insn(block, Insn::Jump(BranchEdge { target: return_block, args: vec![val] }));
+                            }
+                        }
+                        break;
+                    }
                     // In an inlined block, turn a `throw` into a jump or a Return if the frames it
                     // unwinds are part of this function. See inlined_block_throw_targets.
                     if let AddIseqMode::Inlined { throw_targets: Some(targets), .. } = mode {

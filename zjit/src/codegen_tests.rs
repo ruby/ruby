@@ -12827,3 +12827,80 @@ fn test_spilled_vreg_parallel_copy_cycle() {
         [test(1, 2, 3, 1), test(1, 2, 3, 2), test(1, 2, 3, 5)]
     "#), @"[[2, 3, 1], [3, 1, 2], [3, 1, 2]]");
 }
+
+#[test]
+fn test_method_throw_return_in_rescue() {
+    with_inlining(|| {
+        ensure_rubyvm();
+        let counters = crate::state::ZJITState::get_counters();
+        eval("
+            def inner(x)
+              return x + 1 if x
+              0
+            rescue StandardError
+              :rescued
+            end
+            def caller_m(x) = inner(x) + 10
+            def with_pending(prefix)
+              [prefix, (begin; return yield(:a, :b); rescue; :fallback; end)]
+            end
+            def caller_pending(prefix)
+              with_pending(prefix) { |a, b| [a, b] }
+            end
+            inner(1); inner(1)
+            caller_m(1); caller_m(1)
+            caller_pending(:p); caller_pending(:p)
+        ");
+        let throw_count_before = counters.throw_count;
+        assert_snapshot!(assert_compiles("
+            [inner(2), inner(nil), caller_m(2), caller_pending(:p)]
+        "), @"[3, 0, 13, [:a, :b]]");
+        assert_eq!(counters.throw_count, throw_count_before);
+        assert_snapshot!(assert_compiles_allowing_exits("
+            with_pending(:p) { raise }
+        "), @"[:p, :fallback]");
+    });
+}
+
+#[test]
+fn test_method_throw_return_in_rescue_with_ensure() {
+    with_inlining(|| {
+        eval("
+            def test(x, log)
+              return x if x
+              nil
+            rescue StandardError
+              :rescued
+            ensure
+              log << :ensured
+            end
+            test(1, []); test(1, [])
+        ");
+        assert_snapshot!(assert_compiles_allowing_exits("
+            log = []; [test(42, log), log]
+        "), @"[42, [:ensured]]");
+    });
+}
+
+#[test]
+fn test_method_throw_return_in_rescue_fires_tracepoint() {
+    assert_snapshot!(inspect(r#"
+        events = []
+        tp = TracePoint.new(:return) { |t| events << [t.method_id, t.return_value] if t.method_id == :foo }
+        def foo(p)
+          return p.call
+        rescue => e
+          "caught:#{e.message}"
+        end
+        noop = proc { :ok }
+        enabler = proc { tp.enable; :ok }
+        foo(noop)
+        foo(noop)
+        r1 = foo(enabler)
+        tp.disable
+        r2 = tp.enable { foo(noop) }
+        boom_tp = TracePoint.new(:return) { |t| if t.method_id == :foo; t.disable; raise "boom"; end }
+        r3 = boom_tp.enable { begin; foo(noop); rescue => e; "outer:#{e.message}"; end }
+        [r1, r2, r3, events]
+    "#), @r#"[:ok, :ok, "outer:boom", [[:foo, :ok], [:foo, :ok]]]"#);
+}
