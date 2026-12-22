@@ -149,19 +149,23 @@ module Bundler
           "#{name}=#{new_value}" if new_value
         elsif scope == "global"
           if !locations[:local].nil?
-            "Your application has set #{name} to #{locations[:local].inspect}. " \
+            "Your application has set #{name} to #{printable(locations[:local])}. " \
               "This will override the global value you are currently setting"
           elsif locations[:env]
             "You have a bundler environment variable for #{name} set to " \
-              "#{locations[:env].inspect}. This will take precedence over the global value you are setting"
+              "#{printable(locations[:env])}. This will take precedence over the global value you are setting"
           elsif !locations[:global].nil? && locations[:global] != value
             "You are replacing the current global value of #{name}, which is currently " \
-              "#{locations[:global].inspect}"
+              "#{printable(locations[:global])}"
           end
         elsif scope == "local" && !locations[:local].nil? && locations[:local] != value
           "You are replacing the current local value of #{name}, which is currently " \
-            "#{locations[:local].inspect}"
+            "#{printable(locations[:local])}"
         end
+      end
+
+      def printable(current_value)
+        Bundler.settings.printable_value(current_value, name).inspect
       end
 
       def show_pretty_values_for(setting)
