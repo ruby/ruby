@@ -51,8 +51,8 @@ module Gem::GemcutterUtilities
       verify_api_key options[:key]
     elsif credential_store_key = Gem.configuration.credential_store_api_key_for(host)
       credential_store_key
-    elsif Gem.configuration.api_keys.key?(host)
-      Gem.configuration.api_keys[host]
+    elsif Gem.configuration.api_keys.key?(credentials_key = Gem::ConfigFile.normalize_credentials_key(host))
+      Gem.configuration.api_keys[credentials_key]
     else
       key = Gem.configuration.rubygems_api_key
 

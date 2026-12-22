@@ -283,6 +283,19 @@ class TestGemGemcutterUtilities < Gem::TestCase
     assert_equal "KEY", @cmd.api_key
   end
 
+  def test_api_key_for_host_with_trailing_slash
+    host = "http://rubygems.engineyard.com/"
+
+    File.open Gem.configuration.credentials_path, "w" do |f|
+      f.write Gem::ConfigFile.dump_with_rubygems_yaml({ :rubygems_api_key => "KEY", host => "HOSTKEY" })
+    end
+    Gem.configuration.load_api_keys
+
+    ENV["RUBYGEMS_HOST"] = host
+
+    assert_equal "HOSTKEY", @cmd.api_key
+  end
+
   def test_api_key_override
     keys = { rubygems_api_key: "KEY", other: "OTHER" }
 
