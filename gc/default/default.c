@@ -182,6 +182,12 @@ rb_hrtime_sub(rb_hrtime_t a, rb_hrtime_t b)
 /* 0 is resolved at boot to the smallest size that works. */
 #define GC_RACTOR_HEAP_INIT_BYTES 0
 #endif
+#ifndef GC_RACTOR_HEAP_GOAL_FREE_BYTES_MAX
+/* After a GC, a non-main Ractor's heap grows if less than heap_free_slots_goal_ratio of it is free.
+ * This is the most free space that asks for, not a limit on how much the heap can have.  It is what
+ * GC_HEAP_INIT_BYTES gives the main Ractor's heaps; larger heaps rely on heap_free_slots_min_ratio. */
+#define GC_RACTOR_HEAP_GOAL_FREE_BYTES_MAX (512 * 1024)
+#endif
 #ifndef GC_HEAP_GROWTH_FACTOR
 #define GC_HEAP_GROWTH_FACTOR 1.8
 #endif
@@ -5800,6 +5806,20 @@ gc_sweep_start(rb_objspace_t *objspace)
     heap_alloc_state_clear(objspace);
 }
 
+static size_t
+heap_resurrect_pages(rb_objspace_t *objspace, rb_heap_t *heap, size_t swept_slots, size_t min_free_slots)
+{
+    struct heap_page *page;
+    while (swept_slots < min_free_slots && (page = heap_page_resurrect(objspace))) {
+        heap_add_page(objspace, heap, page);
+        heap_add_freepage(heap, page);
+
+        swept_slots += page->free_slots;
+    }
+
+    return swept_slots;
+}
+
 static void
 gc_sweep_finish_heap(rb_objspace_t *objspace, rb_heap_t *heap)
 {
@@ -5812,21 +5832,36 @@ gc_sweep_finish_heap(rb_objspace_t *objspace, rb_heap_t *heap)
     size_t init_slots = objspace_heap_init_bytes(objspace) / heap->slot_size;
     size_t min_free_slots = (size_t)(MAX(total_slots, init_slots) * gc_params.heap_free_slots_min_ratio);
 
-    if (swept_slots < min_free_slots &&
-            /* The heap is a growth heap if it freed more slots than had empty slots. */
-            ((heap->empty_slots == 0 && total_slots > 0) || heap->freed_slots > heap->empty_slots)) {
+    /* The heap is a growth heap if it freed more slots than had empty slots. */
+    bool growth_heap = (heap->empty_slots == 0 && total_slots > 0) || heap->freed_slots > heap->empty_slots;
+
+    if (objspace != global_objspace->main_objspace && growth_heap && !objspace->flags.during_global_gc) {
+        size_t live_slots = heap->total_slots > swept_slots ? heap->total_slots - swept_slots : 0;
+        size_t max_goal_slots = GC_RACTOR_HEAP_GOAL_FREE_BYTES_MAX / heap->slot_size;
+        size_t goal_free_slots = max_goal_slots;
+
+        /* free = (live + free) * goal_ratio => free = live * goal_ratio / (1 - goal_ratio)
+         * Compared without dividing because goal_ratio can be 1.0. */
+        double goal_ratio = gc_params.heap_free_slots_goal_ratio;
+        if (live_slots * goal_ratio < max_goal_slots * (1.0 - goal_ratio)) {
+            goal_free_slots = (size_t)(live_slots * goal_ratio / (1.0 - goal_ratio));
+        }
+
+        swept_slots = heap_resurrect_pages(objspace, heap, swept_slots, goal_free_slots);
+
+        if (swept_slots < goal_free_slots) {
+            size_t prev_total_slots = heap->total_slots;
+            heap_page_allocate_and_initialize_force(objspace, heap);
+            swept_slots += heap->total_slots - prev_total_slots;
+        }
+    }
+
+    if (swept_slots < min_free_slots && growth_heap) {
         /* If we don't have enough slots and we have pages on the tomb heap, move
         * pages from the tomb heap to the eden heap. This may prevent page
         * creation thrashing (frequently allocating and deallocting pages) and
         * GC thrashing (running GC more frequently than required). */
-        struct heap_page *resurrected_page;
-        while (swept_slots < min_free_slots &&
-                (resurrected_page = heap_page_resurrect(objspace))) {
-            heap_add_page(objspace, heap, resurrected_page);
-            heap_add_freepage(heap, resurrected_page);
-
-            swept_slots += resurrected_page->free_slots;
-        }
+        swept_slots = heap_resurrect_pages(objspace, heap, swept_slots, min_free_slots);
 
         if (swept_slots < min_free_slots) {
             /* Grow this heap if we are in a major GC or if we haven't run at least
