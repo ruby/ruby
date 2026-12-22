@@ -4224,13 +4224,9 @@ impl Assembler {
             return;
         }
         for block in &mut self.basic_blocks {
-            let insns = take(&mut block.insns);
-            block.insn_ids.clear();
-            for insn in insns {
-                if !matches!(insn, Insn::Mov { dest, src } if dest == slot && src == SP) {
-                    block.push_insn(insn);
-                }
-            }
+            debug_assert!(block.insn_ids.iter().all(Option::is_none));
+            block.insns.retain(|insn| !matches!(insn, Insn::Mov { dest, src } if *dest == slot && *src == SP));
+            block.insn_ids.truncate(block.insns.len());
         }
     }
 
