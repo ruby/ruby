@@ -781,13 +781,15 @@ void rb_str_modify(VALUE str);
  * the receiver.
  *
  * @param[out]  str               Target string to modify.
- * @param[in]   capa              Additional capacity to add.
- * @exception   rb_eArgError      `capa` is negative.
+ * @param[in]   capa              Additional  bytes needed  beyond the  current
+ *                                length.
+ * @exception   rb_eArgError      `capa` is  negative or the requested  size is
+ *                                too large.
  * @exception   rb_eRuntimeError  `str` is `locktmp`-ed.
  * @exception   rb_eFrozenError   `str` is frozen.
  * @pre         `str` must not be any arbitrary objects except ::RString.
  * @post        Upon successful  return the passed  string is modified  so that
- *              its capacity is increased for `capa` bytes.
+ *              its capacity is at least the string length plus `capa` bytes.
  */
 void rb_str_modify_expand(VALUE str, rb_len_t capa);
 
