@@ -261,11 +261,18 @@ vm_call0_body(rb_execution_context_t *ec, struct rb_calling_info *calling, const
                 (calling->block_handler == VM_BLOCK_HANDLER_NONE || flags.use_block)) {
                 vm_call_iseq_setup_2(ec, reg_cfp, calling, 0, iseq_param_size(body), body->local_table_size);
             }
-            else if (flags.forwardable) {
-                vm_call_iseq_fwd_setup(ec, reg_cfp, calling);
-            }
             else {
-                vm_call_iseq_setup(ec, reg_cfp, calling);
+                // The cc can be from the global cc cache, which isn't keyed on argc: call
+                // sites with another argc may use the same cc. The argument setup stores a
+                // fastpath without an arity check in the cc, so give it a temporary one.
+                calling->cc = &VM_CC_ON_STACK(Qundef, vm_call_general, {{ 0 }}, vm_cc_cme(cc));
+
+                if (flags.forwardable) {
+                    vm_call_iseq_fwd_setup(ec, reg_cfp, calling);
+                }
+                else {
+                    vm_call_iseq_setup(ec, reg_cfp, calling);
+                }
             }
             VM_ENV_FLAGS_SET(ec->cfp->ep, VM_FRAME_FLAG_FINISH);
             return vm_exec(ec); // CHECK_INTS in this function
