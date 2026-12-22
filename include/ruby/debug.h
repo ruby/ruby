@@ -520,12 +520,12 @@ VALUE rb_tracearg_path(rb_trace_arg_t *trace_arg);
 
 RBIMPL_ATTR_NONNULL((1))
 /**
- *
  * Queries the parameters passed on a call or return event.
  *
  * @param[in]  trace_arg         A trace instance
  * @exception  rb_eRuntimeError  The tracing event does not support querying parameters.
- * @return     Array of parameters in the format of `Method#parameters`.
+ * @retval     RUBY_Qnil         No parameter information is available.
+ * @retval     otherwise         Array of parameters in the format of `Method#parameters`.
  *
  */
 VALUE rb_tracearg_parameters(rb_trace_arg_t *trace_arg);
