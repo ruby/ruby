@@ -132,7 +132,8 @@ module Bundler
         def call(path, headers)
           fetcher.downloader.fetch(fetcher.fetch_uri + path, headers)
         rescue NetworkDownError => e
-          raise unless headers["If-None-Match"]
+          # Either header means there is a cached file to fall back to.
+          raise unless headers["If-None-Match"] || headers["Range"]
           ui.warn "Using the cached data for the new index because of a network error: #{e}"
           Gem::Net::HTTPNotModified.new(nil, nil, nil)
         end

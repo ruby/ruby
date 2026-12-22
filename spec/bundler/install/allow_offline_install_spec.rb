@@ -44,6 +44,24 @@ RSpec.describe "bundle install allows offline install" do
       expect(the_bundle).to include_gems("myrack-obama 1.0", "myrack 1.0.0")
     end
 
+    it "uses a cached info file that does not match the versions checksum when the network is down" do
+      gemfile <<-G
+        source "http://testgemserver.local"
+        gem "myrack-obama"
+      G
+      bundle :lock, artifice: "compact_index"
+
+      info = Dir[compact_index_cache_path.join("*/info/myrack-obama").to_s].first
+      File.open(info, "a") {|f| f.write "\n" }
+
+      FileUtils.rm bundled_app_lock
+      bundle :lock, artifice: "fail"
+
+      expect(stdboth).to include "Using the cached data for the new index because of a network error"
+      expect(stdboth).not_to include "Retrying"
+      expect(lockfile).to include("myrack-obama (1.0)")
+    end
+
     def break_git_remote_ops!
       FileUtils.mkdir_p(tmp("broken_path"))
       File.open(tmp("broken_path/git"), "w", 0o755) do |f|

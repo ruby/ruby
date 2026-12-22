@@ -709,6 +709,27 @@ RSpec.describe "compact index api" do
     expect(the_bundle).to include_gems "myrack 1.0.0"
   end
 
+  it "replaces a cached info file that does not match the versions checksum even when its etag matches" do
+    gemfile <<-G
+      source "#{source_uri}"
+      gem 'myrack', '1.0.0'
+    G
+
+    bundle :install, artifice: "compact_index"
+
+    info = compact_index_cache_path.join(
+      "localgemserver.test.80.dd34752a738ee965a2a4298dc16db6c5", "info", "myrack"
+    )
+    original = info.binread
+    info.binwrite original.sub(/^1\.0\.0 /, "1.0.0 missing-dependency:>= 0")
+
+    FileUtils.rm bundled_app_lock
+    bundle :lock, artifice: "compact_index"
+
+    expect(info.binread).to eq(original)
+    expect(lockfile).not_to include("missing-dependency")
+  end
+
   it "performs full update when range is ignored" do
     gemfile <<-G
       source "#{source_uri}"

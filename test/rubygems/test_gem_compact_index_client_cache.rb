@@ -95,6 +95,23 @@ class TestGemCompactIndexClientCache < Gem::TestCase
     assert_equal "a 1.0.0\na 1.1.0\n", @dir.join("info", "a").read
   end
 
+  def test_info_replaces_mismatched_file_when_etag_matches
+    body = "a 1.0.0\n"
+    fetcher = lambda do |_path, headers|
+      if headers["If-None-Match"] == '"abc123"'
+        Gem::Net::HTTPNotModified.new("1.1", "304", "Not Modified")
+      else
+        FakeResponse.new(body)
+      end
+    end
+    cache = Gem::CompactIndexClient::Cache.new(@dir, fetcher)
+    @dir.join("info", "a").binwrite "a 1.0.0 b:>= 0\n"
+    @dir.join("info-etags", "a-#{Digest::MD5.hexdigest("a")}").binwrite "abc123"
+
+    assert_equal body, cache.info("a", Digest::MD5.hexdigest(body))
+    assert_equal body, @dir.join("info", "a").read
+  end
+
   def test_info_without_checksum_reads_cached_file
     fetcher = FakeFetcher.new("a 1.0.0\n")
     cache = Gem::CompactIndexClient::Cache.new(@dir, fetcher)
