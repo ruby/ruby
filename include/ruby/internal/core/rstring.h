@@ -323,9 +323,10 @@ VALUE rb_str_export(VALUE obj);
  * Identical to  rb_str_export(), except it  converts into the  locale encoding
  * instead.
  *
- * @param[in]  obj            Target object.
- * @exception  rb_eTypeError  No implicit conversion to String.
- * @return     Converted ruby string of locale encoding.
+ * @param[in]  obj        Target string.
+ * @retval     obj        Conversion failed, or was unnecessary.
+ * @retval     otherwise  A copy of `obj`, in the locale encoding.
+ * @pre        `obj` must be a String.
  */
 VALUE rb_str_export_locale(VALUE obj);
 
