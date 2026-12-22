@@ -1143,6 +1143,19 @@ class TestArgf < Test::Unit::TestCase
     };
   end
 
+  def test_stale_stdin_not_io
+    assert_separately([], "#{<<~"{#"}\n#{<<~'};'}")
+    {#
+      o = Object.new
+      def o.binmode = self
+      $stdin = o
+      ARGV.replace(["-"])
+      ARGF.file
+      $stdin = STDIN
+      assert_same(o, ARGF.binmode)
+    };
+  end
+
   def test_binmode_stdin_not_io
     assert_separately([], "#{<<~"{#"}\n#{<<~'};'}")
     {#
