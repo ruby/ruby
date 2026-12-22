@@ -792,8 +792,10 @@ VALUE rb_io_path(VALUE io);
  * Returns an integer representing the numeric file descriptor for
  * <em>io</em>.
  *
- * @param[in]   io         An IO.
- * @retval      int        A file descriptor.
+ * @param[in]   io             An IO or an object responding to `fileno`.
+ * @exception   rb_eTypeError  `io` is neither an IO nor responds to `fileno`.
+ * @exception   rb_eIOError    The IO is closed.
+ * @retval      int            A file descriptor.
  */
 int rb_io_descriptor(VALUE io);
 
