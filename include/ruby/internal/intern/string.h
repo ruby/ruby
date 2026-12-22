@@ -124,7 +124,7 @@ VALUE rb_str_new_with_class(VALUE obj, const char *ptr, rb_len_t len);
 
 /**
  * Identical  to  rb_str_new(),  except  it  generates  a  string  of  "default
- * external" encoding.
+ * internal" encoding.
  *
  * @param[in]  ptr             A memory region of `len` bytes length.
  * @param[in]  len             Length  of `ptr`,  in bytes,  not including  the
@@ -132,13 +132,11 @@ VALUE rb_str_new_with_class(VALUE obj, const char *ptr, rb_len_t len);
  * @exception  rb_eNoMemError  Failed to allocate `len+1` bytes.
  * @exception  rb_eArgError    `len` is negative.
  * @return     An instance  of ::rb_cString.  In case  encoding conversion from
- *             "default internal"  to "default external" is  fully defined over
+ *             "default external"  to "default internal" is  fully defined over
  *             the  given  contents, then  the  return  value  is a  string  of
- *             "default external"  encoding, whose  contents are  the converted
- *             ones.  Otherwise the string is a junk.
- * @warning    It doesn't raise on a conversion failure and silently ends up in
- *             a  corrupted  output.  You  can  know  the failure  by  querying
- *             `valid_encoding?` of the result object.
+ *             "default internal"  encoding, whose  contents are  the converted
+ *             ones.  See  rb_external_str_new_with_enc() for the  treatment of
+ *             conversion failures.
  */
 VALUE rb_external_str_new(const char *ptr, rb_len_t len);
 
@@ -146,28 +144,24 @@ RBIMPL_ATTR_NONNULL(())
 /**
  * Identical to rb_external_str_new(), except it  assumes the passed pointer is
  * a pointer  to a C  string.  It can  also be seen  as a routine  identical to
- * rb_str_new_cstr(),  except  it  generates  a string  of  "default  external"
+ * rb_str_new_cstr(),  except  it  generates  a string  of  "default  internal"
  * encoding.
  *
  * @param[in]  ptr             A C string.
  * @exception  rb_eNoMemError  Failed to allocate memory.
  * @return     An instance  of ::rb_cString.  In case  encoding conversion from
- *             "default internal"  to "default external" is  fully defined over
+ *             "default external"  to "default internal" is  fully defined over
  *             the  given  contents, then  the  return  value  is a  string  of
- *             "default external"  encoding, whose  contents are  the converted
- *             ones.  Otherwise the string is a junk.
- * @warning    It doesn't raise on a conversion failure and silently ends up in
- *             a  corrupted  output.  You  can  know  the failure  by  querying
- *             `valid_encoding?` of the result object.
+ *             "default internal"  encoding, whose  contents are  the converted
+ *             ones.  See  rb_external_str_new_with_enc() for the  treatment of
+ *             conversion failures.
  * @pre        `ptr` must not be a null pointer.
  */
 VALUE rb_external_str_new_cstr(const char *ptr);
 
 /**
- * Identical  to  rb_str_new(),  except  it  generates  a  string  of  "locale"
- * encoding.    It   can   also   be   seen   as   a   routine   identical   to
- * rb_external_str_new(),  except it  generates a  string of  "locale" encoding
- * instead of "default external" encoding.
+ * Identical  to  rb_external_str_new(),  except  the source  encoding  is  the
+ * "locale" encoding.
  *
  * @param[in]  ptr             A memory region of `len` bytes length.
  * @param[in]  len             Length  of `ptr`,  in bytes,  not including  the
@@ -175,13 +169,11 @@ VALUE rb_external_str_new_cstr(const char *ptr);
  * @exception  rb_eNoMemError  Failed to allocate `len+1` bytes.
  * @exception  rb_eArgError    `len` is negative.
  * @return     An instance  of ::rb_cString.  In case  encoding conversion from
- *             "default internal" to  "locale" is fully defined  over the given
- *             contents,  then  the  return  value  is  a  string  of  "locale"
- *             encoding, whose contents are  the converted ones.  Otherwise the
- *             string is a junk.
- * @warning    It doesn't raise on a conversion failure and silently ends up in
- *             a  corrupted  output.  You  can  know  the failure  by  querying
- *             `valid_encoding?` of the result object.
+ *             "locale" to "default  internal" is fully defined  over the given
+ *             contents,  then  the  return  value  is  a  string  of  "default
+ *             internal" encoding, whose contents  are the converted ones.  See
+ *             rb_external_str_new_with_enc() for  the treatment  of conversion
+ *             failures.
  */
 VALUE rb_locale_str_new(const char *ptr, rb_len_t len);
 
@@ -189,28 +181,24 @@ RBIMPL_ATTR_NONNULL(())
 /**
  * Identical to rb_locale_str_new(), except it  assumes the passed pointer is a
  * pointer  to a  C string.   It can  also be  seen as  a routine  identical to
- * rb_external_str_new_cstr(),  except  it  generates   a  string  of  "locale"
+ * rb_external_str_new_cstr(),  except  the  source encoding  is  the  "locale"
  * encoding instead of "default external".
  *
  * @param[in]  ptr             A C string.
  * @exception  rb_eNoMemError  Failed to allocate memory.
  * @return     An instance  of ::rb_cString.  In case  encoding conversion from
- *             "default internal" to  "locale" is fully defined  over the given
- *             contents,  then  the  return  value  is  a  string  of  "locale"
- *             encoding, whose contents are  the converted ones.  Otherwise the
- *             string is a junk.
- * @warning    It doesn't raise on a conversion failure and silently ends up in
- *             a  corrupted  output.  You  can  know  the failure  by  querying
- *             `valid_encoding?` of the result object.
+ *             "locale" to "default  internal" is fully defined  over the given
+ *             contents,  then  the  return  value  is  a  string  of  "default
+ *             internal" encoding, whose contents  are the converted ones.  See
+ *             rb_external_str_new_with_enc() for  the treatment  of conversion
+ *             failures.
  * @pre        `ptr` must not be a null pointer.
  */
 VALUE rb_locale_str_new_cstr(const char *ptr);
 
 /**
- * Identical  to rb_str_new(),  except it  generates a  string of  "filesystem"
- * encoding.    It   can   also   be   seen   as   a   routine   identical   to
- * rb_external_str_new(), except it generates a string of "filesystem" encoding
- * instead of "default external" encoding.
+ * Identical  to  rb_external_str_new(),  except  the source  encoding  is  the
+ * "filesystem" encoding.
  *
  * @param[in]  ptr             A memory region of `len` bytes length.
  * @param[in]  len             Length  of `ptr`,  in bytes,  not including  the
@@ -218,13 +206,11 @@ VALUE rb_locale_str_new_cstr(const char *ptr);
  * @exception  rb_eNoMemError  Failed to allocate `len+1` bytes.
  * @exception  rb_eArgError    `len` is negative.
  * @return     An instance  of ::rb_cString.  In case  encoding conversion from
- *             "default  internal" to  "filesystem" is  fully defined  over the
+ *             "filesystem"  to "default  internal" is  fully defined  over the
  *             given  contents,   then  the  return   value  is  a   string  of
- *             "filesystem" encoding,  whose contents  are the  converted ones.
- *             Otherwise the string is a junk.
- * @warning    It doesn't raise on a conversion failure and silently ends up in
- *             a  corrupted  output.  You  can  know  the failure  by  querying
- *             `valid_encoding?` of the result object.
+ *             "default internal"  encoding, whose  contents are  the converted
+ *             ones.  See  rb_external_str_new_with_enc() for the  treatment of
+ *             conversion failures.
  */
 VALUE rb_filesystem_str_new(const char *ptr, rb_len_t len);
 
@@ -232,19 +218,17 @@ RBIMPL_ATTR_NONNULL(())
 /**
  * Identical to  rb_filesystem_str_new(), except it assumes  the passed pointer
  * is a pointer to  a C string.  It can also be seen  as a routine identical to
- * rb_external_str_new_cstr(),  except it  generates a  string of  "filesystem"
+ * rb_external_str_new_cstr(), except  the source encoding is  the "filesystem"
  * encoding instead of "default external".
  *
  * @param[in]  ptr             A C string.
  * @exception  rb_eNoMemError  Failed to allocate memory.
  * @return     An instance  of ::rb_cString.  In case  encoding conversion from
- *             "default  internal" to  "filesystem" is  fully defined  over the
+ *             "filesystem"  to "default  internal" is  fully defined  over the
  *             given  contents,   then  the  return   value  is  a   string  of
- *             "filesystem" encoding,  whose contents  are the  converted ones.
- *             Otherwise the string is a junk.
- * @warning    It doesn't raise on a conversion failure and silently ends up in
- *             a  corrupted  output.  You  can  know  the failure  by  querying
- *             `valid_encoding?` of the result object.
+ *             "default internal"  encoding, whose  contents are  the converted
+ *             ones.  See  rb_external_str_new_with_enc() for the  treatment of
+ *             conversion failures.
  * @pre        `ptr` must not be a null pointer.
  */
 VALUE rb_filesystem_str_new_cstr(const char *ptr);
