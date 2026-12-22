@@ -341,13 +341,14 @@ VALUE rb_check_convert_type(VALUE val, int type, const char *name, const char *m
 
 RBIMPL_ATTR_NONNULL(())
 /**
- * Identical to rb_check_convert_type(), except the  return value type is fixed
- * to ::rb_cInteger.
+ * Tries to convert an object to Integer using `mid`.  If the object is already
+ * an Integer,  returns it unchanged.  If  the conversion method is  missing or
+ * returns a non-Integer, returns ::RUBY_Qnil.
  *
  * @param[in]  val            An object to convert.
- * @param[in]  mid            Conversion method (e.g. "to_ary").
- * @exception  rb_eTypeError  The `mid` does not generate an integer.
- * @retval     RUBY_Qnil      No conversion defined.
+ * @param[in]  mid            Conversion method (e.g. "to_int").
+ * @exception  rb_eException  The conversion method can raise exceptions.
+ * @retval     RUBY_Qnil      No conversion defined, or a non-Integer result.
  * @retval     otherwise      An instance of ::rb_cInteger.
  */
 VALUE rb_check_to_integer(VALUE val, const char *mid);
