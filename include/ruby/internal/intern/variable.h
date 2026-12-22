@@ -190,14 +190,12 @@ VALUE rb_f_global_variables(void);
  *
  * This C function does the same thing.
  *
- * @param[in]  dst  Destination name.
- * @param[in]  src  Source name.
+ * @param[in]  dst                     Destination name.
+ * @param[in]  src                     Source name.
+ * @exception  Ractor::IsolationError  Called from a non-main Ractor.
+ * @exception  rb_eRuntimeError        The destination variable is being traced.
  * @post       A global  variable named `dst`  is defined to  be an alias  of a
  *             global variable named `src`.
- *
- * @internal
- *
- * Above description is in fact inaccurate.  This API interfaces with Ractors.
  */
 void rb_alias_variable(ID dst, ID src);
 
