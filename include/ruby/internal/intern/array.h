@@ -623,15 +623,16 @@ VALUE rb_ary_replace(VALUE copy, VALUE orig);
  * passed callback  for each of those  indices, along with the  receiver.  This
  * callback is  expected to do something  like rb_ary_aref(), rb_struct_aref(),
  * etc.   In  case of  a  range  index  rb_range_beg_len() expands  the  range.
- * Finally  return values  of  the  callback are  gathered  as  an array,  then
- * returned.
+ * Finally return  values of  the callback  are gathered  in an  array, padding
+ * range positions beyond `olen` with nil without calling the callback.
  *
- * @param[in]  obj   Arbitrary ruby object.
- * @param[in]  olen  "Length" of `obj`.
- * @param[in]  argc  Number of objects of `argv`.
- * @param[in]  argv  List of "indices", described above.
- * @param[in]  func  Callback function.
- * @return     A new instance of ::rb_cArray gathering `func`outputs.
+ * @param[in]  obj             Arbitrary ruby object.
+ * @param[in]  olen            "Length" of `obj`.
+ * @param[in]  argc            Number of objects of `argv`.
+ * @param[in]  argv            List of "indices", described above.
+ * @param[in]  func            Callback function.
+ * @exception  rb_eIndexError  Range padding would overrun the array.
+ * @return     A new Array gathering the callback results and padding.
  *
  * @internal
  *
