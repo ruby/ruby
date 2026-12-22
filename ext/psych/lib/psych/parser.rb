@@ -204,11 +204,14 @@ module Psych
 
       private
 
+      # A String that cannot be transcoded is handed on in UTF-8.
       def transcode string
         return unless string
         return string.force_encoding(@encoding) if @encoding == Encoding::BINARY
 
         string.encode @encoding
+      rescue EncodingError
+        string
       end
     end
     private_constant :Transcoder
@@ -254,7 +257,7 @@ module Psych
       encoding = STRING_ENCODINGS[string.encoding]
       return if encoding && accepted?(_set_string(frozen(string), encoding))
 
-      accepted?(_set_string(frozen(string.encode(Encoding::UTF_8)), UTF8)) or
+      accepted?(_set_string(frozen(to_utf8(string)), UTF8)) or
         raise Psych::Exception, "the parser cannot read UTF-8"
     end
 
@@ -269,6 +272,13 @@ module Psych
     # only takes one that cannot change underneath it.
     def frozen string
       string.frozen? ? string : string.dup.freeze
+    end
+
+    # A String that cannot be transcoded is parsed as it is.
+    def to_utf8 string
+      string.encode Encoding::UTF_8
+    rescue EncodingError
+      string
     end
 
     def io_encoding io

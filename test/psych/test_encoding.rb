@@ -219,6 +219,40 @@ module Psych
       end
     end
 
+    def test_default_internal_scalar_without_counterpart
+      with_default_internal(Encoding::ISO_8859_1) do
+        @parser.parse "- é\n- ☺\n"
+        assert_equal ["é".encode("ISO-8859-1"), "☺"], @handler.strings
+
+        assert_equal({ "a" => "☺" }, Psych.load("a: ☺"))
+      end
+    end
+
+    def test_default_internal_tag_without_counterpart
+      omit 'libfyaml keeps the percent escapes in tags' if libfyaml?
+      yaml = <<~YAML
+        %TAG !e! tag:%E2%98%BA,2026:
+        ---
+        - !e!scalar a
+        - !e!sequence [ a ]
+        - !e!mapping { a: a }
+      YAML
+
+      with_default_internal(Encoding::ISO_8859_1) do
+        @parser.parse yaml
+        tags = @handler.strings.grep(/\Atag:/)
+        assert_equal %w[ tag:☺,2026: tag:☺,2026:scalar tag:☺,2026:sequence tag:☺,2026:mapping ], tags
+        assert_encodings @utf8, tags
+      end
+    end
+
+    # The UTF-8 bytes of the closing quote end in 0x9D, which Windows-1252
+    # does not define.
+    def test_string_that_cannot_be_transcoded
+      yaml = "--- “hi”".dup.force_encoding("Windows-1252")
+      assert_equal "“hi”", Psych.load(yaml)
+    end
+
     def test_scalar
       @parser.parse("--- a")
       assert_encodings @utf8, @handler.strings
