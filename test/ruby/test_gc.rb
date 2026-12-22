@@ -1197,6 +1197,16 @@ class TestGc < Test::Unit::TestCase
     assert_in_out_err([{"RUBY_DEBUG"=>"gc_stress"}], '', [], [], '[Bug #15784]', success: true, timeout: 120)
   end
 
+  def test_gc_stress_with_integer_larger_than_int
+    assert_separately([], <<~RUBY)
+      [1 << 40, -(1 << 40)].each do |flag|
+        GC.stress = flag
+        GC.start
+        GC.stress = false
+      end
+    RUBY
+  end
+
   def test_gc_stress_converts_objects_to_true
     stress = nil
     original_gc_stress = GC.stress

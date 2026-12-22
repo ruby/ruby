@@ -9083,7 +9083,7 @@ gc_start(rb_objspace_t *objspace, unsigned int reason)
     objspace->flags.immediate_sweep = !!(reason & GPR_FLAG_IMMEDIATE_SWEEP);
 
     if (ruby_gc_stressful) {
-        int flag = FIXNUM_P(ruby_gc_stress_mode) ? FIX2INT(ruby_gc_stress_mode) : 0;
+        long flag = FIXNUM_P(ruby_gc_stress_mode) ? FIX2LONG(ruby_gc_stress_mode) : 0;
 
         if ((flag & (1 << gc_stress_no_major)) == 0) {
             do_full_mark = TRUE;
