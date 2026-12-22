@@ -363,19 +363,29 @@ rb_data_s_new(int argc, const VALUE *argv, VALUE klass)
 #if 0 /* for RDoc */
 
 /*
- * call-seq:
- *   StructClass::keyword_init? -> true or falsy value
+ * :markup: markdown
  *
- * Returns +true+ if the class was initialized with <tt>keyword_init: true</tt>.
- * Otherwise returns +nil+ or +false+.
+ * call-seq:
+ *   <created_class>.keyword_init? -> nil, true, or false
+ *
+ * Returns the setting for keyword initialization in the created class.
+ * See section "Keyword and Positional Arguments" in ::new.
+ *
+ * The returned value is:
+ *
+ * - `nil` if the setting was given as `nil` (the default).
+ * - `false` if the setting was given as `false`.
+ * - `true` otherwise.
  *
  * Examples:
- *   Foo = Struct.new(:a)
- *   Foo.keyword_init? # => nil
- *   Bar = Struct.new(:a, keyword_init: true)
- *   Bar.keyword_init? # => true
- *   Baz = Struct.new(:a, keyword_init: false)
- *   Baz.keyword_init? # => false
+ *
+ * ```
+ * Struct.new(:x).keyword_init?                      # => nil
+ * Struct.new(:x, keyword_init: true).keyword_init?  # => true
+ * Struct.new(:x, keyword_init: false).keyword_init? # => false
+ * Struct.new(:x, keyword_init: 1).keyword_init?     # => true
+ * ```
+ *
  */
 static VALUE
 rb_struct_s_keyword_init_p(VALUE obj)
@@ -635,8 +645,10 @@ rb_struct_define_under(VALUE outer, const char *class_name, ...)
     point = Struct::Point.new(2, 3) # => #<struct Struct::Point x=2, y=3>
  *  ```
  *
+ *  **Keyword And Positional Arguments**
+ *
  *  With keyword `keyword_init` given as `nil` (the default),
- *  theconstructor method in the created class
+ *  the constructor method in the created class
  *  may take either positional or keyword arguments:
  *
  *  ```
@@ -2360,7 +2372,7 @@ rb_data_deconstruct_keys(VALUE s, VALUE keys)
  *    for given member names.
  *  - #dig: Returns the object in nested objects that is specified
  *    by a given member name and additional arguments.
- *  - #members: Returns an array of the member names.
+ *  - ::members and #members: Returns an array of the member names.
  *  - #select (aliased as #filter): Returns an array of member values from `self`,
  *    as selected by the given block.
  *  - #values_at: Returns an array containing values for given member names.
@@ -2385,6 +2397,7 @@ rb_data_deconstruct_keys(VALUE s, VALUE keys)
  *  ### Methods for Querying
  *
  *  - #hash: Returns the integer hash code.
+ *  - ::keyword_init?: Returns the setting for keyword initialization.
  *  - #size (aliased as #length): Returns the number of members.
  *
  */
