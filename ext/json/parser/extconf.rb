@@ -14,6 +14,7 @@ have_func("rb_str_to_interned_str", "ruby.h") # RUBY_VERSION >= 3.0
 have_func("rb_hash_new_capa", "ruby.h") # RUBY_VERSION >= 3.2
 have_func("rb_hash_bulk_insert", "ruby.h") # Missing on TruffleRuby
 have_func("ruby_xfree_sized", "ruby.h") # RUBY_VERSION >= 4.1
+have_func("ruby_scan_float", "ruby/util.h") # RUBY_VERSION >= 4.1
 
 if have_header("x86intrin.h")
   have_func("_lzcnt_u64", "x86intrin.h")
