@@ -3475,11 +3475,15 @@ rb_w32_getsockopt(int s, int level, int optname, char *optval, int *optlen)
 
 #undef ioctlsocket
 
+static int setfl(SOCKET sock, int arg);
+
 /* License: Artistic or GPL */
 int WSAAPI
 rb_w32_ioctlsocket(int s, long cmd, u_long *argp)
 {
     int r;
+    // keep O_NONBLOCK in socklist, which the I/O functions follow
+    if (cmd == FIONBIO) return setfl(TO_SOCKET(s), *argp ? O_NONBLOCK : 0);
     RUBY_CRITICAL {
         r = ioctlsocket(TO_SOCKET(s), cmd, argp);
         if (r == SOCKET_ERROR)
