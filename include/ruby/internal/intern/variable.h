@@ -552,18 +552,16 @@ RBIMPL_ATTR_NONNULL(())
  * This  extra parameter  is a  buffer,  which will  have the  class where  the
  * queried class variable actually resides.
  *
- * @param[in]   klass             Target class.
- * @param[in]   name              Variable name.
- * @param[out]  front             Return buffer.
- * @exception   rb_eNameError     Uninitialised class variable.
- * @exception   rb_eRuntimeError  `[Bug#14541]` situation.
+ * @param[in]   klass                   Target class.
+ * @param[in]   name                    Variable name.
+ * @param[out]  front                   Return buffer.
+ * @exception   rb_eNameError           Uninitialised class variable.
+ * @exception   rb_eRuntimeError        `[Bug#14541]` situation.
+ * @exception   Ractor::IsolationError  The variable holds an unshareable value
+ *                                      in a class owned by another Ractor.
  * @return      Class variable named `name` under `klass`.
  * @post        `front` has the class object,  which is an ancestor of `klass`,
  *              where the queried class variable actually resides.
- *
- * @internal
- *
- * Above description is in fact inaccurate.  This API interfaces with Ractors.
  */
 VALUE rb_cvar_find(VALUE klass, ID name, VALUE *front);
 
