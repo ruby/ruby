@@ -83,7 +83,10 @@ unsigned int rb_random_int32(VALUE rnd);
 /**
  * Identical to rb_genrand_real(), except it generates using the passed RNG.
  *
- * @param[in,out]  rnd  An instance of ::rb_cRandom.
+ * @param[in,out]  rnd             An object of  a ::rb_random_t descendant, or
+ *                                 an RNG-like object responding to `#rand`.
+ * @exception      rb_eRangeError  The  custom  random  value out  of  `[0, 1)`
+ *                                 interval.
  * @return         A random number.
  */
 double rb_random_real(VALUE rnd);
