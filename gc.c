@@ -2527,10 +2527,16 @@ object_id(VALUE obj)
         break;
     }
 
-    if (UNLIKELY(rb_gc_multi_ractor_p() && rb_ractor_shareable_p(obj))) {
+    if (UNLIKELY(rb_gc_multi_ractor_p() && RB_OBJ_SHAREABLE_P(obj))) {
         if (BUILTIN_TYPE(obj) == T_DATA) {
             VALUE existing_id = shareable_data_object_id(obj);
             if (existing_id) return existing_id;
+        }
+
+        // A shareable T_OBJECT has its id before another Ractor can reach it.
+        shape_id_t shape_id = RBASIC_SHAPE_ID(obj);
+        if (BUILTIN_TYPE(obj) == T_OBJECT && rb_shape_has_object_id(shape_id)) {
+            return object_id_get(obj, shape_id);
         }
 
         unsigned int lock_lev = RB_GC_VM_LOCK();
@@ -2540,6 +2546,25 @@ object_id(VALUE obj)
     }
 
     return object_id0(obj);
+}
+
+static int
+shareable_object_id_i(void *vstart, void *vend, size_t stride, void *data)
+{
+    for (VALUE v = (VALUE)vstart; v != (VALUE)vend; v += stride) {
+        if (!internal_object_p(v) && BUILTIN_TYPE(v) == T_OBJECT && RB_OBJ_SHAREABLE_P(v)) {
+            rb_obj_id(v);
+        }
+    }
+    return 0;
+}
+
+// With a single Ractor, mark_shareable leaves a T_OBJECT without its object_id.
+void
+rb_gc_create_shareable_object_ids(void)
+{
+    RUBY_ASSERT(!rb_multi_ractor_p());
+    rb_gc_impl_each_objects(rb_gc_get_objspace(), shareable_object_id_i, NULL);
 }
 
 void

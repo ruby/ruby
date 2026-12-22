@@ -210,6 +210,7 @@ struct rb_execution_context_struct *rb_gc_get_ec(void);
 VALUE rb_newobj_of_unprotected(VALUE klass, VALUE flags, size_t size);
 
 void *rb_gc_ractor_cache_alloc(struct rb_ractor_struct *ractor);
+void rb_gc_create_shareable_object_ids(void);
 void rb_gc_ractor_cache_free(void *cache);
 bool rb_gc_zjit_new_obj_fastpath(size_t alloc_size, VALUE flags, VALUE klass, struct rb_gc_zjit_fastpath *fastpath);
 int32_t rb_gc_zjit_writebarrier_required_offset(void);
