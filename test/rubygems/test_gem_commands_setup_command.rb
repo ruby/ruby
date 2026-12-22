@@ -123,17 +123,20 @@ class TestGemCommandsSetupCommand < Gem::TestCase
   end
 
   def test_execute_does_not_use_predictable_temp_files
-    ENV["TMPDIR"] = File.join(@tempdir, "tmp")
-    Dir.mkdir ENV["TMPDIR"]
+    tmpdir = File.join(@tempdir, "tmp")
+    Dir.mkdir tmpdir, 0o700
+    ENV["TMPDIR"] = tmpdir
+    assert_equal tmpdir, Dir.tmpdir
 
-    temp_files = ["gem.#{$$}", "gem.bat"].map {|name| File.join(ENV["TMPDIR"], name) }
-    temp_files.each {|file| File.write file, "from another user" }
+    temp_files = ["gem.#{$$}", "gem.bat"]
+    temp_files.each {|name| File.write File.join(tmpdir, name), "from another user" }
 
     @cmd.execute
 
-    temp_files.each {|file| assert_equal "from another user", File.read(file) }
-    assert_equal temp_files.sort, Dir[File.join(ENV["TMPDIR"], "*")].sort
+    temp_files.each {|name| assert_equal "from another user", File.read(File.join(tmpdir, name)) }
+    assert_equal temp_files.sort, Dir.children(tmpdir).sort
     assert_match(/\A#!/, File.read(default_gem_bin_path))
+    assert_path_exist "#{default_gem_bin_path}.bat" if Gem.win_platform?
   end
 
   def test_env_shebang_flag
