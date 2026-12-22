@@ -498,16 +498,12 @@ RBIMPL_ATTR_FORMAT(RBIMPL_PRINTF_FORMAT, 1, 2)
  * passed  through   to  the  method.    Programs  can  have  their   own  `def
  * Warning.warn` at will  to do whatever they want, from  ignoring the warnings
  * at all to sinking them to some  BigQuery data set via a Fluentd cluster.  By
- * default,  the method  just emits  its passed  contents to  ::rb_stderr using
- * rb_io_write().
+ * default, the method  just emits its passed contents to  the current Ractor's
+ * stderr.
  *
  * @note       This function is affected by the value of $VERBOSE, it does
  *             nothing unless $VERBOSE is true.
  * @param[in]  fmt  Format specifier string compatible with rb_sprintf().
- *
- * @internal
- *
- * Above description is in fact inaccurate.  This API interfaces with Ractors.
  */
 void rb_warning(const char *fmt, ...);
 
