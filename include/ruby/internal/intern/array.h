@@ -555,14 +555,16 @@ VALUE rb_ary_concat(VALUE lhs, VALUE rhs);
 VALUE rb_ary_assoc(VALUE alist, VALUE key);
 
 /**
- * Identical  to rb_ary_assoc(),  except it  scans  the passed  array from  the
- * opposite direction.
+ * Identical to rb_ary_assoc(),  except it compares the second  element of each
+ * association with `key`.  The first matching association is returned.
  *
  * @param[in]  alist      An array of arrays.
  * @param[in]  key        Needle.
  * @retval     RUBY_Qnil  Nothing was found.
- * @retval     otherwise  An element in `alist` whose  first element is in `==`
- *                        relationship with `key`.
+ * @retval     otherwise  First matching association whose second element is in
+ *                        `==` relationship with `key`.
+ * @note       The return  value may be  the result  of calling `to_ary`  on an
+ *             element of `alist`.
  */
 VALUE rb_ary_rassoc(VALUE alist, VALUE key);
 
