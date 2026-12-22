@@ -971,19 +971,22 @@ VALUE rb_io_timeout(VALUE io);
 VALUE rb_io_set_timeout(VALUE io, VALUE timeout);
 
 /**
- * Blocks until  the passed IO  is ready for  the passed events.   The "events"
- * here is  a Ruby level  integer, which is  an OR-ed value  of `IO::READABLE`,
- * `IO::WRITable`, and `IO::PRIORITY`.
+ * Blocks until the passed IO is ready for the passed events.
  *
- * If timeout is `Qnil`, it will use the default timeout as given by
- * `rb_io_timeout(io)`.
+ * The  `events` here  is a  Ruby level  integer, which  is an  OR-ed value  of
+ * `IO::READABLE`, `IO::WRITABLE`, and `IO::PRIORITY`.
+ *
+ * The  `timeout` parameter  specifies the  maximum  duration to  wait for  the
+ * events, in seconds.   In case there is no scheduler,  passing ::RUBY_Qnil or
+ * ::RUBY_Qundef uses  IO's default  timeout as  given by  rb_io_timeout().  If
+ * that default timeout itself is ::RUBY_Qnil, it waits indefinitely.
  *
  * @param[in]  io                   An IO object to wait.
  * @param[in]  events               See above.
- * @param[in]  timeout              Time, or numeric seconds since UNIX epoch.
- *                                  If Qnil, use the default timeout. If Qfalse
- *                                  or Qundef, wait forever.
+ * @param[in]  timeout              See above.
  * @exception  rb_eIOError          `io` is not open.
+ * @exception  rb_eArgError         Negative duration.
+ * @exception  rb_eTypeError        Invalid duration.
  * @exception  rb_eRangeError       `timeout` is out of range.
  * @exception  rb_eSystemCallError  `select(2)` failed for some reason.
  * @retval     RUBY_Qfalse          Operation timed out.
