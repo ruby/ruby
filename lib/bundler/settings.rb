@@ -237,7 +237,8 @@ module Bundler
       return converted unless converted.is_a?(String)
 
       if self.class.key_to_s(key).start_with?("mirror.")
-        converted.sub(URL_USERINFO) {|userinfo| redacted_userinfo(userinfo) }
+        # Match bytewise, because the value may not be valid UTF-8.
+        converted.b.sub(URL_USERINFO) {|userinfo| redacted_userinfo(userinfo) }.force_encoding(converted.encoding)
       elsif is_string(key)
         converted
       elsif is_credential(key)
