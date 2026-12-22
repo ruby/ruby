@@ -215,11 +215,13 @@ VALUE rb_ractor_make_shareable(VALUE obj);
 
 /**
  * Identical to rb_ractor_make_shareable(), except it  returns a (deep) copy of
- * the passed one instead of modifying it in-place.
+ * the passed one instead of modifying it in-place. Objects that are already
+ * shareable can be reused in the copy.
  *
  * @param[in]   obj              Arbitrary ruby object to duplicate.
  * @exception   rb_eRactorError  Ractors cannot share `obj` by nature.
- * @return      A deep copy of `obj` which is shareable among Ractors.
+ * @retval      obj              `obj` is already shareable.
+ * @retval      otherwise        A shareable copy of `obj`.
  */
 VALUE rb_ractor_make_shareable_copy(VALUE obj);
 
