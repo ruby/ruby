@@ -390,6 +390,7 @@ fn main() {
         .allowlist_function("rb_zjit_iseq_cref_rebound_p")
         .allowlist_function("rb_zjit_iseq_self_is_heap_object_p")
         .allowlist_function("rb_zjit_weak_references_new")
+        .allowlist_function("rb_gc_declare_weak_references")
         .allowlist_function("rb_gc_handle_weak_references_alive_p")
         .allowlist_function("rb_jit_vm_lock_then_barrier")
         .allowlist_function("rb_jit_vm_unlock")

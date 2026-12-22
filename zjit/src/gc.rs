@@ -44,6 +44,18 @@ pub extern "C" fn rb_zjit_iseq_update_references(payload: *mut c_void) {
     with_time_stat(gc_time_ns, || iseq_update_references(payload));
 }
 
+/// GC callback after marking, for an ISEQ that weakly references the objects in its profile.
+/// Drop the ones that the GC is going to free. Return false if no weak reference is left.
+#[unsafe(no_mangle)]
+pub extern "C" fn rb_zjit_iseq_handle_weak_references(payload: *mut c_void, objspace: *mut c_void) -> bool {
+    // SAFETY: Nothing profiles or compiles while the GC runs, so no one else has an overlapping
+    // &mut IseqPayload, like in rb_zjit_iseq_update_references().
+    let payload = unsafe { &mut *(payload as *mut IseqPayload) };
+    with_time_stat(gc_time_ns, || payload.profile.retain_operand_types(|object| {
+        object.special_const_p() || unsafe { rb_gc_handle_weak_references_alive_p(objspace, object) }
+    }))
+}
+
 /// GC callback for finalizing an ISEQ. ISEQs are shareable, so sweeping one only happens during
 /// global GC or when there's 1 Ractor running so it doesn't have to be protected by a lock.
 #[unsafe(no_mangle)]
@@ -131,7 +143,7 @@ pub extern "C" fn rb_zjit_root_update_references() {
 }
 
 fn iseq_mark(payload: &IseqPayload) {
-    // Mark objects retained by profiling instructions
+    // Mark objects retained by profiling instructions. Operand types are weak references.
     payload.profile.each_object(|object| {
         unsafe { rb_gc_mark_movable(object); }
     });
@@ -280,8 +292,108 @@ pub extern "C" fn rb_zjit_root_mark() {
 
 #[cfg(test)]
 mod tests {
-    use crate::cruby::test_utils::{eval, with_rubyvm};
-    use crate::options::set_call_threshold;
+    use crate::cruby::*;
+    use crate::cruby::test_utils::{eval, get_method_iseq, with_rubyvm};
+    use crate::options::{CallThreshold, get_option, rb_zjit_prepare_options, set_call_threshold};
+    use crate::payload::get_or_create_iseq_payload;
+
+    /// Profile from the second call on, and compile later than the tests call
+    fn profile_without_compiling() {
+        rb_zjit_prepare_options();
+        set_call_threshold(CallThreshold::from(get_option!(num_profiles)) + 2);
+    }
+
+    /// The number of heap objects that the profile of a method references weakly
+    fn weak_profile_size(method: &str) -> usize {
+        let iseq = get_method_iseq("self", method);
+        get_or_create_iseq_payload(iseq).profile.weak_objects().len()
+    }
+
+    /// An old ISEQ is not marked by a minor GC unless it's remembered. Profiling a young class
+    /// must remember it, so that the minor GC that frees the class drops it from the profile.
+    #[test]
+    fn test_minor_gc_drops_young_classes_from_old_iseq_profile() {
+        with_rubyvm(|| {
+            profile_without_compiling();
+            eval("
+                class WeakYoungParent; end
+                def weak_young_use(klass) = klass
+                def weak_young_profile = weak_young_use(Class.new(WeakYoungParent))
+
+                weak_young_profile
+                4.times { GC.start } # promote the ISEQs
+                3.times { weak_young_profile }
+            ");
+            let profiled = weak_profile_size("weak_young_profile");
+            assert!(profiled >= 3, "the classes were not profiled");
+
+            eval("GC.start(full_mark: false, immediate_sweep: true)");
+            // Allow one class kept alive by conservative stack scanning
+            assert!(eval("WeakYoungParent.subclasses.size <= 1").test(), "the minor GC did not free the classes");
+            let dropped = profiled - weak_profile_size("weak_young_profile");
+            assert!(dropped >= 2, "the profile still references the freed classes");
+
+            eval("GC.compact; 10.times { weak_young_profile }");
+        });
+    }
+
+    /// An ISEQ that weakly references its profile must still mark an ancestor that isn't
+    /// weakly referenced, like a top-level ISEQ with locals.
+    #[test]
+    fn test_weak_profile_iseq_marks_ancestors() {
+        with_rubyvm(|| {
+            profile_without_compiling();
+            eval("
+                class WeakAncestorParent; end
+                def weak_ancestor_use(klass) = klass
+                # Only the block ISEQ references the top-level ISEQ once the Proc is gone
+                WEAK_ANCESTOR_ISEQ = Thread.new do
+                  block = RubyVM::InstructionSequence.compile('
+                    local = 1
+                    -> { weak_ancestor_use(Class.new(WeakAncestorParent)) }
+                  ').eval
+                  4.times { block.call }
+                  RubyVM::InstructionSequence.of(block)
+                end.value
+            ");
+            let iseq = unsafe { rb_iseqw_to_iseq(eval("WEAK_ANCESTOR_ISEQ")) };
+            assert_ne!(0, VALUE::from(iseq).builtin_flags() & RUBY_FL_WEAK_REFERENCE as usize, "the ISEQ has no weak reference");
+
+            // A freed weak ancestor is replaced by rb_iseq_freed_root, which has no locals
+            eval("4.times { GC.start }");
+            let parent = unsafe { rb_get_iseq_body_parent_iseq(iseq) };
+            assert_eq!(1, unsafe { rb_get_iseq_body_local_table_size(parent) }, "the parent ISEQ was freed");
+        });
+    }
+
+    /// Process.warmup stops weak references to ISEQ ancestors. The profile must stay weak.
+    #[test]
+    fn test_profile_stays_weak_after_process_warmup() {
+        with_rubyvm(|| {
+            profile_without_compiling();
+            eval("
+                class WeakWarmupParent; end
+                def weak_warmup_use(klass) = klass
+                def weak_warmup_profile(klass) = weak_warmup_use(klass)
+
+                WEAK_WARMUP_CLASSES = 4.times.map { Class.new(WeakWarmupParent) }
+                WEAK_WARMUP_CLASSES.each { |klass| weak_warmup_profile(klass) }
+                Process.warmup
+            ");
+            let profiled = weak_profile_size("weak_warmup_profile");
+            assert!(profiled >= 4, "the classes were not profiled");
+
+            eval("
+                WEAK_WARMUP_CLASSES.clear
+                4.times { GC.start }
+            ");
+            assert!(eval("WeakWarmupParent.subclasses.size <= 1").test(), "the profile retains the classes");
+            let dropped = profiled - weak_profile_size("weak_warmup_profile");
+            assert!(dropped >= 3, "the profile still references the freed classes");
+
+            eval("GC.compact; 10.times { weak_warmup_profile(WeakWarmupParent) }");
+        });
+    }
 
     /// Regression test that freeing an ISEQ must not leave an `IseqPayload` behind.
     #[test]
