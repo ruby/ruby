@@ -573,7 +573,9 @@ extend Module.new {
           "gem_#{$&}\n" "#{$1}$(gem_srcdir)"
         }
         s.sub!(/^(TIMESTAMP_DIR *= *)\$\(extout\)/) {
-          "TARGET_TOPDIR = $(topdir)/.bundle\n" "#{$1}$(TARGET_TOPDIR)"
+          # Absolute, since make resolves a relative target climbing out of
+          # the gem directory through VPATH, possibly into an unrelated tree.
+          "TARGET_TOPDIR = #{mkintpath(File.expand_path($topdir)).unspace}/.bundle\n" "#{$1}$(TARGET_TOPDIR)"
         }
         s.sub!(/^(TARGET_SO_DIR *= *)\$\(RUBYARCHDIR\)/) {
           "TARGET_GEM_DIR = $(TARGET_TOPDIR)/extensions/$(gem_platform)"\

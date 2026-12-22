@@ -490,6 +490,43 @@ class TestEnumerable < Test::Unit::TestCase
     assert_equal([[3, 2], [2, 1], [2, 4], [1, 0], [1, 3]], @obj.each_with_index.sort_by(&cond))
   end
 
+  def test_sort_by_with_raise
+    # Large enough for qsort_r in glibc to allocate a buffer, which used to leak
+    ary = [*1..1000, nil]
+    assert_raise(ArgumentError) {ary.each_entry.sort_by {|x| x}}
+    assert_raise(ArgumentError) {ary.sort_by {|x| x}}
+    assert_raise(ArgumentError) {ary.dup.sort_by! {|x| x}}
+  end
+
+  def assert_sorted_with_gc_compact(sort)
+    omit "compaction is not supported on this platform" unless GC.respond_to?(:compact)
+    # Sorting must not keep elements where the GC cannot update them
+    assert_separately([], "#{<<~"begin;"}\n#{<<~'end;'}", timeout: 60)
+      sort = #{sort.dump}
+    begin;
+      key = Struct.new(:value) do
+        def <=>(other)
+          $n += 1
+          GC.verify_compaction_references(expand_heap: true, toward: :empty) if $n % 700 == 0
+          value <=> other.value
+        end
+      end
+      sort = eval("proc {|ary, key| #{sort}}")
+      expected = Array.new(500) {|i| "%05d" % i}
+      3.times do
+        ary = Array.new(500) {|i| Array.new(20) {+""}; "%05d" % (i * 7919 % 500)}
+        $n = 0
+        assert_equal(expected, sort.call(ary, key))
+        assert_operator($n, :>, 700)
+      end
+    end;
+  end
+  private :assert_sorted_with_gc_compact
+
+  def test_sort_by_with_gc_compact
+    assert_sorted_with_gc_compact("ary.sort_by {|x| key.new(x)}")
+  end
+
   def test_sort_by_saved_block
     blk = nil
     key = Object.new
@@ -659,6 +696,18 @@ class TestEnumerable < Test::Unit::TestCase
     assert_equal([3, 2], [0, 0, 0, 0, 0, 0, 1, 3, 2].to_enum.max(2))
   end
 
+  def test_min_max_n_with_raise
+    # Large enough for qsort_r in glibc to allocate a buffer, which used to leak
+    enum = [*1..1000, nil].each_entry
+    assert_raise(ArgumentError) {enum.min(1001)}
+    assert_raise(ArgumentError) {enum.max(1001)}
+  end
+
+  def test_min_max_n_with_gc_compact
+    assert_sorted_with_gc_compact("ary.map {|x| key.new(x)}.min(500).map(&:value)")
+    assert_sorted_with_gc_compact("ary.map {|x| key.new(x)}.max(500).map(&:value).reverse")
+  end
+
   def test_minmax
     assert_equal([1, 3], @obj.minmax)
     assert_equal([3, 1], @obj.minmax {|a,b| b <=> a })
@@ -717,6 +766,18 @@ class TestEnumerable < Test::Unit::TestCase
     assert_equal(1, [2,3,1].max_by {|x| -x })
     assert_equal(%w[albatross horse], a.max_by(2) {|x| x.length })
     assert_equal([3, 2], [0, 0, 0, 0, 0, 0, 1, 3, 2].max_by(2) {|x| x})
+  end
+
+  def test_min_by_max_by_n_with_raise
+    # Large enough for qsort_r in glibc to allocate a buffer, which used to leak
+    enum = [*1..1000, nil].each_entry
+    assert_raise(ArgumentError) {enum.min_by(1001) {|x| x}}
+    assert_raise(ArgumentError) {enum.max_by(1001) {|x| x}}
+  end
+
+  def test_min_by_max_by_n_with_gc_compact
+    assert_sorted_with_gc_compact("ary.min_by(500) {|x| key.new(x)}")
+    assert_sorted_with_gc_compact("ary.max_by(500) {|x| key.new(x)}.reverse")
   end
 
   def test_nmin_saved_block
@@ -1426,6 +1487,24 @@ class TestEnumerable < Test::Unit::TestCase
     assert_equal(12, not_a_range.new.sum)
   end
 
+  def test_range_sum_init_type
+    bug22783 = '[Bug #22783]'
+    assert_equal(55r, (1..10).sum(0r), bug22783)
+    assert_kind_of(Rational, (1..10).sum(0r), bug22783)
+    assert_equal(91/2r, (1...10).sum(1/2r), bug22783)
+    assert_equal(0r, (5..1).sum(0r), bug22783)
+    # Too many elements to iterate: the formula must still be used, and the result stay exact.
+    assert_equal(15000000000000000000150000000000000000001/3r, (1..10**20).sum(1/3r), bug22783)
+    assert_equal(Complex(55, 1), (1..10).sum(Complex(0, 1)), bug22783)
+
+    money = Struct.new(:amount) do
+      def +(other) = self.class.new(amount + other)
+    end
+    assert_equal(money.new(6), (1..3).sum(money.new(0)), bug22783)
+
+    assert_raise_with_message(TypeError, /Integer into String/, bug22783) {(1..3).sum("1.5")}
+  end
+
   def test_uniq
     src = [1, 1, 1, 1, 2, 2, 3, 4, 5, 6]
     assert_equal([1, 2, 3, 4, 5, 6], src.uniq.to_a)
@@ -1509,5 +1588,75 @@ class TestEnumerable < Test::Unit::TestCase
     data.all? { |(k, v)| kk, vv = k, v }
     assert_equal(kk, "key")
     assert_equal(vv, { "key2" => 1 })
+  end
+
+  def test_pair_yield_without_packing
+    hash = { a: 1, b: 2, c: 3 }
+
+    assert_equal([:a, 1, :b, 2, :c, 3], hash.flat_map { |k, v| [k, v] })
+    assert_equal([:a, 1, :b, 2, :c, 3], hash.flat_map { |pair| pair })
+    assert_equal([1, 2, 3], hash.flat_map { |(k, v)| v })
+    assert_equal([:a, :b, :c], hash.flat_map { |k, *| k })
+    buf = []
+    assert_equal([:a, 1, :b, 2, :c, 3], hash.flat_map { |k, v| buf.clear; buf << k << v; buf })
+
+    assert_equal([2, 6], hash.filter_map { |k, v| v * 2 if v.odd? })
+    assert_equal([[:a, 1], [:c, 3]], hash.filter_map { |pair| pair if pair[1].odd? })
+
+    assert_equal(2, hash.count { |k, v| v.odd? })
+    assert_equal(1, hash.count { |(k, v)| k == :b })
+
+    assert_equal([[:a, 1], [:c, 3]], hash.find_all { |k, v| v.odd? })
+    assert_equal([[:a, 1], [:c, 3]], hash.find_all { |(k, v)| v.odd? })
+    assert_equal([[:a, 1], [:c, 3]], hash.each_entry.select { |k, v| v.odd? })
+    assert_equal([[:b, 2]], hash.find_all { |k, *| k == :b })
+    result = hash.find_all { |k, v| true }
+    assert_not_same(result[0], result[1])
+
+    klass = Class.new do
+      include Enumerable
+      def each
+        yield 1, 2
+        yield 3
+        yield [4, 5]
+      end
+    end
+    obj = klass.new
+    assert_equal([1, 2, 3, nil, 4, 5], obj.flat_map { |a, b| [a, b] })
+    assert_equal([[1, 2], 3, [4, 5]], obj.find_all { |a, b| true })
+    assert_equal([[1, 2], 3, [4, 5]], obj.filter_map { |*a| a.size == 1 ? a[0] : a })
+    assert_equal(3, obj.count { |a, b| true })
+
+    subclass = Class.new(Hash) do
+      def each
+        super { |k, v| yield k.to_s, v * 10 }
+      end
+    end
+    sub = subclass[a: 1, b: 2]
+    assert_equal(["a", 10, "b", 20], sub.flat_map { |k, v| [k, v] })
+    assert_equal([["a", 10]], sub.find_all { |k, v| v == 10 })
+    assert_equal([20], sub.filter_map { |k, v| v if v > 10 })
+    assert_equal(2, sub.count { |k, v| v >= 10 })
+  end
+
+  def test_pair_yield_without_packing_allocations
+    omit 'allocation counts need the default GC' unless GC.config[:implementation] == 'default'
+    assert_separately([], "#{<<~"begin;"}\n#{<<~'end;'}")
+    begin;
+      hash = 1000.times.to_h { [_1, _1] }
+      def arrays_allocated
+        GC.disable
+        before = ObjectSpace.count_objects[:T_ARRAY]
+        yield
+        ObjectSpace.count_objects[:T_ARRAY] - before
+      ensure
+        GC.enable
+      end
+      arrays_allocated { hash.flat_map { |k, v| v } }
+      assert_operator(arrays_allocated { hash.flat_map { |k, v| v } }, :<, 10)
+      assert_operator(arrays_allocated { hash.filter_map { |k, v| v } }, :<, 10)
+      assert_operator(arrays_allocated { hash.count { |k, v| v } }, :<, 10)
+      assert_operator(arrays_allocated { hash.find_all { |k, v| false } }, :<, 10)
+    end;
   end
 end

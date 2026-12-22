@@ -196,7 +196,6 @@ class GCSampler
       cols << Col.new(:sweepw_ms,   "sweepW_ms",   9, ".3f")
       cols << Col.new(:compactw_ms, "compactW_ms", 11, ".3f")
     end
-    cols << Col.new(:mallocmb, "mallocMB", 8, ".1f") # total_malloc_bytes (always present)
     if @caps.prof_detail
       cols << Col.new(:mark_ms,  "mark_ms",  8, ".3f")
       cols << Col.new(:sweep_ms, "sweep_ms", 8, ".3f")
@@ -229,7 +228,6 @@ class GCSampler
       freed:      @buf[:total_freed_objects],
       live:       @buf[:heap_live_slots],
       total_time: GC.total_time,
-      malloc_b:   @buf[:total_malloc_bytes] || 0,
     }
     if @caps.rgengc_stat
       s[:promoted] = @buf[:total_promoted_count]
@@ -255,7 +253,6 @@ class GCSampler
       freed:    cur[:freed] - @prev[:freed],
       live:     cur[:live],
       gc_ms:    (cur[:total_time] - @prev[:total_time]) / 1_000_000.0,
-      mallocmb: cur[:malloc_b] / (1024.0 * 1024.0),
       gc_by:    gc_delta.zero? ? "-" : (GC.latest_gc_info[:gc_by] || "-"),
     }
     if @caps.rgengc_stat

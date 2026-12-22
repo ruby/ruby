@@ -123,6 +123,14 @@ class TestObject < Test::Unit::TestCase
     assert_throw(:initialize_dup) {obj.dup}
   end
 
+  def test_dupclone_allocated_type_mismatch
+    assert_separately([], <<~'RUBY')
+      assert_raise(TypeError) { Kernel.instance_method(:dup).bind_call(ENV) }
+      assert_raise(TypeError) { Kernel.instance_method(:clone).bind_call(ENV) }
+      GC.start
+    RUBY
+  end
+
   def test_instance_of
     assert_raise(TypeError) { 1.instance_of?(1) }
   end

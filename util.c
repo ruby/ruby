@@ -183,14 +183,14 @@ ruby_strtoul(const char *str, char **endptr, int base)
     }
 }
 
+typedef int (cmpfunc_t)(const void*, const void*, void*);
+
 #if !defined HAVE_GNU_QSORT_R
 #include <sys/types.h>
 #include <stdint.h>
 #ifdef HAVE_UNISTD_H
 #include <unistd.h>
 #endif
-
-typedef int (cmpfunc_t)(const void*, const void*, void*);
 
 #if defined HAVE_QSORT_S && defined RUBY_MSVCRT_VERSION
 /* In contrast to its name, Visual Studio qsort_s is incompatible with
@@ -238,6 +238,14 @@ ruby_qsort(void* base, const size_t nel, const size_t size, cmpfunc_t *cmp, void
 }
 # define HAVE_GNU_QSORT_R 1
 #else
+void
+ruby_qsort(void* base, const size_t nel, const size_t size, cmpfunc_t *cmp, void *d)
+{
+    rb_qsort_in_place(base, nel, size, cmp, d);
+}
+#endif
+#endif /* !HAVE_GNU_QSORT_R */
+
 /* mm.c */
 
 #define mmtype long
@@ -354,7 +362,7 @@ typedef struct { char *LL, *RR; } stack_node; /* Stack structure for L,l,R,r */
                        ((*cmp)((b),(c),d)>0 ? (b) : ((*cmp)((a),(c),d)<0 ? (a) : (c))))
 
 void
-ruby_qsort(void* base, const size_t nel, const size_t size, cmpfunc_t *cmp, void *d)
+rb_qsort_in_place(void* base, const size_t nel, const size_t size, cmpfunc_t *cmp, void *d)
 {
   register char *l, *r, *m;          	/* l,r:left,right group   m:median point */
   register int t, eq_l, eq_r;       	/* eq_l: all items in left group are equal to S */
@@ -504,8 +512,6 @@ ruby_qsort(void* base, const size_t nel, const size_t size, cmpfunc_t *cmp, void
     else goto nxt;                         /* need not to sort both sides */
   }
 }
-#endif
-#endif /* !HAVE_GNU_QSORT_R */
 
 char *
 ruby_strdup(const char *str)
@@ -601,6 +607,56 @@ ruby_each_words(const char *str, void (*func)(const char*, int, void*), void *ar
         len = (int)(end - str);	/* assume no string exceeds INT_MAX */
         (*func)(str, len, arg);
     }
+}
+
+double
+ruby_scan_float(const char *str, ssize_t len, size_t *retlen)
+{
+    const char *p = str, *end, *mark;
+    char stackbuf[128], *buf = stackbuf;
+    size_t n;
+    int saved_errno;
+    double d;
+
+    if (len < 0) len = strlen(str);
+    end = str + len;
+
+    if (p < end && (*p == '+' || *p == '-')) p++;
+    mark = p;
+    while (p < end && ISDIGIT(*p)) p++;
+    if (p == mark) {
+        *retlen = 0;
+        return 0.0;
+    }
+
+    if (end - p >= 2 && p[0] == '.' && ISDIGIT(p[1])) {
+        p += 2;
+        while (p < end && ISDIGIT(*p)) p++;
+    }
+
+    if (p < end && (*p == 'e' || *p == 'E')) {
+        mark = p++;
+        if (p < end && (*p == '+' || *p == '-')) p++;
+        if (p < end && ISDIGIT(*p)) {
+            while (p < end && ISDIGIT(*p)) p++;
+        }
+        else {
+            p = mark;
+        }
+    }
+
+    /* ruby_strtod() reads up to the NUL terminator */
+    *retlen = n = p - str;
+    saved_errno = errno;
+    if (n >= sizeof(stackbuf)) buf = ALLOC_N(char, n + 1);
+    memcpy(buf, str, n);
+    buf[n] = '\0';
+
+    d = ruby_strtod(buf, NULL);
+
+    if (buf != stackbuf) xfree(buf);
+    errno = saved_errno;
+    return d;
 }
 
 #undef strtod

@@ -9761,10 +9761,9 @@ rb_io_buffer_init(struct rb_io_internal_buffer *buf)
     buf->capa = 0;
 }
 
-static inline rb_io_t *
-rb_io_fptr_new(void)
+static inline void
+rb_io_fptr_init(rb_io_t *fp)
 {
-    rb_io_t *fp = ALLOC(rb_io_t);
     fp->self = Qnil;
     fp->fd = -1;
     fp->stdio_file = NULL;
@@ -9793,23 +9792,34 @@ rb_io_fptr_new(void)
     fp->closing_ec = NULL;
     fp->wakeup_mutex = Qnil;
     fp->fork_generation = GET_VM()->fork_gen;
+}
+
+static inline rb_io_t *
+rb_io_fptr_new(void)
+{
+    rb_io_t *fp = ALLOC(rb_io_t);
+    rb_io_fptr_init(fp);
     return fp;
 }
 
 rb_io_t *
 rb_io_make_open_file(VALUE obj)
 {
-    rb_io_t *fp = 0;
+    rb_io_t *fp;
 
     Check_Type(obj, T_FILE);
     if (RFILE(obj)->fptr) {
         rb_io_close(obj);
-        rb_io_fptr_finalize(RFILE(obj)->fptr);
-        RFILE(obj)->fptr = 0;
+        fp = RFILE(obj)->fptr;
+        /* Methods may still hold fp across a block call, so reset it in place instead of freeing it. */
+        rb_io_fptr_cleanup_all(fp);
+        rb_io_fptr_init(fp);
     }
-    fp = rb_io_fptr_new();
+    else {
+        fp = rb_io_fptr_new();
+        RFILE(obj)->fptr = fp;
+    }
     fp->self = obj;
-    RFILE(obj)->fptr = fp;
     return fp;
 }
 
@@ -10378,7 +10388,7 @@ argf_alloc(VALUE klass)
     struct argf *p;
     VALUE argf = TypedData_Make_Struct(klass, struct argf, &argf_type, p);
 
-    argf_init(argf, p, Qnil);
+    argf_init(argf, p, rb_ary_new());
     return argf;
 }
 
@@ -10458,7 +10468,7 @@ argf_forward(int argc, VALUE *argv, VALUE argf)
 
 #define next_argv() argf_next_argv(argf)
 #define ARGF_GENERIC_INPUT_P() \
-    (ARGF.current_file == rb_stdin && !RB_TYPE_P(ARGF.current_file, T_FILE))
+    (!RB_TYPE_P(ARGF.current_file, T_FILE))
 #define ARGF_FORWARD(argc, argv) do {\
     if (ARGF_GENERIC_INPUT_P())\
         return argf_forward((argc), (argv), argf);\
@@ -11847,7 +11857,7 @@ rb_ioctl(VALUE io, VALUE req, VALUE arg)
 
 /*
  *  call-seq:
- *    ioctl(integer_cmd, argument) -> integer
+ *    ioctl(integer_cmd, argument = 0) -> integer
  *
  *  Invokes Posix system call {ioctl(2)}[https://man7.org/linux/man-pages/man2/ioctl.2.html],
  *  which issues a low-level command to an I/O device.
@@ -11858,6 +11868,7 @@ rb_ioctl(VALUE io, VALUE req, VALUE arg)
  *
  *  If argument +argument+ is an integer, it is passed directly;
  *  if it is a string, it is interpreted as a binary sequence of bytes.
+ *  If +argument+ is +nil+ or +false+, +0+ is passed; if +true+, +1+ is passed.
  *
  *  Not implemented on all platforms.
  *
@@ -11936,7 +11947,7 @@ rb_fcntl(VALUE io, VALUE req, VALUE arg)
 
 /*
  *  call-seq:
- *    fcntl(integer_cmd, argument) -> integer
+ *    fcntl(integer_cmd, argument = 0) -> integer
  *
  *  Invokes Posix system call {fcntl(2)}[https://man7.org/linux/man-pages/man2/fcntl.2.html],
  *  which provides a mechanism for issuing low-level commands to control or query
@@ -11946,6 +11957,7 @@ rb_fcntl(VALUE io, VALUE req, VALUE arg)
  *  If +argument+ is a number, its value is passed directly;
  *  if it is a string, it is interpreted as a binary sequence of bytes.
  *  (Array#pack might be a useful way to build this string.)
+ *  If +argument+ is +nil+ or +false+, +0+ is passed; if +true+, +1+ is passed.
  *
  *  Not implemented on all platforms.
  *

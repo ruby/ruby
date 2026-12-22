@@ -236,18 +236,6 @@ static RB_THREAD_LOCAL_SPECIFIER int malloc_increase_local;
 #define USE_MALLOC_INCREASE_LOCAL 0
 #endif
 
-#if defined(RB_THREAD_LOCAL_SPECIFIER)
-# define GC_THREAD_LOCAL RB_THREAD_LOCAL_SPECIFIER
-#elif defined(_MSC_VER)
-# define GC_THREAD_LOCAL __declspec(thread)
-#elif defined(_WIN32) && defined(__GNUC__)
-# define GC_THREAD_LOCAL __thread
-#endif
-
-#ifdef GC_THREAD_LOCAL
-static GC_THREAD_LOCAL bool gc_in_gc_local;
-#endif
-
 #ifndef GC_CAN_COMPILE_COMPACTION
 #if defined(__wasi__) /* WebAssembly doesn't support signals */
 # define GC_CAN_COMPILE_COMPACTION 0
@@ -592,18 +580,6 @@ enum gc_mode {
     gc_mode_compacting,
 };
 
-typedef rbimpl_atomic_uint64_t gc_counter_t;
-
-#if !defined(HAVE_GCC_ATOMIC_BUILTINS_64) && !defined(_WIN32) && \
-    !(defined(__sun) && defined(HAVE_ATOMIC_H) && (defined(_LP64) || defined(_I32LPx)))
-# define MALLOC_COUNTERS_NEED_LOCK 1
-#endif
-
-struct gc_malloc_bytes {
-    gc_counter_t malloc;
-    gc_counter_t free;
-};
-
 /* -- Deferred free of non-thread-safe T_DATA --
  *
  * A dead T_DATA not RUBY_TYPED_THREAD_SAFE_FREE cannot have its dfree run during a parallel
@@ -649,13 +625,9 @@ struct gc_process_stat_total {
 
 typedef struct rb_objspace {
     struct {
-        struct gc_malloc_bytes counters;
         size_t increase;
 #if RGENGC_ESTIMATE_OLDMALLOC
         size_t oldmalloc_increase;
-#endif
-#ifdef MALLOC_COUNTERS_NEED_LOCK
-        rb_nativethread_lock_t lock;
 #endif
     } malloc_counters;
 
@@ -709,11 +681,11 @@ typedef struct rb_objspace {
     /* Moved out of the per-Ractor newobj cache: allocation state is per objspace. */
     size_t incremental_mark_step_allocated_slots;
 
-    /* Inputs of the global GC trigger, all owned by this objspace's thread.
-     * shareable_objects is the live population of shareable objects; exceeding the
-     * limit requests a global GC. */
-    size_t shareable_objects;
-    size_t shareable_objects_limit;
+    /* Inputs of the global GC trigger, all owned by this objspace.
+     * rlgc_retained_objects counts the shareable objects and shrefs: what only a global
+     * GC can reclaim. Exceeding the limit requests a global GC. */
+    size_t rlgc_retained_objects;
+    size_t rlgc_retained_objects_limit;
     /* Whether the last mark ran the pinned walk; the sweep asserts on it. */
     unsigned char last_cycle_pinned;
 
@@ -960,10 +932,10 @@ tdata_deferred_free_count_load(void)
     return rbimpl_atomic_size_load(&global_objspace->tdata_deferred_free_count, RBIMPL_ATOMIC_RELAXED);
 }
 
-/* The floor keeps a global GC from running as soon as a few shareable objects appear;
- * the factor follows the rule used for the old-generation limit. */
-#define SHAREABLE_OBJECTS_LIMIT_MIN (1 << 16)
-#define SHAREABLE_OBJECTS_LIMIT_FACTOR 2.0
+/* The floor keeps a global GC from running as soon as a few retained objects appear.
+ * Retained = shareable | shref. The factor follows the rule used for the old-generation limit. */
+#define RLGC_RETAINED_OBJECTS_LIMIT_MIN (1 << 16)
+#define RLGC_RETAINED_OBJECTS_LIMIT_FACTOR 2.0
 /* Start a global GC once terminated, uninherited Ractors hold this many heap pages.  A
  * small Ractor's objspace is about 13 pages, so discarding many of them still stays
  * below it, while a single fat zombie crosses it. */
@@ -1330,7 +1302,7 @@ gc_page_add_shareable(struct heap_page *page, VALUE obj)
     GC_ASSERT(RB_FL_TEST_RAW(obj, RUBY_FL_SHAREABLE));
     _MARK_IN_BITMAP(page->shareable_bits, page, obj);
     page->flags.has_shareable_objects = TRUE;
-    page->objspace->shareable_objects++;
+    page->objspace->rlgc_retained_objects++;
 }
 
 static int
@@ -1397,44 +1369,6 @@ RVALUE_AGE_SET(VALUE obj, int age)
 #define malloc_increase 	gc_malloc_increase_load(objspace)
 #define malloc_allocated_size 	objspace->malloc_params.allocated_size
 
-#ifdef MALLOC_COUNTERS_NEED_LOCK
-# define MALLOC_COUNTERS_LOCK(o)   rb_native_mutex_lock(&(o)->malloc_counters.lock)
-# define MALLOC_COUNTERS_UNLOCK(o) rb_native_mutex_unlock(&(o)->malloc_counters.lock)
-#else
-# define MALLOC_COUNTERS_LOCK(o)   ((void)0)
-# define MALLOC_COUNTERS_UNLOCK(o) ((void)0)
-#endif
-
-static inline void
-gc_counter_add(gc_counter_t *p, size_t delta)
-{
-#ifdef MALLOC_COUNTERS_NEED_LOCK
-    *p += (gc_counter_t)delta;
-#else
-    rbimpl_atomic_u64_fetch_add_relaxed(p, (uint64_t)delta);
-#endif
-}
-
-static inline gc_counter_t
-gc_counter_load_relaxed(const gc_counter_t *p)
-{
-#ifdef MALLOC_COUNTERS_NEED_LOCK
-    return *p;
-#else
-    return rbimpl_atomic_u64_load_relaxed(p);
-#endif
-}
-
-static inline void
-gc_counter_store_release(gc_counter_t *p, gc_counter_t v)
-{
-#ifdef MALLOC_COUNTERS_NEED_LOCK
-    *p = v;
-#else
-    rbimpl_atomic_u64_set_release(p, v);
-#endif
-}
-
 static inline size_t
 gc_malloc_increase_load(rb_objspace_t *objspace)
 {
@@ -1448,26 +1382,6 @@ gc_oldmalloc_increase_load(rb_objspace_t *objspace)
     return rbimpl_atomic_size_load(&objspace->malloc_counters.oldmalloc_increase, RBIMPL_ATOMIC_RELAXED);
 }
 #endif
-
-static inline bool
-gc_in_gc_thread_p(const rb_objspace_t *objspace)
-{
-#ifdef GC_THREAD_LOCAL
-    return gc_in_gc_local;
-#else
-    return objspace->flags.during_gc;
-#endif
-}
-
-static inline void
-gc_in_gc_local_set(bool v)
-{
-#ifdef GC_THREAD_LOCAL
-    gc_in_gc_local = v;
-#else
-    (void)v;
-#endif
-}
 
 #define heap_pages_lomem	objspace->heap_pages.range[0]
 #define heap_pages_himem	objspace->heap_pages.range[1]
@@ -5303,23 +5217,14 @@ gc_tdata_unsafe_drain(void)
      * and rb_gc_get_ec() reads only the current objspace's vm_context.ec. */
     rb_objspace_t *objspace = rb_gc_get_objspace();
     unsigned int saved_during_gc = gc_during_gc_get(objspace);
-    bool saved_in_gc = gc_in_gc_thread_p(objspace);
     dont_gc_on();
     rb_gc_initialize_vm_context(&objspace->vm_context);
-    if (!saved_in_gc) {
-        malloc_increase_local_flush(objspace);
-        gc_in_gc_local_set(true);
-    }
     gc_during_gc_set(objspace, TRUE);
 
     gc_tdata_unsafe_drain_objspaces(global_objspace->global_gc.objspaces,
                                     global_objspace->global_gc.n_objspaces);
 
     gc_during_gc_set(objspace, saved_during_gc);
-    if (!saved_in_gc) {
-        malloc_increase_local_flush(objspace);
-        gc_in_gc_local_set(false);
-    }
     dont_gc_off();
 
     RB_GC_VM_UNLOCK(lev);
@@ -5945,27 +5850,6 @@ gc_sweep_finish_heap(rb_objspace_t *objspace, rb_heap_t *heap)
     }
 }
 
-#if RGENGC_ESTIMATE_OLDMALLOC
-static void
-gc_check_oldmalloc(rb_objspace_t *objspace)
-{
-    size_t oldmalloc_increase = gc_oldmalloc_increase_load(objspace);
-    size_t unswept = gc_malloc_increase_load(objspace);
-
-    if (oldmalloc_increase <= unswept) return;
-    oldmalloc_increase -= unswept;
-    if (oldmalloc_increase > objspace->rgengc.oldmalloc_increase_limit) {
-        gc_needs_major_flags |= GPR_FLAG_MAJOR_BY_OLDMALLOC;
-        objspace->rgengc.oldmalloc_increase_limit =
-          (size_t)(objspace->rgengc.oldmalloc_increase_limit * gc_params.oldmalloc_limit_growth_factor);
-
-        if (objspace->rgengc.oldmalloc_increase_limit > gc_params.oldmalloc_limit_max) {
-            objspace->rgengc.oldmalloc_increase_limit = gc_params.oldmalloc_limit_max;
-        }
-    }
-}
-#endif
-
 static void
 gc_sweep_finish(rb_objspace_t *objspace)
 {
@@ -5984,11 +5868,6 @@ gc_sweep_finish(rb_objspace_t *objspace)
             page_pool_reclaim_major(global_objspace);
         }
     }
-#if RGENGC_ESTIMATE_OLDMALLOC
-    if (!is_full_marking(objspace)) {
-        gc_check_oldmalloc(objspace);
-    }
-#endif
 
     for (int i = 0; i < HEAP_COUNT; i++) {
         rb_heap_t *heap = &heaps[i];
@@ -6185,14 +6064,19 @@ rb_gc_impl_location(void *objspace_ptr, VALUE value)
     rb_objspace_t *objspace = objspace_ptr;
     VALUE destination;
 
-    /* A local (single-objspace) compaction never moves another objspace's objects, so
-     * leave foreign references alone.  A compacting global GC moves objects everywhere
-     * under the barrier, so there every objspace's heap is searched for forwarding. */
-    if (RB_UNLIKELY(objspace->flags.during_global_gc)
-            ? !gc_global_pointer_to_heap_p((void *)value)
-            : !is_pointer_to_heap(objspace_ptr, (void *)value)) {
+    /* value must be a live object, but not necessarily one of this objspace's: this is
+     * also called outside of GC, e.g. by ObjectSpace.dump_all walking every Ractor's
+     * objects.  Outside a global GC, another objspace's objects cannot have moved, so
+     * leave them alone rather than read them. */
+    if (gc_skip_foreign_object_p(objspace, value)) {
         return value;
     }
+
+    /* A local compaction only runs with a single objspace; a compacting global GC stops
+     * every objspace and moves objects in all of them. */
+    GC_ASSERT(objspace->flags.during_global_gc
+              ? gc_global_pointer_to_heap_p((void *)value)
+              : is_pointer_to_heap(objspace, (void *)value));
 
     asan_unpoisoning_object(value) {
         if (BUILTIN_TYPE(value) == T_MOVED) {
@@ -7167,16 +7051,10 @@ gc_check_after_marks_i(st_data_t k, st_data_t v, st_data_t ptr)
 static void
 gc_marks_check(rb_objspace_t *objspace, st_foreach_callback_func *checker_func, const char *checker_name)
 {
-    MALLOC_COUNTERS_LOCK(objspace);
-    struct gc_malloc_bytes saved_malloc = {
-        .malloc = gc_counter_load_relaxed(&objspace->malloc_counters.counters.malloc),
-        .free   = gc_counter_load_relaxed(&objspace->malloc_counters.counters.free),
-    };
     size_t saved_increase = gc_malloc_increase_load(objspace);
 #if RGENGC_ESTIMATE_OLDMALLOC
     size_t saved_oldmalloc_increase = gc_oldmalloc_increase_load(objspace);
 #endif
-    MALLOC_COUNTERS_UNLOCK(objspace);
     VALUE already_disabled = rb_objspace_gc_disable(objspace);
 
     objspace->rgengc.allrefs_table = objspace_allrefs(objspace);
@@ -7196,14 +7074,10 @@ gc_marks_check(rb_objspace_t *objspace, st_foreach_callback_func *checker_func, 
     objspace->rgengc.allrefs_table = 0;
 
     if (already_disabled == Qfalse) rb_objspace_gc_enable(objspace);
-    MALLOC_COUNTERS_LOCK(objspace);
-    gc_counter_store_release(&objspace->malloc_counters.counters.malloc, saved_malloc.malloc);
-    gc_counter_store_release(&objspace->malloc_counters.counters.free,   saved_malloc.free);
     RUBY_ATOMIC_SIZE_EXCHANGE(objspace->malloc_counters.increase, saved_increase);
 #if RGENGC_ESTIMATE_OLDMALLOC
     RUBY_ATOMIC_SIZE_EXCHANGE(objspace->malloc_counters.oldmalloc_increase, saved_oldmalloc_increase);
 #endif
-    MALLOC_COUNTERS_UNLOCK(objspace);
 }
 #endif /* RGENGC_CHECK_MODE >= 4 */
 
@@ -8766,6 +8640,7 @@ rb_gc_impl_writebarrier(void *objspace_ptr, VALUE a, VALUE b)
         if (!_MARKED_IN_BITMAP(bpage->shref_bits, bpage, b)) {
             _MARK_IN_BITMAP(bpage->shref_bits, bpage, b);
             bpage->flags.has_shref_objects = TRUE;
+            bpage->objspace->rlgc_retained_objects++;
         }
     }
     else {
@@ -8812,6 +8687,21 @@ rb_gc_impl_obj_became_shareable(void *objspace_ptr, VALUE obj)
     if (_MARKED_IN_BITMAP(page->shref_bits, page, obj)) {
         _CLEAR_IN_BITMAP(page->shref_bits, page, obj);
         // NOTE: page->has_shref_objects could become stale here (value is true even though logically false)
+        if (page->objspace->rlgc_retained_objects > 0) page->objspace->rlgc_retained_objects--;
+    }
+}
+
+void
+rb_gc_impl_shref_forget(void *objspace_ptr, VALUE obj)
+{
+    /* Like the write barrier that set it, only obj's owner writes this. A foreign obj
+     * keeps it until a global GC. */
+    if (gc_foreign_object_p((rb_objspace_t *)objspace_ptr, obj)) return;
+    struct heap_page *page = GET_HEAP_PAGE(obj);
+    if (_MARKED_IN_BITMAP(page->shref_bits, page, obj)) {
+        _CLEAR_IN_BITMAP(page->shref_bits, page, obj);
+        // obj is no longer retained: a local GC frees it
+        if (page->objspace->rlgc_retained_objects > 0) page->objspace->rlgc_retained_objects--;
     }
 }
 
@@ -9066,7 +8956,6 @@ ready_to_gc(rb_objspace_t *objspace)
 static void
 gc_reset_malloc_info(rb_objspace_t *objspace, bool full_mark)
 {
-    malloc_increase_local_flush(objspace);
     gc_prof_set_malloc_info(objspace);
     {
         size_t inc = RUBY_ATOMIC_SIZE_EXCHANGE(objspace->malloc_counters.increase, 0);
@@ -9099,7 +8988,18 @@ gc_reset_malloc_info(rb_objspace_t *objspace, bool full_mark)
 
     /* reset oldmalloc info */
 #if RGENGC_ESTIMATE_OLDMALLOC
-    if (full_mark) {
+    if (!full_mark) {
+        if (gc_oldmalloc_increase_load(objspace) > objspace->rgengc.oldmalloc_increase_limit) {
+            gc_needs_major_flags |= GPR_FLAG_MAJOR_BY_OLDMALLOC;
+            objspace->rgengc.oldmalloc_increase_limit =
+              (size_t)(objspace->rgengc.oldmalloc_increase_limit * gc_params.oldmalloc_limit_growth_factor);
+
+            if (objspace->rgengc.oldmalloc_increase_limit > gc_params.oldmalloc_limit_max) {
+                objspace->rgengc.oldmalloc_increase_limit = gc_params.oldmalloc_limit_max;
+            }
+        }
+    }
+    else {
         RUBY_ATOMIC_SIZE_EXCHANGE(objspace->malloc_counters.oldmalloc_increase, 0);
 
         if ((objspace->profile.latest_gc_info & GPR_FLAG_MAJOR_BY_OLDMALLOC) == 0) {
@@ -9131,7 +9031,7 @@ gc_start_record(rb_objspace_t *objspace, unsigned int reason, bool full_mark)
 static bool gc_start_global(rb_objspace_t *driver, unsigned int reason, bool compact, bool allow_skip);
 
 /* Decide whether this collection has to be global.  A local GC can reclaim neither
- * shareable objects nor zombie objspaces, so once those grow past their limits only a
+ * shareable objects, shrefs, nor zombie objspaces, so once those grow past their limits only a
  * global GC makes progress.  All inputs belong to this objspace. */
 static bool
 gc_need_global_p(rb_objspace_t *objspace)
@@ -9139,7 +9039,7 @@ gc_need_global_p(rb_objspace_t *objspace)
     if (rb_gc_single_objspace_p()) return false;
     /* A Ractor's death must not stop the world, so the retire GC stays local. */
     if (objspace->flags.during_postmortem) return false;
-    if (objspace->shareable_objects > objspace->shareable_objects_limit) return true;
+    if (objspace->rlgc_retained_objects > objspace->rlgc_retained_objects_limit) return true;
     /* A zombie's garbage only a global cycle reclaims, but what survived the last one
      * is live data, so retrigger only once TRIGGER more pages accumulate on top of it.
      * Otherwise one live-heavy unjoined zombie turns every GC stop-the-world forever. */
@@ -9199,7 +9099,7 @@ gc_start(rb_objspace_t *objspace, unsigned int reason)
     objspace->flags.immediate_sweep = !!(reason & GPR_FLAG_IMMEDIATE_SWEEP);
 
     if (ruby_gc_stressful) {
-        int flag = FIXNUM_P(ruby_gc_stress_mode) ? FIX2INT(ruby_gc_stress_mode) : 0;
+        long flag = FIXNUM_P(ruby_gc_stress_mode) ? FIX2LONG(ruby_gc_stress_mode) : 0;
 
         if ((flag & (1 << gc_stress_no_major)) == 0) {
             do_full_mark = TRUE;
@@ -9587,8 +9487,6 @@ gc_enter(rb_objspace_t *objspace, enum gc_enter_event event, unsigned int *lock_
     if (RB_UNLIKELY(during_gc != 0)) rb_bug("during_gc != 0");
     if (RGENGC_CHECK_MODE >= 3) gc_verify_internal_consistency(objspace);
 
-    malloc_increase_local_flush(objspace);
-    gc_in_gc_local_set(true);
     during_gc = TRUE;
     RUBY_DEBUG_LOG("%s (%s)",gc_enter_event_cstr(event), gc_current_status(objspace));
     gc_report(1, objspace, "gc_enter: %s [%s]\n", gc_enter_event_cstr(event), gc_current_status(objspace));
@@ -9626,8 +9524,6 @@ gc_exit(rb_objspace_t *objspace, enum gc_enter_event event, unsigned int *lock_l
     gc_record(objspace, 1, gc_enter_event_cstr(event));
     RUBY_DEBUG_LOG("%s (%s)", gc_enter_event_cstr(event), gc_current_status(objspace));
     gc_report(1, objspace, "gc_exit: %s [%s]\n", gc_enter_event_cstr(event), gc_current_status(objspace));
-    malloc_increase_local_flush(objspace);
-    gc_in_gc_local_set(false);
     during_gc = FALSE;
     gc_process_stat_publish(objspace);
 
@@ -10188,24 +10084,27 @@ gc_start_global(rb_objspace_t *driver, unsigned int reason, bool compact, bool a
         }
     }
 
-    /* Recount the surviving shareable objects (the sweep already folded the dead ones out of
-     * shareable_bits) and reset each trigger limit. */
+    /* Recount the surviving shareable objects and shrefs (the sweep already folded the dead
+     * ones out of shareable_bits and shref_bits) and reset each trigger limit. The two
+     * bitmaps are disjoint: a shref is unshareable. */
     for (size_t i = 0; i < global_objspace->global_gc.n_objspaces; i++) {
         rb_objspace_t *objspace = global_objspace->global_gc.objspaces[i];
         size_t survivors = 0;
         for (int h = 0; h < HEAP_COUNT; h++) {
             struct heap_page *page = NULL;
             ccan_list_for_each(&heaps[h].pages, page, page_node) {
-                if (!page->flags.has_shareable_objects) continue;
-                for (int j = 0; j < HEAP_PAGE_BITMAP_LIMIT; j++) {
-                    survivors += rb_popcount_intptr(page->shareable_bits[j]);
+                if (page->flags.has_shareable_objects || page->flags.has_shref_objects) {
+                    for (int j = 0; j < HEAP_PAGE_BITMAP_LIMIT; j++) {
+                        survivors += rb_popcount_intptr(page->shareable_bits[j]) +
+                                     rb_popcount_intptr(page->shref_bits[j]);
+                    }
                 }
             }
         }
-        objspace->shareable_objects = survivors;
-        size_t new_limit = (size_t)(survivors * SHAREABLE_OBJECTS_LIMIT_FACTOR);
-        if (new_limit < SHAREABLE_OBJECTS_LIMIT_MIN) new_limit = SHAREABLE_OBJECTS_LIMIT_MIN;
-        objspace->shareable_objects_limit = new_limit;
+        objspace->rlgc_retained_objects = survivors;
+        size_t new_limit = (size_t)(survivors * RLGC_RETAINED_OBJECTS_LIMIT_FACTOR);
+        if (new_limit < RLGC_RETAINED_OBJECTS_LIMIT_MIN) new_limit = RLGC_RETAINED_OBJECTS_LIMIT_MIN;
+        objspace->rlgc_retained_objects_limit = new_limit;
     }
 
     /* Deferred non-thread-safe frees: the world is already stopped here, so reap them
@@ -10507,7 +10406,7 @@ objspace_absorb(rb_objspace_t *dst, rb_objspace_t *src)
     dst->rgengc.old_objects += src->rgengc.old_objects;
     dst->rgengc.uncollectible_wb_unprotected_objects += src->rgengc.uncollectible_wb_unprotected_objects;
     dst->rgengc.collectible_wb_unprotected_objects += src->rgengc.collectible_wb_unprotected_objects;
-    dst->shareable_objects += src->shareable_objects;
+    dst->rlgc_retained_objects += src->rlgc_retained_objects;
 
     /* Merged pages carry src's mark/age state, so dst rebuilds its view at the next
      * collection. Note that this can be worked around by calling `GC.config(rgengc_allow_full_mark: false)`,
@@ -10539,9 +10438,6 @@ objspace_absorb(rb_objspace_t *dst, rb_objspace_t *src)
     mark_stack_free_cache(&src->mark_stack);
     GC_ASSERT(rb_darray_size(src->weak_references) == 0);
     rb_darray_free_without_gc(src->weak_references);
-#ifdef MALLOC_COUNTERS_NEED_LOCK
-    rb_native_mutex_destroy(&src->malloc_counters.lock);
-#endif
     free(src);
 
     if (dst_gc_was_enabled) rb_gc_impl_gc_enable(dst);
@@ -11281,8 +11177,6 @@ enum gc_stat_sym {
     gc_stat_sym_total_freed_pages,
     gc_stat_sym_total_allocated_objects,
     gc_stat_sym_total_freed_objects,
-    gc_stat_sym_total_malloc_bytes,
-    gc_stat_sym_total_free_bytes,
     gc_stat_sym_malloc_increase_bytes,
     gc_stat_sym_malloc_increase_bytes_limit,
     gc_stat_sym_minor_gc_count,
@@ -11339,8 +11233,6 @@ setup_gc_stat_symbols(void)
     S(total_freed_pages);
     S(total_allocated_objects);
     S(total_freed_objects);
-    S(total_malloc_bytes);
-    S(total_free_bytes);
     S(malloc_increase_bytes);
     S(malloc_increase_bytes_limit);
     S(minor_gc_count);
@@ -11481,25 +11373,11 @@ rb_gc_impl_stat(void *objspace_ptr, VALUE hash_or_sym)
         return SIZET2NUM(attr); \
     else if (hash != Qnil) \
         rb_hash_aset(hash, gc_stat_symbols[gc_stat_sym_##name], SIZET2NUM(attr));
-#define SET64(name, attr) \
-    if (key == gc_stat_symbols[gc_stat_sym_##name]) \
-        return ULL2NUM(attr); \
-    else if (hash != Qnil) \
-        rb_hash_aset(hash, gc_stat_symbols[gc_stat_sym_##name], ULL2NUM(attr));
 
     SET(count, objspace->profile.count);
     SET(time, (size_t)ns_to_ms(objspace->profile.marking_time_ns + objspace->profile.sweeping_time_ns)); // TODO: UINT64T2NUM
     SET(marking_time, (size_t)ns_to_ms(objspace->profile.marking_time_ns));
     SET(sweeping_time, (size_t)ns_to_ms(objspace->profile.sweeping_time_ns));
-
-    {
-        MALLOC_COUNTERS_LOCK(objspace);
-        uint64_t total_malloc = (uint64_t)gc_counter_load_relaxed(&objspace->malloc_counters.counters.malloc);
-        uint64_t total_free   = (uint64_t)gc_counter_load_relaxed(&objspace->malloc_counters.counters.free);
-        MALLOC_COUNTERS_UNLOCK(objspace);
-        SET64(total_malloc_bytes, total_malloc);
-        SET64(total_free_bytes, total_free);
-    }
 
     /* implementation dependent counters (small / fixnum-safe) */
     SET(heap_allocated_pages, rb_darray_size(objspace->heap_pages.sorted));
@@ -11544,7 +11422,6 @@ rb_gc_impl_stat(void *objspace_ptr, VALUE hash_or_sym)
     SET(total_remembered_shady_object_count, objspace->profile.total_remembered_shady_object_count);
 #endif /* RGENGC_PROFILE */
 #undef SET
-#undef SET64
 
     if (!NIL_P(key)) {
         // Matched key should return above
@@ -11974,25 +11851,15 @@ static void
 malloc_increase_commit(rb_objspace_t *objspace, size_t new_size, size_t old_size)
 {
     if (new_size > old_size) {
-        size_t delta = new_size - old_size;
-        MALLOC_COUNTERS_LOCK(objspace);
-        gc_counter_add(&objspace->malloc_counters.counters.malloc, delta);
-        MALLOC_COUNTERS_UNLOCK(objspace);
-        RUBY_ATOMIC_SIZE_ADD(objspace->malloc_counters.increase, delta);
+        RUBY_ATOMIC_SIZE_ADD(objspace->malloc_counters.increase, new_size - old_size);
 #if RGENGC_ESTIMATE_OLDMALLOC
-        RUBY_ATOMIC_SIZE_ADD(objspace->malloc_counters.oldmalloc_increase, delta);
+        RUBY_ATOMIC_SIZE_ADD(objspace->malloc_counters.oldmalloc_increase, new_size - old_size);
 #endif
     }
-    else if (old_size > new_size) {
-        size_t delta = old_size - new_size;
-        MALLOC_COUNTERS_LOCK(objspace);
-        gc_counter_add(&objspace->malloc_counters.counters.free, delta);
-        MALLOC_COUNTERS_UNLOCK(objspace);
-        if (!gc_in_gc_thread_p(objspace)) {
-            atomic_sub_nounderflow(&objspace->malloc_counters.increase, delta);
-        }
+    else {
+        atomic_sub_nounderflow(&objspace->malloc_counters.increase, old_size - new_size);
 #if RGENGC_ESTIMATE_OLDMALLOC
-        atomic_sub_nounderflow(&objspace->malloc_counters.oldmalloc_increase, delta);
+        atomic_sub_nounderflow(&objspace->malloc_counters.oldmalloc_increase, old_size - new_size);
 #endif
     }
 }
@@ -12053,7 +11920,12 @@ objspace_malloc_increase_body(rb_objspace_t *objspace, void *mem, size_t new_siz
 #endif
 
     if (type == MEMOP_TYPE_MALLOC && gc_allowed) {
+      retry:
         if (malloc_increase > malloc_limit && ruby_native_thread_p() && !dont_gc_val() && !rb_gc_gc_disabled_global_p()) {
+            if (ruby_thread_has_gvl_p() && is_lazy_sweeping(objspace)) {
+                gc_rest(objspace);
+                goto retry;
+            }
             garbage_collect_with_gvl(objspace, GPR_FLAG_MALLOC);
         }
     }
@@ -13556,10 +13428,6 @@ rb_gc_impl_objspace_free(void *objspace_ptr)
 
     rb_darray_free_without_gc(objspace->weak_references);
 
-#ifdef MALLOC_COUNTERS_NEED_LOCK
-    rb_native_mutex_destroy(&objspace->malloc_counters.lock);
-#endif
-
     rb_native_mutex_destroy(&objspace->process_stat.lock);
 
     free(objspace);
@@ -13703,10 +13571,7 @@ rb_gc_impl_objspace_init(void *objspace_ptr)
     gc_config_full_mark_set(TRUE);
 
     malloc_limit = gc_params.malloc_limit_min;
-    objspace->shareable_objects_limit = SHAREABLE_OBJECTS_LIMIT_MIN;
-#ifdef MALLOC_COUNTERS_NEED_LOCK
-    rb_native_mutex_initialize(&objspace->malloc_counters.lock);
-#endif
+    objspace->rlgc_retained_objects_limit = RLGC_RETAINED_OBJECTS_LIMIT_MIN;
     /* Shared by every objspace.  preregister deduplicates on (func, data). */
     objspace->finalize_deferred_pjob = rb_postponed_job_preregister(0, gc_finalize_deferred, NULL);
     if (objspace->finalize_deferred_pjob == POSTPONED_JOB_HANDLE_INVALID) {

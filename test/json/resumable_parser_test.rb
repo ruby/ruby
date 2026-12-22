@@ -229,6 +229,64 @@ class JSONResumageParserTest < Test::Unit::TestCase
     end
   end
 
+  def test_incomplete_tokens_split_across_feeds_are_resumed_correctly
+    options = { allow_comments: true, allow_nan: true }
+    doc = <<~'JSON'
+      ["a long \"string\" \\", "\\", "", -12.5e+10, 1, /*/ * / ***/ 2, // " ]
+      -Infinity, {"long key \\\"": "b", "c": 12345678901234567890}, 3]
+    JSON
+
+    brackets = "[  /* a */ // b\n { /*/ c **/ \"k\" : [ // d\n  1 ] } ]"
+    [doc, '"ab\\\\"', brackets].each do |json|
+      expected = JSON.parse(json, **options)
+      1.upto(json.bytesize) do |chunk_size|
+        parser = new_parser(**options)
+        values = []
+        json.scan(/.{1,#{chunk_size}}/m) do |chunk|
+          parser << chunk
+          values << parser.value if parser.parse
+        end
+        assert_equal [expected], values, "#{json.inspect}, chunk_size: #{chunk_size}"
+      end
+    end
+  end
+
+  def test_syntax_error_after_an_incomplete_token
+    [['"abc', "\n"], ['-I', '9'], ['12', '.-']].each do |incomplete, invalid|
+      parser = new_parser(allow_nan: true)
+      parser << incomplete
+      refute parser.parse
+      parser << invalid
+      assert_raise(JSON::ParserError, "#{incomplete}#{invalid}") { parser.parse }
+    end
+  end
+
+  def test_incomplete_string_is_completed_by_its_closing_quote
+    ["", "a\nb"].each do |string|
+      parser = new_parser(allow_control_characters: true)
+      "\"#{string}".each_char do |char|
+        parser << char
+        refute parser.parse
+      end
+      parser << '"'
+      assert parser.parse
+      assert_equal string, parser.value
+    end
+  end
+
+  def test_parsed_bytes_includes_all_of_an_incomplete_token
+    ['"', "12", "//", "/*"].each do |token|
+      parser = new_parser(allow_comments: true)
+      parser << token
+      refute parser.parse
+      1.upto(3) do |i|
+        parser << "1"
+        refute parser.parse
+        assert_equal token.bytesize + i, parser.parsed_bytes
+      end
+    end
+  end
+
   def test_nul_byte_is_a_syntax_error
     # A NUL byte in a structural position must raise, not stall forever waiting for more input
     # (peek() returns 0 both at EOS and for a literal NUL byte).
@@ -660,6 +718,266 @@ class JSONResumageParserTest < Test::Unit::TestCase
     assert_equal [1], parser.value
   end
 
+  def test_exception_in_on_load_non_empty_containers
+    raised = false
+    parser = new_parser(on_load: ->(o) do
+      if !raised && o.is_a?(Array)
+        raised = true
+        raise "oops"
+      end
+      o
+    end)
+    parser << '[1][2]'
+    assert_raise(RuntimeError) { parser.parse }
+    assert parser.parse
+    assert_equal [2], parser.value
+
+    raised = false
+    parser = new_parser(on_load: ->(o) do
+      if !raised && o.is_a?(Hash)
+        raised = true
+        raise "oops"
+      end
+      o
+    end)
+    parser << '{"a":1}{"b":2}'
+    assert_raise(RuntimeError) { parser.parse }
+    assert parser.parse
+    assert_equal({ "b" => 2 }, parser.value)
+
+    raised = false
+    parser = new_parser(on_load: ->(o) do
+      if !raised && o == [[1]]
+        raised = true
+        raise "oops"
+      end
+      o
+    end)
+    parser << '[[1]][2]'
+    assert_raise(RuntimeError) { parser.parse }
+    assert parser.parse
+    assert_equal [2], parser.value
+
+    parser = new_parser(on_load: ->(o) { raise "oops" if o.is_a?(Array); o })
+    parser << '[1]'
+    assert_raise(RuntimeError) { parser.parse }
+    refute_predicate parser, :value?
+    refute_predicate parser, :partial_value?
+    assert_predicate parser, :empty?
+  end
+
+  def test_max_nesting_after_on_load_exception
+    raised = false
+    parser = new_parser(max_nesting: 2, on_load: ->(o) do
+      if !raised && o.is_a?(Array)
+        raised = true
+        raise "oops"
+      end
+      o
+    end)
+    parser << '[1]][[[1]]]'
+    assert_raise(RuntimeError) { parser.parse }
+    assert_raise(JSON::ParserError) { parser.parse }
+
+    raised = false
+    parser = new_parser(max_nesting: 2, on_load: ->(o) do
+      if !raised && o.is_a?(Array)
+        raised = true
+        raise "oops"
+      end
+      o
+    end)
+    parser << '[1][[[1]]]'
+    assert_raise(RuntimeError) { parser.parse }
+    assert_raise(JSON::NestingError) { parser.parse }
+
+    raised = false
+    parser = new_parser(max_nesting: 2, on_load: ->(o) do
+      if !raised && o.is_a?(Hash)
+        raised = true
+        raise "oops"
+      end
+      o
+    end)
+    parser << '{"a":1}}[[[1]]]'
+    assert_raise(RuntimeError) { parser.parse }
+    assert_raise(JSON::ParserError) { parser.parse }
+
+    raised = false
+    parser = new_parser(max_nesting: 2, on_load: ->(o) do
+      if !raised && o.is_a?(Hash)
+        raised = true
+        raise "oops"
+      end
+      o
+    end)
+    parser << '{"a":1}[[[1]]]'
+    assert_raise(RuntimeError) { parser.parse }
+    assert_raise(JSON::NestingError) { parser.parse }
+  end
+
+  def test_duplicate_key_error_does_not_underflow_nesting
+    parser = new_parser
+    parser << '        {"a":1,'
+    refute parser.parse
+    parser << '"a":2}'
+    error = assert_raise(JSON::ParserError) { parser.parse }
+    assert_match(/duplicate key/, error.message)
+    assert_equal "$.a", error.json_path
+    assert_equal 21, parser.parsed_bytes
+    assert_predicate parser, :eos?
+    assert_equal "", parser.rest
+
+    parser << '}'
+    error = assert_raise(JSON::ParserError) { parser.parse }
+    assert_match(/duplicate key/, error.message)
+    assert_equal "$.a", error.json_path
+    assert_equal 1, parser.parsed_bytes
+    assert_predicate parser, :eos?
+    assert_equal "", parser.rest
+  end
+
+  def test_duplicate_key_error_preserves_cursor_across_replaced_chunks
+    chunk1 = (" " * 50 + '{"a":1,').freeze
+    trailing = "[1,2,3,4,5,6,7,8,9,0,1,2,3,4,5,6,7,8,9,0,1,2,3,4,5,6,7,8,9,0]"
+    chunk2 = "\"a\":2}#{trailing}"
+
+    parser = new_parser
+    parser << chunk1
+    refute parser.parse
+    parser << chunk2
+    error = assert_raise(JSON::ParserError) { parser.parse }
+    assert_equal 'duplicate key "a"', error.message
+    assert_equal "$.a", error.json_path
+    assert_equal 0, error.line
+    assert_equal 0, error.column
+    assert_equal chunk1.bytesize + 6, parser.parsed_bytes
+    refute_predicate parser, :eos?
+    assert_equal trailing, parser.rest
+
+    # Also when the second chunk is shorter than the first chunk's opening offset.
+    parser = new_parser
+    parser << chunk1
+    refute parser.parse
+    parser << '"a":2}[1]'
+    error = assert_raise(JSON::ParserError) { parser.parse }
+    assert_equal 'duplicate key "a"', error.message
+    assert_equal "$.a", error.json_path
+    assert_equal chunk1.bytesize + 6, parser.parsed_bytes
+    refute_predicate parser, :eos?
+    assert_equal "[1]", parser.rest
+  end
+
+  def test_duplicate_key_error_preserves_cursor_across_buffer_compaction_and_append
+    # Frozen buffer with unconsumed bytes triggers replacement in <<.
+    chunk1 = (" " * 50 + '{"a":1,"b":"unterm').freeze
+    chunk2 = '","a":2}[1,2,3]'.freeze
+    parser = new_parser
+    parser << chunk1
+    refute parser.parse
+    parser << chunk2
+    error = assert_raise(JSON::ParserError) { parser.parse }
+    assert_equal 'duplicate key "a"', error.message
+    assert_equal "$.a", error.json_path
+    assert_equal chunk1.bytesize + 8, parser.parsed_bytes
+    refute_predicate parser, :eos?
+    assert_equal "[1,2,3]", parser.rest
+
+    # Mutable >= 512-byte buffer with > 50% consumed triggers memmove compaction in <<.
+    chunk1 = " " * 500 + '{"a":1,"b":"unterm'
+    chunk2 = '","a":2}[1,2,3]'
+    parser = new_parser
+    parser << chunk1
+    refute parser.parse
+    parser << chunk2
+    error = assert_raise(JSON::ParserError) { parser.parse }
+    assert_equal 'duplicate key "a"', error.message
+    assert_equal "$.a", error.json_path
+    assert_equal chunk1.bytesize + 8, parser.parsed_bytes
+    refute_predicate parser, :eos?
+    assert_equal "[1,2,3]", parser.rest
+
+    # Small mutable buffer appended in place without compaction must not rewind
+    # cursor backwards before initial_cursor.
+    chunk1 = '{"a":1,"b":"unterm'
+    chunk2 = '","a":2}[1,2,3]'
+    parser = new_parser
+    parser << chunk1
+    refute parser.parse
+    parser << chunk2
+    error = assert_raise(JSON::ParserError) { parser.parse }
+    assert_equal 'duplicate key "a"', error.message
+    assert_equal "$.a", error.json_path
+    assert_equal chunk1.bytesize + 8, parser.parsed_bytes
+    refute_predicate parser, :eos?
+    assert_equal "[1,2,3]", parser.rest
+  end
+
+  def test_duplicate_key_error_preserves_cursor_in_nested_objects_across_chunks
+    # Inner object fails with duplicate key across chunks while outer is open.
+    chunk1 = (" " * 50 + '{"outer":{"a":1,').freeze
+    parser = new_parser
+    parser << chunk1
+    refute parser.parse
+    parser << '"a":2}}[1,2,3]'
+    error = assert_raise(JSON::ParserError) { parser.parse }
+    assert_equal 'duplicate key "a"', error.message
+    assert_equal "$.outer.a", error.json_path
+    assert_equal chunk1.bytesize + 6, parser.parsed_bytes
+    refute_predicate parser, :eos?
+    assert_equal "}[1,2,3]", parser.rest
+
+    # Inner object closes across chunks, then outer object fails with duplicate key.
+    chunk1 = (" " * 50 + '{"a":{"x":1').freeze
+    parser = new_parser
+    parser << chunk1
+    refute parser.parse
+    parser << '},"a":2}[1,2,3]'
+    error = assert_raise(JSON::ParserError) { parser.parse }
+    assert_equal 'duplicate key "a"', error.message
+    assert_equal "$.a", error.json_path
+    assert_equal chunk1.bytesize + 8, parser.parsed_bytes
+    refute_predicate parser, :eos?
+    assert_equal "[1,2,3]", parser.rest
+  end
+
+  def test_duplicate_key_error_after_prior_error_does_not_underflow_parsed_bytes
+    parser = new_parser(max_nesting: 1)
+    parser << '{"a":1,"b":{2,"a":3}[1,2]'
+    assert_raise(JSON::NestingError) { parser.parse }
+    assert_equal 12, parser.parsed_bytes
+    assert_equal '2,"a":3}[1,2]', parser.rest
+
+    error = assert_raise(JSON::ParserError) { parser.parse }
+    assert_equal 'duplicate key "a"', error.message
+    assert_equal "$.a", error.json_path
+    assert_equal 8, parser.parsed_bytes
+    refute_predicate parser, :eos?
+    assert_equal "[1,2]", parser.rest
+  end
+
+  def test_nesting_error_does_not_leak_nesting_depth
+    parser = new_parser(max_nesting: 1)
+    parser << '[[1]'
+    assert_raise(JSON::NestingError) { parser.parse }
+    assert parser.parse
+    assert_equal [1], parser.value
+
+    parser << '[2]'
+    assert parser.parse
+    assert_equal [2], parser.value
+
+    parser = new_parser(max_nesting: 1)
+    parser << '{"a":{1}'
+    assert_raise(JSON::NestingError) { parser.parse }
+    assert parser.parse
+    assert_equal({ "a" => 1 }, parser.value)
+
+    parser << '{"b":2}'
+    assert parser.parse
+    assert_equal({ "b" => 2 }, parser.value)
+  end
+
   def test_spill_rvalue_stack
     expected = [1] * 1000
     @parser << JSON.dump(expected)
@@ -720,6 +1038,13 @@ class JSONResumageParserTest < Test::Unit::TestCase
     assert_raise TypeError do
       @parser.send(:initialize)
     end
+  end
+
+  def test_dup_and_clone_are_not_supported
+    parser = new_parser(symbolize_names: true)
+    parser << '{"a":1'
+    assert_raise(NoMethodError) { parser.dup }
+    assert_raise(NoMethodError) { parser.clone }
   end
 
   def test_zero_mantissa_and_leading_zero_exponents

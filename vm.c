@@ -946,8 +946,8 @@ extern unsigned int redblack_buffer_size;
 static VALUE
 vm_stat(int argc, VALUE *argv, VALUE self)
 {
-    static VALUE sym_constant_cache_invalidations, sym_constant_cache_misses, sym_global_cvar_state, sym_next_shape_id;
-    static VALUE sym_shape_cache_size;
+    VALUE sym_constant_cache_invalidations, sym_constant_cache_misses, sym_global_cvar_state, sym_next_shape_id;
+    VALUE sym_shape_cache_size;
     VALUE arg = Qnil;
     VALUE hash = Qnil, key = Qnil;
 
@@ -1766,6 +1766,38 @@ proc_isolate_env(VALUE self, rb_proc_t *proc, VALUE read_only_variables, struct 
     return true;
 }
 
+/*
+ * Makes a Proc from Method#to_proc callable from any Ractor, in place. It
+ * always calls the Method's receiver, so that must already be shareable.
+ */
+static bool
+proc_isolate_method(VALUE self, rb_proc_t *proc, VALUE method, struct rb_ractor_error_chain *chain, VALUE *exception)
+{
+    VALUE recv = rb_method_receiver(method);
+    bool looped = false;
+    if (!rb_ractor_shareable_p_chain_nested(recv, chain, &looped)) {
+        if (chain && !looped) {
+            rb_ractor_error_chain_append(chain, "\n  from Method receiver (an instance of %"PRIsVALUE")",
+                                         rb_ractor_error_chain_class_name(recv, chain));
+        }
+        if (exception) {
+            *exception = rb_exc_new_str(rb_eRactorIsolationError,
+                                        rb_sprintf("can not make a shareable Proc because the receiver of %+"PRIsVALUE" is not shareable",
+                                                   method));
+        }
+        return false;
+    }
+
+    const struct vm_ifunc *ifunc = rb_method_proc_shareable_ifunc(method, proc->block.as.captured.code.ifunc);
+    RB_OBJ_WRITE(self, &proc->block.as.captured.code.val, (VALUE)ifunc);
+    RB_OBJ_WRITE(self, &proc->block.as.captured.self, (VALUE)ifunc->data);
+    if (!proc_isolate_env(self, proc, Qfalse, chain, exception)) {
+        return false;
+    }
+    proc->header.is_isolated = TRUE;
+    return true;
+}
+
 static bool
 proc_shared_outer_variables(struct rb_id_table *outer_variables, const char *message, VALUE *read_only_variables, VALUE *exception)
 {
@@ -1854,10 +1886,27 @@ rb_proc_ractor_make_shareable_continue(VALUE self, VALUE replace_self, struct rb
         proc->header.is_isolated = TRUE;
     }
     else {
+        rb_proc_t *proc = (rb_proc_t *)RTYPEDDATA_DATA(self);
         const struct rb_block *block = vm_proc_block(self);
-        if (block->type != block_type_symbol) rb_raise(rb_eRuntimeError, "not supported yet");
+        VALUE method;
 
-        VM_ASSERT(vm_block_self(block) == Qundef);
+        if (block->type == block_type_symbol) {
+            VM_ASSERT(vm_block_self(block) == Qundef);
+        }
+        else if (proc->block.type == block_type_ifunc &&
+                 RTEST(method = rb_method_proc_method(proc->block.as.captured.code.ifunc))) {
+            // replace_self is ignored: the Proc always calls the Method's receiver
+            if (!proc_isolate_method(self, proc, method, chain, exception)) {
+                return false;
+            }
+        }
+        else {
+            if (exception) {
+                *exception = rb_exc_new_str(rb_eRactorIsolationError,
+                                            rb_sprintf("can not make a shareable Proc from %+"PRIsVALUE, self));
+            }
+            return false;
+        }
     }
 
     RB_OBJ_SET_FROZEN_SHAREABLE(self);

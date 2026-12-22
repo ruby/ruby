@@ -374,9 +374,9 @@ init_copy(VALUE dest, VALUE obj)
     if (OBJ_FROZEN(dest)) {
         rb_raise(rb_eTypeError, "[bug] frozen object (%s) allocated", rb_obj_classname(dest));
     }
-    RBASIC(dest)->flags &= ~T_MASK;
-    // Copies the shape id from obj to dest
-    RBASIC(dest)->flags |= RBASIC(obj)->flags & T_MASK;
+    if (BUILTIN_TYPE(dest) != BUILTIN_TYPE(obj)) {
+        rb_raise(rb_eTypeError, "can't copy %s", rb_obj_classname(obj));
+    }
     switch (BUILTIN_TYPE(obj)) {
       case T_IMEMO:
         rb_bug("Unreachable");
@@ -1041,6 +1041,10 @@ rb_class_search_ancestor(VALUE cl, VALUE c)
  *    inherited(subclass)
  *
  * Callback invoked whenever a subclass of the current class is created.
+ *
+ * This is an ordinary method call on the direct superclass of the new class,
+ * so only the nearest definition of the hook runs. A definition in a subclass
+ * hides those of its ancestors unless it calls +super+.
  *
  * Example:
  *
@@ -2219,13 +2223,11 @@ rb_class_s_new(int argc, VALUE *argv, VALUE self)
     else {
         super = argv[0];
         rb_check_inheritable(super);
-        RUBY_ASSERT(RCLASS_INITIALIZED_P(super));
     }
     klass = rb_class_alloc_with_struct_inline_field_of(super);
     rb_class_set_super(klass, super);
     RCLASS_SET_MAX_IV_COUNT(klass, RCLASS_MAX_IV_COUNT(super));
     RCLASS_SET_ALLOCATOR(klass, RCLASS_ALLOCATOR(super));
-    rb_class_set_initialized(klass);
     rb_make_metaclass(klass, RBASIC(super)->klass);
     rb_class_inherited(super, klass);
     rb_mod_initialize_exec(klass);
@@ -2296,7 +2298,6 @@ class_get_alloc_func(VALUE klass)
 {
     rb_alloc_func_t allocator;
 
-    RUBY_ASSERT(RCLASS_INITIALIZED_P(klass));
     if (RCLASS_SINGLETON_P(klass)) {
         rb_raise(rb_eTypeError, "can't create instance of singleton class");
     }
@@ -2311,7 +2312,6 @@ class_get_alloc_func(VALUE klass)
 rb_alloc_func_t
 rb_zjit_class_get_alloc_func(VALUE klass)
 {
-    assert(RCLASS_INITIALIZED_P(klass));
     assert(!RCLASS_SINGLETON_P(klass));
     return rb_get_alloc_func(klass);
 }

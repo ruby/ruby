@@ -26,6 +26,7 @@
 #include "internal/rational.h"
 #include "internal/set.h"
 #include "internal/string.h"
+#include "internal/util.h"
 #include "internal/vm.h"
 #include "probes.h"
 #include "ruby/encoding.h"
@@ -3670,8 +3671,8 @@ rb_ary_sort_bang(VALUE ary)
         data.ary = tmp;
         data.receiver = ary;
         RARRAY_PTR_USE(tmp, ptr, {
-            ruby_qsort(ptr, len, sizeof(VALUE),
-                       rb_block_given_p()?sort_1:sort_2, &data);
+            rb_qsort_in_place(ptr, len, sizeof(VALUE),
+                              rb_block_given_p()?sort_1:sort_2, &data);
         }); /* WB: no new reference */
         rb_ary_modify(ary);
         if (ARY_EMBED_P(tmp)) {

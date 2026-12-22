@@ -159,6 +159,16 @@ class TestArgf < Test::Unit::TestCase
     f.close
   end
 
+  def test_allocate_readlines
+    assert_in_out_err(["-e", "p ARGF.class.allocate.argv"], "", ["[]"], [], timeout: 10)
+    assert_in_out_err(["-e", "p ARGF.class.allocate.readlines"], "a\n", ['["a\n"]'], [], timeout: 10)
+    assert_in_out_err(["-e", "p ARGF.class.allocate.to_a"], "", ["[]"], [], timeout: 10)
+  end
+
+  def test_initialize_copy_from_allocated
+    assert_in_out_err(["-e", "ARGF.send(:initialize_copy, ARGF.class.allocate); p ARGF.readlines"], "a\n", ['["a\n"]'], [], timeout: 10)
+  end
+
   def test_inplace
     assert_in_out_err(["-", @t1.path, @t2.path, @t3.path],
                       "#{<<~"{#"}\n#{<<~'};'}")
@@ -1130,6 +1140,19 @@ class TestArgf < Test::Unit::TestCase
       ARGV.replace(["-"])
       assert_equal(["x\n", nil], [gets, gets])
       assert_equal("\xff".b * 200, buf)
+    };
+  end
+
+  def test_stale_stdin_not_io
+    assert_separately([], "#{<<~"{#"}\n#{<<~'};'}")
+    {#
+      o = Object.new
+      def o.binmode = self
+      $stdin = o
+      ARGV.replace(["-"])
+      ARGF.file
+      $stdin = STDIN
+      assert_same(o, ARGF.binmode)
     };
   end
 

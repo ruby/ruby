@@ -10,6 +10,8 @@
 
 #include "rubysocket.h"
 
+static ID keyword_ids[5];
+
 /*
  * call-seq:
  *    TCPSocket.new(remote_host, remote_port, local_host=nil, local_port=nil, resolv_timeout: nil, connect_timeout: nil, open_timeout: nil, fast_fallback: true)
@@ -41,21 +43,12 @@ tcp_init(int argc, VALUE *argv, VALUE sock)
     VALUE remote_host, remote_serv;
     VALUE local_host, local_serv;
     VALUE opt;
-    static ID keyword_ids[5];
     VALUE kwargs[5];
     VALUE resolv_timeout = Qnil;
     VALUE connect_timeout = Qnil;
     VALUE open_timeout = Qnil;
     VALUE fast_fallback = Qnil;
     VALUE test_mode_settings = Qnil;
-
-    if (!keyword_ids[0]) {
-        CONST_ID(keyword_ids[0], "resolv_timeout");
-        CONST_ID(keyword_ids[1], "connect_timeout");
-        CONST_ID(keyword_ids[2], "open_timeout");
-        CONST_ID(keyword_ids[3], "fast_fallback");
-        CONST_ID(keyword_ids[4], "test_mode_settings");
-    }
 
     rb_scan_args(argc, argv, "22:", &remote_host, &remote_serv,
                         &local_host, &local_serv, &opt);
@@ -101,6 +94,12 @@ rsock_init_tcpsocket(void)
      *   s.close             # close socket when done
      *
      */
+    keyword_ids[0] = rb_intern("resolv_timeout");
+    keyword_ids[1] = rb_intern("connect_timeout");
+    keyword_ids[2] = rb_intern("open_timeout");
+    keyword_ids[3] = rb_intern("fast_fallback");
+    keyword_ids[4] = rb_intern("test_mode_settings");
+
     rb_cTCPSocket = rb_define_class("TCPSocket", rb_cIPSocket);
     rb_define_method(rb_cTCPSocket, "initialize", tcp_init, -1);
 }
