@@ -7879,7 +7879,7 @@ cloexec_range_from(int lowfd, int maxhint, VALUE noclose_fds)
             start = fd + 1;
         }
     }
-    return close_range(start, ~0U, CLOSE_RANGE_CLOEXEC);
+    return close_range(start, UINT_MAX, CLOSE_RANGE_CLOEXEC);
 }
 #endif
 
