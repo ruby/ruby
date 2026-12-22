@@ -534,15 +534,13 @@ void rb_cvar_set(VALUE klass, ID name, VALUE val);
 /**
  * Obtains a value from a class variable.
  *
- * @param[in]  klass             Target class.
- * @param[in]  name              Variable name.
- * @exception  rb_eNameError     Uninitialised class variable.
- * @exception  rb_eRuntimeError  `[Bug#14541]` situation.
+ * @param[in]  klass                   Target class.
+ * @param[in]  name                    Variable name.
+ * @exception  rb_eNameError           Uninitialised class variable.
+ * @exception  rb_eRuntimeError        `[Bug#14541]` situation.
+ * @exception  Ractor::IsolationError  The variable holds  an unshareable value
+ *                                     in a class owned by another Ractor.
  * @return     Class variable named `name` under `klass`.
- *
- * @internal
- *
- * Above description is in fact inaccurate.  This API interfaces with Ractors.
  */
 VALUE rb_cvar_get(VALUE klass, ID name);
 
