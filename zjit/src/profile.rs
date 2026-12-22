@@ -392,10 +392,6 @@ impl ProfiledType {
         Self { class: VALUE(0), shape: INVALID_SHAPE_ID, flags: Flags::none() }
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.class == VALUE(0)
-    }
-
     pub fn class(&self) -> VALUE {
         debug_assert!(!self.flags.is_shape_only(), "shape-only ProfiledType has no class");
         self.class

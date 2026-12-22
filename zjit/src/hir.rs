@@ -4393,7 +4393,6 @@ impl Function {
         }
         let proxy_class = unsafe { rb_block_param_proxy }.class_of();
         summary.buckets().iter()
-            .filter(|profiled_type| !profiled_type.is_empty())
             .try_fold(false, |saw_proxy, profiled_type| {
                 if profiled_type.class() == proxy_class {
                     Some(true)
@@ -5035,7 +5034,7 @@ impl Function {
     /// If every profiled type is a String, Array, or Hash of the same class and flags, differing
     /// only in its shape ID (which depends on the slot size), return the first one.
     fn single_class_ignoring_slot_size(buckets: &[ProfiledType]) -> Option<ProfiledType> {
-        let mut types = buckets.iter().filter(|profiled_type| !profiled_type.is_empty());
+        let mut types = buckets.iter();
         let first = *types.next()?;
         if first.flags().is_immediate() || first.flags().is_t_object()
             || !Type::from_profiled_type(first).is_subtype(types::String.union(types::Array).union(types::Hash)) {
@@ -5106,7 +5105,7 @@ impl Function {
         if summary.is_megamorphic() || summary.is_skewed_megamorphic() {
             return None;
         }
-        summary.buckets().iter().filter(|profiled_type| !profiled_type.is_empty())
+        summary.buckets().iter()
             .map(|&profiled_type| Type::from_profiled_type(profiled_type))
             .reduce(|acc, ty| acc.union(ty))
     }
@@ -10052,7 +10051,6 @@ impl ProfileOracle {
 fn polymorphic_arms(summary: &TypeDistributionSummary) -> Vec<(Type, Vec<ProfiledType>)> {
     let mut arms: Vec<(Type, Vec<ProfiledType>)> = Vec::with_capacity(summary.buckets().len());
     for &profiled_type in summary.buckets() {
-        if profiled_type.is_empty() { break; }
         let expected = Type::from_profiled_type(profiled_type);
         match arms.iter_mut().find(|(ty, _)| ty.bit_equal(expected)) {
             Some((_, buckets)) => buckets.push(profiled_type),
@@ -10625,8 +10623,6 @@ fn add_iseq_to_hir(
                         // same shape can share code.
                         let mut seen_shape = Vec::with_capacity(summary.buckets().len());
                         for &profiled_type in summary.buckets() {
-                            // End of the buckets
-                            if profiled_type.is_empty() { break; }
                             let Some(profiled_shape) = can_optimize(profiled_type) else { continue };
                             if seen_shape.contains(&profiled_shape) { continue; }
                             seen_shape.push(profiled_shape);
@@ -11600,9 +11596,6 @@ fn add_iseq_to_hir(
                         if can_direct_invoke_block(flags)
                             && (summary.is_monomorphic() || summary.is_polymorphic() || summary.is_skewed_polymorphic()) {
                             for &profiled_type in summary.buckets() {
-                                if profiled_type.is_empty() {
-                                    break;
-                                }
                                 let obj = profiled_type.class();
                                 if unsafe { rb_IMEMO_TYPE_P(obj, imemo_iseq) == 1 } {
                                     let iseq = obj.as_iseq();
@@ -11677,10 +11670,8 @@ fn add_iseq_to_hir(
                     let self_param = fun.guard_heap(block, self_param, exit_id);
                     // Filter out profiled types we don't care to optimize
                     let profiled_types = summary.buckets().iter().filter(|profiled_type| {
-                        // Don't read past the end of the profiled types
-                        !profiled_type.is_empty()
                         // Instance variable lookups on immediate values are always nil; don't bother
-                        && !profiled_type.flags().is_immediate()
+                        !profiled_type.flags().is_immediate()
                         // Too-complex shapes use hash tables for ivars;
                         // rb_shape_get_iv_index doesn't work for them.
                         // Let the fallthrough GetIvar handle these.
@@ -11721,9 +11712,6 @@ fn add_iseq_to_hir(
                     let mut specs = Vec::with_capacity(summary.buckets().len());
                     let mut unoptimized_reason = None;
                     for &profiled_type in summary.buckets() {
-                        if profiled_type.is_empty() {
-                            continue;
-                        }
                         let shape = if profiled_type.flags().is_immediate() {
                             INVALID_SHAPE_ID
                         } else {
