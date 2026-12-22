@@ -160,6 +160,10 @@
 
 #ifdef RUBY
 
+/* The interrupts may raise (e.g. Thread#raise). rb_reg_check_ints() keeps
+   that from jumping out of the matcher, which would leak what it holds. The
+   matcher frees it and returns ONIGERR_INTERRUPTED, and onig_match() or
+   onig_search() raises again. */
 # define CHECK_INTERRUPT_IN_MATCH_AT do { \
   msa->counter++; \
   if (msa->counter >= 128) { \
@@ -167,9 +171,14 @@
     if (rb_reg_timeout_p(reg, &msa->end_time)) { \
       goto timeout; \
     } \
-    rb_thread_check_ints(); \
+    msa->interrupt_state = rb_reg_check_ints(); \
+    if (msa->interrupt_state) { \
+      goto interrupted; \
+    } \
   } \
 } while(0)
+/* Internal to the matcher: never returned to the users of the Onigmo API. */
+# define ONIGERR_INTERRUPTED                               -1100
 # define onig_st_init_table                  st_init_table
 # define onig_st_init_table_with_size        st_init_table_with_size
 # define onig_st_init_numtable               st_init_numtable
@@ -912,6 +921,9 @@ typedef struct {
   int   state_check_buff_size;
 #endif
   int counter;
+#ifdef RUBY
+  int interrupt_state; /* the tag state of what an interrupt raised */
+#endif
   /* rb_hrtime_t from hrtime.h */
 #ifdef MY_RUBY_BUILD_MAY_TIME_TRAVEL
   int128_t end_time;
@@ -981,7 +993,7 @@ PRINTF_ARGS(extern void onig_snprintf_with_pattern(UChar buf[], int bufsize, Oni
 extern int  onig_bbuf_init(BBuf* buf, OnigDistance size);
 extern int  onig_compile(regex_t* reg, const UChar* pattern, const UChar* pattern_end, OnigErrorInfo* einfo);
 #ifdef RUBY
-extern int  onig_compile_ruby(regex_t* reg, const UChar* pattern, const UChar* pattern_end, OnigErrorInfo* einfo, const char *sourcefile, int sourceline);
+extern int  onig_compile_ruby(regex_t* reg, const UChar* pattern, const UChar* pattern_end, OnigErrorInfo* einfo, const char *sourcefile, int sourceline, VALUE *warnings);
 #endif
 extern void onig_transfer(regex_t* to, regex_t* from);
 extern int  onig_is_code_in_cc(OnigEncoding enc, OnigCodePoint code, CClassNode* cc);
@@ -1004,6 +1016,8 @@ extern int onig_st_insert_strend(hash_table_type* table, const UChar* str_key, c
 extern size_t onig_memsize(const regex_t *reg);
 extern size_t onig_region_memsize(const struct re_registers *regs);
 bool rb_reg_timeout_p(regex_t *reg, void *end_time);
+int rb_reg_check_ints(void);
+void rb_reg_warn(VALUE *kept, const char *sourcefile, int sourceline, const char *msg);
 #endif
 
 RUBY_SYMBOL_EXPORT_END

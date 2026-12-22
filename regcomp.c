@@ -5848,14 +5848,15 @@ extern int
 onig_compile(regex_t* reg, const UChar* pattern, const UChar* pattern_end,
              OnigErrorInfo* einfo)
 {
-  return onig_compile_ruby(reg, pattern, pattern_end, einfo, NULL, 0);
+  return onig_compile_ruby(reg, pattern, pattern_end, einfo, NULL, 0, NULL);
 }
 #endif
 
 #ifdef RUBY
 extern int
 onig_compile_ruby(regex_t* reg, const UChar* pattern, const UChar* pattern_end,
-              OnigErrorInfo* einfo, const char *sourcefile, int sourceline)
+              OnigErrorInfo* einfo, const char *sourcefile, int sourceline,
+              VALUE *warnings)
 #else
 extern int
 onig_compile(regex_t* reg, const UChar* pattern, const UChar* pattern_end,
@@ -5881,6 +5882,7 @@ onig_compile(regex_t* reg, const UChar* pattern, const UChar* pattern_end,
 #ifdef RUBY
   scan_env.sourcefile = sourcefile;
   scan_env.sourceline = sourceline;
+  scan_env.warnings = warnings;
 #endif
 
 #ifdef ONIG_DEBUG
