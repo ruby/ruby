@@ -58,17 +58,14 @@ void rb_reset_random_seed(void);
 /**
  * Generates a String of random bytes.
  *
- * @param[in,out]  rnd  An instance of ::rb_cRandom.
- * @param[in]      n    Requested number of bytes.
+ * @param[in,out]  rnd             An object of  a ::rb_random_t descendant, or
+ *                                 an RNG-like object responding to `#bytes`.
+ * @param[in]      n               Requested number of bytes.
+ * @exception      rb_eTypeError   `bytes(n)` returned a non-String.
+ * @exception      rb_eRangeError  `bytes(n)` returned the wrong byte length.
  * @return         An instance of ::rb_cString, of binary, of `n` bytes length,
- *                 whose contents are random bits.
- *
- * @internal
- *
- * @shyouhei doesn't know if this is an  Easter egg or an official feature, but
- * this function can  take a wider range of objects,  such as `Socket::Ifaddr`.
- * The arguments are just silently ignored and the default RNG is used instead,
- * if they are non-RNG.
+ *                 from  the  generator.  A  custom  generator  can supply  the
+ *                 result through its public `bytes(n)` method.
  */
 VALUE rb_random_bytes(VALUE rnd, rb_len_t n);
 
