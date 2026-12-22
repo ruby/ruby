@@ -1321,6 +1321,41 @@ class TestGemPackage < Gem::Package::TarTestCase
     assert_equal "hi", File.read(extracted)
   end
 
+  def test_extract_tar_gz_checks_symlink_parent_before_creating_it
+    omit "Symlinks not supported or not enabled" unless symlink_supported?
+
+    package = Gem::Package.new @gem
+
+    destination_subdir = File.join @destination, "subdir"
+    outside = File.join @destination, "outside"
+    FileUtils.mkdir_p [destination_subdir, outside]
+
+    link_target = File.join File.realpath(destination_subdir), "file.rb"
+    pend "TMPDIR seems too long to add it as symlink into tar" if link_target.size > 100
+
+    tgz_io = util_tar_gz do |tar|
+      tar.add_symlink "lib/link", link_target, 0o644
+      tar.add_file    "file.rb", 0o644 do |io|
+        io.write "hi"
+      end
+    end
+
+    lib = File.join destination_subdir, "lib"
+    package.define_singleton_method(:verbose) do |path|
+      next unless path == link_target
+      File.rename lib, "#{lib}.old"
+      File.symlink outside, lib
+    end
+
+    e = assert_raise(Gem::Package::PathError) do
+      package.extract_tar_gz tgz_io, destination_subdir
+    end
+
+    assert_equal("installing into parent path #{File.realpath(outside)} of " \
+                 "#{File.realpath(destination_subdir)} is not allowed", e.message)
+    assert_empty Dir.children(outside)
+  end
+
   def test_extract_symlink_parent_doesnt_delete_user_dir
     package = Gem::Package.new @gem
 
