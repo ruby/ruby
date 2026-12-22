@@ -30,12 +30,6 @@ nonblocking_fiber(rb_fiber_t *fiber)
     return fiber;
 }
 
-struct queue_sleep_arg {
-    VALUE self;
-    VALUE timeout;
-    rb_hrtime_t end;
-};
-
 #define MUTEX_ALLOW_TRAP FL_USER1
 
 static void
@@ -81,6 +75,7 @@ static void rb_mutex_abandon_keeping_mutexes(rb_thread_t *th);
 static void rb_mutex_abandon_locking_mutex(rb_thread_t *th);
 #endif
 static const char* rb_mutex_unlock_th(rb_mutex_t *mutex, rb_thread_t *th, rb_serial_t ec_serial);
+static void mutex_wakeup_one(rb_mutex_t *mutex);
 
 static size_t
 rb_mutex_num_waiting(rb_mutex_t *mutex)
@@ -274,6 +269,54 @@ mutex_args_init(struct mutex_args *args, VALUE mutex)
     args->ec = GET_EC();
 }
 
+struct mutex_wait_arg {
+    const struct mutex_args *args;
+    struct sync_waiter *waiter;
+    bool done;
+};
+
+/* An unlock may have woken this waiter before it raised; pass the wakeup on. */
+static VALUE
+mutex_wait_done(VALUE p)
+{
+    const struct mutex_wait_arg *arg = (struct mutex_wait_arg *)p;
+    rb_mutex_t *mutex = arg->args->mutex;
+
+    if (!arg->done && !mutex_locked_p(mutex)) {
+        mutex_wakeup_one(mutex);
+    }
+    return Qnil;
+}
+
+static VALUE
+mutex_scheduler_block(VALUE p)
+{
+    struct mutex_wait_arg *arg = (struct mutex_wait_arg *)p;
+
+    call_rb_fiber_scheduler_block(arg->args->self);
+    arg->done = true;
+    return Qnil;
+}
+
+static VALUE
+mutex_scheduler_block_done(VALUE p)
+{
+    const struct mutex_wait_arg *arg = (struct mutex_wait_arg *)p;
+
+    delete_from_waitq((VALUE)arg->waiter);
+    return mutex_wait_done(p);
+}
+
+static VALUE
+mutex_check_ints(VALUE p)
+{
+    struct mutex_wait_arg *arg = (struct mutex_wait_arg *)p;
+
+    RUBY_VM_CHECK_INTS_BLOCKING(arg->args->ec);
+    arg->done = true;
+    return Qnil;
+}
+
 static VALUE
 do_mutex_lock(struct mutex_args *args, int interruptible_p)
 {
@@ -309,7 +352,8 @@ do_mutex_lock(struct mutex_args *args, int interruptible_p)
 
                 ccan_list_add_tail(&mutex->waitq, &sync_waiter.node);
 
-                rb_ensure(call_rb_fiber_scheduler_block, self, delete_from_waitq, (VALUE)&sync_waiter);
+                struct mutex_wait_arg wait_arg = {.args = args, .waiter = &sync_waiter};
+                rb_ensure(mutex_scheduler_block, (VALUE)&wait_arg, mutex_scheduler_block_done, (VALUE)&wait_arg);
 
                 if (!mutex->ec_serial) {
                     mutex_set_owner(mutex, th, ec_serial);
@@ -328,15 +372,8 @@ do_mutex_lock(struct mutex_args *args, int interruptible_p)
 
                 RUBY_DEBUG_LOG("%p wait", mutex);
 
-                // similar code with `sleep_forever`, but
-                // sleep_forever(SLEEP_DEADLOCKABLE) raises an exception.
-                // Ensure clause is needed like but `rb_ensure` a bit slow.
-                //
-                //   begin
-                //     sleep_forever(th, SLEEP_DEADLOCKABLE);
-                //   ensure
-                //     ccan_list_del(&sync_waiter.node);
-                //   end
+                // No ensure around the sleep: native_sleep() does not raise;
+                // exceptions come from the interrupt check below.
                 enum rb_thread_status prev_status = th->status;
                 th->status = THREAD_STOPPED_FOREVER;
                 rb_ractor_sleeper_threads_inc(th->ractor);
@@ -370,7 +407,8 @@ do_mutex_lock(struct mutex_args *args, int interruptible_p)
                     mutex->th = NULL;
                     mutex->ec_serial = 0;
                 }
-                RUBY_VM_CHECK_INTS_BLOCKING(th->ec); /* may release mutex */
+                struct mutex_wait_arg wait_arg = {.args = args};
+                rb_ensure(mutex_check_ints, (VALUE)&wait_arg, mutex_wait_done, (VALUE)&wait_arg); /* may release mutex */
                 if (!mutex->ec_serial) {
                     mutex_set_owner(mutex, th, ec_serial);
                 }
@@ -447,17 +485,24 @@ rb_mutex_unlock_th(rb_mutex_t *mutex, rb_thread_t *th, rb_serial_t ec_serial)
         return "Attempt to unlock a mutex which is locked by another thread/fiber";
     }
 
-    struct sync_waiter *cur = 0, *next;
-
     mutex->ec_serial = 0;
     thread_mutex_remove(th, mutex);
+    mutex_wakeup_one(mutex);
+
+    return NULL;
+}
+
+static void
+mutex_wakeup_one(rb_mutex_t *mutex)
+{
+    struct sync_waiter *cur = 0, *next;
 
     ccan_list_for_each_safe(&mutex->waitq, cur, next, node) {
         ccan_list_del_init(&cur->node);
 
         if (cur->th->scheduler != Qnil && cur->fiber) {
             rb_fiber_scheduler_unblock(cur->th->scheduler, cur->self, rb_fiberptr_self(cur->fiber));
-            return NULL;
+            return;
         }
         else {
             switch (cur->th->status) {
@@ -465,7 +510,7 @@ rb_mutex_unlock_th(rb_mutex_t *mutex, rb_thread_t *th, rb_serial_t ec_serial)
               case THREAD_STOPPED_FOREVER: /* likely (rb_mutex_lock) */
                 RUBY_DEBUG_LOG("wakeup th:%u", rb_th_serial(cur->th));
                 rb_threadptr_interrupt(cur->th);
-                return NULL;
+                return;
               case THREAD_STOPPED: /* probably impossible */
               case THREAD_KILLED: /* not sure about this, possible in exit GC? */
                 /* MSVC 14.52 for ARM64 crashes with /Os on two separate rb_bug calls here */
@@ -473,9 +518,6 @@ rb_mutex_unlock_th(rb_mutex_t *mutex, rb_thread_t *th, rb_serial_t ec_serial)
             }
         }
     }
-
-    // We did not find any threads to wake up, so we can just return with no error:
-    return NULL;
 }
 
 static void
@@ -975,21 +1017,28 @@ queue_do_push(VALUE self, struct rb_queue *q, VALUE obj)
     return self;
 }
 
-static VALUE
-queue_sleep(VALUE _args)
-{
-    struct queue_sleep_arg *args = (struct queue_sleep_arg *)_args;
-    rb_thread_sleep_deadly_allow_spurious_wakeup(args->self, args->timeout, args->end);
-    return Qnil;
-}
-
 struct queue_waiter {
+    /* on the wait list of as; the *_sleep_done remove it and update as */
     struct sync_waiter w;
     union {
         struct rb_queue *q;
         struct rb_szqueue *sq;
     } as;
+    /* for queue_sleep, with w.self */
+    VALUE timeout;
+    rb_hrtime_t end;
+    /* set by queue_sleep when it returns; read by the *_sleep_done */
+    bool done;
 };
+
+static VALUE
+queue_sleep(VALUE p)
+{
+    struct queue_waiter *qw = (struct queue_waiter *)p;
+    rb_thread_sleep_deadly_allow_spurious_wakeup(qw->w.self, qw->timeout, qw->end);
+    qw->done = true;
+    return Qnil;
+}
 
 static VALUE
 queue_sleep_done(VALUE p)
@@ -998,6 +1047,11 @@ queue_sleep_done(VALUE p)
 
     ccan_list_del(&qw->w.node);
     qw->as.q->num_waiting--;
+
+    /* a push may have woken this waiter before it raised */
+    if (!qw->done && qw->as.q->len > 0) {
+        wakeup_one(&qw->as.q->waitq);
+    }
 
     return Qfalse;
 }
@@ -1009,6 +1063,11 @@ szqueue_sleep_done(VALUE p)
 
     ccan_list_del(&qw->w.node);
     qw->as.sq->num_waiting_push--;
+
+    /* a pop may have woken this waiter before it raised */
+    if (!qw->done && qw->as.sq->q.len < qw->as.sq->max) {
+        wakeup_one(szqueue_pushq(qw->as.sq));
+    }
 
     return Qfalse;
 }
@@ -1037,7 +1096,9 @@ queue_do_pop(rb_execution_context_t *ec, VALUE self, struct rb_queue *q, VALUE n
 
             struct queue_waiter queue_waiter = {
                 .w = {.self = self, .th = ec->thread_ptr, .fiber = nonblocking_fiber(ec->fiber_ptr)},
-                .as = {.q = q}
+                .as = {.q = q},
+                .timeout = timeout,
+                .end = end,
             };
 
             struct ccan_list_head *waitq = &q->waitq;
@@ -1045,13 +1106,7 @@ queue_do_pop(rb_execution_context_t *ec, VALUE self, struct rb_queue *q, VALUE n
             ccan_list_add_tail(waitq, &queue_waiter.w.node);
             queue_waiter.as.q->num_waiting++;
 
-            struct queue_sleep_arg queue_sleep_arg = {
-                .self = self,
-                .timeout = timeout,
-                .end = end
-            };
-
-            rb_ensure(queue_sleep, (VALUE)&queue_sleep_arg, queue_sleep_done, (VALUE)&queue_waiter);
+            rb_ensure(queue_sleep, (VALUE)&queue_waiter, queue_sleep_done, (VALUE)&queue_waiter);
             if (!NIL_P(timeout) && (rb_hrtime_now() >= end))
                 break;
         }
@@ -1113,7 +1168,9 @@ rb_szqueue_push(rb_execution_context_t *ec, VALUE self, VALUE object, VALUE non_
         else {
             struct queue_waiter queue_waiter = {
                 .w = {.self = self, .th = ec->thread_ptr, .fiber = nonblocking_fiber(ec->fiber_ptr)},
-                .as = {.sq = sq}
+                .as = {.sq = sq},
+                .timeout = timeout,
+                .end = end,
             };
 
             struct ccan_list_head *pushq = szqueue_pushq(sq);
@@ -1121,12 +1178,7 @@ rb_szqueue_push(rb_execution_context_t *ec, VALUE self, VALUE object, VALUE non_
             ccan_list_add_tail(pushq, &queue_waiter.w.node);
             sq->num_waiting_push++;
 
-            struct queue_sleep_arg queue_sleep_arg = {
-                .self = self,
-                .timeout = timeout,
-                .end = end
-            };
-            rb_ensure(queue_sleep, (VALUE)&queue_sleep_arg, szqueue_sleep_done, (VALUE)&queue_waiter);
+            rb_ensure(queue_sleep, (VALUE)&queue_waiter, szqueue_sleep_done, (VALUE)&queue_waiter);
             if (!NIL_P(timeout) && rb_hrtime_now() >= end) {
                 return Qnil;
             }
