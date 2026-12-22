@@ -201,6 +201,34 @@ class TestZJITCLI < Test::Unit::TestCase
     RUBY
   end
 
+  def test_zjit_enable_exception_keeps_gc_enabled
+    assert_separately(["--disable-all", "--zjit-disable"], <<~'RUBY')
+      RubyVM::ZJIT.send(:add_jit_hook, proc { raise "boom" })
+      assert_raise_with_message(RuntimeError, "boom") { RubyVM::ZJIT.enable }
+      refute_predicate RubyVM::ZJIT, :enabled?
+      gc_count = GC.count
+      300_000.times { Object.new }
+      assert_operator GC.count, :>, gc_count
+    RUBY
+
+    assert_separately(["--disable-all", "--zjit-disable"], <<~'RUBY')
+      Warning[:experimental] = false
+      gc_ran = Ractor.new do
+        err = begin
+          RubyVM::ZJIT.enable
+        rescue Ractor::IsolationError => e
+          e.class
+        end
+        raise "unexpected: #{err}" unless err == Ractor::IsolationError
+        gc_count = GC.count
+        200_000.times { Object.new }
+        GC.count > gc_count
+      end.value
+      assert gc_ran
+      refute_predicate RubyVM::ZJIT, :enabled?
+    RUBY
+  end
+
   def test_zjit_max_compile_time
     assert_runs ':ok', <<~'RUBY'
       def compiled_iseq?

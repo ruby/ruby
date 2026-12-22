@@ -647,6 +647,7 @@ typedef struct rb_objspace {
         unsigned int mode : 2;
         unsigned int immediate_sweep : 1;
         unsigned int dont_gc : 1;
+        unsigned int gc_deferred : 1;
         /* A user hold from GC.disable (kept in vm->gc.disable_holders); owner thread only. */
         unsigned int user_gc_disabled : 1;
         unsigned int dont_incremental : 1;
@@ -1544,6 +1545,7 @@ static int garbage_collect(rb_objspace_t *, unsigned int reason);
 
 static int  gc_start(rb_objspace_t *objspace, unsigned int reason);
 static void gc_rest(rb_objspace_t *objspace);
+static void heap_return_alloc_pages(rb_objspace_t *objspace);
 
 /* GC cycle events (ENTER, EXIT, START, END_MARK, END_SWEEP) are VM-wide like NEWOBJ: a hook
  * fires for the collections of every Ractor's objspace, whichever Ractor enabled it.  The
@@ -2043,6 +2045,9 @@ rb_gc_impl_gc_enable(void *objspace_ptr)
     rb_objspace_t *objspace = objspace_ptr;
 
     dont_gc_off();
+    if (RB_UNLIKELY(objspace->flags.gc_deferred) && !during_gc) {
+        heap_return_alloc_pages(objspace);
+    }
 }
 
 void
@@ -3023,6 +3028,14 @@ heap_page_resurrect(rb_objspace_t *objspace)
          * shareable and shref scans would keep walking an empty bitmap forever. */
         page->flags.has_shareable_objects = FALSE;
         page->flags.has_shref_objects = FALSE;
+        page->flags.has_remembered_objects = FALSE;
+        page->flags.has_uncollectible_wb_unprotected_objects = FALSE;
+        page->pinned_slots = 0;
+        memset(&page->mark_bits[0], 0, HEAP_PAGE_BITMAP_SIZE);
+        memset(&page->uncollectible_bits[0], 0, HEAP_PAGE_BITMAP_SIZE);
+        memset(&page->marking_bits[0], 0, HEAP_PAGE_BITMAP_SIZE);
+        memset(&page->remembered_bits[0], 0, HEAP_PAGE_BITMAP_SIZE);
+        memset(&page->pinned_bits[0], 0, HEAP_PAGE_BITMAP_SIZE);
     }
 
     return page;
@@ -3086,10 +3099,9 @@ heap_page_allocate(rb_objspace_t *objspace)
 static void
 heap_add_page(rb_objspace_t *objspace, rb_heap_t *heap, struct heap_page *page)
 {
-    /* Adding to eden heap during incremental sweeping is only allowed when GC is
-     * locally disabled; prepend before heap->sweeping_page so lazy sweeping does
-     * not sweep newly allocated objects on this page. */
-    GC_ASSERT(!heap->sweeping_page || dont_gc_val());
+    // Adding to eden heap during lazy sweeping is only allowed when GC is disabled.
+    // Prepend before heap->sweeping_page so that lazy sweeping skips this page.
+    GC_ASSERT(!heap->sweeping_page || dont_gc_val() || rb_gc_gc_disabled_global_p());
     GC_ASSERT(heap_page_in_global_empty_pages_pool(objspace, page));
 
     /* Align start to slot_size boundary */
@@ -3193,11 +3205,12 @@ heap_page_allocate_and_initialize_force(rb_objspace_t *objspace, rb_heap_t *heap
 }
 
 static void
-gc_continue(rb_objspace_t *objspace, rb_heap_t *heap)
+gc_continue_step(rb_objspace_t *objspace, rb_heap_t *heap, bool deferred)
 {
     unsigned int lock_lev;
     if (dont_gc_val()) return;
-    bool needs_gc = is_incremental_marking(objspace) || needs_continue_sweeping(objspace, heap);
+    bool needs_sweep = deferred ? is_lazy_sweeping(objspace) : needs_continue_sweeping(objspace, heap);
+    bool needs_gc = is_incremental_marking(objspace) || needs_sweep;
     if (!needs_gc) return;
 
     gc_enter(objspace, gc_enter_event_continue, &lock_lev); // takes vm barrier, try to avoid
@@ -3207,13 +3220,22 @@ gc_continue(rb_objspace_t *objspace, rb_heap_t *heap)
         if (gc_marks_continue(objspace, heap)) {
             gc_sweep(objspace);
         }
+        if (deferred) {
+            objspace->incremental_mark_step_allocated_slots = 0;
+        }
     }
 
-    if (needs_continue_sweeping(objspace, heap)) {
-        gc_sweep_continue(objspace, heap);
+    if (deferred ? is_lazy_sweeping(objspace) : needs_continue_sweeping(objspace, heap)) {
+        gc_sweep_continue(objspace, heap->free_pages == NULL ? heap : NULL);
     }
 
     gc_exit(objspace, gc_enter_event_continue, &lock_lev);
+}
+
+static void
+gc_continue(rb_objspace_t *objspace, rb_heap_t *heap)
+{
+    gc_continue_step(objspace, heap, false);
 }
 
 static void
@@ -3229,7 +3251,23 @@ heap_prepare(rb_objspace_t *objspace, rb_heap_t *heap)
     }
 
     if (dont_gc_val()) {
-        if (!heap_page_allocate_and_initialize(objspace, heap)) {
+        if (is_incremental_marking(objspace) || is_lazy_sweeping(objspace)) {
+            objspace->flags.gc_deferred = TRUE;
+        }
+        if (heap->pooled_pages) {
+            struct heap_page *page = heap->pooled_pages;
+            heap->pooled_pages = page->free_next;
+            page->free_next = NULL;
+            if (objspace->rincgc.pooled_slots >= page->free_slots) {
+                objspace->rincgc.pooled_slots -= page->free_slots;
+            }
+            else {
+                objspace->rincgc.pooled_slots = 0;
+            }
+            heap_add_freepage(heap, page);
+        }
+        else if (!heap_page_allocate_and_initialize(objspace, heap)) {
+            objspace->flags.gc_deferred = TRUE;
             heap_page_allocate_and_initialize_force(objspace, heap);
         }
         GC_ASSERT(heap->free_pages != NULL);
@@ -3598,15 +3636,33 @@ newobj_refill(rb_objspace_t *objspace, size_t heap_idx)
     rb_heap_t *heap = &heaps[heap_idx];
     VALUE obj = Qfalse;
 
+    if (RB_UNLIKELY(objspace->flags.gc_deferred) && !dont_gc_val()) {
+        objspace->flags.gc_deferred = FALSE;
+        if (is_incremental_marking(objspace) || is_lazy_sweeping(objspace)) {
+            gc_continue_step(objspace, heap, true);
+        }
+        else if (!rb_gc_gc_disabled_global_p() &&
+                 objspace->empty_pages_count == 0 && objspace->heap_pages.allocatable_bytes == 0) {
+            if (gc_start(objspace, GPR_FLAG_NEWOBJ) == FALSE) {
+                rb_memerror();
+            }
+        }
+    }
+
     /* No lock: a heap is single-writer (its owner thread, serialized by the GVL inside
      * the Ractor), the page pool has its own mutex, and a GC started from here takes
      * whatever gc_enter needs. */
     if (is_incremental_marking(objspace)) {
         /* The fast path sends us here at every region, which is far more often than the
          * step size, so step only once the regions add up to it. */
-        if (!dont_gc_val() && objspace->incremental_mark_step_allocated_slots >= INCREMENTAL_MARK_STEP_ALLOCATIONS) {
-            gc_continue(objspace, heap);
-            objspace->incremental_mark_step_allocated_slots = 0;
+        if (objspace->incremental_mark_step_allocated_slots >= INCREMENTAL_MARK_STEP_ALLOCATIONS) {
+            if (dont_gc_val()) {
+                objspace->flags.gc_deferred = TRUE;
+            }
+            else {
+                gc_continue(objspace, heap);
+                objspace->incremental_mark_step_allocated_slots = 0;
+            }
         }
 
         // Move on to the region the fast path refused to take
@@ -3664,7 +3720,7 @@ newobj_slowpath(VALUE klass, VALUE flags, rb_objspace_t *objspace, int wb_protec
             rb_bug("object allocation during garbage collection phase");
         }
 
-        if (ruby_gc_stressful) {
+        if (ruby_gc_stressful && !dont_gc_val() && !rb_gc_gc_disabled_global_p()) {
             if (!garbage_collect(objspace, GPR_FLAG_NEWOBJ)) {
                 rb_memerror();
             }
@@ -4437,6 +4493,7 @@ gc_abort_incremental_marking(rb_objspace_t *objspace)
      * cycle never reaches it, and the entries would outlive their objects. */
     rb_darray_clear(objspace->weak_references);
 
+    objspace->flags.gc_deferred = FALSE;
     gc_set_incremental_marking(objspace, FALSE);
     gc_mode_set(objspace, gc_mode_none);
 }
@@ -4445,6 +4502,8 @@ static void
 gc_abort(void *objspace_ptr)
 {
     rb_objspace_t *objspace = objspace_ptr;
+
+    objspace->flags.gc_deferred = FALSE;
 
     if (is_incremental_marking(objspace)) {
         gc_abort_incremental_marking(objspace);
@@ -5719,6 +5778,43 @@ heap_alloc_state_clear(rb_objspace_t *objspace)
     }
 }
 
+// Return active allocation pages to free_pages so that the next allocation enters newobj_refill.
+static void
+heap_return_alloc_pages(rb_objspace_t *objspace)
+{
+    for (size_t heap_idx = 0; heap_idx < HEAP_COUNT; heap_idx++) {
+        rb_heap_t *heap = &heaps[heap_idx];
+        struct heap_page *page = heap->newobj.alloc_using_page;
+        if (!page) continue;
+
+        heap_page_flush_alloc_regions(page, heap);
+        heap->newobj.alloc_using_page = NULL;
+        heap->newobj.alloc_cursor = 0;
+        heap->newobj.alloc_cursor_end = 0;
+        heap->newobj.alloc_next_region = NULL;
+
+        asan_unlock_freelist(page);
+        struct free_region *region = page->free_region;
+        if (region) {
+            int free_slots = 0;
+            while (region) {
+                rb_asan_unpoison_object((VALUE)region, false);
+                free_slots += (int)((region->end - (uintptr_t)region) / heap->slot_size);
+                struct free_region *next = region->next;
+                rb_asan_poison_object((VALUE)region);
+                region = next;
+            }
+            GC_ASSERT(free_slots > 0 && free_slots <= page->total_slots);
+            page->free_slots = free_slots;
+            asan_lock_freelist(page);
+            heap_add_freepage(heap, page);
+        }
+        else {
+            asan_lock_freelist(page);
+        }
+    }
+}
+
 static void
 gc_sweep_freeobj_hooks_page(rb_objspace_t *objspace, struct heap_page *page)
 {
@@ -5913,6 +6009,7 @@ gc_sweep_finish(rb_objspace_t *objspace)
         gc_tdata_deferred_free_trigger(objspace);
     }
 
+    objspace->flags.gc_deferred = FALSE;
     gc_event_hook(objspace, RUBY_INTERNAL_EVENT_GC_END_SWEEP);
     gc_mode_transition(objspace, gc_mode_none);
 }
@@ -9051,6 +9148,9 @@ static int
 garbage_collect(rb_objspace_t *objspace, unsigned int reason)
 {
     int ret;
+
+    if (!rb_darray_size(objspace->heap_pages.sorted)) return TRUE;
+    if (!(reason & GPR_FLAG_METHOD) && !ready_to_gc(objspace)) return TRUE;
 
 #if GC_PROFILE_MORE_DETAIL
     objspace->profile.prepare_time = getrusage_time();

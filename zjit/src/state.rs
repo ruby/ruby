@@ -1,7 +1,7 @@
 //! Runtime state of ZJIT.
 
 use crate::codegen::{gen_entry_trampoline, gen_exit_trampoline, gen_function_stub_hit_trampoline, gen_materialize_exit_trampoline, gen_materialize_exit_trampoline_with_counter, trace_compile_size};
-use crate::cruby::{self, rb_bug_panic_hook, rb_vm_insn_count, src_loc, EcPtr, Qnil, Qtrue, rb_profile_frames, rb_profile_frame_full_label, rb_profile_frame_absolute_path, rb_profile_frame_path, VALUE, VM_INSTRUCTION_SIZE, with_vm_lock, rust_str_to_id, rb_funcallv, rb_const_get, rb_cRubyVM};
+use crate::cruby::{self, rb_bug_panic_hook, rb_vm_insn_count, src_loc, EcPtr, Qfalse, Qnil, Qtrue, rb_profile_frames, rb_profile_frame_full_label, rb_profile_frame_absolute_path, rb_profile_frame_path, VALUE, VM_INSTRUCTION_SIZE, with_vm_lock, rust_str_to_id, rb_funcallv, rb_const_get, rb_cRubyVM};
 use crate::cruby_methods;
 use cruby::{ID, rb_callable_method_entry, get_def_method_serial, rb_gc_register_mark_object, rb_zjit_weak_references_new, ruby_str_to_rust_string_result};
 use std::sync::atomic::Ordering;
@@ -499,14 +499,16 @@ pub extern "C" fn rb_zjit_init(zjit_enabled: bool) {
     }
 }
 
-/// Enable ZJIT compilation.
-fn zjit_enable() {
-    // Call ZJIT hooks before enabling ZJIT to avoid compiling the hooks themselves
+/// Call ZJIT hooks registered by `#with_jit`. Must be called without the VM lock held.
+fn zjit_call_jit_hooks() {
     unsafe {
         let zjit = rb_const_get(rb_cRubyVM, rust_str_to_id("ZJIT"));
         rb_funcallv(zjit, rust_str_to_id("call_jit_hooks"), 0, std::ptr::null());
     }
+}
 
+/// Initialize ZJIT state and activate compilation.
+fn zjit_enable_state() {
     // Catch panics to avoid UB for unwinding into C frames.
     // See https://doc.rust-lang.org/nomicon/exception-safety.html
     let result = std::panic::catch_unwind(|| {
@@ -533,26 +535,45 @@ fn zjit_enable() {
     }
 }
 
+/// Enable ZJIT compilation.
+fn zjit_enable() {
+    // Call ZJIT hooks before enabling ZJIT to avoid compiling the hooks themselves
+    zjit_call_jit_hooks();
+    zjit_enable_state();
+}
+
 /// Enable ZJIT compilation, returning Qtrue if ZJIT was previously disabled
 #[unsafe(no_mangle)]
 pub extern "C" fn rb_zjit_enable(_ec: EcPtr, _self: VALUE) -> VALUE {
-    with_vm_lock(src_loc!(), || {
+    // Run Ruby hooks outside with_vm_lock() so that exceptions do not leak dont_gc.
+    zjit_call_jit_hooks();
+
+    let enabled = with_vm_lock(src_loc!(), || {
+        if zjit_enabled_p() {
+            return false;
+        }
+
         // Options would not have been initialized during boot if no flags were specified
         rb_zjit_prepare_options();
 
         // Initialize and enable ZJIT
-        zjit_enable();
+        zjit_enable_state();
+        true
+    });
 
-        // Add "+ZJIT" to RUBY_DESCRIPTION
-        unsafe {
-            unsafe extern "C" {
-                fn ruby_set_zjit_description();
-            }
-            ruby_set_zjit_description();
+    if !enabled {
+        return Qfalse;
+    }
+
+    // Add "+ZJIT" to RUBY_DESCRIPTION outside with_vm_lock().
+    unsafe {
+        unsafe extern "C" {
+            fn ruby_set_zjit_description();
         }
+        ruby_set_zjit_description();
+    }
 
-        Qtrue
-    })
+    Qtrue
 }
 
 /// Assert that any future ZJIT compilation will return a function pointer (not fail to compile)

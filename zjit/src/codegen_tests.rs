@@ -2949,6 +2949,56 @@ fn test_compile_page_allocation_during_lazy_sweep() {
 }
 
 #[test]
+fn test_compile_with_gc_stress_and_auto_compact() {
+    set_call_threshold(3);
+    assert_snapshot!(inspect(r#"
+        prev_compact = GC.auto_compact
+        prev_stress = GC.stress
+        begin
+          GC.auto_compact = true
+          module StressCompactMixin
+            30.times { |k| eval "def m_#{k}(x) = x" }
+          end
+          class StressCompactTarget
+            include StressCompactMixin
+            def helper(x) = x + 1
+          end
+
+          junk = []
+          30.times do |k|
+            500.times { junk << ("x" * 10) }
+            body = (0...20).map { |i| "s#{i} = \"a#{k}_#{i}\"" }.join("\n")
+            sum = (0...20).map { |i| "s#{i}.bytesize" }.join(" + ")
+            StressCompactTarget.class_eval("def f_#{k}(x)\n  m_#{k}(x)\n  #{body}\n  helper(x) + #{sum}\nend\n")
+          end
+
+          obj = StressCompactTarget.new
+          syms = (0...30).map { |k| :"f_#{k}" }
+          syms.each { |sym| obj.send(sym, 1); obj.send(sym, 2) }
+
+          module StressCompactMixin
+            30.times { |k| eval "def m_#{k}(x) = x + 1" }
+          end
+
+          junk.each_index { |i| junk[i] = nil if i % 4 != 0 }
+
+          syms.each do |sym|
+            GC.start(full_mark: true, immediate_mark: false)
+            GC.stress = true
+            obj.send(sym, 3)
+            GC.stress = false
+          end
+
+          GC.verify_internal_consistency
+          true
+        ensure
+          GC.stress = prev_stress
+          GC.auto_compact = prev_compact
+        end
+    "#), @"true");
+}
+
+#[test]
 fn test_no_ep_escape_side_exit_restores_locals_while_oom() {
     // A regression test for stub compilation failures on OOM. At the time of writing, functions
     // patched by NoEPEscape is unsafe to enter (FrameState used without_locals() which doesn't

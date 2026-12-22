@@ -2037,4 +2037,58 @@ class TestGc < Test::Unit::TestCase
       assert_operator worker_marked, :>=, retained
     RUBY
   end
+
+  def test_gc_disabled_in_other_ractor_during_lazy_sweep_with_stress
+    omit 'default GC only' unless GC.config[:implementation] == 'default'
+    omit 'stress' if GC.stress
+    assert_ractor(<<~'RUBY')
+      ready = Ractor::Port.new
+      worker = Ractor.new(ready) do |port|
+        go = Ractor::Port.new
+        s_cls = Struct.new(:a, :b, :c, :d, :e, :f, :g, :h)
+        a = Array.new(20_000) { Object.new }
+        b = Array.new(20_000) { s_cls.new(1, 2, 3, 4, 5, 6, 7, 8) }
+        a.each_index { |i| a[i] = nil if i.odd? }
+        b.each_index { |i| b[i] = nil if i.odd? }
+        GC.start(immediate_sweep: false)
+        port << go
+        go.receive
+        GC.stress = true
+        keep = Array.new(5_000) { Object.new }
+        GC.stress = false
+        GC.verify_internal_consistency
+        keep.size
+      end
+      go = ready.receive
+      GC.disable
+      begin
+        go << :go
+        assert_equal 5_000, worker.value
+      ensure
+        GC.enable
+      end
+    RUBY
+  end
+
+  def test_local_disable_no_rest_does_not_stall_lazy_sweep
+    omit 'default GC only' unless GC.config[:implementation] == 'default'
+    omit 'stress' if GC.stress
+    assert_separately(["-r-test-/gc/disable"], <<~'RUBY')
+      keep = Array.new(200_000) { "x" * 20 }
+      keep.each_index { |i| keep[i] = nil if i.odd? }
+      GC.start(immediate_sweep: false)
+      gc_before = GC.count
+      300.times do
+        was = Bug::GC.local_disable_no_rest
+        begin
+          2_000.times { "y" * 20 }
+        ensure
+          Bug::GC.local_enable unless was
+        end
+        "z" * 20
+      end
+      assert_operator GC.count, :>, gc_before
+      GC.verify_internal_consistency
+    RUBY
+  end
 end
