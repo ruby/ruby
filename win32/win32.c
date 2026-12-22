@@ -7706,6 +7706,58 @@ rb_w32_read_internal(int fd, void *buf, size_t size, rb_off_t *offset)
     return ret;
 }
 
+/* License: Ruby's */
+/* The caller holds the lowio lock.  Returns -1 with errno unless something may
+ * have been written. */
+static int
+write_overlapped(int fd, const void *buf, DWORD len, DWORD *written, rb_off_t *offset)
+{
+    HANDLE h = (HANDLE)_osfhnd(fd);
+    OVERLAPPED ol;
+    DWORD wait;
+    DWORD err;
+
+    // Provide the requested offset.
+    if (setup_overlapped(&ol, fd, TRUE, offset)) {
+        return -1;
+    }
+
+    if (!WriteFile(h, buf, len, written, &ol)) {
+        err = GetLastError();
+        if (err != ERROR_IO_PENDING) {
+            CloseHandle(ol.hEvent);
+            if (err == ERROR_ACCESS_DENIED)
+                errno = EBADF;
+            else
+                errno = map_errno(err);
+            return -1;
+        }
+
+        wait = rb_w32_wait_events_blocking(&ol.hEvent, 1, INFINITE);
+        if (wait != WAIT_OBJECT_0) {
+            if (wait == WAIT_OBJECT_0 + 1)
+                errno = EINTR;
+            else
+                errno = map_errno(GetLastError());
+            CancelIo(h);
+            GetOverlappedResult(h, &ol, written, TRUE);
+            if (!*written) {
+                CloseHandle(ol.hEvent);
+                return -1;
+            }
+        }
+        else if (!GetOverlappedResult(h, &ol, written, TRUE)) {
+            errno = map_errno(GetLastError());
+            CloseHandle(ol.hEvent);
+            CancelIo(h);
+            return -1;
+        }
+    }
+
+    finish_overlapped(&ol, fd, *written, offset);
+    return 0;
+}
+
 #undef write
 /* License: Ruby's */
 static ssize_t
@@ -7713,11 +7765,8 @@ rb_w32_write_internal(int fd, const void *buf, size_t size, rb_off_t *offset)
 {
     SOCKET sock = TO_SOCKET(fd);
     DWORD written;
-    DWORD wait;
-    DWORD err;
     size_t len;
     size_t ret;
-    OVERLAPPED ol;
 
     /* send, _write and WriteFile take 32-bit lengths, and a short write is fine */
     if (size > INT_MAX) size = INT_MAX;
@@ -7753,49 +7802,10 @@ rb_w32_write_internal(int fd, const void *buf, size_t size, rb_off_t *offset)
     size -= len;
   retry2:
 
-    // Provide the requested offset.
-    if (setup_overlapped(&ol, fd, TRUE, offset)) {
+    if (write_overlapped(fd, buf, (DWORD)len, &written, offset)) {
         rb_acrt_lowio_unlock_fh(fd);
         return -1;
     }
-
-    if (!WriteFile((HANDLE)_osfhnd(fd), buf, len, &written, &ol)) {
-        err = GetLastError();
-        if (err != ERROR_IO_PENDING) {
-            CloseHandle(ol.hEvent);
-            if (err == ERROR_ACCESS_DENIED)
-                errno = EBADF;
-            else
-                errno = map_errno(err);
-
-            rb_acrt_lowio_unlock_fh(fd);
-            return -1;
-        }
-
-        wait = rb_w32_wait_events_blocking(&ol.hEvent, 1, INFINITE);
-        if (wait != WAIT_OBJECT_0) {
-            if (wait == WAIT_OBJECT_0 + 1)
-                errno = EINTR;
-            else
-                errno = map_errno(GetLastError());
-            CancelIo((HANDLE)_osfhnd(fd));
-            GetOverlappedResult((HANDLE)_osfhnd(fd), &ol, &written, TRUE);
-            if (!written) {
-                CloseHandle(ol.hEvent);
-                rb_acrt_lowio_unlock_fh(fd);
-                return -1;
-            }
-        }
-        else if (!GetOverlappedResult((HANDLE)_osfhnd(fd), &ol, &written, TRUE)) {
-            errno = map_errno(GetLastError());
-            CloseHandle(ol.hEvent);
-            CancelIo((HANDLE)_osfhnd(fd));
-            rb_acrt_lowio_unlock_fh(fd);
-            return -1;
-        }
-    }
-
-    finish_overlapped(&ol, fd, written, offset);
 
     ret += written;
     if (written == len) {
