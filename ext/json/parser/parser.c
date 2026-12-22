@@ -48,6 +48,10 @@ static VALUE rb_str_to_interned_str(VALUE str)
 #include <string.h>
 #include <ctype.h>
 
+#ifdef HAVE_RUBY_SCAN_FLOAT
+#include "ruby/util.h"
+#endif
+
 // Object names are likely to be repeated, and are frozen.
 // As such we can re-use them if we keep a cache of the ones we've seen so far,
 // and save much more expensive lookups into the global fstring table.
@@ -1184,6 +1188,15 @@ static inline VALUE json_decode_integer(uint64_t mantissa, ssize_t mantissa_digi
     return json_decode_large_integer(start, end - start);
 }
 
+#ifdef HAVE_RUBY_SCAN_FLOAT
+NOINLINE(static) VALUE json_decode_large_float(const char *start, rb_len_t len)
+{
+    size_t scanned;
+    double value = ruby_scan_float(start, len, &scanned);
+    JSON_ASSERT(scanned == (size_t)len);
+    return DBL2NUM(value);
+}
+#else
 static VALUE json_decode_dnum(const char *buffer)
 {
     return DBL2NUM(rb_cstr_to_dbl(buffer, 1));
@@ -1193,6 +1206,7 @@ NOINLINE(static) VALUE json_decode_large_float(const char *start, rb_len_t len)
 {
     return json_decode_large_number(start, len, json_decode_dnum);
 }
+#endif
 
 /* Ruby JSON optimized float decoder using vendored Ryu algorithm
  * Accepts pre-extracted mantissa and exponent from first-pass validation
