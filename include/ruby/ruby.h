@@ -152,13 +152,9 @@ const char *rb_obj_classname(VALUE obj);
 
 /**
  * Inspects an object.   It first calls the argument's  `#inspect` method, then
- * feeds its result string into ::rb_stdout.
+ * writes its result string and a newline to the current Ractor's stdout.
  *
  * This is identical to Ruby level `Kernel#p`, except it takes only one object.
- *
- * @internal
- *
- * Above description is in fact inaccurate.  This API interfaces with Ractors.
  */
 void rb_p(VALUE obj);
 
