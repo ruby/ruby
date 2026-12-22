@@ -348,11 +348,14 @@ VALUE rb_mod_constants(int argc, const VALUE *argv, VALUE recv);
 /**
  * Resembles `Module#remove_const`.
  *
- * @param[out]  space  Target namespace.
- * @param[in]   name   Variable name to remove, either in Symbol or String.
+ * @param[out]  space                   Target namespace.
+ * @param[in]   name                    Variable  name  to  remove,  either  in
+ *                                      Symbol or String.
+ * @exception   rb_eFrozenError         `space` is frozen.
+ * @exception   Ractor::IsolationError  `space` is owned by another Ractor.
+ * @exception   rb_eNameError           `name`  is invalid  or  not defined  in
+ *                                      `space`.
  * @return      What was removed.
- * @exception   rb_eFrozenError  `space` is frozen.
- * @exception   rb_eNameError    `name` is invalid or not defined in `space`.
  * @post        Constant named `space::name` is deleted.
  * @note        In case what was removed was in  fact a module or a class, this
  *              operation does  not affect its  name.  Which means  when people
