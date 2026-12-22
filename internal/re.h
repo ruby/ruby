@@ -62,6 +62,7 @@ RMATCH_NREGS(VALUE match)
 }
 
 /* re.c */
+extern VALUE rb_eRegexpTimeoutError;
 VALUE rb_reg_s_alloc(VALUE klass);
 VALUE rb_reg_compile(VALUE str, int options, const char *sourcefile, int sourceline);
 VALUE rb_reg_check_preprocess(VALUE);
