@@ -204,7 +204,9 @@ VALUE rb_class_subclasses(VALUE klass);
  *  Returns the attached object for a singleton class.
  *  If the given class is not a singleton class, raises a TypeError.
  *
- * @param[in]  klass A class.
+ * @param[in]  klass                   A class.
+ * @exception  Ractor::IsolationError  The attached  object is  unshareable and
+ *                                     belongs to another Ractor.
  * @return     The object which has the singleton class `klass`.
  *
  * @internal
