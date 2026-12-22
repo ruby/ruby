@@ -226,10 +226,11 @@ VALUE rb_external_str_new_with_enc(const char *ptr, rb_len_t len, rb_encoding *e
 /**
  * Identical to rb_str_export(), except it additionally takes an encoding.
  *
- * @param[in]  obj            Target object.
- * @param[in]  enc            Target encoding.
- * @exception  rb_eTypeError  No implicit conversion to String.
- * @return     Converted ruby string of `enc` encoding.
+ * @param[in]  obj        Target string.
+ * @param[in]  enc        Target encoding.
+ * @retval     obj        Conversion failed, or was unnecessary.
+ * @retval     otherwise  A copy of `obj`, in the specified encoding.
+ * @pre        `obj` must be a String.
  */
 VALUE rb_str_export_to_enc(VALUE obj, rb_encoding *enc);
 
