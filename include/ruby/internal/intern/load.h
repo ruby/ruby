@@ -49,6 +49,8 @@ RBIMPL_SYMBOL_EXPORT_BEGIN()
  * circumstance will  any local variables in  the loaded file be  propagated to
  * the loading environment.
  *
+ * When called from a non-main Ractor, loading is delegated to the main Ractor.
+ *
  * @param[in]  path                Pathname of a file to load.
  * @param[in]  wrap                Either to load under an anonymous module.
  * @exception  rb_eTypeError       `path` is not a string.
