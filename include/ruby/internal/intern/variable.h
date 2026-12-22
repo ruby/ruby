@@ -478,11 +478,12 @@ void rb_const_set(VALUE space, ID name, VALUE val);
  * Identical to rb_mod_remove_const(), except it takes the name as ::ID instead
  * of ::VALUE.
  *
- * @param[out]  space  Target namespace.
- * @param[in]   name   Constant name to remove.
+ * @param[out]  space                   Target namespace.
+ * @param[in]   name                    Constant name to remove.
+ * @exception   rb_eFrozenError         `space` is frozen.
+ * @exception   rb_eNameError           No such constant directly in `space`.
+ * @exception   Ractor::IsolationError  `space` is owned by another Ractor.
  * @return      What was removed.
- * @exception   rb_eFrozenError  `space` is frozen.
- * @exception   rb_eNameError    No such constant directly in `space`.
  * @post        Constant named `space::name` is deleted.
  * @note        In case what was removed was in  fact a module or a class, this
  *              operation does  not affect its  name.  Which means  when people
