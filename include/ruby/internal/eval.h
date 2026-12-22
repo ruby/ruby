@@ -369,6 +369,9 @@ RBIMPL_ATTR_NONNULL((2))
  * `optional` is negative, rest of `keyword_hash` are ignored, otherwise raises
  * ::rb_eArgError.
  *
+ * If   `values`    is   NULL,   checks   the    keywords   without   modifying
+ * `keyword_hash`. If `keyword_hash` is nil, treats it as an empty hash.
+ *
  * @warning     Handling keyword arguments in the  C API is less efficient than
  *              handling them  in Ruby.  Consider  using a Ruby  wrapper method
  *              around a non-keyword C function.
@@ -377,10 +380,10 @@ RBIMPL_ATTR_NONNULL((2))
  * @param[in]   table         List of keywords that you are interested in.
  * @param[in]   required      Number of mandatory keywords.
  * @param[in]   optional      Number of optional keywords (can be negative).
- * @param[out]  values        Buffer to be filled.
+ * @param[out]  values        Buffer to be filled, or NULL to check only.
  * @exception   rb_eArgError  Absence of a mandatory keyword.
  * @exception   rb_eArgError  Found an unknown keyword.
- * @return      Number of found values that are stored into `values`.
+ * @return      Number of found keywords.
  */
 int rb_get_kwargs(VALUE keyword_hash, const ID *table, int required, int optional, VALUE *values);
 
