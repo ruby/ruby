@@ -434,6 +434,13 @@ that would suck --ehhh=oh geez it looks like i might have broken bundler somehow
       end
     end
 
+    it "redacts credentials in a mirror URL that is not valid UTF-8" do
+      ENV["BUNDLE_MIRROR__ALL"] = "https://user:pass@mirror.test/\xE9"
+      expect(settings.pretty_values_for("mirror.all")).to eq [
+        "Set via BUNDLE_MIRROR__ALL: #{ENV["BUNDLE_MIRROR__ALL"].inspect.sub("pass", "[REDACTED]")}",
+      ]
+    end
+
     it "prints a non-mirror value that is not valid UTF-8" do
       ENV["BUNDLE_LOCAL__FOO"] = "/tmp/\xE9"
       expect(settings.pretty_values_for("local.foo")).to eq [
