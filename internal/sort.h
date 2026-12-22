@@ -127,16 +127,15 @@ numsort_swap(VALUE *a, VALUE *b, const int w)
     numsort_move(b, x, w);
 }
 
-/* Select a record without branching. Either source may alias dst. */
+/* Select a record without branching. Either source may alias dst.
+ * Use a mask: GCC turns the equivalent ?: into a branch. */
 static inline void
 numsort_select(VALUE *dst, bool cond, const VALUE *a, const VALUE *b,
                const int w)
 {
-    const VALUE k = cond ? a[0] : b[0];
-    if (w > 1) {
-        const VALUE v = cond ? a[1] : b[1];
-        dst[1] = v;
-    }
+    const VALUE mask = (VALUE)0 - (VALUE)cond;
+    const VALUE k = b[0] ^ ((a[0] ^ b[0]) & mask);
+    if (w > 1) dst[1] = b[1] ^ ((a[1] ^ b[1]) & mask);
     dst[0] = k;
 }
 
