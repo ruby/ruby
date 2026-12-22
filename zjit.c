@@ -442,7 +442,6 @@ VALUE rb_class_allocate_instance(VALUE klass);
 bool
 rb_zjit_class_has_default_allocator(VALUE klass)
 {
-    assert(RCLASS_INITIALIZED_P(klass));
     assert(!RCLASS_SINGLETON_P(klass));
     rb_alloc_func_t alloc = rb_zjit_class_get_alloc_func(klass);
     return alloc == rb_class_allocate_instance;

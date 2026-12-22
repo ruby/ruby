@@ -48,8 +48,6 @@
  * 2:    RCLASS_PRIME_CLASSEXT_WRITABLE
  *           This class's prime classext is the only classext and writable from any boxes.
  *           If unset, the prime classext is writable only from the root box.
- * 3:    RCLASS_IS_INITIALIZED
- *           Class has been initialized.
  * 4:    RCLASS_BOXABLE
  *           Is a builtin class that may be boxed. It larger than a normal class.
  */
@@ -727,7 +725,6 @@ class_boot_boxable(VALUE super, bool boxable, bool struct_inline_field)
     class_associate_super(klass, super, true);
     if (super && !UNDEF_P(super)) {
         RCLASS_SET_ALLOCATOR(klass, RCLASS_ALLOCATOR(super));
-        rb_class_set_initialized(klass);
     }
 
     return (VALUE)klass;
@@ -922,7 +919,6 @@ class_init_copy_check(VALUE clone, VALUE orig)
     if (orig == rb_cBasicObject) {
         rb_raise(rb_eTypeError, "can't copy the root class");
     }
-    RUBY_ASSERT(!RCLASS_INITIALIZED_P(clone));
     if (RCLASS_SINGLETON_P(orig)) {
         rb_raise(rb_eTypeError, "can't copy singleton class");
     }
@@ -994,14 +990,6 @@ copy_tables(VALUE clone, VALUE orig)
 }
 
 static bool ensure_origin(VALUE klass);
-
-void
-rb_class_set_initialized(VALUE klass)
-{
-    RUBY_ASSERT(RB_TYPE_P(klass, T_CLASS));
-    rb_obj_flags_update_atomic(klass, RCLASS_IS_INITIALIZED, 0);
-    /* no more re-initialization */
-}
 
 // the copy would carry the owner's field values, which only the owner may read
 static void
@@ -1096,10 +1084,6 @@ rb_mod_init_copy(VALUE clone, VALUE orig)
     RUBY_ASSERT(BUILTIN_TYPE(clone) == BUILTIN_TYPE(orig));
 
     init_copy_owner_check(orig);
-
-    if (RB_TYPE_P(clone, T_CLASS) && RCLASS_INITIALIZED_P(orig)) {
-        rb_class_set_initialized(clone);
-    }
 
     if (!RCLASS_SINGLETON_P(CLASS_OF(clone))) {
         RBASIC_SET_CLASS(clone, rb_singleton_class_clone(orig));
@@ -1294,7 +1278,6 @@ make_metaclass(VALUE klass)
     super = RCLASS_SUPER(klass);
     while (RB_TYPE_P(super, T_ICLASS)) super = RCLASS_SUPER(super);
     class_associate_super(metaclass, super ? ENSURE_EIGENCLASS(super) : rb_cClass, true);
-    rb_class_set_initialized(metaclass);
 
     // Full class ancestry may not have been filled until we reach here.
     rb_class_update_superclasses(METACLASS_OF(metaclass));
@@ -1325,9 +1308,6 @@ make_singleton_class(VALUE obj)
     }
     class_initialize_method_table(klass);
     class_associate_super(klass, orig_class, true);
-    if (orig_class && !UNDEF_P(orig_class)) {
-        rb_class_set_initialized(klass);
-    }
 
     RBASIC_SET_CLASS(obj, klass);
     rb_singleton_class_attached(klass, obj);
@@ -1431,7 +1411,6 @@ Init_class_hierarchy(void)
     rb_cBasicObject = boot_defclass("BasicObject", 0);
     RCLASS_SET_ALLOCATOR(rb_cBasicObject, rb_class_allocate_instance);
     FL_SET_RAW(rb_cBasicObject, RCLASS_ALLOCATOR_DEFINED);
-    rb_class_set_initialized(rb_cBasicObject);
     RCLASS_SET_EXPECT_NO_IVAR(rb_cBasicObject);
 
     rb_cObject = boot_defclass("Object", rb_cBasicObject);
