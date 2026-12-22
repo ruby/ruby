@@ -13811,44 +13811,69 @@ get_cached_reg_grapheme_cluster(rb_encoding *enc)
     return NULL;
 }
 
+struct count_grapheme_clusters_args {
+    VALUE str;
+    regex_t *reg_grapheme_cluster;
+    size_t count;
+};
+
 static VALUE
-rb_str_each_grapheme_cluster_size(VALUE str, VALUE args, VALUE eobj)
+count_grapheme_clusters(VALUE v)
 {
-    size_t grapheme_cluster_count = 0;
+    struct count_grapheme_clusters_args *args = (struct count_grapheme_clusters_args *)v;
+    const char *ptr = RSTRING_PTR(args->str);
+    const char *end = RSTRING_END(args->str);
+
+    while (ptr < end) {
+        OnigPosition len = onig_match(args->reg_grapheme_cluster,
+                                      (const OnigUChar *)ptr, (const OnigUChar *)end,
+                                      (const OnigUChar *)ptr, NULL, 0);
+        if (len <= 0) break;
+        args->count++;
+        ptr += len;
+    }
+
+    return Qnil;
+}
+
+static VALUE
+free_reg_grapheme_cluster(VALUE reg_grapheme_cluster)
+{
+    onig_free((regex_t *)reg_grapheme_cluster);
+    return Qnil;
+}
+
+static VALUE
+rb_str_each_grapheme_cluster_size(VALUE str, VALUE _, VALUE eobj)
+{
     rb_encoding *enc = get_encoding(str);
-    const char *ptr, *end;
 
     if (!rb_enc_unicode_p(enc)) {
         return rb_str_length(str);
     }
 
-    bool cached_reg_grapheme_cluster = true;
-    regex_t *reg_grapheme_cluster = get_cached_reg_grapheme_cluster(enc);
-    if (!reg_grapheme_cluster) {
-        reg_grapheme_cluster = get_reg_grapheme_cluster(enc);
-        cached_reg_grapheme_cluster = false;
-    }
-
     /* interrupt checks in onig_match may run other threads that modify str */
     str = rb_str_new_frozen(str);
-    ptr = RSTRING_PTR(str);
-    end = RSTRING_END(str);
 
-    while (ptr < end) {
-        OnigPosition len = onig_match(reg_grapheme_cluster,
-                                      (const OnigUChar *)ptr, (const OnigUChar *)end,
-                                      (const OnigUChar *)ptr, NULL, 0);
-        if (len <= 0) break;
-        grapheme_cluster_count++;
-        ptr += len;
+    struct count_grapheme_clusters_args args = {
+        .str = str,
+        .reg_grapheme_cluster = get_cached_reg_grapheme_cluster(enc),
+    };
+
+    if (args.reg_grapheme_cluster) {
+        count_grapheme_clusters((VALUE)&args);
     }
+    else {
+        /* The regexp is not cached, so it must be freed even if an interrupt
+         * raises out of onig_match. */
+        args.reg_grapheme_cluster = get_reg_grapheme_cluster(enc);
 
-    if (!cached_reg_grapheme_cluster) {
-        onig_free(reg_grapheme_cluster);
+        rb_ensure(count_grapheme_clusters, (VALUE)&args,
+                  free_reg_grapheme_cluster, (VALUE)args.reg_grapheme_cluster);
     }
 
     RB_GC_GUARD(str);
-    return SIZET2NUM(grapheme_cluster_count);
+    return SIZET2NUM(args.count);
 }
 
 struct enumerate_grapheme_clusters_args {
@@ -13876,13 +13901,6 @@ enumerate_grapheme_clusters(VALUE v)
         ptr += len;
     }
 
-    return Qnil;
-}
-
-static VALUE
-free_reg_grapheme_cluster(VALUE reg_grapheme_cluster)
-{
-    onig_free((regex_t *)reg_grapheme_cluster);
     return Qnil;
 }
 
