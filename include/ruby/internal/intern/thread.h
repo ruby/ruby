@@ -74,14 +74,10 @@ void rb_thread_fd_close(int fd);
 
 /**
  * Checks if  the thread this  function is running is  the only thread  that is
- * currently alive.
+ * currently alive in its Ractor.
  *
  * @retval  1  Yes it is.
  * @retval  0  No it isn't.
- *
- * @internal
- *
- * Above description is in fact inaccurate.  There are Ractors these days.
  */
 int rb_thread_alone(void);
 
