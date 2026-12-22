@@ -188,12 +188,27 @@ rsock_shrink_strbuf(VALUE str, long n)
     }
 }
 
+/* arg->str stays locked while waiting too, so that a retry finds the buffer
+ * as rsock_strbuf() sized it. */
 static VALUE
 recvfrom_locktmp(VALUE v)
 {
     struct recvfrom_arg *arg = (struct recvfrom_arg *)v;
+    rb_io_t *fptr = arg->fptr;
 
-    return rb_io_blocking_region(arg->fptr, recvfrom_blocking, arg);
+    while (true) {
+        rb_io_check_closed(fptr);
+
+#ifdef RSOCK_WAIT_BEFORE_BLOCKING
+        rb_io_wait(fptr->self, RB_INT2NUM(RUBY_IO_READABLE), Qnil);
+#endif
+
+        ssize_t slen = (ssize_t)rb_io_blocking_region(fptr, recvfrom_blocking, arg);
+        if (slen >= 0) return (VALUE)slen;
+
+        if (!rb_io_maybe_wait_readable(errno, fptr->self, RUBY_IO_TIMEOUT_DEFAULT))
+            rb_sys_fail("recvfrom(2)");
+    }
 }
 
 int
@@ -242,23 +257,11 @@ rsock_s_recvfrom(VALUE socket, int argc, VALUE *argv, enum sock_recv_type from)
     arg.str = str;
     arg.length = buflen;
 
-    while (true) {
-        rb_io_check_closed(fptr);
+    rb_str_locktmp(str);
+    slen = (long)rb_ensure(recvfrom_locktmp, (VALUE)&arg, rb_str_unlocktmp, str);
 
-#ifdef RSOCK_WAIT_BEFORE_BLOCKING
-        rb_io_wait(fptr->self, RB_INT2NUM(RUBY_IO_READABLE), Qnil);
-#endif
-
-        rb_str_locktmp(str);
-        slen = (long)rb_ensure(recvfrom_locktmp, (VALUE)&arg, rb_str_unlocktmp, str);
-
-        if (slen == 0 && !rsock_is_dgram(fptr)) {
-            return Qnil;
-        }
-        if (slen >= 0) break;
-
-        if (!rb_io_maybe_wait_readable(errno, socket, RUBY_IO_TIMEOUT_DEFAULT))
-            rb_sys_fail("recvfrom(2)");
+    if (slen == 0 && !rsock_is_dgram(fptr)) {
+        return Qnil;
     }
 
     /* With MSG_TRUNC, Linux returns the full datagram length, which can
