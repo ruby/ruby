@@ -897,14 +897,16 @@ VALUE rb_str_append(VALUE dst, VALUE src);
  * codepoint.  This resembles `String#<<`.
  *
  * @param[out]  dst                 Destination object.
- * @param[in]   src                 Source object, String or Numeric.
+ * @param[in]   src                 Source object, String-like or Integer.
+ * @exception   rb_eTypeError       No implicit conversion to String.
  * @exception   rb_eRangeError      Source numeric is out of range.
- * @exception   rb_eEncCompatError  Source string too long.
+ * @exception   rb_eEncCompatError  Can't mix the encodings.
  * @exception   rb_eArgError        Result string too big.
  * @return      The passed `dst`.
  * @pre         `dst` must not be any arbitrary objects except ::RString.
- * @post        `dst`  has  the  contents  of  `src`  appended,  with  encoding
- *              converted into `dst`'s one, into the end of `dst`.
+ * @post        The same postconditions as rb_str_append() apply.
+ * @post        In case `src`  is an integer, a character of  that codepoint is
+ *              appended to `dst`.
  */
 VALUE rb_str_concat(VALUE dst, VALUE src);
 
