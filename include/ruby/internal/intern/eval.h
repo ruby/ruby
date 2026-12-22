@@ -29,19 +29,20 @@ RBIMPL_SYMBOL_EXPORT_BEGIN()
 /* eval.c */
 RBIMPL_ATTR_NORETURN()
 /**
- * Identical to rb_raise(), except it  raises the passed exception instance as-
- * is instead of creating new one.
+ * Raises an exception in  the current thread.  If `exc` is  not nil, calls its
+ * `exception` method without  arguments to obtain an  exception instance.  For
+ * example, an exception class or an exception instance can be passed.
  *
- * @param[in]  exc            An instance of a subclass of ::rb_eException.
- * @exception  exc            What is passed.
- * @exception  rb_eTypeError  `exc` is not an exception.
+ * If  `exc` is  ::RUBY_Qnil, raises  the current  exception (`$!`),  or a  new
+ * ::rb_eRuntimeError if there is no current exception.
+ *
+ * @param[in]  exc            An exception  class, an exception  instance, nil,
+ *                            or an object responding to `exception`.
+ * @exception  rb_eTypeError  `exc`  has no  `exception` method  or the  method
+ *                            returns something other than an exception.
+ * @exception  rb_eException  The resulting  exception, or an  exception raised
+ *                            while obtaining it.
  * @note       It never returns.
- *
- * @internal
- *
- * Wellll  actually, it  can  take more  than what  is  described above.   This
- * function tries  to call `exception`  method of  the passed object.   If that
- * function returns an exception object that is used instead.
  */
 void rb_exc_raise(VALUE exc);
 
