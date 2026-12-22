@@ -119,7 +119,8 @@ int rb_reg_backref_number(VALUE match, VALUE backref);
  * This just returns the argument, stringified.  What a poor name.
  *
  * @param[in]  md  An instance of ::rb_cMatch.
- * @return     Its 0th capture (i.e. entire matched string).
+ * @retval     RUBY_Qnil  There was no match.
+ * @retval     otherwise  Its 0th capture (i.e. entire matched string).
  */
 VALUE rb_reg_last_match(VALUE md);
 
@@ -127,7 +128,8 @@ VALUE rb_reg_last_match(VALUE md);
  * The portion of the original string before the given match.
  *
  * @param[in]  md  An instance of ::rb_cMatch.
- * @return     Its "prematch".  This is Perl's @c $\`.
+ * @retval     RUBY_Qnil  There was no match.
+ * @retval     otherwise  Its "prematch".  This is Perl's @c $\`.
  */
 VALUE rb_reg_match_pre(VALUE md);
 
@@ -135,7 +137,8 @@ VALUE rb_reg_match_pre(VALUE md);
  * The portion of the original string after the given match.
  *
  * @param[in]  md  An instance of ::rb_cMatch.
- * @return     Its "postmatch".  This is perl's `$'`.
+ * @retval     RUBY_Qnil  There was no match.
+ * @retval     otherwise  Its "postmatch".  This is perl's `$'`.
  */
 VALUE rb_reg_match_post(VALUE md);
 
@@ -143,7 +146,8 @@ VALUE rb_reg_match_post(VALUE md);
  * The portion of the original string that captured at the very last.
  *
  * @param[in]  md  An instance of ::rb_cMatch.
- * @return     Its "lastmatch".  This is perl's `$+`.
+ * @retval     RUBY_Qnil  No capturing group participated in the match.
+ * @retval     otherwise  The last participating capture.  This is Perl's `$+`.
  */
 VALUE rb_reg_match_last(VALUE md);
 
