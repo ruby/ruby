@@ -875,6 +875,44 @@ class TestGemPackage < Gem::Package::TarTestCase
     assert_match @spec.to_yaml, metadata.force_encoding("UTF-8")
   end
 
+  def test_raw_spec_reads_metadata_with_limit
+    metadata = @spec.to_yaml.b
+
+    { "metadata" => metadata, "metadata.gz" => Gem::Util.gzip(metadata) }.each do |name, content|
+      gem = util_tar do |tar|
+        tar.add_file "checksums.yaml.gz", 0o644 do |io|
+          io.write Gem::Util.gzip("--- {}\n")
+        end
+
+        tar.add_file "data.tar.gz", 0o644 do |io|
+          io.write util_tar_gz {}.string
+        end
+      end
+
+      header = Gem::Package::TarHeader.new name: name, mode: 0o644, size: 600_000_000, prefix: ""
+      gem_path = "#{@destination}/test.gem"
+      File.binwrite gem_path, gem.string.b.delete_suffix("\0" * 1024) + header.to_s + content
+
+      lengths = []
+      new_entry = Gem::Package::TarReader::Entry.method(:new)
+      recording_entry = lambda do |*args|
+        new_entry.call(*args).tap do |entry|
+          entry.define_singleton_method(:read) do |maxlen = nil|
+            lengths << maxlen
+            super(maxlen)
+          end
+        end
+      end
+
+      raw = Gem::Package::TarReader::Entry.stub :new, recording_entry do
+        Gem::Package.raw_spec(gem_path)
+      end
+
+      assert_equal [@spec, metadata], raw
+      refute_includes lengths, nil, "#{name} was read without a limit"
+    end
+  end
+
   def test_contents
     package = Gem::Package.new @gem
 
