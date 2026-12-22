@@ -7859,6 +7859,30 @@ linux_get_maxfd(void)
 }
 #endif
 
+#if defined(HAVE_CLOSE_RANGE) && defined(CLOSE_RANGE_CLOEXEC)
+/* Set FD_CLOEXEC on every file descriptor from lowfd upward, except
+ * noclose_fds, which must not contain a descriptor greater than maxhint.
+ * Returns -1 if close_range() is not usable at runtime.
+ * This function should be async-signal-safe.
+ */
+static int
+cloexec_range_from(int lowfd, int maxhint, VALUE noclose_fds)
+{
+    int fd, start = lowfd;
+
+    if (!NIL_P(noclose_fds)) {
+        for (fd = lowfd; fd <= maxhint; fd++) {
+            if (!RTEST(rb_hash_lookup(noclose_fds, INT2FIX(fd)))) /* async-signal-safe */
+                continue;
+            if (start < fd && close_range(start, fd - 1, CLOSE_RANGE_CLOEXEC) == -1)
+                return -1;
+            start = fd + 1;
+        }
+    }
+    return close_range(start, ~0U, CLOSE_RANGE_CLOEXEC);
+}
+#endif
+
 /* This function should be async-signal-safe. */
 void
 rb_close_before_exec(int lowfd, int maxhint, VALUE noclose_fds)
@@ -7866,6 +7890,12 @@ rb_close_before_exec(int lowfd, int maxhint, VALUE noclose_fds)
 #if defined(HAVE_FCNTL) && defined(F_GETFD) && defined(F_SETFD) && defined(FD_CLOEXEC)
     int fd, ret;
     int max = (int)max_file_descriptor;
+# if defined(HAVE_CLOSE_RANGE) && defined(CLOSE_RANGE_CLOEXEC)
+    /* close_range() may fail with ENOSYS or EINVAL on old kernels, or be
+     * rejected by a seccomp filter.  Scan file descriptors in that case. */
+    if (cloexec_range_from(lowfd, maxhint, noclose_fds) == 0)
+        return;
+# endif
 # ifdef F_MAXFD
     /* F_MAXFD is available since NetBSD 2.0. */
     ret = fcntl(0, F_MAXFD); /* async-signal-safe */
