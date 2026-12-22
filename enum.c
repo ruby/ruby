@@ -2194,10 +2194,10 @@ rb_nmin_run(VALUE obj, VALUE num, int by, int rev, int ary)
     if (by) {
         rb_len_t i;
         RARRAY_PTR_USE(result, ptr, {
-            ruby_qsort(ptr,
-                       RARRAY_LEN(result)/2,
-                       sizeof(VALUE)*2,
-                       m->cmpfunc, (void *)m);
+            rb_qsort_in_place(ptr,
+                              RARRAY_LEN(result)/2,
+                              sizeof(VALUE)*2,
+                              m->cmpfunc, (void *)m);
             for (i=1; i<RARRAY_LEN(result); i+=2) {
                 ptr[i/2] = ptr[i];
             }
