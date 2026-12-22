@@ -294,11 +294,11 @@ VALUE rb_class_inherited_p(VALUE scion, VALUE ascendant);
 
 RBIMPL_ATTR_NOALIAS()
 /**
- * Queries the parent of the given class.
+ * Queries the superclass  of the given class, skipping  included and prepended
+ * modules.  Equivalent to Ruby's `Class#superclass`.
  *
- * @param[in]  klass          A child class.
- * @exception  rb_eTypeError  `klass` is a `Class.allocate`.
- * @retval     RUBY_Qfalse    `klass` has no superclass.
+ * @param[in]  klass          An instance of ::rb_cClass.
+ * @retval     RUBY_Qnil      `klass` has no superclass.
  * @retval     otherwise      `klass`' superclass.
  *
  * @internal
