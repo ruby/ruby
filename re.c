@@ -14,6 +14,7 @@
 #include <ctype.h>
 
 #include "encindex.h"
+#include "eval_intern.h"
 #include "hrtime.h"
 #include "internal.h"
 #include "internal/bignum.h"
@@ -616,6 +617,99 @@ rb_reg_to_s(VALUE re)
     return rb_reg_str_with_term(re, '/');
 }
 
+/*
+ * Onigmo must not be left by a non-local exit (an exception, a throw or
+ * Thread#kill): that leaks what it has allocated (the parse tree, the match
+ * stack, the match cache). What the interrupts raise in the matcher is
+ * caught, and Onigmo raises it again after it has freed what it holds. The
+ * warnings of the parser (Warning.warn may raise) are kept in an Array of the
+ * caller of the compilation, which emits them after it.
+ */
+static VALUE
+reg_check_ints_i(VALUE _)
+{
+    rb_thread_check_ints();
+    return Qnil;
+}
+
+/* Called periodically by the matcher (CHECK_INTERRUPT_IN_MATCH_AT). Returns
+ * the tag state of what an interrupt raised, or 0. */
+int
+rb_reg_check_ints(void)
+{
+    int state;
+
+    if (!RUBY_VM_INTERRUPTED_ANY(GET_EC())) return 0;
+    rb_protect(reg_check_ints_i, Qnil, &state);
+    return state;
+}
+
+static void
+reg_warn_now(const char *sourcefile, int sourceline, const char *msg)
+{
+    if (sourcefile == NULL)
+        rb_warn("%s", msg);
+    else
+        rb_compile_warn(sourcefile, sourceline, "%s", msg);
+}
+
+struct reg_warn_keep_args {
+    VALUE *kept;
+    const char *msg;
+};
+
+static VALUE
+reg_warn_keep_i(VALUE ptr)
+{
+    struct reg_warn_keep_args *args = (struct reg_warn_keep_args *)ptr;
+
+    if (!*args->kept) *args->kept = rb_ary_hidden_new(1);
+    rb_ary_push(*args->kept, rb_str_new_cstr(args->msg));
+    return Qnil;
+}
+
+/* Called by the parser for each warning. Without an Array to keep it in (the
+ * other users of Onigmo), it is emitted from the parser. A warning that
+ * cannot be kept (NoMemoryError) is dropped so that no exception leaves the
+ * parser. */
+void
+rb_reg_warn(VALUE *kept, const char *sourcefile, int sourceline, const char *msg)
+{
+    struct reg_warn_keep_args args = { kept, msg };
+    int state;
+
+    if (!kept) {
+        reg_warn_now(sourcefile, sourceline, msg);
+        return;
+    }
+    if (NIL_P(ruby_verbose)) return;
+    rb_execution_context_t *ec = GET_EC();
+    VALUE errinfo = ec->errinfo;
+    rb_protect(reg_warn_keep_i, (VALUE)&args, &state);
+    if (state) {
+        ec->errinfo = errinfo;
+        rb_ec_raised_reset(ec, RAISED_NOMEMORY);
+    }
+}
+
+/* Emits the warnings kept while compiling. */
+static void
+reg_warn_kept(VALUE kept, const char *sourcefile, int sourceline)
+{
+    if (!kept) return;
+    for (long i = 0; i < RARRAY_LEN(kept); i++) {
+        reg_warn_now(sourcefile, sourceline, RSTRING_PTR(RARRAY_AREF(kept, i)));
+    }
+    RB_GC_GUARD(kept);
+}
+
+static VALUE
+reg_warn_kept_i(VALUE kept)
+{
+    reg_warn_kept(kept, NULL, 0);
+    return Qnil;
+}
+
 static VALUE
 rb_reg_preprocess(const char *p, const char *end, rb_encoding *enc,
         rb_encoding **fixed_enc, onig_errmsg_buffer err, int options);
@@ -1086,7 +1180,8 @@ rb_reg_named_captures(VALUE re)
 static int
 onig_new_with_source(regex_t* reg, const UChar* pattern, const UChar* pattern_end,
                      OnigOptionType option, OnigEncoding enc, const OnigSyntaxType* syntax,
-                     OnigErrorInfo* einfo, const char *sourcefile, int sourceline)
+                     OnigErrorInfo* einfo, const char *sourcefile, int sourceline,
+                     VALUE *warnings)
 {
     int r;
 
@@ -1095,7 +1190,7 @@ onig_new_with_source(regex_t* reg, const UChar* pattern, const UChar* pattern_en
     r = onig_reg_init(reg, option, ONIGENC_CASE_FOLD_DEFAULT, enc, syntax);
     if (r) goto err;
 
-    r = onig_compile_ruby(reg, pattern, pattern_end, einfo, sourcefile, sourceline);
+    r = onig_compile_ruby(reg, pattern, pattern_end, einfo, sourcefile, sourceline, warnings);
     if (r) {
       err:
         onig_free_body(reg);
@@ -1105,7 +1200,7 @@ onig_new_with_source(regex_t* reg, const UChar* pattern, const UChar* pattern_en
 
 static bool
 make_regexp(Regexp *rp, const char *s, rb_len_t len, rb_encoding *enc, int flags, onig_errmsg_buffer err,
-            const char *sourcefile, int sourceline)
+            const char *sourcefile, int sourceline, VALUE *warnings)
 {
     int r;
     OnigErrorInfo einfo;
@@ -1118,7 +1213,7 @@ make_regexp(Regexp *rp, const char *s, rb_len_t len, rb_encoding *enc, int flags
     */
 
     r = onig_new_with_source(rp, (UChar*)s, (UChar*)(s + len), flags,
-                 enc, OnigDefaultSyntax, &einfo, sourcefile, sourceline);
+                 enc, OnigDefaultSyntax, &einfo, sourcefile, sourceline, warnings);
     if (r) {
         onig_error_code_to_str((UChar*)err, r, &einfo);
         return false;
@@ -2393,13 +2488,15 @@ reg_prepare_re(VALUE re, VALUE str, bool caller_owned)
     rb_len_t len;
     RSTRING_GETMEM(unescaped, ptr, len);
 
+    VALUE warnings = 0;
     struct rb_regexp_variant *variant = ALLOC(struct rb_regexp_variant);
-    r = onig_new_without_alloc(&variant->reg, (UChar *)ptr, (UChar *)(ptr + len),
-                               reg->options, enc, OnigDefaultSyntax, &einfo);
+    /* frees what it has compiled if it fails */
+    r = onig_new_with_source(&variant->reg, (UChar *)ptr, (UChar *)(ptr + len),
+                             reg->options, enc, OnigDefaultSyntax, &einfo, NULL, 0, &warnings);
 
     if (r) {
-        onig_free_body(&variant->reg);
         SIZED_FREE(variant);
+        reg_warn_kept(warnings, NULL, 0);
         onig_error_code_to_str((UChar*)err, r, &einfo);
         rb_reg_raise(err, re);
     }
@@ -2408,6 +2505,17 @@ reg_prepare_re(VALUE re, VALUE str, bool caller_owned)
     reg->timelimit = timelimit;
     if (reg->num_mem != RREGEXP_PTR(re)->num_mem) {
         rb_bug("group count mismatch in the recompiled regexp: %d != %d", reg->num_mem, RREGEXP_PTR(re)->num_mem);
+    }
+
+    if (warnings) {
+        /* the new pattern is only ours: free it if a warning raises */
+        int state;
+        rb_protect(reg_warn_kept_i, warnings, &state);
+        if (state) {
+            onig_free_body(&variant->reg);
+            SIZED_FREE(variant);
+            rb_jump_tag(state);
+        }
     }
 
     if (caller_owned) {
@@ -4356,12 +4464,17 @@ rb_reg_initialize(VALUE obj, const char *s, rb_len_t len, rb_encoding *enc,
     }
 
     regex_t reg;
+    VALUE warnings = 0;
     bool success = make_regexp(&reg, RSTRING_PTR(unescaped), RSTRING_LEN(unescaped), enc,
                           options & ARG_REG_OPTION_MASK, err,
-                          sourcefile, sourceline);
-    if (!success) return -1;
+                          sourcefile, sourceline, &warnings);
+    if (!success) {
+        reg_warn_kept(warnings, sourcefile, sourceline);
+        return -1;
+    }
     if (OBJ_FROZEN(obj) || FL_TEST_RAW(obj, RREGEXP_INITIALIZED)) {
         onig_free_body(&reg);
+        reg_warn_kept(warnings, sourcefile, sourceline);
         rb_reg_initialize_check(obj);
     }
     *RREGEXP_PTR(obj) = reg;
@@ -4374,6 +4487,8 @@ rb_reg_initialize(VALUE obj, const char *s, rb_len_t len, rb_encoding *enc,
         re->basic.flags |= REG_ENCODING_NONE;
     }
     FL_SET_RAW(obj, RREGEXP_INITIALIZED);
+    /* after the flag, so that GC frees the pattern if a warning raises */
+    reg_warn_kept(warnings, sourcefile, sourceline);
 
     if (RBASIC_CLASS(obj) == rb_cRegexp) {
         OBJ_FREEZE(obj);

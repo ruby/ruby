@@ -969,7 +969,7 @@ class TestRegexp < Test::Unit::TestCase
           src, inner = inner, nil
           begin
             re.send(:initialize, src) if src
-          rescue RegexpError => error
+          rescue TypeError => error
           end
           re.freeze if freeze
         end
@@ -978,22 +978,17 @@ class TestRegexp < Test::Unit::TestCase
       re = Regexp.allocate
       inner = "(?<n>a)(b)(c)[b-a]?x{2,3}" * 20
       re.send(:initialize, "(?<m>x)[]a](y)")
-      assert_kind_of(RegexpError, error)
+      assert_kind_of(TypeError, error)
       assert_equal("(?<m>x)[]a](y)", re.source)
       assert_equal(["x"], re.match("xay").captures)
       assert_equal(["m"], re.names)
 
       re = Regexp.allocate
-      inner = "(?<n>a)(b)"
-      assert_raise(FrozenError) { re.send(:initialize, "(?<m>x)[]a](y)") }
-      assert_equal("(?<n>a)(b)", re.source)
-      assert_equal(["a"], re.match("ab").captures)
-      assert_equal(["n"], re.names)
-
-      re = Regexp.allocate
       freeze = true
-      assert_raise(FrozenError) { re.send(:initialize, "(?<m>x)[]a](y)") }
-      assert_raise(TypeError) { re.source }
+      re.send(:initialize, "(?<m>x)[]a](y)")
+      assert_predicate(re, :frozen?)
+      assert_equal("(?<m>x)[]a](y)", re.source)
+      assert_equal(["m"], re.names)
     end;
   end
 
@@ -1252,6 +1247,27 @@ class TestRegexp < Test::Unit::TestCase
     # the replace happened in the other match only if it is still running
     omit "the other match finished first" unless in_match.()
     assert_raise_with_message(RuntimeError, /string modified/) { th.join }
+  end
+
+  # Threads of non-main Ractors are M:N: after a thread switch in the match,
+  # the thread may resume on another native thread, possibly after the first
+  # one exited.  The state of the match must not be in its thread-locals.
+  def test_match_thread_switch_in_ractors
+    assert_ractor("#{<<~"begin;"}\n#{<<~'end;'}", args: [{"RUBY_THREAD_TIMESLICE" => "1"}], timeout: 60)
+    begin;
+      Warning[:experimental] = false
+      s = ("a" * 2000 + "-" * 1000).freeze
+      5.times do
+        rs = Array.new(4) do
+          Ractor.new(s) do |s|
+            Array.new(4) {
+              Thread.new { Array.new(5) { /(\w)\1*\d/.match?(s) } }
+            }.flat_map(&:value)
+          end
+        end
+        rs.each { |r| assert_equal([false] * 20, r.value) }
+      end
+    end;
   end
 
   def test_eqq
@@ -2782,6 +2798,67 @@ class TestRegexp < Test::Unit::TestCase
       10.times(&code)
     begin;
       100.times(&code)
+    end;
+  end
+
+  def test_match_interrupted_no_memory_leak
+    # An exception from the interrupts (Thread#raise, which Timeout.timeout
+    # uses) jumped out of the matcher and leaked the match stack.
+    assert_no_memory_leak([], "#{<<~"begin;"}", "#{<<~'end;'}", rss: true, samples: 2..6)
+      Thread.report_on_exception = false
+      regex = /(a|a)*(a*)*\\1(?!a)(?<!a)/ # a back reference: no match cache
+      str = "a" * 20_000
+
+      code = proc do
+        q = Thread::Queue.new
+        th = Thread.new { q << 1; regex.match?(str) }
+        q.pop # the thread keeps the GVL into the match
+        th.raise(IOError)
+        begin
+          th.join
+        rescue IOError
+        else
+          raise "the match was not interrupted"
+        end
+      end
+
+      2.times(&code)
+    begin;
+      5.times(&code)
+    end;
+  end
+
+  def test_warning_raise_no_memory_leak
+    # An exception from Warning.warn jumped out of the parser and leaked the
+    # parse tree built so far.
+    assert_no_memory_leak([], "#{<<~"begin;"}", "#{<<~'end;'}", rss: true, samples: 2..10)
+      $VERBOSE = true
+      def Warning.warn(*) = raise("warned")
+      src = "(?:abc|def)" * 1_000 + "[aa]"
+
+      code = proc do
+        Regexp.new(src)
+      rescue RuntimeError
+      end
+
+      10.times(&code)
+    begin;
+      100.times(&code)
+    end;
+  end
+
+  def test_warning_raise
+    assert_separately([], "#{<<~"begin;"}\n#{<<~'end;'}")
+    begin;
+      $VERBOSE = true
+      def Warning.warn(msg, **) = raise(ArgumentError, msg)
+      e = assert_raise(ArgumentError) { Regexp.new("[aa]") }
+      assert_match(/character class has duplicated range: \/\[aa\]\//, e.message)
+      # the warning still comes before the error
+      e = assert_raise(ArgumentError) { Regexp.new("[aa](") }
+      assert_match(/character class has duplicated range/, e.message)
+      e = assert_raise(ArgumentError) { eval("/[bb]/", nil, "lit.rb", 3) }
+      assert_match(/\Alit\.rb:3: warning: character class has duplicated range/, e.message)
     end;
   end
 
