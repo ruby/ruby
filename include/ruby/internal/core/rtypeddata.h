@@ -100,7 +100,9 @@ static inline VALUE rbimpl_check_external_typeddata(VALUE obj);
 /**
  * Convenient getter macro.
  *
- * @param   v  An object, which is in fact an ::RTypedData.
+ * @param   v  A typed data object with externally allocated data.
+ * @pre     `v` must not contain embedded data.  Use RTYPEDDATA_GET_DATA()
+ *          or TypedData_Get_Struct() for types that can be embedded.
  * @return  The passed object's ::RTypedData::data field.
  */
 #define RTYPEDDATA_DATA(v)           (RTYPEDDATA(rbimpl_check_external_typeddata(v))->data)
