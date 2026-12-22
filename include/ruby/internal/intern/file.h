@@ -195,9 +195,10 @@ int rb_is_absolute_path(const char *path);
  * `fstat(2)`  internally, it  is  a failure  to  pass a  closed  file to  this
  * function.
  *
- * This function flushes the passed file's buffer if any.  Can take time.
+ * For an IO, this flushes its write  buffer if necessary.  Can take time.  For
+ * other objects, calls `size` and converts the returned value to an offset.
  *
- * @param[in]   file                 A file object.
+ * @param[in]   file                 An IO-like object responding to `#size`.
  * @exception   rb_eFrozenError      `file` is frozen.
  * @exception   rb_eIOError          `file` is closed.
  * @exception   rb_eSystemCallError  Permission denied etc.
