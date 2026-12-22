@@ -445,18 +445,16 @@ VALUE rb_const_get(VALUE space, ID name);
 VALUE rb_const_get_at(VALUE space, ID name);
 
 /**
- * Identical  to rb_const_defined_at(),  except it  returns the  actual defined
- * value.  It can also be seen as a routine identical to rb_const_get(), except
- * it doesn't return a private constant.
+ * Identical  to   rb_const_get(),  except  it  excludes   constants  found  in
+ * rb_cObject unless  `space` itself is rb_cObject,  and does not fall  back to
+ * rb_cObject for modules.  Private constants are included.
  *
- * @param[in]  space          Target namespace.
- * @param[in]  name           Target name to query.
- * @exception  rb_eNameError  No such constant.
+ * @param[in]  space                   Target namespace.
+ * @param[in]  name                    Target name to query.
+ * @exception  rb_eNameError           No such constant.
+ * @exception  Ractor::IsolationError  The constant is unshareable, and is
+ *                                     defined in a foreign Ractor's class or module.
  * @return     The defined constant.
- *
- * @internal
- *
- * Above description is in fact inaccurate.  This API interfaces with Ractors.
  */
 VALUE rb_const_get_from(VALUE space, ID name);
 
