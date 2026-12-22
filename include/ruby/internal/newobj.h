@@ -101,8 +101,9 @@ void rb_singleton_class_attached(VALUE klass, VALUE obj);
  * purely an  implementation detail  of rb_clone_setup().   People need  not be
  * aware of this working behind-the-scenes.
  *
- * @param[out]  clone  The destination object.
- * @param[in]   obj    The source object.
+ * @param[out]  clone            The destination object.
+ * @param[in]   obj              The source object.
+ * @exception   rb_eFrozenError  `clone` is frozen.
  */
 void rb_copy_generic_ivar(VALUE clone, VALUE obj);
 RBIMPL_SYMBOL_EXPORT_END()

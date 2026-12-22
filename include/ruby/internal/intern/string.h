@@ -595,7 +595,8 @@ VALUE rb_check_string_type(VALUE obj);
  * Asserts that  the given  string's encoding is  (Ruby's definition  of) ASCII
  * compatible.
  *
- * @param[in]  obj                 An instance of ::rb_cString.
+ * @param[in]  obj                 An object with an encoding.
+ * @exception  rb_eTypeError       `obj` has no encoding.
  * @exception  rb_eEncCompatError  `obj` is ASCII incompatible.
  *
  * @internal
@@ -633,6 +634,7 @@ VALUE rb_str_resurrect(VALUE str);
  * using rb_str_unlocktmp().
  *
  * @param[out]  str               String to lock.
+ * @exception   rb_eFrozenError   `str` is frozen.
  * @exception   rb_eRuntimeError  `str` already locked.
  * @return      The given string.
  * @post        The string is locked.
@@ -643,9 +645,10 @@ VALUE rb_str_locktmp(VALUE str);
  * Releases a lock formerly obtained by rb_str_locktmp().
  *
  * @param[out]  str               String to unlock.
+ * @exception   rb_eFrozenError   `str` is frozen.
  * @exception   rb_eRuntimeError  `str` already unlocked.
  * @return      The given string.
- * @post        The string is locked.
+ * @post        The string is unlocked.
  */
 VALUE rb_str_unlocktmp(VALUE str);
 
