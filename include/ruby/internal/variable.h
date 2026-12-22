@@ -220,21 +220,18 @@ RBIMPL_ATTR_NONNULL(())
 /**
  * Defines a Ruby level constant under a namespace.
  *
- * @param[out]  klass            Namespace for the constant to reside.
- * @param[in]   name             Name of the constant.
- * @param[in]   val              Value of the constant.
- * @exception   rb_eTypeError    `klass` is not a kind of ::rb_cModule.
- * @exception   rb_eFrozenError  `klass` is frozen.
+ * @param[out]  klass                   Namespace for the constant to reside.
+ * @param[in]   name                    Name of the constant.
+ * @param[in]   val                     Value of the constant.
+ * @exception   rb_eTypeError           `klass` is not a kind of ::rb_cModule.
+ * @exception   rb_eFrozenError         `klass` is frozen.
+ * @exception   Ractor::IsolationError  `klass` is owned by another Ractor.
  * @post        Ruby level constant `klass::name` is defined to be `val`.
  * @note        This API  does not stop  you from  defining a constant  that is
  *              unable  to   reach  from   ruby  (like  for   instance  passing
  *              non-capital letter to `name`).
  * @note        This API  does not  stop you from  overwriting a  constant that
  *              already exist.
- *
- * @internal
- *
- * Above description is in fact inaccurate.  This API interfaces with Ractors.
  */
 void rb_define_const(VALUE klass, const char *name, VALUE val);
 
