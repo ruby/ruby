@@ -765,6 +765,7 @@ StartSockets(void)
 #define MAKE_SOCKDATA(af, fl)	((int)((((int)af)<<4)|((fl)&0xFFFF)))
 #define GET_FAMILY(v)		((int)(((v)>>4)&0xFFFF))
 #define GET_FLAGS(v)		((int)((v)&0xFFFF))
+#define SOCK_SELECTING		0x100000 /* a select waits for it with an event */
 
 /* License: Ruby's */
 static inline int
@@ -822,6 +823,27 @@ socklist_delete(SOCKET *sockp, int *flagp)
     }
 
     return ret;
+}
+
+/* License: Ruby's */
+static int
+sockdata_replace(st_data_t *key, st_data_t *value, st_data_t arg, int existing)
+{
+    if (!existing) return ST_STOP;
+    *value = arg;
+    return ST_CONTINUE;
+}
+
+/*
+ * Replaces the data of a socket already in socklist, the caller holding
+ * socklist_mutex.  Unlike st_insert, never grows the table, so it does not
+ * allocate and run GC, which would wait for the GVL with the mutex held.
+ */
+/* License: Ruby's */
+static void
+socklist_replace(SOCKET sock, int flag)
+{
+    st_update(socklist, (st_data_t)sock, sockdata_replace, (st_data_t)flag);
 }
 
 # ifdef __MINGW32__
@@ -2940,6 +2962,7 @@ rb_w32_fd_dup(rb_fdset_t *dst, const rb_fdset_t *src)
 //
 
 #undef select
+#undef ioctlsocket
 
 /* License: Ruby's */
 static int
@@ -3180,6 +3203,75 @@ compare(const struct timeval *t1, const struct timeval *t2)
 
 int rb_w32_check_interrupt(void *);	/* @internal */
 
+/*
+ * Makes all the sockets signal one event, so that select can wait for it
+ * instead of polling.  A socket can be associated with only one event, so
+ * gives up if another select is waiting for any of them, not to steal its
+ * notifications.
+ */
+/* License: Ruby's */
+static WSAEVENT
+setup_select_event(const SOCKET *socks, UINT nrd, UINT nwr, UINT nex)
+{
+    WSAEVENT ev = WSA_INVALID_EVENT;
+    UINT i, j, n = nrd + nwr + nex;
+    bool busy = false;
+
+    thread_exclusive(socklist) {
+        st_data_t data;
+        for (i = 0; i < n && !busy; i++) {
+            busy = !socklist || !st_lookup(socklist, (st_data_t)socks[i], &data) ||
+                (data & SOCK_SELECTING);
+        }
+        if (!busy && (ev = WSACreateEvent()) != WSA_INVALID_EVENT) {
+            for (i = 0; i < n; i++) {
+                st_lookup(socklist, (st_data_t)socks[i], &data);
+                socklist_replace(socks[i], (int)data | SOCK_SELECTING);
+            }
+        }
+    }
+    if (ev == WSA_INVALID_EVENT) return ev;
+
+    for (i = 0; i < n; i++) {
+        long mask = 0;
+        for (j = 0; j < i && socks[j] != socks[i]; j++);
+        if (j < i) continue; // already registered
+        for (j = i; j < n; j++) {
+            if (socks[j] != socks[i]) continue;
+            if (j < nrd) mask |= FD_READ | FD_ACCEPT | FD_CLOSE;
+            else if (j < nrd + nwr) mask |= FD_WRITE | FD_CONNECT | FD_CLOSE;
+            else mask |= FD_OOB | FD_CONNECT | FD_CLOSE;
+        }
+        WSAEventSelect(socks[i], ev, mask);
+    }
+    return ev;
+}
+
+/* License: Ruby's */
+static void
+teardown_select_event(WSAEVENT ev, const SOCKET *socks, UINT n)
+{
+    UINT i;
+
+    thread_exclusive(socklist) {
+        for (i = 0; i < n; i++) {
+            st_data_t data;
+            // skip duplicates, and sockets closed during the wait
+            if (!socklist || !st_lookup(socklist, (st_data_t)socks[i], &data) ||
+                !(data & SOCK_SELECTING))
+                continue;
+            socklist_replace(socks[i], (int)data & ~SOCK_SELECTING);
+            WSAEventSelect(socks[i], NULL, 0);
+            // WSAEventSelect has made the socket non-blocking
+            if (!(GET_FLAGS(data) & O_NONBLOCK)) {
+                u_long nonblock = 0;
+                ioctlsocket(socks[i], FIONBIO, &nonblock);
+            }
+        }
+    }
+    WSACloseEvent(ev);
+}
+
 /* @internal */
 /* License: Ruby's */
 int
@@ -3255,12 +3347,15 @@ rb_w32_select_with_thread(int nfds, fd_set *rd, fd_set *wr, fd_set *ex,
     {
         struct timeval rest;
         const struct timeval wait = {0, 10 * 1000}; // 10ms
+        const struct timeval evwait = {0, 100 * 1000}; // 100ms
         struct timeval zero = {0, 0};		    // 0ms
         // the sets may hold more than FD_SETSIZE sockets
         UINT nrd = rd ? rd->fd_count : 0;
         UINT nwr = wr ? wr->fd_count : 0;
         UINT nex = ex ? ex->fd_count : 0;
         SOCKET *orig = ALLOC_N(SOCKET, nrd + nwr + nex);
+        WSAEVENT sockev = WSA_INVALID_EVENT;
+        bool sockev_tried = false;
 
         save_fd(orig, rd);
         save_fd(orig + nrd, wr);
@@ -3289,6 +3384,7 @@ rb_w32_select_with_thread(int nfds, fd_set *rd, fd_set *wr, fd_set *ex,
             }
             else {
                 const struct timeval *dowait = &wait;
+                const struct timeval *evdowait = &evwait;
 
                 r = do_select(nfds, rd, wr, ex, &zero);	// polling
                 if (r != 0) break; // signaled or error
@@ -3299,13 +3395,34 @@ rb_w32_select_with_thread(int nfds, fd_set *rd, fd_set *wr, fd_set *ex,
                     rest = limit;
                     if (!rb_w32_time_subtract(&rest, &now)) break; // leave the sets empty
                     if (compare(&rest, &wait) < 0) dowait = &rest;
+                    if (compare(&rest, &evwait) < 0) evdowait = &rest;
                 }
                 restore_fd(rd, orig, nrd);
                 restore_fd(wr, orig + nrd, nwr);
                 restore_fd(ex, orig + nrd + nwr, nex);
-                Sleep(dowait->tv_sec * 1000 + (dowait->tv_usec + 999) / 1000);
+                if (!sockev_tried) {
+                    // only sockets, and none was ready
+                    sockev_tried = true;
+                    if (!nonsock && nrd + nwr + nex)
+                        sockev = setup_select_event(orig, nrd, nwr, nex);
+                }
+                if (sockev != WSA_INVALID_EVENT) {
+                    // poll again at times, in case of a readiness
+                    // WSAEventSelect does not notify
+                    DWORD ms = evdowait->tv_sec * 1000 + (evdowait->tv_usec + 999) / 1000;
+                    if (th)
+                        rb_w32_wait_events_blocking(&sockev, 1, ms);
+                    else
+                        WaitForSingleObject(sockev, ms);
+                    WSAResetEvent(sockev);
+                }
+                else {
+                    Sleep(dowait->tv_sec * 1000 + (dowait->tv_usec + 999) / 1000);
+                }
             }
         }
+        if (sockev != WSA_INVALID_EVENT)
+            teardown_select_event(sockev, orig, nrd + nwr + nex);
         ruby_xfree_sized(orig, sizeof(SOCKET) * (nrd + nwr + nex));
     }
 
@@ -3473,8 +3590,6 @@ rb_w32_getsockopt(int s, int level, int optname, char *optval, int *optlen)
     return r;
 }
 
-#undef ioctlsocket
-
 static int setfl(SOCKET sock, int arg);
 
 /* License: Artistic or GPL */
@@ -3482,7 +3597,7 @@ int WSAAPI
 rb_w32_ioctlsocket(int s, long cmd, u_long *argp)
 {
     int r;
-    // keep O_NONBLOCK in socklist, which the I/O functions follow
+    // keep O_NONBLOCK in socklist, which the I/O functions and select follow
     if (cmd == FIONBIO) return setfl(TO_SOCKET(s), *argp ? O_NONBLOCK : 0);
     RUBY_CRITICAL {
         r = ioctlsocket(TO_SOCKET(s), cmd, argp);
@@ -4567,26 +4682,24 @@ int rb_w32_set_nonblock2(int fd, int nonblock);
 static int
 setfl(SOCKET sock, int arg)
 {
-    int ret;
-    int af = 0;
-    int flag = 0;
-    u_long ioctlArg;
+    int ret = 0;
+    int found = 0;
+    st_data_t data = 0;
+    u_long ioctlArg = (arg & O_NONBLOCK) ? 1 : 0;
 
-    socklist_lookup(sock, &flag);
-    af = GET_FAMILY(flag);
-    flag = GET_FLAGS(flag);
-    if (arg & O_NONBLOCK) {
-        flag |= O_NONBLOCK;
-        ioctlArg = 1;
-    }
-    else {
-        flag &= ~O_NONBLOCK;
-        ioctlArg = 0;
-    }
-    RUBY_CRITICAL {
-        ret = ioctlsocket(sock, FIONBIO, &ioctlArg);
-        if (ret == 0)
-            socklist_insert(sock, MAKE_SOCKDATA(af, flag));
+    thread_exclusive(socklist) {
+        if (socklist) found = st_lookup(socklist, (st_data_t)sock, &data);
+        // a select waiting with WSAEventSelect keeps the socket non-blocking,
+        // and makes it blocking at the end if O_NONBLOCK is not set then
+        if (ioctlArg || !(data & SOCK_SELECTING))
+            ret = ioctlsocket(sock, FIONBIO, &ioctlArg);
+        if (ret == 0) {
+            int flag = ioctlArg ? (int)data | O_NONBLOCK : (int)data & ~O_NONBLOCK;
+            if (found)
+                socklist_replace(sock, flag);
+            else
+                socklist_insert(sock, flag);
+        }
         else
             errno = map_errno(WSAGetLastError());
     }
