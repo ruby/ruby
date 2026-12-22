@@ -286,7 +286,6 @@ static inline void RCLASS_WRITE_CLASSPATH(VALUE klass, VALUE classpath, bool per
 #define RCLASS_IS_ROOT FL_USER0
 // 1 is for RUBY_FL_SINGLETON or RMODULE_IS_REFINEMENT
 #define RCLASS_PRIME_CLASSEXT_WRITABLE FL_USER2
-#define RCLASS_IS_INITIALIZED FL_USER3
 #define RCLASS_BOXABLE FL_USER4
 #define RCLASS_ALLOCATOR_DEFINED FL_USER5
 
@@ -522,7 +521,6 @@ VALUE rb_class_boot(VALUE);
 VALUE rb_class_new_with_struct_inline_field(VALUE super);
 VALUE rb_class_alloc_with_struct_inline_field_of(VALUE from);
 VALUE rb_module_s_alloc(VALUE klass);
-void rb_class_set_initialized(VALUE klass);
 VALUE rb_make_metaclass(VALUE, VALUE);
 VALUE rb_include_class_new(VALUE, VALUE);
 VALUE rb_define_class_id_under_no_pin(VALUE outer, ID id, VALUE super);
@@ -836,13 +834,6 @@ static inline bool
 RCLASS_EXPECT_NO_IVAR(VALUE klass)
 {
     return RCLASS_EXT_PRIME(klass)->expect_no_ivar;
-}
-
-static inline bool
-RCLASS_INITIALIZED_P(VALUE klass)
-{
-    VM_ASSERT(RB_TYPE_P(klass, T_CLASS));
-    return FL_TEST_RAW(klass, RCLASS_IS_INITIALIZED);
 }
 
 #endif /* INTERNAL_CLASS_H */
