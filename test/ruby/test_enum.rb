@@ -696,6 +696,18 @@ class TestEnumerable < Test::Unit::TestCase
     assert_equal([3, 2], [0, 0, 0, 0, 0, 0, 1, 3, 2].to_enum.max(2))
   end
 
+  def test_min_max_n_with_raise
+    # Large enough for qsort_r in glibc to allocate a buffer, which used to leak
+    enum = [*1..1000, nil].each_entry
+    assert_raise(ArgumentError) {enum.min(1001)}
+    assert_raise(ArgumentError) {enum.max(1001)}
+  end
+
+  def test_min_max_n_with_gc_compact
+    assert_sorted_with_gc_compact("ary.map {|x| key.new(x)}.min(500).map(&:value)")
+    assert_sorted_with_gc_compact("ary.map {|x| key.new(x)}.max(500).map(&:value).reverse")
+  end
+
   def test_minmax
     assert_equal([1, 3], @obj.minmax)
     assert_equal([3, 1], @obj.minmax {|a,b| b <=> a })
