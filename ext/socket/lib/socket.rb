@@ -350,13 +350,15 @@ class BasicSocket < IO
   # it may mean an empty packet was received, as the underlying API makes
   # it impossible to distinguish these two cases.
   #
-  # === Parameters
+  # **arameters**
+  #
   # * +maxlen+ - the number of bytes to receive from the socket
   # * +flags+ - zero or more of the +MSG_+ options
   # * +buf+ - destination String buffer
   # * +options+ - keyword hash, supporting `exception: false`
   #
-  # === Example
+  # **Example**
+  #
   # 	serv = TCPServer.new("127.0.0.1", 0)
   # 	af, port, host, addr = serv.addr
   # 	c = TCPSocket.new(addr, port)
@@ -383,8 +385,7 @@ class BasicSocket < IO
   # that recv_nonblock should not raise an IO::WaitReadable exception, but
   # return the symbol +:wait_readable+ instead.
   #
-  # === See
-  # * Socket#recvfrom
+  # See Socket#recvfrom.
   def recv_nonblock(len, flag = 0, str = nil, exception: true)
     __recv_nonblock(len, flag, str, exception)
   end
