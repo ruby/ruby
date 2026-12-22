@@ -166,11 +166,12 @@ void rb_obj_call_init(VALUE obj, int argc, const VALUE *argv);
  * @param[in]  kw_splat           Handling of keyword parameters:
  *   - RB_NO_KEYWORDS             `argv`'s last is not a keyword argument.
  *   - RB_PASS_KEYWORDS           `argv`'s last is a keyword argument.
- *   - RB_PASS_CALLED_KEYWORDS    it depends if there is a passed block.
+ *   - RB_PASS_CALLED_KEYWORDS    Pass keyword arguments if the current method
+ *                                was called with keyword arguments.
  * @exception  rb_eNoMethodError  No such method.
  * @exception  rb_eException      Any exceptions happen inside.
  */
-void rb_obj_call_init_kw(VALUE, int, const VALUE*, int);
+void rb_obj_call_init_kw(VALUE obj, int argc, const VALUE *argv, int kw_splat);
 
 /**
  * Identical to rb_frame_this_func(), except it  returns the named used to call
