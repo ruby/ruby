@@ -93,7 +93,11 @@ RUBY_EXTERN VALUE rb_default_rs;
 RUBY_EXTERN VALUE rb_output_rs;
 
 /**
- * Writes the given string to the given IO.
+ * Writes the given string  to the given IO.  `io` must  be opened for writing.
+ * `str`  is converted  to a  string using  rb_obj_as_string() if  needed.  The
+ * method  writes  the resulting  string,  performing  any configured  encoding
+ * conversion,  and returns  the number  of bytes  written as  a Ruby  Integer.
+ * Output may be buffered, and writing may block.
  *
  * @param[out]  io                   An IO, opened for writing.
  * @param[in]   str                  A String-like object to write to `io`.
@@ -101,6 +105,7 @@ RUBY_EXTERN VALUE rb_output_rs;
  * @exception   rb_eFrozenError      `io` is frozen.
  * @exception   rb_eTypeError        No conversion from `str` to String.
  * @exception   rb_eSystemCallError  `write(2)` failed for some reason.
+ * @exception   rb_eIOTimeoutError   Timed out waiting for IO.
  * @return      The number of bytes written to the `io`.
  * @post        `str` (up to the length of return value) is written to `io`.
  * @note        This function blocks.
@@ -113,6 +118,11 @@ RUBY_EXTERN VALUE rb_output_rs;
  * objects, and  calls their  `write` method.   What is  written above  in fact
  * describes how `IO#write` works.  You can  pass StringIO etc. here, and would
  * work completely differently.
+ *
+ * `IO#write`  handles  partial  system  call  writes  internally.   But  other
+ * arbitrary  `write` implementations  may or  may not.   You should  check the
+ * returned byte count anyways.  There is no way to know what the actual method
+ * was from the return value.
  */
 VALUE rb_io_write(VALUE io, VALUE str);
 
