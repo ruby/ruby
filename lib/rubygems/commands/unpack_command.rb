@@ -74,6 +74,7 @@ command help for an example.
 
   def execute
     security_policy = options[:security_policy]
+    rejected = false
 
     get_all_gem_names.each do |name|
       dependency = Gem::Dependency.new name, options[:version]
@@ -110,6 +111,7 @@ command help for an example.
 
         if [".", ".."].include?(basename)
           alert_error "Cannot unpack '#{name}' because its file name doesn't give a directory name."
+          rejected = true
           next
         end
 
@@ -122,6 +124,8 @@ command help for an example.
         say "Unpacked gem: '#{target_dir}'"
       end
     end
+
+    terminate_interaction 1 if rejected
   end
 
   ##

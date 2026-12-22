@@ -209,13 +209,28 @@ class TestGemCommandsUnpackCommand < Gem::TestCase
     @cmd.options[:target] = target
 
     use_ui @ui do
-      @cmd.execute
+      e = assert_raise(Gem::MockGemUi::TermError) { @cmd.execute }
+      assert_equal 1, e.exit_code
     end
 
     assert_empty @ui.output
     assert_match(%r{Cannot unpack '.*/\.\.gem'}, @ui.error)
     assert_match(%r{Cannot unpack '.*/\.\.\.gem'}, @ui.error)
     assert_path_not_exist File.join(@tempdir, "parent")
+  end
+
+  def test_execute_gem_path_with_dots_continues
+    target = File.join @tempdir, "with_target"
+
+    @cmd.options[:args] = [File.join(@tempdir, "..gem"), util_build_renamed_gem("b.gem")]
+    @cmd.options[:target] = target
+
+    use_ui @ui do
+      e = assert_raise(Gem::MockGemUi::TermError) { @cmd.execute }
+      assert_equal 1, e.exit_code
+    end
+
+    assert_path_exist File.join(target, "b", "lib", "code.rb")
   end
 
   def test_execute_exact_match
