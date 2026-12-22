@@ -946,9 +946,9 @@ timer_thread_check_timeout(rb_vm_t *vm)
  * ------------------------------------------------------------------------- */
 
 int
-ruby_stack_overflowed_p(const rb_thread_t *th, const void *addr)
+ruby_stack_overflowed_p(const rb_execution_context_t *ec, const void *addr)
 {
-    return rb_ec_raised_p(th->ec, RAISED_STACKOVERFLOW);
+    return rb_ec_raised_p(ec, RAISED_STACKOVERFLOW);
 }
 
 #if defined(__MINGW32__)
