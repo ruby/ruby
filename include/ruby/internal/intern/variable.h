@@ -520,14 +520,12 @@ VALUE rb_cvar_defined(VALUE klass, ID name);
 /**
  * Assigns a value to a class variable.
  *
- * @param[out]  klass  Target class.
- * @param[in]   name   Variable name.
- * @param[in]   val    Value to be assigned.
+ * @param[out]  klass                   Target class.
+ * @param[in]   name                    Variable name.
+ * @param[in]   val                     Value to be assigned.
+ * @exception   Ractor::IsolationError  The class storing the variable is owned
+ *                                      by another Ractor.
  * @post        `klass` has a class variable named `name` whose value is `val`.
- *
- * @internal
- *
- * Above description is in fact inaccurate.  This API interfaces with Ractors.
  */
 void rb_cvar_set(VALUE klass, ID name, VALUE val);
 
