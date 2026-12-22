@@ -821,9 +821,11 @@ VALUE rb_str_freeze(VALUE str);
  *
  * @param[out]  str               String to shrink.
  * @param[in]   len               New length of the string.
- * @exception   rb_eRuntimeError  `str` is `locktmp`-ed.
+ * @exception   rb_eRuntimeError  `str` is `locktmp`-ed or shared.
  * @exception   rb_eFrozenError   `str` is frozen.
  * @pre         `str` must not be any arbitrary objects except ::RString.
+ * @pre         `len` must be non-negative and no greater than the allocated
+ *              capacity.
  * @post        Upon successful return `str`'s length is set to `len`.
  */
 void rb_str_set_len(VALUE str, rb_len_t len);
