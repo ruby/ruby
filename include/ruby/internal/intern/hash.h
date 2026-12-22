@@ -112,8 +112,9 @@ VALUE rb_hash_new(void);
  * for your need. For large hashes it means it won't need to be reallocated and
  * rehashed as much, improving performance.
  *
- * @param[in]  capa  Designed capacity of the hash.
- * @return     An empty Hash, whose capacity is `capa`.
+ * @param[in]  capa          Designed capacity of the hash.
+ * @exception  rb_eArgError  `capa` is negative.
+ * @return     An empty Hash sized for `capa` entries.
  */
 VALUE rb_hash_new_capa(rb_len_t capa);
 
