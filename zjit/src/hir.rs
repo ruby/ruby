@@ -1964,7 +1964,7 @@ impl Insn {
             Insn::StringAppend { .. } => effects::Any,
             Insn::StringAppendCodepoint { .. } => effects::Any,
             Insn::StringEqual { .. } => Effect::write(abstract_heaps::Allocator),
-            Insn::LoadFixnum { .. } => Effect::read(abstract_heaps::Other),
+            Insn::LoadFixnum { .. } => Effect::read_write(abstract_heaps::Other, abstract_heaps::Empty),
             Insn::ToRegexp { .. } => effects::Any,
             Insn::PutSpecialObject { .. } => effects::Any,
             Insn::ToArray { .. } => effects::Any,
