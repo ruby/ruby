@@ -95,8 +95,10 @@ double rb_random_real(VALUE rnd);
  * Identical  to  rb_genrand_ulong_limited(),  except it  generates  using  the
  * passed RNG.
  *
- * @param[in,out]  rnd    An instance of ::rb_cRandom.
- * @param[in]      limit  Max possible return value.
+ * @param[in,out]  rnd             An object of  a ::rb_random_t descendant, or
+ *                                 an RNG-like object responding to `#rand`.
+ * @param[in]      limit           Max possible return value.
+ * @exception      rb_eRangeError  The custom random value is outside the range.
  * @return         A random number, distributed in `[0, limit]` interval.
  * @note           Note it can return `limit`.
  * @note           Whether  the  return  value  distributes  uniformly  in  the
