@@ -718,6 +718,19 @@ assert_equal 'can not access global variable $gv from non-main Ractor', %q{
   end
 }
 
+# Access to global-variables are prohibited (defined?)
+assert_equal 'can not access global variable $gv from non-main Ractor', %q{
+  r = Ractor.new do
+    defined?($gv)
+  end
+
+  begin
+    r.join
+  rescue Ractor::RemoteError => e
+    e.cause.message
+  end
+}
+
 # $stdin,out,err is Ractor local, but shared fds
 assert_equal 'ok', %q{
   r = Ractor.new do

@@ -1150,15 +1150,21 @@ VALUE
 rb_gvar_defined(ID id)
 {
     const rb_box_t *box = rb_current_box();
-    bool defined;
+    bool defined = false;
+    bool isolation_error = false;
 
     RB_VM_LOCKING() {
-        const struct rb_global_entry *entry = rb_global_entry(id);
+        const struct rb_global_entry *entry = global_entry_lookup(id, true, &isolation_error);
 
-        defined = entry->var->getter != rb_gvar_undef_getter ||
-            (gvar_use_box_tbl(box, entry) &&
-             RTEST(rb_hash_has_key(box->gvar_tbl, rb_id2sym(entry->var->id))));
+        if (!isolation_error) {
+            defined = entry->var->getter != rb_gvar_undef_getter ||
+                (gvar_use_box_tbl(box, entry) &&
+                 RTEST(rb_hash_has_key(box->gvar_tbl, rb_id2sym(entry->var->id))));
+        }
     }
+
+    if (isolation_error) global_entry_isolation_error(id);
+
     return RBOOL(defined);
 }
 
