@@ -198,30 +198,28 @@ VALUE rb_enc_str_buf_cat(VALUE str, const char *ptr, rb_len_t len, rb_encoding *
 VALUE rb_enc_uint_chr(unsigned int code, rb_encoding *enc);
 
 /**
- * Identical  to   rb_external_str_new(),  except  it  additionally   takes  an
- * encoding.  However the  whole point of rb_external_str_new() is  to encode a
- * string  into default  external encoding.   Being able  to specify  arbitrary
- * encoding just ruins the designed purpose the function meseems.
+ * This  badly named  function  creates  a Ruby  string  of default  _internal_
+ * encoding.
+ *
+ * First it creates a Ruby string  from the given parameter as rb_enc_str_new()
+ * does.   Say  let's   call  this  intermediate  string   `s`.   This  doesn't
+ * necessarily have to be in valid encoding.
+ *
+ * - If there is no default internal encoding, `s` is returned as is.
+ *
+ * - If there is,  this routine attempts to convert `s`  into the encoding.  In
+ *   case encoding conversion from `enc` to "default internal" is fully defined
+ *   over the  given contents, then  the return value  is a string  of "default
+ *   internal" encoding, whose contents are the converted ones.
+ *
+ * - If the conversion fails, `s` is returned.
  *
  * @param[in]  ptr           A memory region of `len` bytes length.
  * @param[in]  len           Length  of  `ptr`,  in bytes,  not  including  the
  *                           terminating NUL character.
- * @param[in]  enc           Target encoding scheme.
+ * @param[in]  enc           Encoding of `ptr`.
  * @exception  rb_eArgError  `len` is negative.
- * @return     An instance  of ::rb_cString.  In case  encoding conversion from
- *             "default  internal" to  `enc` is  fully defined  over the  given
- *             contents, then the  return value is a string  of `enc` encoding,
- *             whose contents are the converted  ones.  Otherwise the string is
- *             a junk.
- * @warning    It doesn't raise on a conversion failure and silently ends up in
- *             a  corrupted  output.  You  can  know  the failure  by  querying
- *             `valid_encoding?` of the result object.
- *
- * @internal
- *
- * @shyouhei has  no idea why  this one does  not follow the  naming convention
- * that  others obey.   It  seems to  him  that this  should  have been  called
- * `rb_enc_external_str_new`.
+ * @return     A Ruby string, transcoded when applicable as described above.
  */
 VALUE rb_external_str_new_with_enc(const char *ptr, rb_len_t len, rb_encoding *enc);
 
