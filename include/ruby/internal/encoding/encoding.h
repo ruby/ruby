@@ -398,12 +398,14 @@ void rb_enc_copy(VALUE dst, VALUE src);
 rb_encoding *rb_enc_from_index(int idx);
 
 /**
- * Identical to  rb_find_encoding(), except  it takes a  C's string  instead of
- * Ruby's.
+ * Looks  up an  encoding by  name.   An unknown  encoding name  falls back  to
+ * ASCII-8BIT.
  *
- * @param[in]  name       Name of the encoding to query.
- * @retval     NULL       No such encoding.
- * @retval     otherwise  An encoding whose index is `idx`.
+ * @param[in]  name        Name of the encoding to query.
+ * @retval     ASCII-8BIT  No such encoding.
+ * @retval     NULL        The name  denotes an unspecified encoding  (e.g.  an
+ *                         unset internal encoding).
+ * @retval     otherwise   The encoding found by rb_enc_find_index()
  */
 rb_encoding *rb_enc_find(const char *name);
 
