@@ -878,12 +878,17 @@ VALUE rb_str_cat2(VALUE, const char*);
  *
  * @param[out]  dst                 Destination object.
  * @param[in]   src                 Source object.
+ * @exception   rb_eTypeError       No implicit conversion to String.
  * @exception   rb_eEncCompatError  Can't mix the encodings.
  * @exception   rb_eArgError        Result string too big.
  * @return      The passed `dst`.
  * @pre         `dst` must not be any arbitrary objects except ::RString.
- * @post        `dst`  has  the  contents  of  `src`  appended,  with  encoding
- *              converted into `dst`'s one, into the end of `dst`.
+ * @post        The contents of `src`'s implicit conversion result are appended
+ *              to `dst`.  No transcoding occurs in this case because the two's
+ *              encodings are compatible.
+ * @post        `dst`  may adopt  the implicitly  converted string's  encoding.
+ *              For instance if  `dst` was US-ASCII and `src`  was UTF-8, `dst`
+ *              may become UTF-8 after the operation.
  */
 VALUE rb_str_append(VALUE dst, VALUE src);
 
