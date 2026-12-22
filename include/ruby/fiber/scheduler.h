@@ -156,7 +156,9 @@ VALUE rb_fiber_scheduler_make_timeout(struct timeval *timeout);
  * all fibers.  Thus the scheduler's main loop tends to start here.
  *
  * @param[in]  scheduler  Target scheduler.
- * @return     What `scheduler.close` returns.
+ * @return     If `scheduler.scheduler_close` is available,  its result.  Or if
+ *             `scheduler.close` is available, its result.  Returns ::RUBY_Qnil
+ *             if neither method is implemented.
  */
 VALUE rb_fiber_scheduler_close(VALUE scheduler);
 
