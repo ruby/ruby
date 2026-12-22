@@ -2150,6 +2150,32 @@ class TestArray < Test::Unit::TestCase
     TEST
   end
 
+  def test_sort_with_raise
+    # Large enough for qsort_r in glibc to allocate a buffer, which used to leak
+    ary = [*1..1000, nil]
+    assert_raise(ArgumentError) {ary.sort}
+    assert_raise(ArgumentError) {ary.sort {|a, b| a <=> b}}
+    assert_raise(ArgumentError) {ary.dup.sort!}
+  end
+
+  def test_sort_with_gc_compact
+    omit "compaction is not supported on this platform" unless GC.respond_to?(:compact)
+    # Sorting must not keep elements where the GC cannot update them
+    assert_separately([], "#{<<~"begin;"}\n#{<<~'end;'}", timeout: 60)
+    begin;
+      expected = Array.new(500) {|i| "%05d" % i}
+      3.times do
+        ary = Array.new(500) {|i| Array.new(20) {+""}; "%05d" % (i * 7919 % 500)}
+        n = 0
+        sorted = ary.sort do |a, b|
+          GC.verify_compaction_references(expand_heap: true, toward: :empty) if (n += 1) % 700 == 0
+          a <=> b
+        end
+        assert_equal(expected, sorted)
+      end
+    end;
+  end
+
   def test_sort_uncomparable
     assert_raise(ArgumentError) {[1, Float::NAN].sort}
     assert_raise(ArgumentError) {[1.0, Float::NAN].sort}
