@@ -137,7 +137,11 @@ VALUE rb_struct_s_members(VALUE klass);
  *
  * @endinternal
  *
- * @param[in]  self  An instance of a subclass of ::rb_cStruct.
+ * Also checks  that the number of  members in the instance  matches the member
+ * count of its class.
+ *
+ * @param[in]  self           An instance of a subclass of ::rb_cStruct.
+ * @exception  rb_eTypeError  The instance and class member counts differ.
  * @return     The list of the names of the fields.
  */
 VALUE rb_struct_members(VALUE self);
