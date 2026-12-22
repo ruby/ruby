@@ -531,15 +531,12 @@ RBIMPL_SYMBOL_EXPORT_END()
 #define RB_OBJ_WB_UNPROTECT(x) rb_obj_wb_unprotect(x, __FILE__, __LINE__)
 
 /**
- * Identical  to #RB_OBJ_WB_UNPROTECT(),  except it  can also  assert that  the
- * given object is of given type.
+ * @deprecated  This macro once was a thing in the old days, but makes no sense
+ *              any  longer today.   Exists  here  for backwards  compatibility
+ *              only.  You can safely forget about it.
  *
- * @param[in]   type  One of `ARRAY`, `STRING`, etc.
- * @param[out]  obj   An object of `type` that would not be protected.
- *
- * @internal
- *
- * @shyouhei doesn't understand why this has to be visible from extensions.
+ * @param[in]   type  Ignored.
+ * @param[out]  obj   Object to unprotect.
  */
 #define RB_OBJ_WB_UNPROTECT_FOR(type, obj) OBJ_WB_UNPROTECT(obj)
 
