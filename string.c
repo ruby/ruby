@@ -13107,15 +13107,15 @@ rb_str_split_m(int argc, VALUE *argv, VALUE str)
         rb_len_t start = beg;
         int idx;
         int last_null = 0;
-        VALUE match = 0;
         /* Search the frozen copy made by the first match, so that every
          * following match does not copy an embedded str again. */
         VALUE search = str;
+        VALUE match = Qnil;
 
-        for (; rb_reg_search(spat, search, start, 0) >= 0;
-             (match ? (rb_match_unbusy(match), rb_backref_set(match)) : (void)0)) {
-            match = rb_backref_get();
+        while (rb_reg_search0(spat, search, start, 0, 1, &match) >= 0) {
             search = RMATCH(match)->str;
+            /* match is $~ while the block runs, and is read again after
+             * yielding, so don't let a match in the block overwrite it. */
             if (!result) rb_match_busy(match);
             end = RMATCH_BEG(match, 0);
             if (start == end && RMATCH_BEG(match, 0) == RMATCH_END(match, 0)) {
@@ -13148,7 +13148,6 @@ rb_str_split_m(int argc, VALUE *argv, VALUE str)
             }
             if (!NIL_P(limit) && lim <= ++i) break;
         }
-        if (match) rb_match_unbusy(match);
     }
     if (RSTRING_LEN(str) > 0 && (!NIL_P(limit) || RSTRING_LEN(str) > beg || lim < 0)) {
         SPLIT_STR(beg, RSTRING_LEN(str)-beg);

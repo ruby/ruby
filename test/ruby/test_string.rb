@@ -3192,6 +3192,19 @@ class TestString < Test::Unit::TestCase
     end;
   end
 
+  def test_split_with_block_keeps_last_match
+    matches = []
+    S("a1;b2,c3").split(/[;,]/) { matches << $~ if $~ }
+    assert_equal([";", ","], matches.map {|m| m[0]})
+    assert_equal(["a1", "a1;b2"], matches.map(&:pre_match))
+
+    m = nil
+    S("a,b,c").split(/,/, 2) { m ||= $~ }
+    /z/ =~ "z"
+    assert_equal(",", m[0])
+    assert_equal("a", m.pre_match)
+  end
+
   def test_split_encoding
     bug6206 = '[ruby-dev:45441]'
     Encoding.list.each do |enc|
