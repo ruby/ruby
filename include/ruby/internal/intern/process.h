@@ -48,7 +48,8 @@ VALUE rb_process_status_for(rb_pid_t pid, int status, int error);
  *
  * @param[in] pid The process ID to wait for.
  * @param[in] flags The flags to pass to waitpid(2).
- * @return VALUE An instance of Process::Status.
+ * @retval RUBY_Qnil No child is ready to be reaped when `flags` includes WNOHANG.
+ * @retval otherwise An instance of Process::Status, including on waitpid(2) error.
  */
 VALUE rb_process_status_wait(rb_pid_t pid, int flags);
 
