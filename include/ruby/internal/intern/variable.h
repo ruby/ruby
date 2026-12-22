@@ -613,11 +613,14 @@ VALUE rb_mod_class_variables(int argc, const VALUE *argv, VALUE recv);
 /**
  * Resembles `Module#remove_class_variable`.
  *
- * @param[out]  mod   Target class.
- * @param[in]   name  Variable name to remove, either in Symbol or String.
+ * @param[out]  mod                     Target class.
+ * @param[in]   name                    Variable  name  to  remove,  either  in
+ *                                      Symbol or String.
+ * @exception   rb_eFrozenError         `mod` is frozen.
+ * @exception   rb_eNameError           `name`  is invalid  or  not defined  in
+ *                                      `mod`.
+ * @exception   Ractor::IsolationError  `mod` is owned by another Ractor.
  * @return      What was removed.
- * @exception   rb_eFrozenError  `mod` is frozen.
- * @exception   rb_eNameError    `name` is invalid or not defined in `mod`.
  * @post        Class variable named `name` is deleted from `mod`.
  */
 VALUE rb_mod_remove_cvar(VALUE mod, VALUE name);
