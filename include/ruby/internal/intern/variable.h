@@ -120,6 +120,8 @@ VALUE rb_class_name(VALUE obj);
  * @note        As an  autoloaded library is expected  to define `space::name`,
  *              it is  a nature  of this function  to have  process-global side
  *              effects.
+ * @note        An autoload initiated by a non-main Ractor is delegated to the
+ *              main Ractor.
  * @note        Multiple threads  can simultaneously call this  API.  It blocks
  *              then.  That must not last indefinitely but can take longer than
  *              you expect.
