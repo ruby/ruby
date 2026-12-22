@@ -67,8 +67,7 @@ int rb_thread_fd_writable(int fd);
  * @deprecated Use IO with RUBY_IO_MODE_EXTERNAL and `rb_io_close` instead.
  *
  * @param[in]  fd  A file descriptor.
- * @note       This function blocks  until all the threads waiting  for such fd
- *             have woken up.
+ * @note       The function emits a deprecation warning.
  */
 void rb_thread_fd_close(int fd);
 
