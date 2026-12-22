@@ -2387,6 +2387,45 @@ class TestRactor < Test::Unit::TestCase
     RUBY
   end
 
+  # A second thread of a Ractor gets the turn of a computing one while
+  # `disturb` keeps the timer thread busy (without it, this does not end),
+  # and not before `min` seconds: a time slice is 10 ticks, which load on
+  # the machine only makes longer.
+  def assert_timeslice_during(disturb, min)
+    assert_ractor(<<~RUBY, args: [{ "RUBY_THREAD_TIMESLICE" => nil }], timeout: 60)
+      #{disturb}
+      waits = Ractor.new do
+        clock = Process::CLOCK_MONOTONIC
+        3.times.map do
+          asked = Process.clock_gettime(clock)
+          got = nil
+          th = Thread.new { got = Process.clock_gettime(clock) }
+          nil until got
+          th.join
+          got - asked
+        end
+      end.value
+      assert_operator waits.last, :>, #{min}, waits.inspect
+    RUBY
+  end
+
+  def test_timeslice_during_io_events
+    assert_timeslice_during(<<~'RUBY', 0)
+      r, w = IO.pipe
+      Ractor.new(r.fileno) do |fd|
+        io = IO.for_fd(fd, autoclose: false)
+        loop { io.wait_readable; io.readpartial(1) }
+      end
+      Thread.new { loop { w.syswrite("x"); sleep 0.002 } }
+    RUBY
+  end
+
+  def test_timeslice_during_short_sleeps
+    assert_timeslice_during(<<~'RUBY', 0.05)
+      Ractor.new { loop { sleep 0.001 } }
+    RUBY
+  end
+
   def test_symbol_proc_is_shareable
     pr = :symbol.to_proc
     assert_make_shareable(pr)

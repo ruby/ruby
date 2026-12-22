@@ -1242,7 +1242,6 @@ static struct {
 
 #define TIMER_THREAD_CREATED_P() (timer_th.created_fork_gen == current_fork_gen)
 
-static void timer_thread_check_timeslice(rb_vm_t *vm);
 static bool timeslice_scan(rb_vm_t *vm, bool interrupt);
 static int timer_thread_set_timeout(rb_vm_t *vm);
 
