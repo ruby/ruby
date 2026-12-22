@@ -4832,7 +4832,8 @@ int_range_sum(VALUE beg, VALUE end, int excl, VALUE init)
         a = rb_int_plus(rb_int_minus(end, beg), LONG2FIX(1));
         a = rb_int_mul(a, rb_int_plus(end, beg));
         a = rb_int_idiv(a, LONG2FIX(2));
-        return rb_int_plus(init, a);
+        /* Add init last, as sum_iter_normalize_memo does, so a Rational stays exact. */
+        return rb_int_plus(a, init);
     }
 
     return init;
@@ -4891,7 +4892,9 @@ enum_sum(int argc, VALUE* argv, VALUE obj)
     }
 
     if (RTEST(rb_range_values(obj, &beg, &end, &excl))) {
-        if (!memo.block_given && !memo.float_value &&
+        /* Other initial values are summed with #+ one element at a time. */
+        if (!memo.block_given &&
+                (RB_INTEGER_TYPE_P(memo.v) || RB_TYPE_P(memo.v, T_RATIONAL)) &&
                 (FIXNUM_P(beg) || RB_BIGNUM_TYPE_P(beg)) &&
                 (FIXNUM_P(end) || RB_BIGNUM_TYPE_P(end))) {
             return int_range_sum(beg, end, excl, memo.v);
