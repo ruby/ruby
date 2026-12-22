@@ -150,6 +150,15 @@ class TestRegexp < Test::Unit::TestCase
     end
   end
 
+  def test_to_s_too_many_open_parentheses_in_wide_char
+    # to_s counts more open groups here than the pattern has
+    src = "[[:#{'a' * 30}:](?x)]#" + "(" * 300
+    [Encoding::UTF_8, Encoding::UTF_16LE, Encoding::UTF_16BE, Encoding::UTF_32LE, Encoding::UTF_32BE].each do |enc|
+      re = EnvUtil.suppress_warning { Regexp.new(src.encode(enc)) }
+      assert_raise_with_message(RegexpError, /too many open parentheses/, enc.name) { re.to_s }
+    end
+  end
+
   def test_to_s_under_gc_compact_stress
     EnvUtil.under_gc_compact_stress do
       str = "abcd\u3042"

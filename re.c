@@ -815,8 +815,11 @@ static rb_len_t
 rb_reg_trailing_comment_start(const UChar *ptr, rb_len_t len, rb_encoding *enc, int options)
 {
     const char *p = (const char *)ptr, *end = p + len;
+    /* each open group needs a closing one: at most half the characters
+     * (len / mbminlen), not half the bytes */
+    const size_t max_groups = (size_t)len / 2 / rb_enc_mbminlen(enc);
     VALUE groups_tmp;
-    uint8_t *groups = ALLOCV_N(uint8_t, groups_tmp, (size_t)(len / 2 / rb_enc_mbminlen(enc) + 8) / 8);
+    uint8_t *groups = ALLOCV_N(uint8_t, groups_tmp, (max_groups + 8) / 8);
     size_t ngroups = 0, class_depth = 0;
     int class_start = 0, extended = (options & ONIG_OPTION_EXTEND) != 0;
     rb_len_t result = len;
@@ -905,7 +908,7 @@ rb_reg_trailing_comment_start(const UChar *ptr, rb_len_t len, rb_encoding *enc, 
                 }
                 else next_extended = extended; /* (? ... ) */
             }
-            if (ngroups > (size_t)len / 2)
+            if (ngroups > max_groups)
                 rb_raise(rb_eRegexpError, "too many open parentheses");
             size_t idx = ngroups / 8, bits = ngroups % 8;
             uint8_t g = (bits ? groups[idx] & ~(~0u << bits) : 0);
