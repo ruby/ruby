@@ -106,8 +106,10 @@
  *
  * @param[in,out]  v              Arbitrary Ruby object.
  * @exception      rb_eTypeError  No implicit conversion defined.
- * @return         Converted Ruby string's backend C string.
  * @post           `v` is a String.
+ * @post           `v`  is  in  the  default external  encoding  if  conversion
+ *                 succeeded.  On  conversion failure, it retains  its encoding
+ *                 at the moment it was converted into a string.
  *
  * @internal
  *
