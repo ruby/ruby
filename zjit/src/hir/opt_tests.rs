@@ -17390,6 +17390,50 @@ mod hir_opt_tests {
     }
 
     #[test]
+    fn test_remove_redundant_patch_points_across_io_buffer_get_value() {
+        eval(r#"
+            def test(b) = b.get_value(:U8, b.get_value(:U8, 0))
+            test(IO::Buffer.new(1))
+        "#);
+        assert_snapshot!(hir_string("test"), @"
+        fn test@<compiled>:2:
+        bb1():
+          EntryPoint interpreter
+          v1:BasicObject = LoadSelf
+          v2:CPtr = LoadSP
+          v3:BasicObject = LoadField v2, :b@0x1000
+          Jump bb3(v1, v3)
+        bb2():
+          EntryPoint JIT(0)
+          v6:BasicObject = LoadArg :self@0
+          v7:BasicObject = LoadArg :b@1
+          Jump bb3(v6, v7)
+        bb3(v9:BasicObject, v10:BasicObject):
+          v15:StaticSymbol[:U8] = Const Value(VALUE(0x1008))
+          v18:StaticSymbol[:U8] = Const Value(VALUE(0x1008))
+          v20:Fixnum[0] = Const Value(0)
+          PatchPoint NoSingletonClass(IO::Buffer::Storage@0x1010)
+          PatchPoint MethodRedefined(IO::Buffer::Storage@0x1010, get_value@0x1018, cme:0x1020)
+          v37:ObjectSubclass[class_exact:IO::Buffer::Storage] = GuardType v10, ObjectSubclass[class_exact:IO::Buffer::Storage] recompile
+          v56:CInt64[0] = Const CInt64(0)
+          v41:CUInt64[1] = Const CUInt64(1)
+          v42:CPtr = CCall v37, :rb_jit_io_buffer_readable_ptr@0x1048, v56, v41
+          v43:CPtr = GuardNotNull v42
+          v44:Fixnum = LoadFixnum v43, 1
+          PatchPoint NoEPEscape(test)
+          v49:CInt64 = UnboxFixnum v44
+          v50:CInt64[0] = Const CInt64(0)
+          v51:CInt64 = GuardGreaterEq v49, v50
+          v52:CUInt64[1] = Const CUInt64(1)
+          v53:CPtr = CCall v37, :rb_jit_io_buffer_readable_ptr@0x1048, v51, v52
+          v54:CPtr = GuardNotNull v53
+          v55:Fixnum = LoadFixnum v54, 1
+          CheckInterrupts
+          Return v55
+        ");
+    }
+
+    #[test]
     fn test_dont_inline_io_buffer_get_value_signed_type() {
         eval(r#"
             def test(b, i) = b.get_value(:S8, i)
