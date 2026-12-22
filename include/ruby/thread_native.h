@@ -69,7 +69,8 @@ RBIMPL_SYMBOL_EXPORT_BEGIN()
 /**
  * Queries the ID of the native thread that is calling this function.
  *
- * @return The caller thread's native ID.
+ * @retval  NULL       On platforms without native threads.
+ * @retval  otherwise  The caller thread's native ID.
  */
 rb_nativethread_id_t rb_nativethread_self(void);
 
