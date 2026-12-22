@@ -18,7 +18,7 @@ use crate::invariants::{
 };
 use crate::gc::append_gc_offsets;
 use crate::jit_frame::PendingJITFrame;
-use crate::payload::{IseqCodePtrs, IseqStatus, IseqVersion, IseqVersionRef, JITFrame, get_iseq_payload_ptr, get_or_create_iseq_payload};
+use crate::payload::{IseqCodePtrs, IseqPayload, IseqStatus, IseqVersion, IseqVersionRef, JITFrame, get_iseq_payload_ptr, get_or_create_iseq_payload};
 use crate::profile::reset_profiles_remaining;
 use crate::perf;
 use crate::state::{can_start_compile, ZJITState};
@@ -67,7 +67,7 @@ struct JITState {
     /// simultaneously live frame (`inlining_depth() + 1`), plus one shared slot
     /// for the saved SP register at the bottom. gen_write_jit_frame() and the
     /// inlined frame push write a JITFrame into the slot selected by the current
-    /// frame's depth; gen_prepare_non_leaf_call() writes the SP slot.
+    /// frame's depth; gen_entry_point() and inline frame push/pop write the SP slot.
     jit_frame_size: usize,
 }
 
@@ -111,9 +111,10 @@ impl JITState {
         }
     }
 
-    /// Byte offset from [NATIVE_BASE_PTR] to the slot holding the SP VM stack base pointer.
-    fn base_ptr_slot_native_base_ptr_offset(&self) -> i32 {
-        -(i32::try_from(SIZEOF_VALUE * self.jit_frame_size).expect("base_ptr_slot_index overflow"))
+    /// Native stack slot holding the SP VM stack base pointer anchor.
+    fn base_ptr_slot(&self) -> Opnd {
+        let offset = -(i32::try_from(SIZEOF_VALUE * self.jit_frame_size).expect("base_ptr_slot_index overflow"));
+        Opnd::mem(64, NATIVE_BASE_PTR, offset)
     }
 
     /// The VALUE index a frame at `depth` uses to read the saved SP register as
@@ -208,9 +209,9 @@ pub extern "C" fn rb_zjit_iseq_gen_entry_point(iseq: IseqPtr, ec: EcPtr, jit_exc
         return std::ptr::null();
     }
 
-    // Take a lock to avoid writing to ISEQ in parallel with Ractors.
-    // with_vm_lock() does nothing if the program doesn't use Ractors.
-    with_vm_lock(src_loc!(), || {
+    // Take a lock to avoid writing to ISEQ in parallel with Ractors. Defer the barrier and keep
+    // GC enabled until we compile or write code, since rb_gc_disable() finishes lazy sweeping.
+    with_vm_lock_lazy_barrier(src_loc!(), |lock| {
         if !can_start_compile() {
             return std::ptr::null();
         }
@@ -220,8 +221,7 @@ pub extern "C" fn rb_zjit_iseq_gen_entry_point(iseq: IseqPtr, ec: EcPtr, jit_exc
         update_self_is_heap_object(iseq, unsafe { get_ec_cfp(ec) });
         update_cref(iseq, unsafe { rb_zjit_frame_cref(get_ec_cfp(ec)) });
 
-        let cb = ZJITState::get_code_block();
-        let mut code_ptr = with_compile_time_stat(compile_time_ns, || gen_iseq_entry_point(cb, iseq, jit_exception));
+        let mut code_ptr = with_compile_time_stat(compile_time_ns, || gen_iseq_entry_point(lock, iseq, jit_exception));
 
         if let Err(err) = &code_ptr {
             // Assert that the ISEQ compiles if RubyVM::ZJIT.assert_compiles is enabled.
@@ -233,38 +233,34 @@ pub extern "C" fn rb_zjit_iseq_gen_entry_point(iseq: IseqPtr, ec: EcPtr, jit_exc
 
             // For --zjit-stats, generate an entry that just increments exit_compilation_failure and exits
             if get_option!(stats) {
-                code_ptr = gen_compile_error_counter(cb, err);
+                lock.barrier();
+                code_ptr = gen_compile_error_counter(ZJITState::get_code_block(), err);
             }
         }
 
         // Always mark the code region executable if asm.compile() has been used.
         // We need to do this even if code_ptr is None because gen_iseq() may have already used asm.compile().
-        cb.mark_all_executable();
+        let cb = ZJITState::get_code_block();
+        if lock.has_barrier() {
+            cb.mark_all_executable();
+        }
 
         code_ptr.map_or(std::ptr::null(), |ptr| ptr.raw_ptr(cb))
     })
 }
 
 /// Compile an entry point for a given ISEQ
-fn gen_iseq_entry_point(cb: &mut CodeBlock, iseq: IseqPtr, jit_exception: bool) -> Result<CodePtr, CompileError> {
+fn gen_iseq_entry_point(lock: &mut VmLock, iseq: IseqPtr, jit_exception: bool) -> Result<CodePtr, CompileError> {
     // We don't support exception handlers yet
     if jit_exception {
-        return gen_exception_handler_counter(cb);
+        lock.barrier();
+        return gen_exception_handler_counter(ZJITState::get_code_block());
     }
 
-    trace_compile_phase_with(|| iseq_get_location(iseq, 0), || {
-        // Compile ISEQ into High-level IR
-        let function = crate::stats::with_time_stat(Counter::compile_hir_time_ns, || compile_iseq(iseq).inspect_err(|_| {
-            incr_counter!(failed_iseq_count);
-        }))?;
-
-        // Compile the High-level IR
-        let IseqCodePtrs { start_ptr, .. } = gen_iseq(cb, iseq, Some(&function)).inspect_err(|err| {
-            debug!("{err:?}: gen_iseq failed: {}", iseq_get_location(iseq, 0));
-        })?;
-
-        Ok(start_ptr)
-    })
+    let IseqCodePtrs { start_ptr, .. } = gen_iseq(lock, iseq).inspect_err(|err| {
+        debug!("{err:?}: gen_iseq failed: {}", iseq_get_location(iseq, 0));
+    })?;
+    Ok(start_ptr)
 }
 
 /// Invalidate an ISEQ version and allow it to be recompiled on the next call.
@@ -358,29 +354,42 @@ pub fn gen_entry_trampoline(cb: &mut CodeBlock) -> Result<CodePtr, CompileError>
 }
 
 /// Compile an ISEQ into machine code if not compiled yet
-fn gen_iseq(cb: &mut CodeBlock, iseq: IseqPtr, function: Option<&Function>) -> Result<IseqCodePtrs, CompileError> {
-    // Return an existing pointer if it's already compiled
-    let payload = get_or_create_iseq_payload(iseq);
-    let last_status = payload.versions.last().map(|version| &unsafe { version.as_ref() }.status);
-    match last_status {
-        Some(IseqStatus::Compiled(code_ptrs)) => return Ok(code_ptrs.clone()),
-        Some(IseqStatus::CantCompile(err)) => return Err(err.clone()),
-        _ => {},
-    }
-    // If the ISEQ already has max versions, do not compile a new version.
-    if payload.versions.len() >= max_iseq_versions() {
-        return Err(CompileError::IseqVersionLimitReached);
+fn gen_iseq(lock: &mut VmLock, iseq: IseqPtr) -> Result<IseqCodePtrs, CompileError> {
+    fn check_existing(iseq: IseqPtr) -> Option<Result<IseqCodePtrs, CompileError>> {
+        let payload = get_or_create_iseq_payload(iseq);
+        let last_status = payload.versions.last().map(|version| &unsafe { version.as_ref() }.status);
+        match last_status {
+            Some(IseqStatus::Compiled(code_ptrs)) => return Some(Ok(code_ptrs.clone())),
+            Some(IseqStatus::CantCompile(err)) => return Some(Err(err.clone())),
+            _ => {},
+        }
+        // If the ISEQ already has max versions, do not compile a new version.
+        if payload.versions.len() >= max_iseq_versions() {
+            return Some(Err(CompileError::IseqVersionLimitReached));
+        }
+        None
     }
 
-    // Compile the ISEQ. When function is None, this is a lazy compile
-    // from a stub hit -- wrap in a trace event covering the full compile.
+    if let Some(existing) = check_existing(iseq) {
+        return existing;
+    }
+
+    // Compiling writes machine code and holds transient VALUEs, so take the barrier and disable GC.
+    lock.barrier_and_disable_gc();
+
+    // Recheck after barrier() in case another Ractor compiled this ISEQ or filled memory.
+    if let Some(existing) = check_existing(iseq) {
+        return existing;
+    }
+    if !can_start_compile() {
+        return Err(CompileError::OutOfMemory);
+    }
+
+    let cb = ZJITState::get_code_block();
     let mut version = IseqVersion::new(iseq);
     let start_pos = cb.get_write_pos();
-    let code_ptrs = if function.is_none() {
-        trace_compile_phase_with(|| iseq_get_location(iseq, 0), || gen_iseq_body(cb, iseq, version, function))
-    } else {
-        gen_iseq_body(cb, iseq, version, function)
-    };
+    let code_ptrs = trace_compile_phase_with(|| iseq_get_location(iseq, 0), || gen_iseq_body(cb, iseq, version));
+    let payload = get_or_create_iseq_payload(iseq);
     match &code_ptrs {
         Ok(code_ptrs) => {
             unsafe { version.as_mut() }.status = IseqStatus::Compiled(code_ptrs.clone());
@@ -421,23 +430,20 @@ pub fn trace_compile_size_with<S: AsRef<str>>(cb: &CodeBlock, name: impl FnOnce(
 }
 
 /// Compile an ISEQ into machine code
-fn gen_iseq_body(cb: &mut CodeBlock, iseq: IseqPtr, mut version: IseqVersionRef, function: Option<&Function>) -> Result<IseqCodePtrs, CompileError> {
+fn gen_iseq_body(cb: &mut CodeBlock, iseq: IseqPtr, mut version: IseqVersionRef) -> Result<IseqCodePtrs, CompileError> {
     // If we ran out of code region, we shouldn't attempt to generate new code.
     if cb.has_dropped_bytes() {
         return Err(CompileError::OutOfMemory);
     }
 
-    // Convert ISEQ into optimized High-level IR if not given
-    let function = match function {
-        Some(function) => function,
-        None => &crate::stats::with_time_stat(Counter::compile_hir_time_ns, || compile_iseq(iseq))?,
-    };
+    // Convert ISEQ into optimized High-level IR
+    let function = crate::stats::with_time_stat(Counter::compile_hir_time_ns, || compile_iseq(iseq))?;
 
     // Compile the High-level IR
     let (iseq_code_ptrs, gc_offsets, iseq_calls) =
         trace_compile_phase("codegen", || {
             let (iseq_code_ptrs, gc_offsets, iseq_calls) =
-                crate::stats::with_time_stat(Counter::compile_lir_time_ns, || gen_function(cb, iseq, version, function))?;
+                crate::stats::with_time_stat(Counter::compile_lir_time_ns, || gen_function(cb, iseq, version, &function))?;
 
             // Stub callee ISEQs for JIT-to-JIT calls
             trace_compile_phase("generate_jit_jit_stubs", || {
@@ -647,6 +653,8 @@ fn gen_function(cb: &mut CodeBlock, iseq: IseqPtr, version: IseqVersionRef, func
 
         assert!(!asm.reverse_post_order().is_empty());
 
+        asm.elide_unused_base_ptr_saves(jit.base_ptr_slot());
+
         // Validate CFG invariants after HIR to LIR lowering
         asm.validate_jump_positions();
 
@@ -756,7 +764,7 @@ fn gen_insn(cb: &mut CodeBlock, jit: &mut JITState, asm: &mut Assembler, functio
         &Insn::Send { cd, block: None, state, reason, .. } => gen_send_without_block(jit, asm, function, cd, &function.frame_state(state), reason),
         &Insn::Send { cd, block: Some(BlockHandler::BlockIseq(blockiseq)), state, reason, .. } => gen_send(jit, asm, function, cd, blockiseq, &function.frame_state(state), reason),
         &Insn::Send { cd, block: Some(BlockHandler::BlockArg), state, reason, .. } => gen_send(jit, asm, function, cd, std::ptr::null(), &function.frame_state(state), reason),
-        &Insn::Send { block: Some(BlockHandler::BlockArgProc(_)), .. } => unreachable!("BlockArgProc only appears in SendDirect"),
+        &Insn::Send { block: Some(BlockHandler::BlockArgProc(_) | BlockHandler::SpecVal(_)), .. } => unreachable!("BlockArgProc and SpecVal only appear in SendDirect"),
         &Insn::SendForward { cd, blockiseq, state, reason, .. } => gen_send_forward(jit, asm, function, cd, blockiseq, &function.frame_state(state), reason),
         Insn::SendDirect(insn) => {
             let SendDirectData { cd, cme, iseq, recv, args, jit_entry_idx, block, state, exit_state, .. } = &**insn;
@@ -770,7 +778,7 @@ fn gen_insn(cb: &mut CodeBlock, jit: &mut JITState, asm: &mut Assembler, functio
             no_output!(gen_push_inline_frame(jit, asm, function, *cme, *iseq, opnd!(recv), *num_args, &function.frame_state(*state), &function.frame_state(*exit_state), block.map(|bh| lower_block_handler(jit, bh)), captured.map(|c| jit.get_opnd(c))))
         },
         Insn::PopInlineFrame { iseq, argc, state } => {
-            no_output!(gen_pop_inline_frame(asm, *iseq, *argc, &function.frame_state(*state)))
+            no_output!(gen_pop_inline_frame(jit, asm, *iseq, *argc, &function.frame_state(*state)))
         },
         &Insn::InvokeSuper { cd, blockiseq, state, reason, .. } => gen_invokesuper(jit, asm, function, cd, blockiseq, &function.frame_state(state), reason),
         &Insn::InvokeSuperForward { cd, blockiseq, state, reason, .. } => gen_invokesuperforward(jit, asm, function, cd, blockiseq, &function.frame_state(state), reason),
@@ -880,7 +888,7 @@ fn gen_insn(cb: &mut CodeBlock, jit: &mut JITState, asm: &mut Assembler, functio
         &Insn::ArrayPush { array, val, state } => { no_output!(gen_array_push(asm, opnd!(array), opnd!(val), &function.frame_state(state))) },
         &Insn::ToNewArray { val, state } => { gen_to_new_array(jit, asm, function, opnd!(val), &function.frame_state(state)) },
         &Insn::ToArray { val, state } => { gen_to_array(jit, asm, function, opnd!(val), &function.frame_state(state)) },
-        &Insn::DefinedIvar { self_val, id, pushval, .. } => { gen_defined_ivar(asm, opnd!(self_val), id, pushval) },
+        &Insn::DefinedIvar { self_val, id, pushval, state } => { gen_defined_ivar(jit, asm, function, opnd!(self_val), id, pushval, &function.frame_state(state)) },
         &Insn::ArrayExtend { left, right, state } => { no_output!(gen_array_extend(jit, asm, function, opnd!(left), opnd!(right), &function.frame_state(state))) },
         Insn::LoadPC => gen_load_pc(asm),
         Insn::LoadEC => gen_load_ec(),
@@ -1170,8 +1178,6 @@ fn gen_ccall_with_frame(
     stack_map.extend(build_stack_map(jit, function, &state.with_stack_size(caller_stack_size)));
     let jit_frame = gen_write_jit_frame(asm, state);
     gen_save_sp(asm, caller_stack_size);
-    asm_comment!(asm, "save SP as the stack map anchor");
-    asm.mov(Opnd::mem(64, NATIVE_BASE_PTR, jit.base_ptr_slot_native_base_ptr_offset()), SP);
     asm.stack_map(stack_map, jit_frame, state.depth);
 
     let block_handler_specval = if let Some(BlockHandler::BlockIseq(block_iseq)) = block {
@@ -1195,15 +1201,10 @@ fn gen_ccall_with_frame(
         forwarded_argc: None, // cfunc doesn't support forwarded arguments
     });
 
-    asm_comment!(asm, "switch to new SP register");
-    let sp_offset = (caller_stack_size + VM_ENV_DATA_SIZE.to_usize()) * SIZEOF_VALUE;
-    let new_sp = asm.add(SP, sp_offset.into());
-    asm.mov(SP, new_sp);
-
+    // Publish the pushed C frame to ec->cfp without modifying caller SP or CFP registers.
     asm_comment!(asm, "switch to new CFP");
-    let new_cfp = asm.sub(CFP, RUBY_SIZEOF_CONTROL_FRAME.into());
-    asm.mov(CFP, new_cfp);
-    asm.store(Opnd::mem(64, EC, RUBY_OFFSET_EC_CFP), CFP);
+    let new_cfp = asm.lea(Opnd::mem(64, CFP, -i32::try_from(RUBY_SIZEOF_CONTROL_FRAME).unwrap()));
+    asm.store(Opnd::mem(64, EC, RUBY_OFFSET_EC_CFP), new_cfp);
 
     let mut cfunc_args = vec![recv];
     cfunc_args.extend(args);
@@ -1211,13 +1212,7 @@ fn gen_ccall_with_frame(
     let result = asm.ccall(cfunc, cfunc_args);
 
     asm_comment!(asm, "pop C frame");
-    let new_cfp = asm.add(CFP, RUBY_SIZEOF_CONTROL_FRAME.into());
-    asm.mov(CFP, new_cfp);
     asm.store(Opnd::mem(64, EC, RUBY_OFFSET_EC_CFP), CFP);
-
-    asm_comment!(asm, "restore SP register for the caller");
-    let new_sp = asm.sub(SP, sp_offset.into());
-    asm.mov(SP, new_sp);
 
     result
 }
@@ -1244,6 +1239,8 @@ fn lower_block_handler(jit: &JITState, bh: BlockHandler) -> lir::BlockHandler {
     match bh {
         BlockHandler::BlockIseq(blockiseq) => lir::BlockHandler::Iseq(blockiseq),
         BlockHandler::BlockArgProc(proc_id) => lir::BlockHandler::Proc(jit.get_opnd(proc_id)),
+        // A raw block handler is a valid specval as is, like a Proc
+        BlockHandler::SpecVal(specval) => lir::BlockHandler::Proc(jit.get_opnd(specval)),
         BlockHandler::BlockArg => unreachable!("BlockArg in a direct iseq call"),
     }
 }
@@ -1288,8 +1285,6 @@ fn gen_ccall_variadic(
     stack_map.extend(build_stack_map(jit, function, &state.with_stack_size(caller_stack_size)));
     let jit_frame = gen_write_jit_frame(asm, state);
     gen_save_sp(asm, caller_stack_size);
-    asm_comment!(asm, "save SP as the stack map anchor");
-    asm.mov(Opnd::mem(64, NATIVE_BASE_PTR, jit.base_ptr_slot_native_base_ptr_offset()), SP);
     asm.stack_map(stack_map, jit_frame, state.depth);
 
     let block_handler_specval = if let Some(BlockHandler::BlockIseq(blockiseq)) = block {
@@ -1308,28 +1303,17 @@ fn gen_ccall_variadic(
         forwarded_argc: None, // cfunc doesn't support forwarded arguments
     });
 
-    asm_comment!(asm, "switch to new SP register");
-    let sp_offset = (caller_stack_size + VM_ENV_DATA_SIZE.to_usize()) * SIZEOF_VALUE;
-    let new_sp = asm.add(SP, sp_offset.into());
-    asm.mov(SP, new_sp);
-
+    // Publish the pushed C frame to ec->cfp without modifying caller SP or CFP registers.
     asm_comment!(asm, "switch to new CFP");
-    let new_cfp = asm.sub(CFP, RUBY_SIZEOF_CONTROL_FRAME.into());
-    asm.mov(CFP, new_cfp);
-    asm.store(Opnd::mem(64, EC, RUBY_OFFSET_EC_CFP), CFP);
+    let new_cfp = asm.lea(Opnd::mem(64, CFP, -i32::try_from(RUBY_SIZEOF_CONTROL_FRAME).unwrap()));
+    asm.store(Opnd::mem(64, EC, RUBY_OFFSET_EC_CFP), new_cfp);
 
     let argv_ptr = gen_push_opnds(jit, asm, &args);
     asm.count_call_to_with(|| qualified_method_name(unsafe { (*cme).owner }, name));
     let result = asm.ccall(cfunc, vec![args.len().into(), argv_ptr, recv]);
 
     asm_comment!(asm, "pop C frame");
-    let new_cfp = asm.add(CFP, RUBY_SIZEOF_CONTROL_FRAME.into());
-    asm.mov(CFP, new_cfp);
     asm.store(Opnd::mem(64, EC, RUBY_OFFSET_EC_CFP), CFP);
-
-    asm_comment!(asm, "restore SP register for the caller");
-    let new_sp = asm.sub(SP, sp_offset.into());
-    asm.mov(SP, new_sp);
 
     result
 }
@@ -1462,9 +1446,8 @@ fn gen_check_interrupts(jit: &mut JITState, asm: &mut Assembler, function: &Func
     asm_comment!(asm, "RUBY_VM_CHECK_INTS(ec)");
     // Not checking interrupt_mask since it's zero outside finalize_deferred_heap_pages,
     // signal_exec, or rb_postponed_job_flush.
-    let interrupt_flag = asm.load(Opnd::mem(32, EC, RUBY_OFFSET_EC_INTERRUPT_FLAG));
-    asm.test(interrupt_flag, interrupt_flag);
-    asm.jnz(jit, side_exit(jit, function, state, SideExitReason::Interrupt));
+    asm.cmp(Opnd::mem(32, EC, RUBY_OFFSET_EC_INTERRUPT_FLAG), 0.into());
+    asm.jne(jit, side_exit(jit, function, state, SideExitReason::Interrupt));
 }
 
 fn gen_hash_dup(
@@ -1535,7 +1518,10 @@ fn gen_to_array(jit: &mut JITState, asm: &mut Assembler, function: &Function, va
     asm_ccall!(asm, rb_vm_splat_array, Opnd::Value(Qfalse), val)
 }
 
-fn gen_defined_ivar(asm: &mut Assembler, self_val: Opnd, id: ID, pushval: VALUE) -> lir::Opnd {
+fn gen_defined_ivar(jit: &JITState, asm: &mut Assembler, function: &Function, self_val: Opnd, id: ID, pushval: VALUE, state: &FrameState) -> lir::Opnd {
+    // For a class owned by another Ractor, rb_ivar_defined waits for the owner, which can
+    // run interrupts and raise.
+    gen_prepare_non_leaf_call(jit, asm, function, state);
     asm_ccall!(asm, rb_zjit_defined_ivar, self_val, id.0.into(), Opnd::Value(pushval))
 }
 
@@ -1887,17 +1873,17 @@ fn gen_push_inline_frame(
 
     let sp_offset = (state.stack().len() + local_size - num_args.to_usize() + VM_ENV_DATA_SIZE.to_usize()) * SIZEOF_VALUE;
     asm_comment!(asm, "switch to inlined callee SP");
-    let new_sp = asm.add(SP, sp_offset.into());
-    asm.mov(SP, new_sp);
+    asm.add_into(SP, sp_offset.into());
+    asm.mov(jit.base_ptr_slot(), SP);
 
     asm_comment!(asm, "switch to inlined callee CFP");
-    let new_cfp = asm.sub(CFP, RUBY_SIZEOF_CONTROL_FRAME.into());
-    asm.mov(CFP, new_cfp);
+    asm.sub_into(CFP, RUBY_SIZEOF_CONTROL_FRAME.into());
     asm.store(Opnd::mem(64, EC, RUBY_OFFSET_EC_CFP), CFP);
 }
 
 /// Pop the interpreter frame for an inlined callee, restoring the caller's SP and CFP.
 fn gen_pop_inline_frame(
+    jit: &JITState,
     asm: &mut Assembler,
     iseq: IseqPtr,
     argc: usize,
@@ -1908,6 +1894,7 @@ fn gen_pop_inline_frame(
 
     asm_comment!(asm, "restore caller SP after inline");
     asm.sub_into(SP, sp_offset.into());
+    asm.mov(jit.base_ptr_slot(), SP);
 
     asm_comment!(asm, "restore caller CFP after inline");
     asm.add_into(CFP, RUBY_SIZEOF_CONTROL_FRAME.into());
@@ -2000,12 +1987,10 @@ fn gen_send_iseq_direct(
 
     asm_comment!(asm, "switch to new SP register");
     let sp_offset = (state.stack().len() + local_size - args.len() + VM_ENV_DATA_SIZE.to_usize()) * SIZEOF_VALUE;
-    let new_sp = asm.add(SP, sp_offset.into());
-    asm.mov(SP, new_sp);
+    asm.add_into(SP, sp_offset.into());
 
     asm_comment!(asm, "switch to new CFP");
-    let new_cfp = asm.sub(CFP, RUBY_SIZEOF_CONTROL_FRAME.into());
-    asm.mov(CFP, new_cfp); // will be published at `ec->cfp` after callee's entrypoint
+    asm.sub_into(CFP, RUBY_SIZEOF_CONTROL_FRAME.into()); // will be published at `ec->cfp` after callee's entrypoint
 
     let params = unsafe { iseq.params() };
 
@@ -2055,8 +2040,7 @@ fn gen_send_iseq_direct(
     asm.je(jit, ZJITState::get_exit_trampoline().into());
 
     asm_comment!(asm, "restore SP register for the caller");
-    let new_sp = asm.sub(SP, sp_offset.into());
-    asm.mov(SP, new_sp);
+    asm.sub_into(SP, sp_offset.into());
 
     ret
 }
@@ -2195,12 +2179,10 @@ fn gen_invoke_block_iseq_direct(
 
     asm_comment!(asm, "switch to new SP register");
     let sp_offset = (stack_size + local_size + VM_ENV_DATA_SIZE.to_usize()) * SIZEOF_VALUE;
-    let new_sp = asm.add(SP, sp_offset.into());
-    asm.mov(SP, new_sp);
+    asm.add_into(SP, sp_offset.into());
 
     asm_comment!(asm, "switch to new CFP");
-    let new_cfp = asm.sub(CFP, RUBY_SIZEOF_CONTROL_FRAME.into());
-    asm.mov(CFP, new_cfp); // will be published at `ec->cfp` after callee's entrypoint
+    asm.sub_into(CFP, RUBY_SIZEOF_CONTROL_FRAME.into()); // will be published at `ec->cfp` after callee's entrypoint
 
     // JIT-to-JIT convention: self as c_args[0], then positional args. The block is
     // gated to simple + lead-only + exact arity, so there are no optionals/kw/block.
@@ -2219,8 +2201,7 @@ fn gen_invoke_block_iseq_direct(
     asm.je(jit, ZJITState::get_exit_trampoline().into());
 
     asm_comment!(asm, "restore SP register for the caller");
-    let new_sp = asm.sub(SP, sp_offset.into());
-    asm.mov(SP, new_sp);
+    asm.sub_into(SP, sp_offset.into());
 
     ret
 }
@@ -3028,6 +3009,9 @@ fn gen_entry_point(jit: &mut JITState, asm: &mut Assembler, jit_entry_idx: Optio
     // point, but they leave ec->cfp pointing at the caller until cfp->jit_return
     // is valid so signal-based frame walkers never observe a half-published callee.
     asm.mov(Opnd::mem(64, EC, RUBY_OFFSET_EC_CFP), CFP);
+
+    // Save SP as the stack map anchor; elided later if no stack map uses BasePtr.
+    asm.mov(jit.base_ptr_slot(), SP);
 }
 
 /// Compile code that exits from JIT code with a return value
@@ -3035,8 +3019,7 @@ fn gen_return(asm: &mut Assembler, val: lir::Opnd) {
     // Pop the current frame (ec->cfp++)
     // Note: the return PC is already in the previous CFP
     asm_comment!(asm, "pop stack frame");
-    let incr_cfp = asm.add(CFP, RUBY_SIZEOF_CONTROL_FRAME.into());
-    asm.mov(CFP, incr_cfp);
+    asm.add_into(CFP, RUBY_SIZEOF_CONTROL_FRAME.into());
     asm.mov(Opnd::mem(64, EC, RUBY_OFFSET_EC_CFP), CFP);
 
     // Order here is important. Because we're about to tear down the frame,
@@ -3348,8 +3331,7 @@ fn gen_cond_branch_has_type(jit: &mut JITState, asm: &mut Assembler, val: lir::O
         }
 
         // Heap object -> check klass field
-        let klass = asm.load(Opnd::mem(64, val, RUBY_OFFSET_RBASIC_KLASS));
-        asm.cmp(klass, Opnd::Value(expected_class));
+        asm.cmp(Opnd::mem(64, val, RUBY_OFFSET_RBASIC_KLASS), Opnd::Value(expected_class));
         lir::Insn::Je
     } else if let Some(builtin_type) = ty.builtin_type_equivalent() {
         // If val isn't in a register, load it to use it as the base of Opnd::mem later.
@@ -3429,10 +3411,8 @@ fn gen_guard_type(jit: &mut JITState, asm: &mut Assembler, function: &Function, 
             asm.je(jit, side_exit.clone());
         }
 
-        // Load the class from the object's klass field
-        let klass = asm.load(Opnd::mem(64, val, RUBY_OFFSET_RBASIC_KLASS));
-
-        asm.cmp(klass, Opnd::Value(expected_class));
+        // Check the class from the object's klass field
+        asm.cmp(Opnd::mem(64, val, RUBY_OFFSET_RBASIC_KLASS), Opnd::Value(expected_class));
         asm.jne(jit, side_exit);
     } else if let Some(builtin_type) = guard_type.builtin_type_equivalent() {
         let side = side_exit_with_recompile(jit, function, state, GuardType(guard_type), recompile);
@@ -3720,9 +3700,13 @@ fn gen_save_sp(asm: &mut Assembler, stack_size: usize) {
     // an extra register for asm.lea(), but you'll need to manage the SP offset like YJIT does.
     gen_incr_counter(asm, Counter::vm_write_sp_count);
     asm_comment!(asm, "save SP to CFP: {}", stack_size);
-    let sp_addr = asm.lea(Opnd::mem(64, SP, stack_size as i32 * SIZEOF_VALUE_I32));
     let cfp_sp = Opnd::mem(64, CFP, RUBY_OFFSET_CFP_SP);
-    asm.mov(cfp_sp, sp_addr);
+    if stack_size == 0 {
+        asm.mov(cfp_sp, SP);
+    } else {
+        let sp_addr = asm.lea(Opnd::mem(64, SP, stack_size as i32 * SIZEOF_VALUE_I32));
+        asm.mov(cfp_sp, sp_addr);
+    }
 }
 
 /// Spill the operand stack to `cfp->sp` memory.
@@ -3875,11 +3859,6 @@ fn gen_prepare_non_leaf_call_with_operand_stack(
         }
     }
     let jit_frame = gen_prepare_call_with_gc(asm, state, false);
-
-    // NOTE(alan): This store can be done once per CFP switch, but analysis is required
-    //             to avoid the store in functions that make no non-leaf call.
-    asm_comment!(asm, "save SP as the stack map anchor");
-    asm.mov(Opnd::mem(64, NATIVE_BASE_PTR, jit.base_ptr_slot_native_base_ptr_offset()), SP);
 
     // Remember the stack map in case it raises an exception
     // and the interpreter uses the stack for handling the exception
@@ -4091,8 +4070,18 @@ c_callable! {
             }
         }
 
-        with_vm_lock(src_loc!(), || {
+        with_vm_lock_lazy_barrier(src_loc!(), |lock| {
             let compiled_iseq: IseqPtr = compiled_iseq_raw.as_iseq();
+            let needs_invalidation = {
+                let payload = get_or_create_iseq_payload(compiled_iseq);
+                payload.versions.last().is_some_and(|v| !unsafe { v.as_ref() }.is_invalidated())
+                    && payload.versions.len() < max_iseq_versions()
+                    && !ZJITState::get_code_block().has_dropped_bytes()
+            };
+            if !needs_invalidation {
+                return;
+            }
+            lock.barrier();
             let payload = get_or_create_iseq_payload(compiled_iseq);
             if let Some(version) = payload.versions.last_mut() {
                 let cb = ZJITState::get_code_block();
@@ -4134,13 +4123,12 @@ c_callable! {
             unsafe { rb_set_cfp_sp(cfp, sp) };
         }
 
-        let stub_hit = || {
-            // Reclaim the stub's Rc under the VM lock since Rc's refcount is not atomic.
-            // Recreating it lets us move the reference into `incoming` or drop it to free memory.
-            let iseq_call = unsafe { Rc::from_raw(iseq_call_ptr as *const IseqCall) };
-            let iseq = iseq_call.iseq.get();
-            let argc = iseq_call.argc;
-            let num_opts_filled = iseq_call.jit_entry_idx;
+        // Keep GC enabled and defer the VM barrier across non-compiling/non-patching paths.
+        with_vm_lock_lazy_barrier(src_loc!(), |lock| {
+            let iseq_call_ref = unsafe { &*(iseq_call_ptr as *const IseqCall) };
+            let iseq = iseq_call_ref.iseq.get();
+            let argc = iseq_call_ref.argc;
+            let num_opts_filled = iseq_call_ref.jit_entry_idx;
 
             // JIT-to-JIT calls don't eagerly fill nils to non-parameter locals.
             // If we side-exit from function_stub_hit (before JIT code runs), we need to set them here.
@@ -4214,51 +4202,68 @@ c_callable! {
                 }
             }
 
+            fn stub_compile_error(payload: &IseqPayload, native_stack_full: bool) -> Option<&CompileError> {
+                let last_status = payload.versions.last().map(|version| &unsafe { version.as_ref() }.status);
+                match last_status {
+                    // Checked first: running the callee in the interpreter needs the native stack too
+                    _ if native_stack_full => {
+                        incr_counter!(skipped_native_stack_full);
+                        Some(&CompileError::NativeStackTooLarge)
+                    },
+                    Some(IseqStatus::Compiled(_)) => None,
+                    Some(IseqStatus::CantCompile(err)) => Some(err),
+                    _ if !can_start_compile() => Some(&CompileError::OutOfMemory),
+                    _ if payload.versions.len() >= max_iseq_versions() => Some(&CompileError::IseqVersionLimitReached),
+                    _ => None,
+                }
+            }
+
             // If we already know we can't compile the ISEQ, or there is insufficient native
-            // stack space, fail early without cb.mark_all_executable().
-            // TODO: Alan thinks the payload status part of this check can happen without the VM lock, since the whole
-            // code path can be made read-only. But you still need the check as is while holding the VM lock in any case.
-            let cb = ZJITState::get_code_block();
+            // stack space, fail early without taking a barrier, marking executable, or disabling GC.
             let native_stack_full = unsafe { rb_ec_stack_check(ec as _) } != 0;
             // A call from JIT code compiles the callee here, not in rb_zjit_iseq_gen_entry_point(), so
             // record the lexical scope of the callee frame here as well for its folded constant paths.
             update_cref(iseq, unsafe { rb_zjit_frame_cref(cfp) });
-            let payload = get_or_create_iseq_payload(iseq);
-            // cfp is the callee's (this ISEQ's) frame here, so its method entry gives
-            // the owning class and thus whether `self` is always a heap object.
-            let cme = unsafe { rb_vm_frame_method_entry(cfp) };
-            payload.self_is_heap_object = !cme.is_null()
-                && iseq_self_is_heap_object(iseq, unsafe { (*cme).owner });
-            let last_status = payload.versions.last().map(|version| &unsafe { version.as_ref() }.status);
-            let compile_error = match last_status {
-                Some(IseqStatus::CantCompile(err)) => Some(err),
-                _ if !can_start_compile() => Some(&CompileError::OutOfMemory),
-                _ if native_stack_full => {
-                    incr_counter!(skipped_native_stack_full);
-                    Some(&CompileError::NativeStackTooLarge)
-                },
-                _ => None,
+            let is_compiled = {
+                let payload = get_or_create_iseq_payload(iseq);
+                // cfp is the callee's (this ISEQ's) frame here, so its method entry gives
+                // the owning class and thus whether `self` is always a heap object.
+                let cme = unsafe { rb_vm_frame_method_entry(cfp) };
+                payload.self_is_heap_object = !cme.is_null()
+                    && iseq_self_is_heap_object(iseq, unsafe { (*cme).owner });
+                if let Some(compile_error) = stub_compile_error(payload, native_stack_full) {
+                    prepare_for_exit(iseq, cfp, sp, argc, num_opts_filled, Some(compile_error));
+                    return ZJITState::get_materialize_exit_trampoline_with_counter().raw_ptr(ZJITState::get_code_block());
+                }
+                matches!(
+                    payload.versions.last().map(|version| &unsafe { version.as_ref() }.status),
+                    Some(IseqStatus::Compiled(_)),
+                )
             };
-            if let Some(compile_error) = compile_error {
-                // We'll use this Rc again, so increment the ref count decremented by from_raw.
-                unsafe { Rc::increment_strong_count(iseq_call_ptr as *const IseqCall); }
-
-                prepare_for_exit(iseq, cfp, sp, argc, num_opts_filled, Some(compile_error));
-                return ZJITState::get_materialize_exit_trampoline_with_counter().raw_ptr(cb);
-            }
 
             // Exit to the interpreter until the callee ISEQ collects enough profiles.
-            if !unsafe { rb_zjit_iseq_has_profiled_enough(iseq) } {
-                // Preserve the reference owned by the stub when iseq_call is dropped.
-                unsafe { Rc::increment_strong_count(iseq_call_ptr as *const IseqCall); }
+            if !is_compiled && !unsafe { rb_zjit_iseq_has_profiled_enough(iseq) } {
                 prepare_for_exit(iseq, cfp, sp, argc, num_opts_filled, None);
                 incr_exit_counter(Counter::exit_function_stub_not_profiled);
-                return ZJITState::get_materialize_exit_trampoline().raw_ptr(cb);
+                return ZJITState::get_materialize_exit_trampoline().raw_ptr(ZJITState::get_code_block());
             }
 
-            // Otherwise, attempt to compile the ISEQ. We have to mark_all_executable() beyond this point.
-            let code_ptr = with_compile_time_stat(compile_time_ns, || function_stub_hit_body(cb, &iseq_call));
+            // Stop other Ractors before patching the stub (and compiling if needed).
+            // Recheck payload status since barrier() temporarily releases the VM lock.
+            lock.barrier();
+            if let Some(compile_error) = stub_compile_error(get_or_create_iseq_payload(iseq), false) {
+                prepare_for_exit(iseq, cfp, sp, argc, num_opts_filled, Some(compile_error));
+                return ZJITState::get_materialize_exit_trampoline_with_counter().raw_ptr(ZJITState::get_code_block());
+            }
+
+            // Reclaim the stub's Rc under the VM lock since Rc's refcount is not atomic.
+            // Recreating it lets us move the reference into `incoming` or drop it to free memory.
+            let iseq_call = unsafe { Rc::from_raw(iseq_call_ptr as *const IseqCall) };
+
+            // Otherwise, attempt to compile the ISEQ and patch the stub.
+            let code_ptr = with_compile_time_stat(compile_time_ns, || function_stub_hit_body(lock, &iseq_call));
             if code_ptr.is_ok() {
+                let payload = get_or_create_iseq_payload(iseq);
                 if let Some(version) = payload.versions.last_mut() {
                     unsafe { version.as_mut() }.incoming.push(iseq_call);
                 }
@@ -4270,46 +4275,21 @@ c_callable! {
                 prepare_for_exit(iseq, cfp, sp, argc, num_opts_filled, Some(&compile_error));
                 ZJITState::get_materialize_exit_trampoline_with_counter()
             });
+            let cb = ZJITState::get_code_block();
             cb.mark_all_executable();
             code_ptr.raw_ptr(cb)
-        };
-
-        // Skip disabling GC until we figure out whether stub_hit() would compile the ISEQ.
-        // Disabling GC would finish any lazy sweep here.
-        with_vm_lock_no_gc_disable(src_loc!(), || {
-            let payload = get_iseq_payload_ptr(unsafe { &*(iseq_call_ptr as *const IseqCall) }.iseq.get());
-            let cant_compile = !payload.is_null() && matches!(
-                unsafe { &*payload }.versions.last().map(|version| &unsafe { version.as_ref() }.status),
-                Some(IseqStatus::CantCompile(_)));
-
-            // If we know we can't compile the ISEQ, call stub_hit() without disabling GC.
-            if cant_compile || ZJITState::get_code_block().has_dropped_bytes() {
-                #[cfg(debug_assertions)]
-                let gc_count = unsafe { rb_gc_count() };
-                let code_ptr = stub_hit();
-                #[cfg(debug_assertions)]
-                assert_eq!(gc_count, unsafe { rb_gc_count() }, "GC must not run in function_stub_hit with the GC enabled");
-                return code_ptr;
-            }
-
-            // A compile needs the GC disabled. See: with_vm_lock()
-            let gc_disabled = unsafe { rb_gc_disable() }.test();
-            let code_ptr = stub_hit();
-            if !gc_disabled {
-                unsafe { rb_gc_enable(); }
-            }
-            code_ptr
         })
     }
 }
 
 /// Compile an ISEQ for a function stub
-fn function_stub_hit_body(cb: &mut CodeBlock, iseq_call: &IseqCallRef) -> Result<CodePtr, CompileError> {
+fn function_stub_hit_body(lock: &mut VmLock, iseq_call: &IseqCallRef) -> Result<CodePtr, CompileError> {
     // Compile the stubbed ISEQ
-    let IseqCodePtrs { start_ptr, jit_entry_ptrs } = gen_iseq(cb, iseq_call.iseq.get(), None).inspect_err(|err| {
+    let IseqCodePtrs { start_ptr, jit_entry_ptrs } = gen_iseq(lock, iseq_call.iseq.get()).inspect_err(|err| {
         debug!("{err:?}: gen_iseq failed: {}", iseq_get_location(iseq_call.iseq.get(), 0));
     })?;
 
+    let cb = ZJITState::get_code_block();
     // The compile above generated the interpreter entry along with the JIT-to-JIT entries, so install it now.
     unsafe { rb_zjit_iseq_set_jit_entry(iseq_call.iseq.get(), start_ptr.raw_ptr(cb) as *mut c_void); }
 

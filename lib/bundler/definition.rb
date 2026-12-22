@@ -39,12 +39,20 @@ module Bundler
       raise GemfileNotFound, "#{gemfile} not found" unless gemfile.file?
 
       Plugin.hook(Plugin::Events::GEM_BEFORE_EVAL, gemfile, lockfile)
-      definition = Dsl.evaluate(gemfile, lockfile, unlock.dup)
 
       # A checkout without a plugin index has the plugin gems but does not load
-      # them. Evaluate again once they are registered, so their hooks and DSL
-      # methods apply to this Gemfile.
-      if Plugin.register_installed_plugins(definition.dependencies, gemfile, definition.lockfile)
+      # them. Evaluate again once they are registered, so their hooks, sources
+      # and DSL methods apply to this Gemfile. A Gemfile that uses a source
+      # plugin fails to evaluate until then, so register from its declarations.
+      begin
+        definition = Dsl.evaluate(gemfile, lockfile, unlock.dup)
+        registered = Plugin.register_installed_plugins(definition.dependencies, gemfile, definition.lockfile)
+      rescue Dsl::DSLError => e
+        raise e unless Plugin.register_installed_plugins(nil, gemfile, lockfile)
+        registered = true
+      end
+
+      if registered
         Plugin.hook(Plugin::Events::GEM_BEFORE_EVAL, gemfile, lockfile)
         definition = Dsl.evaluate(gemfile, lockfile, unlock)
       end
@@ -1612,7 +1620,7 @@ module Bundler
 
     def new_resolution_base(last_resolve:, unlock:)
       new_resolution_platforms = @current_platform_missing ? @new_platforms + [Bundler.local_platform] : @new_platforms
-      Resolver::Base.new(source_requirements, expanded_dependencies, last_resolve, @platforms, locked_specs: @originally_locked_specs, unlock: unlock, prerelease: gem_version_promoter.pre?, prefer_local: @prefer_local, new_platforms: new_resolution_platforms, overrides: @overrides, explicit_unlocks: @explicit_unlocks)
+      Resolver::Base.new(source_requirements, expanded_dependencies, last_resolve, @platforms, locked_specs: @originally_locked_specs, unlock: unlock, prerelease: gem_version_promoter.pre?, prefer_local: @prefer_local, new_platforms: new_resolution_platforms, overrides: @overrides)
     end
 
     def new_resolver(base)

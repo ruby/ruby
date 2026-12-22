@@ -568,55 +568,79 @@ rb_yjit_threshold_hit(struct rb_iseq_jit_data *jit_data)
 //     blocks called by a Ruby frame that isn't compiled or side-exited).
 //     The current frame doesn't have VM_FRAME_FLAG_FINISH. The current
 //     vm_exec does NOT stop whether JIT code returns Qundef or not.
+NOINLINE(static rb_jit_func_t yjit_compile_slowpath(rb_execution_context_t *ec, const rb_iseq_t *iseq));
+
+static rb_jit_func_t
+yjit_compile_slowpath(rb_execution_context_t *ec, const rb_iseq_t *iseq)
+{
+    struct rb_iseq_jit_data *jit_data = rb_iseq_jit_data_ensure(iseq);
+    jit_data->entry_calls++;
+    if (rb_yjit_threshold_hit(jit_data)) {
+        rb_yjit_compile_iseq(iseq, ec, false);
+        return ISEQ_BODY(iseq)->jit_entry;
+    }
+    return NULL;
+}
+
 static inline rb_jit_func_t
 yjit_compile(rb_execution_context_t *ec)
 {
     const rb_iseq_t *iseq = CFP_ISEQ(ec->cfp);
-    struct rb_iseq_jit_data *jit_data = rb_iseq_jit_data(iseq);
-    rb_jit_func_t jit_entry = jit_data ? jit_data->jit_entry : NULL;
+    rb_jit_func_t jit_entry = ISEQ_BODY(iseq)->jit_entry;
+
+    if (RB_LIKELY(jit_entry != NULL)) {
+        return jit_entry;
+    }
 
     // Increment the ISEQ's call counter and trigger JIT compilation if not compiled.
     // Stop incrementing when not compiling (out of executable memory) so that
     // ISEQs that failed to compile don't keep dirtying CoW pages after fork.
-    if (jit_entry == NULL && rb_yjit_compiling_p) {
-        if (!jit_data) jit_data = rb_iseq_jit_data_alloc(iseq);
-        jit_data->entry_calls++;
-        if (rb_yjit_threshold_hit(jit_data)) {
-            rb_yjit_compile_iseq(iseq, ec, false);
-            jit_entry = jit_data->jit_entry;
-        }
+    if (RB_UNLIKELY(rb_yjit_compiling_p)) {
+        return yjit_compile_slowpath(ec, iseq);
     }
-    return jit_entry;
+    return NULL;
 }
 #else
 # define yjit_compile(ec) ((rb_jit_func_t)0)
 #endif
 
 #if USE_ZJIT
+NOINLINE(static rb_jit_func_t zjit_compile_slowpath(rb_execution_context_t *ec, const rb_iseq_t *iseq));
+
+static rb_jit_func_t
+zjit_compile_slowpath(rb_execution_context_t *ec, const rb_iseq_t *iseq)
+{
+    struct rb_iseq_jit_data *jit_data = rb_iseq_jit_data_ensure(iseq);
+    unsigned int entry_calls = ++jit_data->entry_calls;
+
+    // At profile-threshold, rewrite some of the YARV instructions
+    // to zjit_* instructions to profile these instructions.
+    if (entry_calls == rb_zjit_profile_threshold) {
+        rb_zjit_profile_enable(iseq);
+    }
+
+    // At call-threshold, compile the ISEQ with ZJIT.
+    if (entry_calls == rb_zjit_call_threshold) {
+        rb_zjit_compile_iseq(iseq, ec, false);
+        return ISEQ_BODY(iseq)->jit_entry;
+    }
+    return NULL;
+}
+
 static inline rb_jit_func_t
 zjit_compile(rb_execution_context_t *ec)
 {
     const rb_iseq_t *iseq = CFP_ISEQ(ec->cfp);
-    struct rb_iseq_jit_data *jit_data = rb_iseq_jit_data(iseq);
-    rb_jit_func_t jit_entry = jit_data ? jit_data->jit_entry : NULL;
+    rb_jit_func_t jit_entry = ISEQ_BODY(iseq)->jit_entry;
 
-    if (jit_entry == NULL && rb_zjit_compiling_p) {
-        if (!jit_data) jit_data = rb_iseq_jit_data_alloc(iseq);
-        unsigned int entry_calls = ++jit_data->entry_calls;
-
-        // At profile-threshold, rewrite some of the YARV instructions
-        // to zjit_* instructions to profile these instructions.
-        if (entry_calls == rb_zjit_profile_threshold) {
-            rb_zjit_profile_enable(iseq);
-        }
-
-        // At call-threshold, compile the ISEQ with ZJIT.
-        if (entry_calls == rb_zjit_call_threshold) {
-            rb_zjit_compile_iseq(iseq, ec, false);
-            jit_entry = jit_data->jit_entry;
-        }
+    if (RB_LIKELY(jit_entry != NULL)) {
+        return jit_entry;
     }
-    return jit_entry;
+
+    if (RB_UNLIKELY(rb_zjit_compiling_p)) {
+        return zjit_compile_slowpath(ec, iseq);
+    }
+    return NULL;
 }
 #else
 # define zjit_compile(ec) ((rb_jit_func_t)0)
@@ -922,8 +946,8 @@ extern unsigned int redblack_buffer_size;
 static VALUE
 vm_stat(int argc, VALUE *argv, VALUE self)
 {
-    static VALUE sym_constant_cache_invalidations, sym_constant_cache_misses, sym_global_cvar_state, sym_next_shape_id;
-    static VALUE sym_shape_cache_size;
+    VALUE sym_constant_cache_invalidations, sym_constant_cache_misses, sym_global_cvar_state, sym_next_shape_id;
+    VALUE sym_shape_cache_size;
     VALUE arg = Qnil;
     VALUE hash = Qnil, key = Qnil;
 
@@ -1742,6 +1766,38 @@ proc_isolate_env(VALUE self, rb_proc_t *proc, VALUE read_only_variables, struct 
     return true;
 }
 
+/*
+ * Makes a Proc from Method#to_proc callable from any Ractor, in place. It
+ * always calls the Method's receiver, so that must already be shareable.
+ */
+static bool
+proc_isolate_method(VALUE self, rb_proc_t *proc, VALUE method, struct rb_ractor_error_chain *chain, VALUE *exception)
+{
+    VALUE recv = rb_method_receiver(method);
+    bool looped = false;
+    if (!rb_ractor_shareable_p_chain_nested(recv, chain, &looped)) {
+        if (chain && !looped) {
+            rb_ractor_error_chain_append(chain, "\n  from Method receiver (an instance of %"PRIsVALUE")",
+                                         rb_ractor_error_chain_class_name(recv, chain));
+        }
+        if (exception) {
+            *exception = rb_exc_new_str(rb_eRactorIsolationError,
+                                        rb_sprintf("can not make a shareable Proc because the receiver of %+"PRIsVALUE" is not shareable",
+                                                   method));
+        }
+        return false;
+    }
+
+    const struct vm_ifunc *ifunc = rb_method_proc_shareable_ifunc(method, proc->block.as.captured.code.ifunc);
+    RB_OBJ_WRITE(self, &proc->block.as.captured.code.val, (VALUE)ifunc);
+    RB_OBJ_WRITE(self, &proc->block.as.captured.self, (VALUE)ifunc->data);
+    if (!proc_isolate_env(self, proc, Qfalse, chain, exception)) {
+        return false;
+    }
+    proc->header.is_isolated = TRUE;
+    return true;
+}
+
 static bool
 proc_shared_outer_variables(struct rb_id_table *outer_variables, const char *message, VALUE *read_only_variables, VALUE *exception)
 {
@@ -1830,10 +1886,27 @@ rb_proc_ractor_make_shareable_continue(VALUE self, VALUE replace_self, struct rb
         proc->header.is_isolated = TRUE;
     }
     else {
+        rb_proc_t *proc = (rb_proc_t *)RTYPEDDATA_DATA(self);
         const struct rb_block *block = vm_proc_block(self);
-        if (block->type != block_type_symbol) rb_raise(rb_eRuntimeError, "not supported yet");
+        VALUE method;
 
-        VM_ASSERT(vm_block_self(block) == Qundef);
+        if (block->type == block_type_symbol) {
+            VM_ASSERT(vm_block_self(block) == Qundef);
+        }
+        else if (proc->block.type == block_type_ifunc &&
+                 RTEST(method = rb_method_proc_method(proc->block.as.captured.code.ifunc))) {
+            // replace_self is ignored: the Proc always calls the Method's receiver
+            if (!proc_isolate_method(self, proc, method, chain, exception)) {
+                return false;
+            }
+        }
+        else {
+            if (exception) {
+                *exception = rb_exc_new_str(rb_eRactorIsolationError,
+                                            rb_sprintf("can not make a shareable Proc from %+"PRIsVALUE, self));
+            }
+            return false;
+        }
     }
 
     RB_OBJ_SET_FROZEN_SHAREABLE(self);

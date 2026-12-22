@@ -1194,6 +1194,56 @@ class TestGemResolver < Gem::TestCase
     assert_resolves_to [a_stable, b_pre], r
   end
 
+  def test_resolve_prerelease_used_when_no_stable_versions_exist_with_soft_missing
+    a_stable = util_spec "a", "1.0" do |s|
+      s.add_dependency "b", "~> 3.1"
+    end
+
+    b_pre = util_spec "b", "3.1.9.dev"
+
+    s = set(a_stable, b_pre)
+
+    ad = make_dep "a"
+    r = Gem::Resolver.new([ad], s)
+    r.soft_missing = true
+
+    assert_resolves_to [a_stable, b_pre], r
+  end
+
+  def test_resolve_prerelease_not_considered_when_stable_exists_with_soft_missing
+    a_stable = util_spec "a", "1.0" do |s|
+      s.add_dependency "b", ">= 1.0"
+    end
+
+    b_stable = util_spec "b", "1.0"
+    b_pre = util_spec "b", "2.0.pre"
+
+    s = set(a_stable, b_stable, b_pre)
+
+    ad = make_dep "a"
+    r = Gem::Resolver.new([ad], s)
+    r.soft_missing = true
+
+    assert_resolves_to [a_stable, b_stable], r
+  end
+
+  def test_resolve_index_set_soft_missing_prefers_stable_version_with_unmet_ruby_version
+    spec_fetcher do |fetcher|
+      fetcher.spec "a", 1 do |s|
+        s.add_dependency "b", ">= 1"
+      end
+      fetcher.spec "b", 1 do |s|
+        s.required_ruby_version = ">= 999.0"
+      end
+      fetcher.spec "b", "3.pre"
+    end
+
+    res = Gem::Resolver.new [make_dep("a")], Gem::Resolver::IndexSet.new
+    res.soft_missing = true
+
+    assert_equal %w[a-1 b-1], res.resolve.map(&:full_name).sort
+  end
+
   def test_resolve_prerelease_required_by_exact_requirement
     # A root dep with an exact prerelease version must resolve to that
     # version even when stable versions of the same gem are in the set.

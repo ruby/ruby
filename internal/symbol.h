@@ -11,6 +11,7 @@
 #include "ruby/ruby.h"          /* for VALUE */
 #include "ruby/encoding.h"      /* for rb_encoding */
 #include "internal/compilers.h" /* for __has_builtin */
+#include "internal.h"           /* for overwritten rb_sym_intern_ascii_cstr */
 
 #ifdef rb_sym_intern_ascii_cstr
 # undef rb_sym_intern_ascii_cstr

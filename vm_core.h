@@ -571,6 +571,10 @@ STATIC_ASSERT(sizeof_iseq_param_word, sizeof(union rb_iseq_param_word) == sizeof
 struct rb_iseq_constant_body {
     /* Fields read when pushing a frame for this iseq come first, so that a
      * call touches a single cache line of the body. */
+#if USE_YJIT || USE_ZJIT
+    // Function pointer for JIT code on jit_exec(), kept here to avoid a pointer chase into rb_iseq_jit_data.
+    rb_jit_func_t jit_entry;
+#endif
     VALUE *iseq_encoded; /* preceded by the `opt_table`, see iseq_param_opt_table(), and followed by the mark bits, see ISEQ_MARK_BITS() */
     unsigned int stack_max; /* for stack overflow check */
     unsigned int local_table_size;
@@ -943,7 +947,6 @@ struct rb_iseq_struct {
 #if USE_YJIT || USE_ZJIT
 // JIT state of an executable iseq, allocated on its first jit_exec().
 struct rb_iseq_jit_data {
-    rb_jit_func_t jit_entry; // JIT code on jit_exec()
     rb_jit_func_t jit_exception; // JIT code on jit_exec_exception()
     void *payload;
     unsigned int entry_calls; // calls on jit_exec()
@@ -1216,6 +1219,7 @@ typedef struct rb_vm_struct {
     // to be invalidated or ISEQs are being freed.
     struct rb_id_table constant_cache;
     ID inserting_constant_cache_id;
+    size_t constant_state_serial;
 
 #ifndef VM_GLOBAL_CC_CACHE_TABLE_SIZE
 #define VM_GLOBAL_CC_CACHE_TABLE_SIZE 1023

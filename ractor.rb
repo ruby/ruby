@@ -1,3 +1,5 @@
+# frozen-string-literal: true
+
 # Ractor.new creates a new \Ractor, which can run in parallel with other ractors.
 #
 #     # The simplest ractor
@@ -393,13 +395,14 @@ class Ractor
   alias << send
 
   def inspect
-    loc  = __builtin_cexpr! %q{ RACTOR_PTR(self)->loc }
+    str = __builtin_cexpr! %q{ rb_sprintf("#<Ractor:#%llu", rb_ractor_id(RACTOR_PTR(self))) }
+    sep = " "
     name = __builtin_cexpr! %q{ RACTOR_PTR(self)->name }
-    id   = __builtin_cexpr! %q{ ULL2NUM(rb_ractor_id(RACTOR_PTR(self))) }
-    status = __builtin_cexpr! %q{
-      rb_str_new2(RACTOR_PTR(self)->status_ == ractor_terminated ? "terminated" : "running")
-    }
-    "#<Ractor:##{id}#{name ? ' '+name : ''}#{loc ? " " + loc : ''} #{status}>"
+    str << sep << name if name
+    loc  = __builtin_cexpr! %q{ RACTOR_PTR(self)->loc }
+    str << sep << loc if loc
+    terminated = __builtin_cexpr! %q{ RBOOL(RACTOR_PTR(self)->status_ == ractor_terminated) }
+    str << sep << (terminated ? "terminated" : "running")  << ">"
   end
 
   #
@@ -714,10 +717,10 @@ class Ractor
   #     Ractor.shareable_proc(self: self){}
   #     #=> self should be shareable: main (Ractor::IsolationError)
   #
-  def self.shareable_proc self: nil
+  def self.shareable_proc self: (self_omitted = true; nil)
     Primitive.attr! :use_block
 
-    Primitive.rb_builtin_shareable_proc(Primitive.arg!(:self))
+    Primitive.rb_builtin_shareable_proc(Primitive.arg!(:self), self_omitted)
   end
 
   #
@@ -726,10 +729,10 @@ class Ractor
   #
   # Same as Ractor.shareable_proc, but returns a lambda Proc.
   #
-  def self.shareable_lambda self: nil
+  def self.shareable_lambda self: (self_omitted = true; nil)
     Primitive.attr! :use_block
 
-    Primitive.rb_builtin_shareable_lambda(Primitive.arg!(:self))
+    Primitive.rb_builtin_shareable_lambda(Primitive.arg!(:self), self_omitted)
   end
 
   # \Port objects transmit messages between Ractors.
@@ -802,9 +805,7 @@ class Ractor
     #     port.receive #=> raise Ractor::ClosedError, after 0.1 seconds
     #
     def receive(timeout: nil)
-      __builtin_cexpr! %q{
-        ractor_port_receive(ec, self, timeout)
-      }
+      __builtin.ractor_port_receive(timeout)
     end
 
     #
@@ -845,9 +846,7 @@ class Ractor
     # If the object is shareable, a reference to the object will be sent to the receiving ractor.
     #
     def send obj, move: false
-      __builtin_cexpr! %q{
-        ractor_port_send(ec, self, obj, move)
-      }
+      __builtin.ractor_port_send(obj, move)
     end
 
     alias << send
@@ -872,9 +871,7 @@ class Ractor
     #     end.join
     #
     def close
-      __builtin_cexpr! %q{
-        ractor_port_close(ec, self)
-      }
+      __builtin.ractor_port_close()
     end
 
     #
@@ -883,20 +880,18 @@ class Ractor
     #
     # Returns whether or not the port is closed.
     def closed?
-      __builtin_cexpr! %q{
-        ractor_port_closed_p(ec, self);
-      }
+      __builtin.ractor_port_closed_p()
     end
 
     #
     # call-seq:
     #    port.inspect -> string
     def inspect
-      "#<Ractor::Port to:\##{
-        __builtin_cexpr! "ULL2NUM(rb_ractor_id(RACTOR_PORT_PTR(self)->r))"
-      } id:#{
-        __builtin_cexpr! "SIZET2NUM(ractor_port_id(RACTOR_PORT_PTR(self)))"
-      }>"
+      __builtin.cexpr! %q{
+        rb_sprintf("#<Ractor::Port to:#%llu id:%zd>",
+                   rb_ractor_id(RACTOR_PORT_PTR(self)->r),
+                   ractor_port_id(RACTOR_PORT_PTR(self)))
+      }
     end
   end
 end

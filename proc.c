@@ -2616,7 +2616,7 @@ mnew_internal(const rb_method_entry_t *me, VALUE klass, VALUE iclass,
         }
     }
     if (me->def->type == VM_METHOD_TYPE_ZSUPER ||
-            (me->def->type == VM_METHOD_TYPE_CFUNC && me->def->body.cfunc.func == (rb_cfunc_t)rb_zsuper_to_super)) {
+        METHOD_ENTRY_CFUNC_EQL_P(me, rb_zsuper_to_super)) {
         if (me->def->type == VM_METHOD_TYPE_ZSUPER && me->defined_class) {
             VALUE klass = RCLASS_SUPER(RCLASS_ORIGIN(me->defined_class));
             id = me->def->original_id;
@@ -3194,16 +3194,23 @@ rb_mod_define_method_with_visibility(int argc, VALUE *argv, VALUE mod, const str
 
     if (is_method) {
         struct METHOD *method = (struct METHOD *)RTYPEDDATA_GET_DATA(body);
-        if (method->me->owner != mod && !RB_TYPE_P(method->me->owner, T_MODULE) &&
-            !RTEST(rb_class_inherited_p(mod, method->me->owner))) {
-            if (RCLASS_SINGLETON_P(method->me->owner)) {
+        VALUE owner = method->me->owner;
+        if (owner != mod && refinement_module_p(owner)) {
+            /* A method of a refinement of a class takes instances of that
+             * class, same as in convert_umethod_to_method_components(). */
+            VALUE refined_class = rb_refinement_module_get_refined_class(owner);
+            if (!NIL_P(refined_class)) owner = refined_class;
+        }
+        if (owner != mod && !RB_TYPE_P(owner, T_MODULE) &&
+            !RTEST(rb_class_inherited_p(mod, owner))) {
+            if (RCLASS_SINGLETON_P(owner)) {
                 rb_raise(rb_eTypeError,
                          "can't bind singleton method to a different class");
             }
             else {
                 rb_raise(rb_eTypeError,
                          "bind argument must be a subclass of % "PRIsVALUE,
-                         method->me->owner);
+                         owner);
             }
         }
         rb_method_entry_set(mod, id, method->me, scope_visi->method_visi);
@@ -3589,9 +3596,9 @@ convert_umethod_to_method_components(const struct METHOD *data, VALUE recv, VALU
  *  call-seq:
  *     umeth.bind(obj) -> method
  *
- *  Bind <i>umeth</i> to <i>obj</i>. If Klass was the class from which
- *  <i>umeth</i> was obtained, <code>obj.kind_of?(Klass)</code> must
- *  be true.
+ *  Bind <i>umeth</i> to <i>obj</i>. If <i>umeth</i>'s owner is a class,
+ *  <i>obj</i> must be an instance of that class or one of its subclasses.
+ *  If the owner is a module, <i>obj</i> may be any object.
  *
  *     class A
  *       def test
@@ -3605,6 +3612,7 @@ convert_umethod_to_method_components(const struct METHOD *data, VALUE recv, VALU
  *
  *
  *     um = B.instance_method(:test)
+ *     um.owner #=> A
  *     bm = um.bind(C.new)
  *     bm.call
  *     bm = um.bind(B.new)
@@ -3612,12 +3620,22 @@ convert_umethod_to_method_components(const struct METHOD *data, VALUE recv, VALU
  *     bm = um.bind(A.new)
  *     bm.call
  *
+ *     module M
+ *       def mm
+ *         "mm on #{self.class}"
+ *       end
+ *     end
+ *
+ *     um2 = M.instance_method(:mm)
+ *     um2.owner #=> M
+ *     um2.bind(42).call #=> "mm on Integer"
+ *
  *  <em>produces:</em>
  *
  *     In test, class = C
  *     In test, class = B
- *     prog.rb:16:in `bind': bind argument must be an instance of B (TypeError)
- *     	from prog.rb:16
+ *     In test, class = A
+ *     mm on Integer
  */
 
 static VALUE
@@ -3825,8 +3843,8 @@ original_method_entry(VALUE mod, ID id)
         const rb_method_definition_t *def = me->def;
 
         if (def->type != VM_METHOD_TYPE_ZSUPER &&
-            (def->type != VM_METHOD_TYPE_CFUNC ||
-             def->body.cfunc.func != (rb_cfunc_t)rb_zsuper_to_super)) break;
+            !METHOD_DEF_CFUNC_EQL_P(def, rb_zsuper_to_super))
+            break;
 
         mod = RCLASS_SUPER(me->owner);
         id = def->original_id;
@@ -4365,6 +4383,50 @@ method_to_proc(VALUE method)
     GetProcPtr(procval, proc);
     proc->header.is_from_method = 1;
     return procval;
+}
+
+/* For a block made by Method#to_proc, returns its Method; otherwise Qfalse. */
+VALUE
+rb_method_proc_method(const struct vm_ifunc *ifunc)
+{
+    return ifunc->func == bmcall ? (VALUE)ifunc->data : Qfalse;
+}
+
+VALUE
+rb_method_receiver(VALUE method)
+{
+    return method_receiver(method);
+}
+
+/*
+ * Returns a shareable ifunc to replace +ifunc+, the block of a Proc made by
+ * Method#to_proc from +method+, whose receiver must already be shareable.
+ *
+ * The Method is copied rather than frozen in place so the caller's Method
+ * object is left alone, and the new ifunc has no svar_lep: the original one
+ * points at the frame that called to_proc, and methods that set $~ or $_
+ * would otherwise write into that frame from any Ractor. Without it they use
+ * the calling thread's own.
+ */
+const struct vm_ifunc *
+rb_method_proc_shareable_ifunc(VALUE method, const struct vm_ifunc *ifunc)
+{
+    struct METHOD *orig, *data;
+    TypedData_Get_Struct(method, struct METHOD, &method_data_type, orig);
+    VM_ASSERT(rb_ractor_shareable_p(orig->recv));
+
+    VALUE copy = TypedData_Make_Struct(rb_obj_class(method), struct METHOD, &method_data_type, data);
+    RB_OBJ_WRITE(copy, &data->recv, orig->recv);
+    RB_OBJ_WRITE(copy, &data->klass, orig->klass);
+    RB_OBJ_WRITE(copy, &data->iclass, orig->iclass);
+    RB_OBJ_WRITE(copy, &data->owner, orig->owner);
+    RB_OBJ_WRITE(copy, &data->me, orig->me);
+    rb_ractor_make_shareable(copy);
+
+    struct vm_ifunc *copied_ifunc = rb_vm_ifunc_new(bmcall, (void *)copy, ifunc->argc.min, ifunc->argc.max);
+    copied_ifunc->svar_lep = NULL;
+    RB_OBJ_SET_SHAREABLE((VALUE)copied_ifunc);
+    return copied_ifunc;
 }
 
 extern VALUE rb_find_defined_class_by_owner(VALUE current_class, VALUE target_owner);
@@ -5388,11 +5450,11 @@ proc_ruby2_keywords(VALUE procval)
  * implicit parameter (though this style is obviously confusing):
  *
  *      [1, 2, 3].each {
- *        # takes a value of implicit parameter "it" and uses it to
- *        # define a local variable with the same name
- *        it = it**2
- *        p it
+ *        p it   # the implicit parameter "it"
+ *        it = 5
+ *        p it   # the local variable "it"
  *      }
+ *      # Prints 1, 5, 2, 5, 3, 5
  *
  * In a block with explicit parameters defined +it+ usage raises an exception:
  *
@@ -5428,7 +5490,7 @@ proc_ruby2_keywords(VALUE procval)
  * in one block.
  *
  *     %w[test me please].each { puts _1.upcase } # prints TEST, ME, PLEASE
- *     {a: 100, b: 200}.map { "#{_1} = #{_2}" } # => "a = 100", "b = 200"
+ *     {a: 100, b: 200}.map { "#{_1} = #{_2}" } # => ["a = 100", "b = 200"]
  *
  * Parameter names from +_1+ to +_9+ are supported:
  *

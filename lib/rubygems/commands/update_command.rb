@@ -117,7 +117,7 @@ command to remove old versions.
 
     if options[:system]
       update_rubygems
-      output_cooldown_skipped_summary
+      output_cooldown_skipped_summary unless options[:explain]
       return
     end
 
@@ -345,7 +345,10 @@ command to remove old versions.
 
     say "Updating #{name}" unless options[:system]
     begin
-      @installer.install name, Gem::Requirement.new(version)
+      requirement = Gem::Requirement.new(version)
+      return @installer.resolve_dependencies(name, requirement).sorted_requests if options[:explain]
+
+      @installer.install name, requirement
     rescue Gem::InstallError, Gem::DependencyError => e
       alert_error "Error installing #{name}:\n\t#{e.message}"
     end
@@ -388,7 +391,13 @@ command to remove old versions.
     installed_gems = update_gem("rubygems-update", requirement) if installed_gems.empty? || installed_gems.first.version != version
     return if installed_gems.empty?
 
-    install_rubygems installed_gems.first
+    if options[:explain]
+      updater = installed_gems.find {|spec| spec.name == "rubygems-update" }
+      say "Gems to update:"
+      say "  #{updater.full_name}"
+    else
+      install_rubygems installed_gems.first
+    end
   end
 
   def update_rubygems_arguments # :nodoc:

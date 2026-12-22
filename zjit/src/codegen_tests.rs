@@ -11,6 +11,7 @@ use crate::options::{CallThreshold, disable_hir_opt, get_option, rb_zjit_prepare
 use crate::payload::IseqVersion;
 use crate::hir::tests::hir_build_tests::assert_contains_opcode;
 use crate::payload::*;
+use crate::stats::{Counter, counter_ptr};
 use insta::assert_snapshot;
 
 /// Run the Ruby fragment with the inliner enabled with the default inline
@@ -2843,7 +2844,7 @@ fn test_stub_hit_keeps_gc_enabled_only_for_uncompilable_callees() {
 // This test depends on how the GC paces lazy sweeping, so it may go flaky when that changes.
 // It only checks a performance property, so feel free to remove it then.
 #[test]
-fn test_constant_state_changed_disables_gc_only_to_patch() {
+fn test_constant_state_changed_keeps_gc_enabled() {
     set_call_threshold(100);
     assert_snapshot!(inspect(r#"
         def lazy_sweep_pending?
@@ -2870,11 +2871,72 @@ fn test_constant_state_changed_disables_gc_only_to_patch() {
         other.const_set(:HookTestPatched, 2)
         all_kept = [pending, GC.latest_gc_info(:state)]
 
-        # Patching the code that reads the constant takes the barrier, which disables the GC
+        # Patching the code that reads the constant keeps GC enabled
         pending = lazy_sweep_pending?
         Object.send(:remove_const, :HookTestPatched)
-        [nothing_to_patch, all_kept, [pending, GC.latest_gc_info(:state)]]
-    "#), @"[[true, :sweeping], [true, :sweeping], [true, :none]]");
+        patched = [pending, GC.latest_gc_info(:state)]
+        invalidated = begin
+          read_const
+        rescue NameError
+          true
+        end
+        [nothing_to_patch, all_kept, patched, invalidated]
+    "#), @"[[true, :sweeping], [true, :sweeping], [true, :sweeping], true]");
+}
+
+#[test]
+fn test_non_compiling_paths_keep_gc_enabled() {
+    set_inline_threshold(0);
+    set_call_threshold(4);
+    assert_snapshot!(inspect(r#"
+        def lazy_sweep_pending?
+          10.times do
+            100_000.times { "x" * 20 }
+            GC.start(immediate_sweep: false)
+            return true if GC.latest_gc_info(:state) == :sweeping
+          end
+          false
+        end
+
+        def compiled_callee(x) = x + 1
+        def call_compiled(run, x) = run ? compiled_callee(x) : nil
+        call_compiled(true, 1)
+        4.times { compiled_callee(1) }
+        5.times { call_compiled(false, 0) }
+
+        def unprofiled_callee(x) = x + 2
+        def call_unprofiled(run, x) = run ? unprofiled_callee(x) : nil
+        call_unprofiled(true, 1)
+        5.times { call_unprofiled(false, 0) }
+
+        def with_rescue(flag)
+          raise if flag
+          :ok
+        rescue
+          :rescued
+        end
+        5.times { with_rescue(false) }
+        3.times { with_rescue(true) }
+
+        def redefined_target = 1
+        def call_redefined = redefined_target
+        5.times { call_redefined }
+
+        p1 = lazy_sweep_pending?
+        r1 = [p1, call_compiled(true, 1), GC.latest_gc_info(:state)]
+
+        p2 = lazy_sweep_pending?
+        r2 = [p2, call_unprofiled(true, 1), GC.latest_gc_info(:state)]
+
+        p3 = lazy_sweep_pending?
+        r3 = [p3, with_rescue(true), GC.latest_gc_info(:state)]
+
+        p4 = lazy_sweep_pending?
+        def redefined_target = 2
+        r4 = [p4, GC.latest_gc_info(:state), call_redefined]
+
+        [r1, r2, r3, r4]
+    "#), @"[[true, 2, :sweeping], [true, 3, :sweeping], [true, :rescued, :sweeping], [true, :sweeping, 2]]");
 }
 
 #[test]
@@ -3264,6 +3326,140 @@ fn test_send_proc_subclass_block_arg_falls_back() {
         test
         test
     "), @"6");
+}
+
+#[test]
+fn test_forward_block_param_proxy() {
+    eval("
+        def yielder(x) = yield(x) + (block_given? ? 10 : 0)
+        def forward(x, &block) = yielder(x, &block)
+        def forward_twice(x, &block) = forward(x, &block)
+        def test = [forward(1) { _1 * 2 }, forward_twice(2) { _1 * 3 }]
+        test; test
+    ");
+    assert_snapshot!(inspect("test"), @"[12, 16]");
+}
+
+#[test]
+fn test_forward_block_param_proxy_or_nil() {
+    eval("
+        def yielder = block_given? ? yield : :no_block
+        def forward(&block) = yielder(&block)
+        def forward_twice(&block) = forward(&block)
+        def test(i) = i % 3 == 0 ? forward_twice : forward_twice { :block }
+        6.times { test(_1) }
+    ");
+    assert_snapshot!(inspect("[test(0), test(1), test(3), test(4)]"), @"[:no_block, :block, :no_block, :block]");
+}
+
+#[test]
+fn test_forward_block_param_proxy_after_reassignment() {
+    eval("
+        def given = block_given? ? yield : :none
+        def forward(mode, &block)
+          block = nil if mode == :nil
+          block = -> { :other } if mode == :other
+          given(&block)
+        end
+        3.times { forward(:keep) { :block } }
+    ");
+    assert_snapshot!(inspect("[forward(:keep) { :block }, forward(:nil) { :block }, forward(:other) { :block }, forward(:keep), forward(:keep, &-> { :lambda })]"),
+        @"[:block, :none, :other, :none, :lambda]");
+}
+
+#[test]
+fn test_forward_block_param_proxy_with_break_and_return() {
+    eval("
+        def yielder = yield
+        def forward(&block) = yielder(&block)
+        def broken = forward { break :broken }
+        def returned
+          forward { return :returned }
+          :not_returned
+        end
+        3.times { broken; returned }
+    ");
+    assert_snapshot!(inspect("[broken, returned]"), @"[:broken, :returned]");
+}
+
+#[test]
+fn test_forward_block_param_proxy_from_block() {
+    eval("
+        def yielder(x) = yield(x)
+        def forward(&block) = [1, 2].map { |x| yielder(x, &block) }
+        3.times { forward { _1 * 10 } }
+    ");
+    assert_snapshot!(inspect("forward { _1 * 100 }"), @"[100, 200]");
+}
+
+#[test]
+fn test_forward_block_param_proxy_ifunc() {
+    assert_snapshot!(inspect("
+        class ForwardEach
+          include Enumerable
+          def initialize(a) = @a = a
+          def inner = yield(@a)
+          def each(&block) = inner(&block)
+        end
+        e = ForwardEach.new(3)
+        3.times { e.map { |x| x * 2 } }
+        e.map { |x| x * 2 }
+    "), @"[6]");
+}
+
+#[test]
+fn test_forward_block_param_proxy_with_splat() {
+    eval("
+        def callee(a = 10, *r, z) = [a, r, z, block_given? ? yield(a + z) : :none]
+        def forward(*args, &block) = callee(*args, &block)
+        ruby2_keywords def kw_forward(*args, &block) = kw_callee(*args, &block)
+        def kw_callee(a, k: 0) = [a, k, block_given? ? yield(a + k) : :none]
+        3.times { forward(1, 2, 3) { _1 * 2 }; kw_forward(1) { _1 + 1 } }
+    ");
+    assert_snapshot!(inspect("
+        obj = Object.new
+        def obj.to_a = [4, 5]
+        [
+          forward(1, 2, 3) { _1 * 2 },
+          forward(7) { _1 * 2 },
+          forward(1, 2),
+          (forward { 1 } rescue $!.class),
+          forward(*obj) { _1 * 10 },
+          kw_forward(2, k: 5) { _1 * 3 },
+        ]
+    "), @"[[1, [2], 3, 8], [10, [], 7, 34], [1, [], 2, :none], ArgumentError, [4, [], 5, 90], [2, 5, 21]]");
+}
+
+#[test]
+fn test_forward_block_param_proxy_to_forwardable() {
+    eval("
+        def leaf(x, k: 0) = [x, k, block_given? ? yield(x + k) : :none]
+        def mid(...) = leaf(...)
+        def forward(x, &block) = mid(x, k: 3, &block)
+        def splat_forward(*args, &block) = mid(*args, &block)
+        3.times { forward(1) { _1 * 2 }; splat_forward(1) { _1 * 2 } }
+    ");
+    assert_snapshot!(inspect("[forward(4) { _1 * 10 }, forward(4), splat_forward(5) { _1 * 3 }]"),
+        @"[[4, 3, 70], [4, 3, :none], [5, 0, 15]]");
+}
+
+#[test]
+fn test_forward_block_param_proxy_with_ep_escape_and_compaction() {
+    eval("
+        def capture(&b) = b
+        def yielder(x) = yield(x)
+        def forward(escape, *args, &block)
+          b = binding if escape
+          [yielder(*args, &block), b.class]
+        end
+        def cap_forward(&block) = capture(&block)
+        3.times { forward(false, 1) { _1 + 2 }; cap_forward { |x| x + 1 } }
+    ");
+    assert_snapshot!(inspect("
+        GC.verify_compaction_references(expand_heap: true, toward: :empty)
+        pr = cap_forward { |x| x * 10 }
+        [forward(false, 5) { _1 + 2 }, forward(true, 6) { _1 + 2 }, pr.call(4)]
+    "), @"[[7, NilClass], [8, Binding], 40]");
 }
 
 #[test]
@@ -5219,6 +5415,26 @@ fn test_string_eq_nil_respond_to_missing_defined() {
         end
         result << test("x") << $calls
     "#), @"[false, false, 1]");
+}
+
+#[test]
+fn test_respond_to_private_respond_to_missing_defined() {
+    eval("
+        class C
+          private def foo = 1
+        end
+        def test(o) = o.respond_to?(:foo)
+        test(C.new)
+    ");
+    assert_contains_opcode("test", YARVINSN_opt_send_without_block);
+    // respond_to? falls back to respond_to_missing? for private methods
+    assert_snapshot!(assert_compiles("
+        result = [test(C.new)]
+        class C
+          def respond_to_missing?(name, include_private) = name == :foo || super
+        end
+        result << test(C.new)
+    "), @"[false, true]");
 }
 
 #[test]
@@ -9667,6 +9883,26 @@ fn test_module_name_with_guard_side_exit() {
 }
 
 #[test]
+fn test_module_name_temporary_string_subclass() {
+    assert_snapshot!(inspect(r#"
+        class MyStr < String
+          def bytesize = 999
+          def empty? = :custom
+          def upcase = "CUSTOM"
+        end
+        m = Module.new
+        m.set_temporary_name(MyStr.new("hello").freeze)
+        def test(mod)
+          n = mod.name
+          n ? [n.bytesize, n.empty?, n.upcase] : nil
+        end
+        test(Enumerable)
+        test(Enumerable)
+        test(m)
+    "#), @r#"[999, :custom, "CUSTOM"]"#);
+}
+
+#[test]
 fn test_objtostring_calls_to_s_on_non_strings() {
     assert_snapshot!(inspect(r##"
         results = []
@@ -10587,6 +10823,37 @@ fn test_singleton_class_invalidation_retracks_for_other_iseq() {
 }
 
 #[test]
+fn test_singleton_class_invalidation_extend() {
+    // First, have ZJIT compile `test`.
+    eval("
+        module PushOverride
+          def push(x) = super(x * 1000)
+        end
+
+        def maybe_extend(arr, extend)
+          arr.extend(PushOverride) if extend
+          1
+        end
+
+        def test(extend)
+          arr = []
+          val = maybe_extend(arr, extend)
+          arr.push(val)
+          arr[0]
+        end
+
+        test(false)
+        test(false)
+    ");
+
+    // Extending one array creates its singleton class and changes method lookup for that
+    // object only. Array#push itself is untouched, so its CME shouldn't be invalidated.
+    let cme_invalidations_before = unsafe { *counter_ptr(Counter::invalidation_event_count_cme) };
+    assert_snapshot!(inspect("test(true)"), @"1000");
+    assert_eq!(cme_invalidations_before, unsafe { *counter_ptr(Counter::invalidation_event_count_cme) }, "extend should not invalidate CMEs");
+}
+
+#[test]
 fn test_is_a_string_special_case() {
     assert_snapshot!(inspect(r#"
         def test(x)
@@ -10821,6 +11088,30 @@ fn test_keep_version_invalidated_after_code_region_is_full() {
     assert_eq!(payload.versions.len(), 1);
     assert!(matches!(unsafe { payload.versions.last().unwrap().as_ref() }.status, IseqStatus::Compiled(_)));
     assert_snapshot!(inspect("[test, test]"), @"[2, 2]");
+}
+
+#[test]
+fn test_patch_compiled_stub_when_code_region_is_full() {
+    set_inline_threshold(0);
+    set_call_threshold(2);
+    eval("
+        def callee(x) = x + 1
+        def kaller(run, x) = run ? callee(x) : nil
+        kaller(true, 1)
+        callee(1)
+        3.times { kaller(false, 0) }
+    ");
+    set_mem_bytes(crate::stats::total_mem_bytes());
+    eval("
+        def other = 1
+        other; other
+    ");
+    assert!(crate::state::ZJITState::get_code_block().has_dropped_bytes());
+
+    assert_snapshot!(inspect("[kaller(true, 1), kaller(true, 2)]"), @"[2, 3]");
+    let payload = get_or_create_iseq_payload(get_method_iseq("self", "callee"));
+    let version = unsafe { payload.versions.last().unwrap().as_ref() };
+    assert_eq!(version.incoming.len(), 1);
 }
 
 #[test]
@@ -12518,4 +12809,21 @@ fn test_string_setbyte_chilled_literal() {
         Fiber.new { wrapper("hello") }.resume
         $labels
     "#), @r#"["String#setbyte", "Object#set_b"]"#);
+}
+
+#[test]
+fn test_spilled_vreg_parallel_copy_cycle() {
+    assert_snapshot!(assert_compiles(r#"
+        def test(a, b, c, n)
+          i = 0
+          while i < n
+            a, b, c = b, c, a
+            i += 1
+          end
+          [a, b, c]
+        end
+        test(1, 2, 3, 4)
+        test(1, 2, 3, 4)
+        [test(1, 2, 3, 1), test(1, 2, 3, 2), test(1, 2, 3, 5)]
+    "#), @"[[2, 3, 1], [3, 1, 2], [3, 1, 2]]");
 }

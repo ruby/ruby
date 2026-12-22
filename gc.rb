@@ -176,8 +176,6 @@ module GC
   #    time: 0,
   #    marking_time: 0,
   #    sweeping_time: 0,
-  #    total_malloc_bytes: 10432791,
-  #    total_free_bytes: 6989873,
   #    heap_allocated_pages: 41,
   #    heap_empty_pages: 0,
   #    heap_allocatable_bytes: 228656,
@@ -234,10 +232,6 @@ module GC
   #   The total time spent marking objects (in milliseconds).
   # - +:sweeping_time+:
   #   The total time spent sweeping objects (in milliseconds).
-  # - +:total_malloc_bytes+:
-  #   The total number of bytes allocated by malloc since application start.
-  # - +:total_free_bytes+:
-  #   The total number of bytes freed since application start.
   # - +:heap_allocated_pages+:
   #   The total number of allocated pages.
   # - +:heap_empty_pages+:

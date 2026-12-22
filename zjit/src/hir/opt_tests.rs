@@ -4787,7 +4787,7 @@ mod hir_opt_tests {
           PatchPoint NoEPEscape(test)
           PatchPoint NoSingletonClass(Module@0x1010)
           PatchPoint MethodRedefined(Module@0x1010, name@0x1018, cme:0x1020)
-          v34:StringExact|NilClass = CCall v14, :Module#name@0x1048
+          v34:String|NilClass = CCall v14, :Module#name@0x1048
           v24:Fixnum[1] = Const Value(1)
           CheckInterrupts
           Return v24
@@ -8519,10 +8519,23 @@ mod hir_opt_tests {
           v49:BasicObject = LoadField v18, :VM_ENV_DATA_INDEX_SPECVAL@0x1003
           Jump bb6(v49, v10)
         bb6(v16:BasicObject, v17:BasicObject):
-          v52:BasicObject = Send v14, &block, :then, v16 # SendFallbackReason: Send: block argument is not nil
+          PatchPoint MethodRedefined(Integer@0x1010, then@0x1018, cme:0x1020)
+          v63:ObjectSubclass[BlockParamProxy] = Const Value(VALUE(0x1008))
+          v64:CBool = IsBitEqual v16, v63
+          CondBranch v64, bb14(), bb15()
+        bb14():
+          v66:CPtr = GetEP 0
+          v67:CInt64 = LoadField v66, :VM_ENV_DATA_INDEX_SPECVAL@0x1003
+          Jump bb16(v67)
+        bb15():
+          v69:NilClass = GuardBitEquals v16, Value(nil) recompile
+          v70:CInt64[0] = Const CInt64(0)
+          Jump bb16(v70)
+        bb16(v72:CInt64):
+          v73:BasicObject = SendDirect v14, specval:v72, :then (0x1048)
           PatchPoint NoEPEscape(test)
           CheckInterrupts
-          Return v52
+          Return v73
         ");
     }
 
@@ -13363,6 +13376,88 @@ mod hir_opt_tests {
     }
 
     #[test]
+    fn test_setivar_singleton_receiver_monomorphic_shape() {
+        set_call_threshold(3);
+        eval("
+            class C
+              def initialize
+                @a = 1
+              end
+            end
+
+            module M
+              def foo = @a = 2
+            end
+
+            O1 = C.new.extend(M)
+            O2 = C.new.extend(M)
+            O1.foo
+            O2.foo
+        ");
+        assert_snapshot!(hir_string_proc("M.instance_method(:foo)"), @"
+        fn foo@<compiled>:9:
+        bb1():
+          EntryPoint interpreter
+          v1:BasicObject = LoadSelf
+          Jump bb3(v1)
+        bb2():
+          EntryPoint JIT(0)
+          v4:BasicObject = LoadArg :self@0
+          Jump bb3(v4)
+        bb3(v6:BasicObject):
+          v10:Fixnum[2] = Const Value(2)
+          v13:HeapBasicObject = GuardType v6, HeapBasicObject
+          v14:CShape = LoadField v13, :shape_id@0x1000
+          v15:CShape[0x1001] = GuardBitEquals v14, CShape(0x1001) recompile
+          StoreField v13, :@a@0x1002, v10
+          CheckInterrupts
+          Return v10
+        ");
+    }
+
+    #[test]
+    fn test_setivar_singleton_receiver_shape_transition() {
+        set_call_threshold(3);
+        eval("
+            class C
+              def initialize
+                @a = 1
+              end
+            end
+
+            module M
+              def foo = @b = 2
+            end
+
+            O1 = C.new.extend(M)
+            O2 = C.new.extend(M)
+            O1.foo
+            O2.foo
+        ");
+        assert_snapshot!(hir_string_proc("M.instance_method(:foo)"), @"
+        fn foo@<compiled>:9:
+        bb1():
+          EntryPoint interpreter
+          v1:BasicObject = LoadSelf
+          Jump bb3(v1)
+        bb2():
+          EntryPoint JIT(0)
+          v4:BasicObject = LoadArg :self@0
+          Jump bb3(v4)
+        bb3(v6:BasicObject):
+          v10:Fixnum[2] = Const Value(2)
+          v13:HeapBasicObject = GuardType v6, HeapBasicObject
+          v14:CShape = LoadField v13, :shape_id@0x1000
+          v15:CShape[0x1001] = GuardBitEquals v14, CShape(0x1001) recompile
+          StoreField v13, :@b@0x1002, v10
+          v18:CShape[0x1003] = Const CShape(0x1003)
+          StoreField v13, :shape_id@0x1000, v18
+          CheckInterrupts
+          Return v10
+        ");
+    }
+
+    #[test]
     fn test_optimize_attr_reader_polymorphic_classes() {
         // The call site profiles as polymorphic (A;S0, B;S1). Each dispatch arm stands for one
         // profiled type, so it gets a monomorphic receiver profile and the attr_reader
@@ -13634,7 +13729,132 @@ mod hir_opt_tests {
     }
 
     #[test]
-    fn test_do_not_optimize_send_with_block_forwarding() {
+    fn test_forward_block_param_proxy_or_nil_to_iseq() {
+        eval("
+            def callee = block_given? ? yield : :none
+            def test(&block) = callee(&block)
+            test { }; test
+        ");
+        assert_snapshot!(hir_string("test"), @"
+        fn test@<compiled>:3:
+        bb1():
+          EntryPoint interpreter
+          v1:BasicObject = LoadSelf
+          v2:CPtr = LoadSP
+          v3:BasicObject = LoadField v2, :block@0x1000
+          Jump bb3(v1, v3)
+        bb2():
+          EntryPoint JIT(0)
+          v6:BasicObject = LoadArg :self@0
+          v7:BasicObject = LoadArg :block@1
+          Jump bb3(v6, v7)
+        bb3(v9:BasicObject, v10:BasicObject):
+          v17:CPtr = GetEP 0
+          v18:CUInt64 = LoadField v17, :VM_ENV_DATA_INDEX_FLAGS@0x1001
+          v19:CBool = IsBlockParamModified v18
+          CondBranch v19, bb4(), bb5()
+        bb4():
+          v21:BasicObject = LoadField v17, :block@0x1002
+          Jump bb6(v21, v21)
+        bb5():
+          v23:CInt64 = LoadField v17, :VM_ENV_DATA_INDEX_SPECVAL@0x1003
+          v24:CInt64[1] = Const CInt64(1)
+          v25:CInt64 = IntAnd v23, v24
+          v26:CBool = IsBitEqual v25, v24
+          CondBranch v26, bb7(), bb8()
+        bb7():
+          v28:ObjectSubclass[BlockParamProxy] = Const Value(VALUE(0x1008))
+          Jump bb6(v28, v10)
+        bb8():
+          v30:CInt64[0] = Const CInt64(0)
+          v31:CBool = IsBitEqual v23, v30
+          CondBranch v31, bb9(), bb10()
+        bb9():
+          v33:NilClass = Const Value(nil)
+          Jump bb6(v33, v10)
+        bb10():
+          v35:CInt64[255] = Const CInt64(255)
+          v36:CInt64 = IntAnd v23, v35
+          v37:CInt64[12] = Const CInt64(12)
+          v38:CBool = IsBitEqual v36, v37
+          CondBranch v38, bb11(), bb12()
+        bb12():
+          v40:CUInt64 = LoadField v23, :RBASIC_FLAGS@0x1001
+          v41:CUInt64[31] = Const CUInt64(31)
+          v42:CInt64 = IntAnd v40, v41
+          v43:CUInt64[20] = Const CUInt64(20)
+          v44:CBool = IsBitEqual v42, v43
+          CondBranch v44, bb11(), bb13()
+        bb11():
+          v46:BasicObject = SymToProc :block, l0, EP@3
+          Jump bb6(v46, v46)
+        bb13():
+          v48:BasicObject = LoadField v17, :VM_ENV_DATA_INDEX_SPECVAL@0x1003
+          Jump bb6(v48, v10)
+        bb6(v15:BasicObject, v16:BasicObject):
+          PatchPoint MethodRedefined(#<Class:#<Object>>@0x1010, callee@0x1018, cme:0x1020)
+          v61:ObjectSubclass[class_exact:#<Class:#<Object>>] = GuardType v9, ObjectSubclass[class_exact:#<Class:#<Object>>] recompile
+          v62:ObjectSubclass[BlockParamProxy] = Const Value(VALUE(0x1008))
+          v63:CBool = IsBitEqual v15, v62
+          CondBranch v63, bb14(), bb15()
+        bb14():
+          v65:CPtr = GetEP 0
+          v66:CInt64 = LoadField v65, :VM_ENV_DATA_INDEX_SPECVAL@0x1003
+          Jump bb16(v66)
+        bb15():
+          v68:NilClass = GuardBitEquals v15, Value(nil) recompile
+          v69:CInt64[0] = Const CInt64(0)
+          Jump bb16(v69)
+        bb16(v71:CInt64):
+          v72:BasicObject = SendDirect v61, specval:v71, :callee (0x1048)
+          PatchPoint NoEPEscape(test)
+          CheckInterrupts
+          Return v72
+        ");
+    }
+
+    #[test]
+    fn test_forward_block_param_proxy_with_caller_splat() {
+        eval("
+            def callee(a, b) = block_given? ? yield(a + b) : -(a + b)
+            def test(*args, &block) = callee(*args, &block)
+            test(1, 2) { |v| v * 10 }; test(3, 4)
+        ");
+        let hir = hir_string("test");
+        assert!(hir.contains("rb_jit_ruby2_keywords_splat_p"), "expected splat guard in:\n{hir}");
+        assert!(hir.contains("SendDirect") && hir.contains("specval:"), "expected specval SendDirect in:\n{hir}");
+    }
+
+    #[test]
+    fn test_forward_block_param_proxy_to_forwardable() {
+        eval("
+            def leaf(x) = block_given? ? yield(x) : -x
+            def mid(...) = leaf(...)
+            def test_pos(x, &block) = mid(x, &block)
+            def test_splat(*args, &block) = mid(*args, &block)
+            test_pos(1) { |x| x }; test_pos(2) { |x| x }
+            test_splat(1) { |x| x }; test_splat(2) { |x| x }
+        ");
+        let hir_pos = hir_string("test_pos");
+        assert!(hir_pos.contains("SendDirect") && hir_pos.contains("specval:"), "expected specval SendDirect in:\n{hir_pos}");
+        let hir_splat = hir_string("test_splat");
+        assert!(!hir_splat.contains("specval:"), "unexpected specval for splat to forwardable in:\n{hir_splat}");
+    }
+
+    #[test]
+    fn test_dont_forward_block_param_proxy_to_accepts_no_block() {
+        eval("
+            def callee(&nil) = 1
+            def test(&block) = callee(&block)
+            test; test
+        ");
+        let hir = hir_string("test");
+        assert!(!hir.contains("specval:"), "unexpected specval in:\n{hir}");
+        assert!(hir.contains("GuardBitEquals"), "expected nil guard in:\n{hir}");
+    }
+
+    #[test]
+    fn test_optimize_send_with_block_forwarding() {
         eval(r#"
             def test(&block) = [].map(&block)
             test { |x| x }; test { |x| x }
@@ -13697,10 +13917,24 @@ mod hir_opt_tests {
           v49:BasicObject = LoadField v18, :VM_ENV_DATA_INDEX_SPECVAL@0x1003
           Jump bb6(v49, v10)
         bb6(v16:BasicObject, v17:BasicObject):
-          v52:BasicObject = Send v14, &block, :map, v16 # SendFallbackReason: Send: block argument is not nil
+          PatchPoint NoSingletonClass(Array@0x1010)
+          PatchPoint MethodRedefined(Array@0x1010, map@0x1018, cme:0x1020)
+          v64:ObjectSubclass[BlockParamProxy] = Const Value(VALUE(0x1008))
+          v65:CBool = IsBitEqual v16, v64
+          CondBranch v65, bb14(), bb15()
+        bb14():
+          v67:CPtr = GetEP 0
+          v68:CInt64 = LoadField v67, :VM_ENV_DATA_INDEX_SPECVAL@0x1003
+          Jump bb16(v68)
+        bb15():
+          v70:NilClass = GuardBitEquals v16, Value(nil) recompile
+          v71:CInt64[0] = Const CInt64(0)
+          Jump bb16(v71)
+        bb16(v73:CInt64):
+          v74:BasicObject = SendDirect v14, specval:v73, :map (0x1048)
           PatchPoint NoEPEscape(test)
           CheckInterrupts
-          Return v52
+          Return v74
         ");
     }
 
@@ -17238,6 +17472,50 @@ mod hir_opt_tests {
     }
 
     #[test]
+    fn test_remove_redundant_patch_points_across_io_buffer_get_value() {
+        eval(r#"
+            def test(b) = b.get_value(:U8, b.get_value(:U8, 0))
+            test(IO::Buffer.new(1))
+        "#);
+        assert_snapshot!(hir_string("test"), @"
+        fn test@<compiled>:2:
+        bb1():
+          EntryPoint interpreter
+          v1:BasicObject = LoadSelf
+          v2:CPtr = LoadSP
+          v3:BasicObject = LoadField v2, :b@0x1000
+          Jump bb3(v1, v3)
+        bb2():
+          EntryPoint JIT(0)
+          v6:BasicObject = LoadArg :self@0
+          v7:BasicObject = LoadArg :b@1
+          Jump bb3(v6, v7)
+        bb3(v9:BasicObject, v10:BasicObject):
+          v15:StaticSymbol[:U8] = Const Value(VALUE(0x1008))
+          v18:StaticSymbol[:U8] = Const Value(VALUE(0x1008))
+          v20:Fixnum[0] = Const Value(0)
+          PatchPoint NoSingletonClass(IO::Buffer::Storage@0x1010)
+          PatchPoint MethodRedefined(IO::Buffer::Storage@0x1010, get_value@0x1018, cme:0x1020)
+          v37:ObjectSubclass[class_exact:IO::Buffer::Storage] = GuardType v10, ObjectSubclass[class_exact:IO::Buffer::Storage] recompile
+          v56:CInt64[0] = Const CInt64(0)
+          v41:CUInt64[1] = Const CUInt64(1)
+          v42:CPtr = CCall v37, :rb_jit_io_buffer_readable_ptr@0x1048, v56, v41
+          v43:CPtr = GuardNotNull v42
+          v44:Fixnum = LoadFixnum v43, 1
+          PatchPoint NoEPEscape(test)
+          v49:CInt64 = UnboxFixnum v44
+          v50:CInt64[0] = Const CInt64(0)
+          v51:CInt64 = GuardGreaterEq v49, v50
+          v52:CUInt64[1] = Const CUInt64(1)
+          v53:CPtr = CCall v37, :rb_jit_io_buffer_readable_ptr@0x1048, v51, v52
+          v54:CPtr = GuardNotNull v53
+          v55:Fixnum = LoadFixnum v54, 1
+          CheckInterrupts
+          Return v55
+        ");
+    }
+
+    #[test]
     fn test_dont_inline_io_buffer_get_value_signed_type() {
         eval(r#"
             def test(b, i) = b.get_value(:S8, i)
@@ -18224,6 +18502,113 @@ mod hir_opt_tests {
     }
 
     #[test]
+    fn test_optimize_string_append_polymorphic_string_and_subclass() {
+        set_call_threshold(3);
+        eval(r#"
+            class MyString < String
+            end
+            def test(x, y) = x << y
+            test("iron", "man")
+            test("iron", MyString.new)
+        "#);
+        assert_snapshot!(hir_string("test"), @"
+        fn test@<compiled>:4:
+        bb1():
+          EntryPoint interpreter
+          v1:BasicObject = LoadSelf
+          v2:CPtr = LoadSP
+          v3:BasicObject = LoadField v2, :x@0x1000
+          v4:BasicObject = LoadField v2, :y@0x1001
+          Jump bb3(v1, v3, v4)
+        bb2():
+          EntryPoint JIT(0)
+          v7:BasicObject = LoadArg :self@0
+          v8:BasicObject = LoadArg :x@1
+          v9:BasicObject = LoadArg :y@2
+          Jump bb3(v7, v8, v9)
+        bb3(v11:BasicObject, v12:BasicObject, v13:BasicObject):
+          PatchPoint NoSingletonClass(String@0x1008)
+          PatchPoint MethodRedefined(String@0x1008, <<@0x1010, cme:0x1018)
+          v31:StringExact = GuardType v12, StringExact recompile
+          v32:String = GuardType v13, String recompile
+          v33:StringExact = StringAppend v31, v32
+          PatchPoint NoEPEscape(test)
+          CheckInterrupts
+          Return v31
+        ");
+    }
+
+    #[test]
+    fn test_dont_optimize_string_append_polymorphic_string_and_non_string() {
+        eval(r#"
+            def test(x, y) = x << y
+            test("iron", "man")
+            test("iron", 65)
+        "#);
+        assert_snapshot!(hir_string("test"), @"
+        fn test@<compiled>:2:
+        bb1():
+          EntryPoint interpreter
+          v1:BasicObject = LoadSelf
+          v2:CPtr = LoadSP
+          v3:BasicObject = LoadField v2, :x@0x1000
+          v4:BasicObject = LoadField v2, :y@0x1001
+          Jump bb3(v1, v3, v4)
+        bb2():
+          EntryPoint JIT(0)
+          v7:BasicObject = LoadArg :self@0
+          v8:BasicObject = LoadArg :x@1
+          v9:BasicObject = LoadArg :y@2
+          Jump bb3(v7, v8, v9)
+        bb3(v11:BasicObject, v12:BasicObject, v13:BasicObject):
+          PatchPoint NoSingletonClass(String@0x1008)
+          PatchPoint MethodRedefined(String@0x1008, <<@0x1010, cme:0x1018)
+          v31:StringExact = GuardType v12, StringExact recompile
+          v32:BasicObject = CCallWithFrame v31, :String#<<@0x1040, v13
+          PatchPoint NoEPEscape(test)
+          CheckInterrupts
+          Return v32
+        ");
+    }
+
+    #[test]
+    fn test_dont_optimize_string_append_megamorphic_string() {
+        // A String with a singleton class is not recorded, so the profile is considered megamorphic.
+        set_call_threshold(3);
+        eval(r#"
+            def test(x, y) = x << y
+            s = "man"
+            def s.foo = 1
+            test("iron", "man")
+            test("iron", s)
+        "#);
+        assert_snapshot!(hir_string("test"), @"
+        fn test@<compiled>:2:
+        bb1():
+          EntryPoint interpreter
+          v1:BasicObject = LoadSelf
+          v2:CPtr = LoadSP
+          v3:BasicObject = LoadField v2, :x@0x1000
+          v4:BasicObject = LoadField v2, :y@0x1001
+          Jump bb3(v1, v3, v4)
+        bb2():
+          EntryPoint JIT(0)
+          v7:BasicObject = LoadArg :self@0
+          v8:BasicObject = LoadArg :x@1
+          v9:BasicObject = LoadArg :y@2
+          Jump bb3(v7, v8, v9)
+        bb3(v11:BasicObject, v12:BasicObject, v13:BasicObject):
+          PatchPoint NoSingletonClass(String@0x1008)
+          PatchPoint MethodRedefined(String@0x1008, <<@0x1010, cme:0x1018)
+          v31:StringExact = GuardType v12, StringExact recompile
+          v32:BasicObject = CCallWithFrame v31, :String#<<@0x1040, v13
+          PatchPoint NoEPEscape(test)
+          CheckInterrupts
+          Return v32
+        ");
+    }
+
+    #[test]
     fn test_do_not_optimize_string_subclass_append_string() {
         eval(r#"
             class MyString < String
@@ -18776,11 +19161,12 @@ mod hir_opt_tests {
           PatchPoint NoSingletonClass(C@0x1010)
           PatchPoint MethodRedefined(C@0x1010, respond_to?@0x1018, cme:0x1020)
           v28:ObjectSubclass[class_exact:C] = GuardType v10, ObjectSubclass[class_exact:C] recompile
-          PatchPoint MethodRedefined(C@0x1010, foo@0x1048, cme:0x1050)
-          v32:FalseClass = Const Value(false)
+          PatchPoint MethodRedefined(C@0x1010, respond_to_missing?@0x1048, cme:0x1050)
+          PatchPoint MethodRedefined(C@0x1010, foo@0x1078, cme:0x1080)
+          v34:FalseClass = Const Value(false)
           PatchPoint NoEPEscape(test)
           CheckInterrupts
-          Return v32
+          Return v34
         ");
     }
 
@@ -18813,11 +19199,12 @@ mod hir_opt_tests {
           PatchPoint NoSingletonClass(C@0x1010)
           PatchPoint MethodRedefined(C@0x1010, respond_to?@0x1018, cme:0x1020)
           v30:ObjectSubclass[class_exact:C] = GuardType v10, ObjectSubclass[class_exact:C] recompile
-          PatchPoint MethodRedefined(C@0x1010, foo@0x1048, cme:0x1050)
-          v34:FalseClass = Const Value(false)
+          PatchPoint MethodRedefined(C@0x1010, respond_to_missing?@0x1048, cme:0x1050)
+          PatchPoint MethodRedefined(C@0x1010, foo@0x1078, cme:0x1080)
+          v36:FalseClass = Const Value(false)
           PatchPoint NoEPEscape(test)
           CheckInterrupts
-          Return v34
+          Return v36
         ");
     }
 
@@ -18850,11 +19237,12 @@ mod hir_opt_tests {
           PatchPoint NoSingletonClass(C@0x1010)
           PatchPoint MethodRedefined(C@0x1010, respond_to?@0x1018, cme:0x1020)
           v30:ObjectSubclass[class_exact:C] = GuardType v10, ObjectSubclass[class_exact:C] recompile
-          PatchPoint MethodRedefined(C@0x1010, foo@0x1048, cme:0x1050)
-          v34:FalseClass = Const Value(false)
+          PatchPoint MethodRedefined(C@0x1010, respond_to_missing?@0x1048, cme:0x1050)
+          PatchPoint MethodRedefined(C@0x1010, foo@0x1078, cme:0x1080)
+          v36:FalseClass = Const Value(false)
           PatchPoint NoEPEscape(test)
           CheckInterrupts
-          Return v34
+          Return v36
         ");
     }
 
@@ -19015,6 +19403,44 @@ mod hir_opt_tests {
         "#);
         assert_snapshot!(hir_string("test"), @"
         fn test@<compiled>:7:
+        bb1():
+          EntryPoint interpreter
+          v1:BasicObject = LoadSelf
+          v2:CPtr = LoadSP
+          v3:BasicObject = LoadField v2, :o@0x1000
+          Jump bb3(v1, v3)
+        bb2():
+          EntryPoint JIT(0)
+          v6:BasicObject = LoadArg :self@0
+          v7:BasicObject = LoadArg :o@1
+          Jump bb3(v6, v7)
+        bb3(v9:BasicObject, v10:BasicObject):
+          v15:StaticSymbol[:foo] = Const Value(VALUE(0x1008))
+          PatchPoint NoSingletonClass(C@0x1010)
+          PatchPoint MethodRedefined(C@0x1010, respond_to?@0x1018, cme:0x1020)
+          v28:ObjectSubclass[class_exact:C] = GuardType v10, ObjectSubclass[class_exact:C] recompile
+          v29:BasicObject = CCallVariadic v28, :Kernel#respond_to?@0x1048, v15
+          PatchPoint NoEPEscape(test)
+          CheckInterrupts
+          Return v29
+        ");
+    }
+
+    #[test]
+    fn test_do_not_optimize_redefined_respond_to_missing_private() {
+        eval(r#"
+            class C
+                def respond_to_missing?(method, include_private = false)
+                    true
+                end
+                private
+                def foo; end
+            end
+            def test(o) = o.respond_to?(:foo)
+            test(C.new)
+        "#);
+        assert_snapshot!(hir_string("test"), @"
+        fn test@<compiled>:9:
         bb1():
           EntryPoint interpreter
           v1:BasicObject = LoadSelf
@@ -20664,10 +21090,24 @@ mod hir_opt_tests {
           v49:BasicObject = LoadField v18, :VM_ENV_DATA_INDEX_SPECVAL@0x1003
           Jump bb6(v49, v10)
         bb6(v16:BasicObject, v17:BasicObject):
-          v52:BasicObject = Send v14, &block, :map, v16 # SendFallbackReason: Send: block argument is not nil
+          PatchPoint NoSingletonClass(Array@0x1010)
+          PatchPoint MethodRedefined(Array@0x1010, map@0x1018, cme:0x1020)
+          v64:ObjectSubclass[BlockParamProxy] = Const Value(VALUE(0x1008))
+          v65:CBool = IsBitEqual v16, v64
+          CondBranch v65, bb14(), bb15()
+        bb14():
+          v67:CPtr = GetEP 0
+          v68:CInt64 = LoadField v67, :VM_ENV_DATA_INDEX_SPECVAL@0x1003
+          Jump bb16(v68)
+        bb15():
+          v70:NilClass = GuardBitEquals v16, Value(nil) recompile
+          v71:CInt64[0] = Const CInt64(0)
+          Jump bb16(v71)
+        bb16(v73:CInt64):
+          v74:BasicObject = SendDirect v14, specval:v73, :map (0x1048)
           PatchPoint NoEPEscape(test)
           CheckInterrupts
-          Return v52
+          Return v74
         ");
     }
 
@@ -22665,7 +23105,7 @@ mod hir_opt_tests {
           v30:ClassSubclass[C@0x1008] = Const Value(VALUE(0x1008))
           PatchPoint NoEPEscape(test)
           PatchPoint MethodRedefined(#<Class:C>@0x1040, name@0x1048, cme:0x1050)
-          v34:StringExact|NilClass = CCall v30, :Module#name@0x1078
+          v34:String|NilClass = CCall v30, :Module#name@0x1078
           CheckInterrupts
           Return v34
         ");
@@ -24222,6 +24662,214 @@ mod hir_opt_tests {
           PopInlineFrame
           CheckInterrupts
           Return v30
+        ");
+    }
+
+    #[test]
+    fn test_invokesuper_from_module_to_class_iseq_checks_self() {
+        eval("
+            class A
+              def foo = 'A'
+            end
+
+            module M
+              def foo = super
+            end
+
+            class B < A
+              include M
+            end
+
+            B.new.foo; B.new.foo
+        ");
+
+        // `super` from a module landing in a method from a class runs only when `self` is an
+        // instance of the class.
+        let hir = hir_string_proc("B.new.method(:foo)");
+        assert!(!hir.contains("InvokeSuper "), "InvokeSuper should optimize to SendDirect but got:\n{hir}");
+        assert!(hir.contains("IsA "), "{hir}");
+
+        assert_snapshot!(hir, @"
+        fn foo@<compiled>:7:
+        bb1():
+          EntryPoint interpreter
+          v1:BasicObject = LoadSelf
+          Jump bb3(v1)
+        bb2():
+          EntryPoint JIT(0)
+          v4:BasicObject = LoadArg :self@0
+          Jump bb3(v4)
+        bb3(v6:BasicObject):
+          PatchPoint MethodRedefined(A@0x1000, foo@0x1008, cme:0x1010)
+          v18:CPtr = GetEP 0
+          v19:RubyValue = LoadField v18, :VM_ENV_DATA_INDEX_ME_CREF@0x1038
+          v20:CallableMethodEntry[VALUE(0x1040)] = GuardBitEquals v19, Value(VALUE(0x1040))
+          v21:ClassSubclass[A@0x1000] = Const Value(VALUE(0x1000))
+          v22:BoolExact = IsA v6, v21
+          v23:TrueClass = GuardType v22, TrueClass
+          v24:RubyValue = LoadField v18, :VM_ENV_DATA_INDEX_SPECVAL@0x1048
+          v25:FalseClass = GuardBitEquals v24, Value(false) recompile
+          PushInlineFrame :foo, v6 (0x1050), num_args=0
+          v32:StringExact[VALUE(0x1070)] = Const Value(VALUE(0x1070))
+          v33:StringExact = StringCopy v32
+          PopInlineFrame
+          CheckInterrupts
+          Return v33
+        ");
+    }
+
+    #[test]
+    fn test_invokesuper_from_module_to_class_cfunc_checks_self() {
+        eval("
+            module M
+              def size = super
+            end
+
+            class C < Hash
+              include M
+            end
+
+            C.new.size; C.new.size
+        ");
+
+        let hir = hir_string_proc("C.new.method(:size)");
+        assert!(!hir.contains("InvokeSuper "), "InvokeSuper should optimize to CCall but got:\n{hir}");
+        assert!(hir.contains("IsA "), "{hir}");
+
+        assert_snapshot!(hir, @"
+        fn size@<compiled>:3:
+        bb1():
+          EntryPoint interpreter
+          v1:BasicObject = LoadSelf
+          Jump bb3(v1)
+        bb2():
+          EntryPoint JIT(0)
+          v4:BasicObject = LoadArg :self@0
+          Jump bb3(v4)
+        bb3(v6:BasicObject):
+          PatchPoint MethodRedefined(Hash@0x1000, size@0x1008, cme:0x1010)
+          v18:CPtr = GetEP 0
+          v19:RubyValue = LoadField v18, :VM_ENV_DATA_INDEX_ME_CREF@0x1038
+          v20:CallableMethodEntry[VALUE(0x1040)] = GuardBitEquals v19, Value(VALUE(0x1040))
+          v21:ClassSubclass[Hash@0x1000] = Const Value(VALUE(0x1000))
+          v22:BoolExact = IsA v6, v21
+          v23:TrueClass = GuardType v22, TrueClass
+          v24:RubyValue = LoadField v18, :VM_ENV_DATA_INDEX_SPECVAL@0x1048
+          v25:FalseClass = GuardBitEquals v24, Value(false) recompile
+          v26:Fixnum = CCall v6, :Hash#size@0x1049
+          CheckInterrupts
+          Return v26
+        ");
+    }
+
+    #[test]
+    fn test_invokesuper_from_module_to_module_does_not_check_self() {
+        eval("
+            module L
+              def foo = 'L'
+            end
+
+            module M
+              def foo = super
+            end
+
+            class C
+              include L
+              include M
+            end
+
+            C.new.foo; C.new.foo
+        ");
+
+        // A method from a module runs with any `self`.
+        let hir = hir_string_proc("C.new.method(:foo)");
+        assert!(!hir.contains("InvokeSuper "), "InvokeSuper should optimize to SendDirect but got:\n{hir}");
+        assert!(!hir.contains("IsA "), "{hir}");
+
+        assert_snapshot!(hir, @"
+        fn foo@<compiled>:7:
+        bb1():
+          EntryPoint interpreter
+          v1:BasicObject = LoadSelf
+          Jump bb3(v1)
+        bb2():
+          EntryPoint JIT(0)
+          v4:BasicObject = LoadArg :self@0
+          Jump bb3(v4)
+        bb3(v6:BasicObject):
+          PatchPoint MethodRedefined(Unknown@0x1000, foo@0x1008, cme:0x1010)
+          v18:CPtr = GetEP 0
+          v19:RubyValue = LoadField v18, :VM_ENV_DATA_INDEX_ME_CREF@0x1038
+          v20:CallableMethodEntry[VALUE(0x1040)] = GuardBitEquals v19, Value(VALUE(0x1040))
+          v21:RubyValue = LoadField v18, :VM_ENV_DATA_INDEX_SPECVAL@0x1048
+          v22:FalseClass = GuardBitEquals v21, Value(false) recompile
+          PushInlineFrame :foo, v6 (0x1050), num_args=0
+          v29:StringExact[VALUE(0x1070)] = Const Value(VALUE(0x1070))
+          v30:StringExact = StringCopy v29
+          PopInlineFrame
+          CheckInterrupts
+          Return v30
+        ");
+    }
+
+    #[test]
+    fn test_invokesuper_from_inlined_module_method_folds_self_check() {
+        eval("
+            class A
+              def foo = 'A'
+            end
+
+            module M
+              def foo = super
+            end
+
+            class B < A
+              include M
+            end
+
+            def test(b) = b.foo
+
+            b = B.new
+            test(b); test(b)
+        ");
+
+        // With M#foo inlined, the receiver is known to be a B and so an A.
+        let hir = hir_string_with_inlining("test");
+        assert!(!hir.contains("InvokeSuper "), "InvokeSuper should optimize to SendDirect but got:\n{hir}");
+        assert!(!hir.contains("IsA "), "{hir}");
+
+        assert_snapshot!(hir, @"
+        fn test@<compiled>:14:
+        bb1():
+          EntryPoint interpreter
+          v1:BasicObject = LoadSelf
+          v2:CPtr = LoadSP
+          v3:BasicObject = LoadField v2, :b@0x1000
+          Jump bb3(v1, v3)
+        bb2():
+          EntryPoint JIT(0)
+          v6:BasicObject = LoadArg :self@0
+          v7:BasicObject = LoadArg :b@1
+          Jump bb3(v6, v7)
+        bb3(v9:BasicObject, v10:BasicObject):
+          PatchPoint NoSingletonClass(B@0x1008)
+          PatchPoint MethodRedefined(B@0x1008, foo@0x1010, cme:0x1018)
+          v25:ObjectSubclass[class_exact:B] = GuardType v10, ObjectSubclass[class_exact:B] recompile
+          PushInlineFrame :foo, v25 (0x1040), num_args=0
+          PatchPoint MethodRedefined(A@0x1060, foo@0x1010, cme:0x1068)
+          v42:CPtr = GetEP 0
+          v43:RubyValue = LoadField v42, :VM_ENV_DATA_INDEX_ME_CREF@0x1090
+          v44:CallableMethodEntry[VALUE(0x1018)] = GuardBitEquals v43, Value(VALUE(0x1018))
+          v48:RubyValue = LoadField v42, :VM_ENV_DATA_INDEX_SPECVAL@0x1091
+          v49:FalseClass = GuardBitEquals v48, Value(false) recompile
+          PushInlineFrame :foo, v25 (0x1098), num_args=0
+          v56:StringExact[VALUE(0x10b8)] = Const Value(VALUE(0x10b8))
+          v57:StringExact = StringCopy v56
+          PopInlineFrame
+          PopInlineFrame
+          PatchPoint NoEPEscape(test)
+          CheckInterrupts
+          Return v57
         ");
     }
 
@@ -29215,12 +29863,25 @@ mod hir_opt_tests {
           v69:BasicObject = LoadField v38, :VM_ENV_DATA_INDEX_SPECVAL@0x1082
           Jump bb8(v69, v78)
         bb8(v36:BasicObject, v37:BasicObject):
-          v72:BasicObject = Send v25, &block, :inner, v10, v36 # SendFallbackReason: Send: block argument is not nil
+          PatchPoint MethodRedefined(#<Class:#<Object>>@0x1008, inner@0x1090, cme:0x1098)
+          v86:ObjectSubclass[BlockParamProxy] = Const Value(VALUE(0x1088))
+          v87:CBool = IsBitEqual v36, v86
+          CondBranch v87, bb16(), bb17()
+        bb16():
+          v89:CPtr = GetEP 0
+          v90:CInt64 = LoadField v89, :VM_ENV_DATA_INDEX_SPECVAL@0x1082
+          Jump bb18(v90)
+        bb17():
+          v92:NilClass = GuardBitEquals v36, Value(nil) recompile
+          v93:CInt64[0] = Const CInt64(0)
+          Jump bb18(v93)
+        bb18(v95:CInt64):
+          v96:BasicObject = SendDirect v25, specval:v95, :inner (0x10c0), v10
           PatchPoint NoEPEscape(callee)
           PopInlineFrame
           PatchPoint NoEPEscape(test)
           CheckInterrupts
-          Return v72
+          Return v96
         ");
     }
 

@@ -14,6 +14,7 @@
 #include "ruby/internal/stdbool.h"     /* for bool */
 #include "ruby/encoding.h"      /* for rb_encoding */
 #include "ruby/ruby.h"          /* for VALUE */
+#include "internal.h"           /* for overwritten rb_fstring_cstr */
 #include "encindex.h"
 
 #define STR_SHARED                  FL_USER0 /* = ELTS_SHARED */
@@ -130,6 +131,7 @@ void rb_str_tmp_frozen_release(VALUE str, VALUE tmp);
 VALUE rb_setup_fake_str(struct RString *fake_str, const char *name, rb_len_t len, rb_encoding *enc);
 RUBY_SYMBOL_EXPORT_END
 
+const char *rb_str_no_gvl_safe_ptr(VALUE str, char *buf, size_t bufsize, rb_len_t *lenp, VALUE *tmp);
 VALUE rb_fstring_new(const char *ptr, rb_len_t len);
 void rb_gc_free_fstring(VALUE obj);
 bool rb_obj_is_fstring_table(VALUE obj);

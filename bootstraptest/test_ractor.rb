@@ -718,6 +718,19 @@ assert_equal 'can not access global variable $gv from non-main Ractor', %q{
   end
 }
 
+# Access to global-variables are prohibited (defined?)
+assert_equal 'can not access global variable $gv from non-main Ractor', %q{
+  r = Ractor.new do
+    defined?($gv)
+  end
+
+  begin
+    r.join
+  rescue Ractor::RemoteError => e
+    e.cause.message
+  end
+}
+
 # $stdin,out,err is Ractor local, but shared fds
 assert_equal 'ok', %q{
   r = Ractor.new do
@@ -2985,6 +2998,23 @@ assert_equal 'ok', %q{
   'ok'
 }
 
+# A global GC while the monitored Ractor exits must not free the monitoring
+# Ractors before the exit tokens are sent to them
+assert_equal 'ok', %q{
+  10.times do
+    long = Ractor.new { Ractor.receive }
+    20.times { Ractor.new(long) { |t| t.monitor(Ractor::Port.new) }.value }
+    gc = Ractor.new do
+      t = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      GC.start while Process.clock_gettime(Process::CLOCK_MONOTONIC) - t < 0.05
+    end
+    long.send(:bye)
+    long.join
+    gc.join
+  end
+  'ok'
+}
+
 ## Ractor#join
 
 # Ractor#join returns self when the Ractor is terminated.
@@ -3528,6 +3558,49 @@ assert_equal 'ok', <<~'RUBY'
   end
   StaleIC.const_set(:V, :stop)
   rs.each(&:join)
+  result
+RUBY
+
+assert_equal 'ok', <<~'RUBY'
+  $VERBOSE = nil
+  module StaleJITConst
+    V = 0
+  end
+
+  reports = Queue.new
+  Thread.new { loop { reports << Ractor.receive } }
+
+  result = :ok
+  deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 1
+  while result == :ok && Process.clock_gettime(Process::CLOCK_MONOTONIC) < deadline
+    StaleJITConst.const_set(:V, 0)
+    rs = eval(<<~'CODE')
+      4.times.map do
+        Ractor.new do
+          reads = 0
+          loop do
+            v = StaleJITConst::V
+            sleep 0.001 if (reads += 1) % 1000 == 0
+            break if v == :stop
+            if v == -1
+              Ractor.main << :ok
+              break
+            end
+          end
+        end
+      end
+    CODE
+    10.times { |i| StaleJITConst.const_set(:V, i) }
+    StaleJITConst.const_set(:V, -1)
+    rs.size.times do
+      unless reports.pop(timeout: 5)
+        result = "a Ractor never saw V = -1"
+        break
+      end
+    end
+    StaleJITConst.const_set(:V, :stop)
+    rs.each(&:join)
+  end
   result
 RUBY
 

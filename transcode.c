@@ -64,6 +64,8 @@ static VALUE sym_finished;
 static VALUE sym_after_output;
 static VALUE sym_incomplete_input;
 
+static inline VALUE str_encode_associate(VALUE str, int encidx);
+
 static unsigned char *
 allocate_converted_string(const char *sname, const char *dname,
         const unsigned char *str, size_t len,
@@ -911,8 +913,8 @@ rb_econv_alloc(int n_hint)
 
     ec = ALLOC(rb_econv_t);
     ec->flags = 0;
-    ec->source_encoding_name = NULL;
-    ec->destination_encoding_name = NULL;
+    ec->source_encoding_name = "";
+    ec->destination_encoding_name = "";
     ec->started = 0;
     ec->replacement_str = NULL;
     ec->replacement_len = 0;
@@ -1658,6 +1660,25 @@ rb_econv_insert_output(rb_econv_t *ec,
     if (len == 0)
         return 0;
 
+    /* Find where to insert: the first encoder from the failed transcoder on. */
+    last_trans_index = ec->num_trans-1;
+    trans_index = last_trans_index;
+    if (ec->last_error.error_tc) {
+        while (0 < trans_index && ec->elems[trans_index].tc != ec->last_error.error_tc)
+            trans_index--;
+    }
+    while (trans_index < last_trans_index &&
+           ec->elems[trans_index].tc->transcoder->asciicompat_type != asciicompat_encoder)
+        trans_index++;
+
+    /* Use the input encoding of that transcoder if it is in the middle of the chain. */
+    if (0 <= trans_index && trans_index < last_trans_index) {
+        const rb_transcoder *tr = ec->elems[trans_index].tc->transcoder;
+        if (!DECORATOR_P(tr->src_encoding, tr->dst_encoding))
+            insert_encoding = tr->src_encoding;
+    }
+
+    /* Convert str to that encoding. */
     if (encoding_equal(insert_encoding, str_encoding)) {
         insert_str = str;
         insert_len = len;
@@ -1670,16 +1691,6 @@ rb_econv_insert_output(rb_econv_t *ec,
     }
 
     need = insert_len;
-
-    last_trans_index = ec->num_trans-1;
-    trans_index = last_trans_index;
-    if (ec->last_error.error_tc) {
-        while (0 < trans_index && ec->elems[trans_index].tc != ec->last_error.error_tc)
-            trans_index--;
-    }
-    while (trans_index < last_trans_index &&
-           ec->elems[trans_index].tc->transcoder->asciicompat_type != asciicompat_encoder)
-        trans_index++;
 
     if (ec->num_trans == 0) {
         tc = NULL;
@@ -2903,9 +2914,13 @@ str_transcode0(int argc, VALUE *argv, VALUE *self, int ecflags, VALUE ecopts)
     else {
         if (senc && denc && !rb_enc_asciicompat(senc) && !rb_enc_asciicompat(denc)) {
             rb_encoding *utf8 = rb_utf8_encoding();
-            str = rb_enc_associate(rb_str_dup(str), senc);
-            str = rb_str_encode(str, rb_enc_from_encoding(utf8),
-                                ecflags & ECONV_ERROR_HANDLER_MASK, ecopts);
+            VALUE encs[] = {rb_enc_from_encoding(utf8), rb_enc_from_encoding(senc)};
+            VALUE newstr = str;
+            int encidx = str_transcode0(numberof(encs), encs, &newstr,
+                                        ecflags & ECONV_ERROR_HANDLER_MASK, ecopts);
+            if (encidx >= 0 && newstr != str) {
+                str = str_encode_associate(newstr, encidx);
+            }
             senc = utf8;
             sname = "UTF-8";
         }
@@ -3628,13 +3643,24 @@ econv_init(int argc, VALUE *argv, VALUE self)
     }
 
     if (argc == 1 && !NIL_P(convpath = rb_check_array_type(argv[0]))) {
+        if (rb_check_typeddata(self, &econv_data_type)) {
+            rb_raise(rb_eTypeError, "already initialized");
+        }
         ec = rb_econv_init_by_convpath(self, convpath, &sname, &dname, &senc, &denc);
         ecflags = 0;
         ecopts = Qnil;
     }
     else {
         econv_args(argc, argv, &snamev, &dnamev, &sname, &dname, &senc, &denc, &ecflags, &ecopts);
+        if (rb_check_typeddata(self, &econv_data_type)) {
+            rb_raise(rb_eTypeError, "already initialized");
+        }
         ec = rb_econv_open_opts(sname, dname, ecflags, ecopts);
+        /* Loading a transcoder can run Ruby code. */
+        if (rb_check_typeddata(self, &econv_data_type)) {
+            if (ec) rb_econv_close(ec);
+            rb_raise(rb_eTypeError, "already initialized");
+        }
     }
 
     if (!ec) {

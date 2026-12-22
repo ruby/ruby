@@ -193,7 +193,7 @@ STATIC_ASSERT(iseq_trace_events_fit_in_iseq_events_t, (rb_iseq_events_t)ISEQ_TRA
 
 /* TOP or class body without locals or script lines, referenced weakly by the
  * iseqs and envs under it once built */
-#define ISEQ_WEAKLY_REFERENCED FL_USER12
+#define ISEQ_WEAKLY_REFERENCED FL_USER13
 
 #define ISEQ_EXECUTABLE_P(iseq) (FL_TEST_RAW(((VALUE)iseq), ISEQ_NOT_LOADED_YET | ISEQ_USE_COMPILE_DATA) == 0)
 
@@ -264,6 +264,7 @@ struct iseq_compile_data {
       struct iseq_compile_data_storage *storage_current;
     } insn;
     bool in_rescue;
+    bool for_loop_block;
     int loopval_popped;	/* used by NODE_BREAK */
     int last_line;
     int label_no;

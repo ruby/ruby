@@ -67,6 +67,14 @@ RSpec.describe "real source plugins" do
       expect(the_bundle).to include_gems("a-path-gem 1.0")
     end
 
+    it "registers the installed source plugin when the plugin index is missing" do
+      bundle "install"
+      FileUtils.rm_rf(bundled_app(".bundle/plugin"))
+
+      expect(the_bundle).to include_gems("a-path-gem 1.0")
+      expect(bundled_app(".bundle/plugin/index").read).to include("mpath: bundler-source-mpath")
+    end
+
     it "writes to lockfile" do
       bundle "install"
 

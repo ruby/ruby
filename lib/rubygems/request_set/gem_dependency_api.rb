@@ -364,10 +364,10 @@ class Gem::RequestSet::GemDependencyAPI
 
     source_set = false
 
-    source_set ||= gem_path       name, options
+    source_set ||= gem_path name, options
     source_set ||= git = gem_git(name, options)
     source_set ||= git = gem_git_source(name, options)
-    source_set ||= gem_source     name, options
+    source_set ||= gem_source name, options
 
     duplicate = @dependencies.include? name
 

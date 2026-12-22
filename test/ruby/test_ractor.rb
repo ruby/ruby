@@ -365,6 +365,381 @@ class TestRactor < Test::Unit::TestCase
     RUBY
   end
 
+  # A class's overwritten unshareable ivar values are freed by a local GC: no other
+  # Ractor holds them.
+  def test_class_ivar_overwritten_value_freed_by_local_gc
+    omit 'per-Ractor objspace semantics of the default GC' unless GC.config[:implementation] == 'default'
+    assert_ractor(<<~'RUBY', timeout: 60)
+      class C; end
+      r = Ractor.new { Ractor.receive }
+      C.instance_variable_get(:@a) # make sure another Ractor exists while writing
+      wm = ObjectSpace::WeakMap.new
+      global = GC.stat(:global_gc_count)
+      [false, true].each do |full|
+        GC.disable
+        200.times do |i|
+          v = [Object.new]
+          wm[v] = i
+          C.instance_variable_set(:@a, v)
+          C.instance_variable_set(:"@b#{i}", i) if full # also replaces C's fields now and then
+        end
+        C.instance_variable_set(:@a, nil)
+        GC.enable
+        GC.start(full_mark: full, global: false)
+        # not 0: marking is conservative, and a stale pointer on the machine stack keeps
+        # a value alive. Retained as shrefs, all 200 would be.
+        assert_not_equal 200, wm.size, "full_mark: #{full}"
+      end
+      assert_equal global, GC.stat(:global_gc_count)
+      r << :done
+      r.join
+    RUBY
+  end
+
+  # The tests below overwrite @a while C has a public copy, which another Ractor's read
+  # created. The owner then also writes the copy, and must store a placeholder there: the
+  # value itself would become a shref and be kept until a global GC. overwrite_a returns
+  # a WeakMap of the n values written. Marking is conservative, so some may stay alive,
+  # but as shrefs all n would.
+  CLASS_WITH_PUBLIC_FIELDS_OBJ = <<~'RUBY'
+    class C
+      @a = nil
+      def self.set_a(v) = (@a = v)
+    end
+    port = Ractor::Port.new
+    reader = Ractor.new(port) do |pt|
+      loop { Ractor.receive; pt << (C.instance_variable_get(:@a) rescue $!.class) }
+    end
+    read = -> { reader << :read; port.receive }
+    assert_nil read.()
+
+    def overwrite_a(n)
+      wm = ObjectSpace::WeakMap.new
+      n.times do |i|
+        v = [Object.new]
+        wm[v] = i
+        yield v, i
+      end
+      wm
+    end
+    global = GC.stat(:global_gc_count)
+    GC.disable
+  RUBY
+
+  def test_class_ivar_overwritten_with_public_copy_freed_by_local_minor_gc
+    omit 'per-Ractor objspace semantics of the default GC' unless GC.config[:implementation] == 'default'
+    assert_ractor(CLASS_WITH_PUBLIC_FIELDS_OBJ + <<~'RUBY', timeout: 60)
+      n = 200
+      wm = overwrite_a(n) { |v| C.instance_variable_set(:@a, v) }
+      C.instance_variable_set(:@a, nil)
+      GC.enable
+      GC.start(full_mark: false, global: false)
+      assert_not_equal n, wm.size
+      assert_equal global, GC.stat(:global_gc_count)
+    RUBY
+  end
+
+  def test_class_ivar_overwritten_with_public_copy_freed_by_local_major_gc
+    omit 'per-Ractor objspace semantics of the default GC' unless GC.config[:implementation] == 'default'
+    assert_ractor(CLASS_WITH_PUBLIC_FIELDS_OBJ + <<~'RUBY', timeout: 60)
+      n = 200
+      wm = overwrite_a(n) { |v| C.instance_variable_set(:@a, v) }
+      C.instance_variable_set(:@a, nil)
+      GC.enable
+      GC.start(full_mark: true, global: false)
+      assert_not_equal n, wm.size
+      assert_equal global, GC.stat(:global_gc_count)
+    RUBY
+  end
+
+  # The setivar inline cache writes the copy through another function.
+  def test_class_ivar_overwritten_through_inline_cache_with_public_copy_freed_by_local_gc
+    omit 'per-Ractor objspace semantics of the default GC' unless GC.config[:implementation] == 'default'
+    assert_ractor(CLASS_WITH_PUBLIC_FIELDS_OBJ + <<~'RUBY', timeout: 60)
+      n = 200
+      wm = overwrite_a(n) { |v| C.set_a(v) }
+      C.set_a(nil)
+      GC.enable
+      GC.start(full_mark: false, global: false)
+      assert_not_equal n, wm.size
+      assert_equal global, GC.stat(:global_gc_count)
+    RUBY
+  end
+
+  # A new ivar drops the copy, and the next read by the other Ractor has it built again.
+  def test_class_ivar_overwritten_while_public_copy_is_rebuilt_freed_by_local_gc
+    omit 'per-Ractor objspace semantics of the default GC' unless GC.config[:implementation] == 'default'
+    assert_ractor(CLASS_WITH_PUBLIC_FIELDS_OBJ + <<~'RUBY', timeout: 60)
+      n = 200
+      wm = overwrite_a(n) do |v, i|
+        C.instance_variable_set(:@a, v)
+        C.instance_variable_set(:"@b#{i}", i)
+        assert_equal Ractor::IsolationError, read.() if i % 20 == 0
+      end
+      C.instance_variable_set(:@a, nil)
+      GC.enable
+      GC.start(full_mark: true, global: false)
+      assert_not_equal n, wm.size
+      assert_equal global, GC.stat(:global_gc_count)
+    RUBY
+  end
+
+  # Another Ractor reads a class's ivars from a copy its owner keeps current, also
+  # when the owner writes through the setivar inline cache.
+  def test_class_ivar_write_seen_by_another_ractor
+    assert_ractor(<<~'RUBY', timeout: 60)
+      class C
+        @x = 0
+        @frozen_later = [1]
+        def self.set_x(v) = (@x = v)
+      end
+      r = Ractor.new do
+        loop do
+          klass, ivar, port = Ractor.receive
+          port.send(klass.instance_variable_get(ivar)) rescue port.send($!.class)
+        end
+      end
+      port = Ractor::Port.new
+      ask = ->(klass, ivar) { r.send([klass, ivar, port]); port.receive }
+
+      assert_equal (0...30).to_a, 30.times.map { |i| C.set_x(i); ask.(C, :@x) }
+
+      added = 20.times.map do |i|
+        k = Class.new { @a = 0; def self.add(v) = (@later = v) }
+        ask.(k, :@a)
+        k.add(i)
+        ask.(k, :@later)
+      end
+      assert_equal (0...20).to_a, added
+
+      assert_equal Ractor::IsolationError, ask.(C, :@frozen_later)
+      C.instance_variable_get(:@frozen_later).freeze
+      assert_equal [1], ask.(C, :@frozen_later)
+    RUBY
+  end
+
+  def test_class_ivar_removed_in_place_seen_by_another_ractor
+    assert_ractor(<<~'RUBY', timeout: 60)
+      module M; refine(String) {}; end
+      M.instance_variable_set(:@a, 1)
+      M.instance_variable_set(:@b, 2)
+      M.remove_instance_variable(:@a)
+      got = Ractor.new { [M.instance_variable_get(:@a), M.instance_variables] }.value
+      assert_equal [nil, [:@b]], got
+    RUBY
+  end
+
+  # A field without an @ name (set from C) is stored with the class's ivars, which only its
+  # owner may write: another Ractor used to write the owner's fields in place.
+  def test_class_internal_field_write_by_another_ractor_raises
+    assert_ractor(<<~'RUBY', require: 'socket', timeout: 60)
+      Socket.tcp_fast_fallback = true
+      got = Ractor.new { (Socket.tcp_fast_fallback = false) rescue $!.class }.value
+      assert_equal Ractor::IsolationError, got
+      assert_equal true, Socket.tcp_fast_fallback
+    RUBY
+  end
+
+  def test_class_internal_field_written_by_owner_seen_by_another_ractor
+    assert_ractor(<<~'RUBY', require: 'socket', timeout: 60)
+      Socket.tcp_fast_fallback = true
+      assert_equal true, Ractor.new { Socket.tcp_fast_fallback }.value
+      Socket.tcp_fast_fallback = false
+      assert_equal false, Ractor.new { Socket.tcp_fast_fallback }.value
+    RUBY
+  end
+
+  # Another Ractor skips an ancestor that does not hold the class variable by the shape in
+  # the class. It does so without asking the ancestor's owner (no round-trip).
+  def test_inherited_cvar_read_by_another_ractor
+    assert_ractor(<<~'RUBY', timeout: 60)
+      class Base; @@x = 1; end
+      class Mid < Base; @mid = 1; end
+      class Leaf < Mid; end
+      assert_equal 1, Ractor.new { Leaf.class_variable_get(:@@x) }.value
+    RUBY
+  end
+
+  def test_cvar_from_included_module_read_by_another_ractor
+    assert_ractor(<<~'RUBY', timeout: 60)
+      module M; @@x = 1; end
+      class Base; end
+      class Leaf < Base; include M; end
+      assert_equal 1, Ractor.new { Leaf.class_variable_get(:@@x) }.value
+    RUBY
+  end
+
+  # An ancestor skipped once must be found once its owner sets the variable there.
+  def test_cvar_set_on_ancestor_after_another_ractor_read_through_it
+    assert_ractor(<<~'RUBY', timeout: 60)
+      class Base; end
+      class Leaf < Base; end
+      assert_equal false, Ractor.new { Leaf.class_variable_defined?(:@@x) }.value
+      Base.class_variable_set(:@@x, 2)
+      assert_equal 2, Ractor.new { Leaf.class_variable_get(:@@x) }.value
+    RUBY
+  end
+
+  # A too-complex ancestor's shape does not name its fields: its owner is asked.
+  def test_inherited_cvar_read_through_too_complex_ancestor_by_another_ractor
+    omit "needs RubyVM::Shape" unless defined?(RubyVM::Shape)
+    assert_ractor(<<~'RUBY', timeout: 60)
+      class Base; @@x = 1; end
+      class Mid < Base; end
+      (RubyVM::Shape::SHAPE_MAX_FIELDS + 1).times { |i| Mid.instance_variable_set(:"@a#{i}", i) }
+      assert_predicate RubyVM::Shape.of(Mid), :complex?
+      class Leaf < Mid; end
+      assert_equal 1, Ractor.new { Leaf.class_variable_get(:@@x) }.value
+    RUBY
+  end
+
+  # A class's shape is that of its fields_obj, which only the owner may read: it frees a
+  # replaced one in a local GC. Another Ractor reads the copy of the shape in the class.
+  def test_shape_of_class_by_another_ractor
+    omit "needs RubyVM::Shape" unless defined?(RubyVM::Shape)
+    assert_ractor(<<~'RUBY', timeout: 60)
+      class C
+        @a = 1
+      end
+      assert_equal RubyVM::Shape.of(C).id, Ractor.new { RubyVM::Shape.of(C).id }.value
+    RUBY
+  end
+
+  def test_shape_of_class_by_another_ractor_follows_owner_writes
+    omit "needs RubyVM::Shape" unless defined?(RubyVM::Shape)
+    assert_ractor(<<~'RUBY', timeout: 60)
+      class C
+        @a = 1
+      end
+      before = Ractor.new { RubyVM::Shape.of(C).id }.value
+      20.times { |i| C.instance_variable_set(:"@b#{i}", i) } # replaces C's fields_obj
+      after = Ractor.new { RubyVM::Shape.of(C).id }.value
+      assert_not_equal before, after
+      assert_equal RubyVM::Shape.of(C).id, after
+    RUBY
+  end
+
+  def test_shape_of_class_without_ivars_by_another_ractor
+    omit "needs RubyVM::Shape" unless defined?(RubyVM::Shape)
+    assert_ractor(<<~'RUBY', timeout: 60)
+      class C; end
+      assert_equal RubyVM::Shape.of(C).id, Ractor.new { RubyVM::Shape.of(C).id }.value
+    RUBY
+  end
+
+  # Kernel#inspect walks the ivar values. Another Ractor walks the class's public copy,
+  # where an unshareable value is a placeholder that used to reach rb_class_of.
+  def test_kernel_inspect_of_class_with_unshareable_ivar_by_another_ractor_raises
+    assert_ractor(<<~'RUBY', timeout: 60)
+      class C
+        @ok = 1
+        @bad = [+"x"]
+      end
+      got = Ractor.new { Kernel.instance_method(:inspect).bind_call(C) rescue $!.class }.value
+      assert_equal Ractor::IsolationError, got
+    RUBY
+  end
+
+  def test_kernel_inspect_of_class_with_shareable_ivars_by_another_ractor
+    assert_ractor(<<~'RUBY', timeout: 60)
+      class C
+        @a = 1
+        @b = :sym
+      end
+      got = Ractor.new { Kernel.instance_method(:inspect).bind_call(C) }.value
+      assert_match(/ @a=1, @b=:sym>\z/, got)
+    RUBY
+  end
+
+  # A frozen value not yet flagged shareable is a placeholder too, until the owner is asked.
+  def test_kernel_inspect_of_class_with_frozen_ivar_by_another_ractor
+    assert_ractor(<<~'RUBY', timeout: 60)
+      class C
+        @frozen = [1, 2].freeze
+      end
+      got = Ractor.new { Kernel.instance_method(:inspect).bind_call(C) }.value
+      assert_match(/ @frozen=\[1, 2\]>\z/, got)
+    RUBY
+  end
+
+  # rb_ivar_foreach, the C API, hands each value to its callback as it walks. Kernel#inspect
+  # above goes through the buffered variant.
+  def test_rb_ivar_foreach_of_class_with_shareable_ivars_by_another_ractor
+    assert_ractor(<<~'RUBY', require: '-test-/class', timeout: 60)
+      class C
+        @a = 1
+        @b = :sym
+      end
+      assert_equal [[:@a, 1], [:@b, :sym]], Ractor.new { Bug::Class.ivar_foreach(C) }.value
+    RUBY
+  end
+
+  def test_rb_ivar_foreach_of_class_with_unshareable_ivar_by_another_ractor_raises
+    assert_ractor(<<~'RUBY', require: '-test-/class', timeout: 60)
+      class C
+        @ok = 1
+        @bad = [+"x"]
+      end
+      got = Ractor.new { Bug::Class.ivar_foreach(C) rescue $!.class }.value
+      assert_equal Ractor::IsolationError, got
+    RUBY
+  end
+
+  def test_rb_ivar_foreach_of_class_with_frozen_ivar_by_another_ractor
+    assert_ractor(<<~'RUBY', require: '-test-/class', timeout: 60)
+      class C
+        @frozen = [1, 2].freeze
+      end
+      assert_equal [[:@frozen, [1, 2]]], Ractor.new { Bug::Class.ivar_foreach(C) }.value
+    RUBY
+  end
+
+  # The names need no value, so listing them neither asks the owner nor raises.
+  def test_instance_variables_of_class_with_unshareable_ivar_by_another_ractor
+    assert_ractor(<<~'RUBY', timeout: 60)
+      class C
+        @ok = 1
+        @bad = [+"x"]
+      end
+      assert_equal [:@ok, :@bad], Ractor.new { C.instance_variables }.value
+    RUBY
+  end
+
+  def test_class_variables_of_class_with_unshareable_cvar_by_another_ractor
+    assert_ractor(<<~'RUBY', timeout: 60)
+      class C
+        @@ok = 1
+        @@bad = [+"x"]
+      end
+      assert_equal [:@@ok, :@@bad], Ractor.new { C.class_variables }.value
+    RUBY
+  end
+
+  # The write after the removal used the new shape's index on the old-shaped public copy.
+  def test_class_ivar_written_after_in_place_removal_seen_by_another_ractor
+    assert_ractor(<<~'RUBY', timeout: 60)
+      module M; refine(String) {}; end
+      M.instance_variable_set(:@a, 1)
+      M.instance_variable_set(:@b, 2)
+      M.remove_instance_variable(:@a)
+      M.instance_variable_set(:@b, 3)
+      assert_equal 3, Ractor.new { M.instance_variable_get(:@b) }.value
+    RUBY
+  end
+
+  # remove_class_variable takes the same in-place path.
+  def test_class_cvar_removed_in_place_seen_by_another_ractor
+    assert_ractor(<<~'RUBY', timeout: 60)
+      module M; refine(String) {}; end
+      M.class_variable_set(:@@c, 4)
+      M.class_variable_set(:@@d, 5)
+      M.remove_class_variable(:@@c)
+      M.class_variable_set(:@@d, 6)
+      got = Ractor.new { [M.class_variable_defined?(:@@c), M.class_variable_get(:@@d)] }.value
+      assert_equal [false, 6], got
+    RUBY
+  end
+
   # A Proc#refined made by one Ractor and called by another runs under the recipe's
   # crefs, so they must have been made shareable.
   def test_proc_refined_from_another_ractor_uses_shareable_crefs
@@ -771,6 +1146,22 @@ class TestRactor < Test::Unit::TestCase
     RUBY
   end
 
+  # The owner could be asleep when another Ractor needs it to make a frozen value
+  # shareable: the request has to wake it.
+  def test_read_frozen_class_ivar_of_sleeping_owner
+    assert_ractor(<<~'RUBY', timeout: 30)
+      port = Ractor::Port.new
+      Ractor.new(port) do |pt|
+        c = Class.new
+        c.instance_variable_set(:@ok, ["i".dup.freeze].freeze)
+        pt << c
+        sleep
+      end
+      c = port.receive
+      assert_equal ["i"], c.instance_variable_get(:@ok)
+    RUBY
+  end
+
   def test_read_frozen_class_fields_of_terminated_owner
     assert_ractor(<<~'RUBY')
       port = Ractor::Port.new
@@ -794,6 +1185,220 @@ class TestRactor < Test::Unit::TestCase
       assert_equal :done, owner.value
       GC.start
       assert_equal ["c"], c::CONST
+    RUBY
+  end
+
+  # A terminated owner's class keeps its owner id, so every Ractor reads its ivars as a
+  # non-owner. Each test below starts from this: c is such a class, and its owner's
+  # objspace has not been absorbed yet.
+  TERMINATED_OWNER_CLASS = <<~'RUBY'
+    def read(k)
+      [k.instance_variable_get(:@n), k.instance_variable_get(:@ok), k.instance_variable_get(:@none)]
+    end
+    def read_bad(k) = (k.instance_variable_get(:@bad) rescue $!.class)
+
+    port = Ractor::Port.new
+    owner = Ractor.new(port) do |pt|
+      c = Class.new
+      c.instance_variable_set(:@n, 1)
+      c.instance_variable_set(:@ok, ["i".dup.freeze].freeze)
+      c.instance_variable_set(:@bad, [+"b"])
+      pt << c
+      :done
+    end
+    c = port.receive
+    Thread.pass until owner.inspect.include?("terminated") # owner becomes orphan
+  RUBY
+
+  # Nobody has absorbed the owner's objspace: the reader answers for the owner itself.
+  def test_read_class_ivars_of_unabsorbed_terminated_owner
+    assert_ractor(TERMINATED_OWNER_CLASS + <<~'RUBY', timeout: 60)
+      2.times { assert_equal [1, ["i"], nil], Ractor.new(c) { |k| read(k) }.value }
+    RUBY
+  end
+
+  def test_read_unshareable_class_ivar_of_unabsorbed_terminated_owner
+    assert_ractor(TERMINATED_OWNER_CLASS + <<~'RUBY', timeout: 60)
+      2.times { assert_equal Ractor::IsolationError, Ractor.new(c) { |k| read_bad(k) }.value }
+    RUBY
+  end
+
+  def test_class_instance_variables_of_unabsorbed_terminated_owner
+    assert_ractor(TERMINATED_OWNER_CLASS + <<~'RUBY', timeout: 60)
+      assert_equal [:@n, :@ok, :@bad], Ractor.new(c) { |k| k.instance_variables }.value
+    RUBY
+  end
+
+  # in_child runs its block in a forked child and returns the block's value. Only the
+  # forking Ractor exists in the child.
+  IN_FORKED_CHILD = <<~'RUBY'
+    def in_child
+      rd, wr = IO.pipe
+      pid = fork do
+        rd.close
+        wr.write(Marshal.dump(yield))
+        wr.close
+        exit!(0)
+      end
+      wr.close
+      result = rd.read
+      _, status = Process.waitpid2(pid)
+      assert_predicate status, :success?
+      Marshal.load(result)
+    end
+  RUBY
+
+  # The child inherits the class's public copy, which must follow the removal there too.
+  def test_fork_child_removes_class_ivar_seen_by_new_ractor
+    omit "fork not supported" unless Process.respond_to?(:fork)
+    assert_ractor(IN_FORKED_CHILD + <<~'RUBY', timeout: 60)
+      class C; @x = 1; @y = 2; end
+      assert_equal 1, Ractor.new { C.instance_variable_get(:@x) }.value
+      got = in_child do
+        C.remove_instance_variable(:@x)
+        C.instance_variable_set(:@y, 3)
+        Ractor.new { [C.instance_variable_get(:@x), C.instance_variable_get(:@y), C.instance_variables] }.value
+      end
+      assert_equal [nil, 3, [:@y]], got
+    RUBY
+  end
+
+  # The class's owner is alive at the fork, so in the child it is gone, with its objects
+  # in an objspace nobody holds. The child's main Ractor makes the frozen value shareable
+  # there itself, under the VM lock: a child left in single-Ractor mode did not take that
+  # lock and raised Ractor::IsolationError.
+  def test_fork_child_main_reads_frozen_class_ivar_of_owner_lost_in_fork
+    omit "fork not supported" unless Process.respond_to?(:fork)
+    assert_ractor(IN_FORKED_CHILD + <<~'RUBY', timeout: 60)
+      port = Ractor::Port.new
+      owner = Ractor.new(port) do |pt|
+        c = Class.new
+        c.instance_variable_set(:@ok, ["i".dup.freeze].freeze)
+        pt << c
+        Ractor.receive
+      end
+      c = port.receive
+      assert_equal ["i"], in_child { c.instance_variable_get(:@ok) }
+      owner << :done
+      owner.join
+    RUBY
+  end
+
+  # A module with refinements keeps an unshareable internal value in its public copy.
+  # Freezing the module changes the shape of its fields but not of the copy, so recording
+  # that @later became shareable builds a new copy. With the owner terminated and not
+  # joined, the reader builds it, copying a value that lives in the dead owner's objspace:
+  # the write barrier used to reject that.
+  def test_read_class_ivar_rebuilds_public_copy_of_unabsorbed_terminated_owner
+    assert_ractor(<<~'RUBY', timeout: 60)
+      port = Ractor::Port.new
+      owner = Ractor.new(port) do |pt|
+        refined = Class.new
+        m = Module.new
+        m.module_eval { refine(refined) {} }
+        m.instance_variable_set(:@later, ["x".dup.freeze].freeze)
+        m.freeze
+        pt << m
+        :done
+      end
+      m = port.receive
+      Thread.pass until owner.inspect.include?("terminated")
+      assert_equal ["x"], Ractor.new(m) { |k| k.instance_variable_get(:@later) }.value
+    RUBY
+  end
+
+  # The joiner has absorbed the owner's objspace but does not own the class: it answers
+  # its own first read of the class rather than asking itself.
+  def test_joiner_reads_class_ivars_of_absorbed_owner
+    assert_ractor(TERMINATED_OWNER_CLASS + <<~'RUBY', timeout: 60)
+      owner.value
+      GC.start
+      2.times { assert_equal [1, ["i"], nil], read(c) }
+    RUBY
+  end
+
+  # The value now lives in the joiner's objspace, and still only its dead owner may read it.
+  def test_joiner_reads_unshareable_class_ivar_of_absorbed_owner
+    assert_ractor(TERMINATED_OWNER_CLASS + <<~'RUBY', timeout: 60)
+      owner.value
+      GC.start
+      2.times { assert_equal Ractor::IsolationError, read_bad(c) }
+    RUBY
+  end
+
+  def test_joiner_class_instance_variables_of_absorbed_owner
+    assert_ractor(TERMINATED_OWNER_CLASS + <<~'RUBY', timeout: 60)
+      owner.value
+      GC.start
+      assert_equal [:@n, :@ok, :@bad], c.instance_variables
+    RUBY
+  end
+
+  # Another Ractor asks the joiner, which holds the dead owner's objspace.
+  def test_other_ractor_reads_class_ivars_of_absorbed_owner
+    assert_ractor(TERMINATED_OWNER_CLASS + <<~'RUBY', timeout: 60)
+      owner.value
+      GC.start
+      2.times { assert_equal [1, ["i"], nil], Ractor.new(c) { |k| read(k) }.value }
+    RUBY
+  end
+
+  def test_other_ractor_reads_unshareable_class_ivar_of_absorbed_owner
+    assert_ractor(TERMINATED_OWNER_CLASS + <<~'RUBY', timeout: 60)
+      owner.value
+      GC.start
+      2.times { assert_equal Ractor::IsolationError, Ractor.new(c) { |k| read_bad(k) }.value }
+    RUBY
+  end
+
+  # Kernel#clone copies the singleton class, and with it the fields of a class that belongs
+  # to another Ractor. It copies them from the public copy, never from the owner's fields.
+  def test_clone_of_shareable_object_with_unshareable_singleton_class_ivar_by_another_ractor_raises
+    assert_ractor(<<~'RUBY', timeout: 60)
+      obj = Object.new
+      secret = []
+      obj.singleton_class.instance_variable_set(:@secret, secret)
+      Ractor.make_shareable(obj)
+      got = Ractor.new(obj) { |o| o.clone.singleton_class.instance_variable_get(:@secret) << 1 rescue $!.class }.value
+      assert_equal Ractor::IsolationError, got
+      assert_equal [], secret
+    RUBY
+  end
+
+  def test_clone_of_shareable_object_with_shareable_singleton_class_ivars_by_another_ractor
+    assert_ractor(<<~'RUBY', timeout: 60)
+      obj = Object.new
+      obj.singleton_class.instance_variable_set(:@a, 1)
+      obj.singleton_class.instance_variable_set(:@b, :sym)
+      Ractor.make_shareable(obj)
+      got = Ractor.new(obj) do |o|
+        sc = o.clone.singleton_class
+        sc.instance_variables.to_h { |name| [name, sc.instance_variable_get(name)] }
+      end.value
+      assert_equal({ :@a => 1, :@b => :sym }, got)
+    RUBY
+  end
+
+  # A frozen value not yet flagged shareable is a placeholder in the public copy: the owner
+  # is asked for it.
+  def test_clone_of_shareable_object_with_frozen_singleton_class_ivar_by_another_ractor
+    assert_ractor(<<~'RUBY', timeout: 60)
+      obj = Object.new
+      obj.singleton_class.instance_variable_set(:@frozen, [1, 2].freeze)
+      Ractor.make_shareable(obj)
+      got = Ractor.new(obj) { |o| o.clone.singleton_class.instance_variable_get(:@frozen) }.value
+      assert_equal [1, 2], got
+    RUBY
+  end
+
+  # The shape in the class says it has no fields, so there is nothing to ask the owner for.
+  def test_clone_of_shareable_object_with_singleton_class_without_ivars_by_another_ractor
+    assert_ractor(<<~'RUBY', timeout: 60)
+      obj = Object.new
+      def obj.hello = :hello
+      Ractor.make_shareable(obj)
+      got = Ractor.new(obj) { |o| c = o.clone; [c.hello, c.singleton_class.instance_variables] }.value
+      assert_equal [:hello, []], got
     RUBY
   end
 
@@ -1291,6 +1896,45 @@ class TestRactor < Test::Unit::TestCase
     end
   RUBY
 
+  # [Bug #22622]
+  def test_autoload_queries_while_main_ractor_requires
+    assert_ractor(<<~'RUBY')
+      require "tmpdir"
+      Dir.mktmpdir do |dir|
+        File.write("#{dir}/loaded.rb", "")
+        require "#{dir}/loaded.rb"
+        mod = Module.new
+        Object.const_set(:AutoloadQueries, mod)
+        mod.autoload(:Loaded, "#{dir}/loaded.rb")
+        50.times { |i| mod.autoload(:"Pending#{i}", "#{dir}/pending_#{i}.rb") }
+
+        ractors = 4.times.map do
+          Ractor.new do
+            m = AutoloadQueries
+            200.times do
+              m.constants(false).each do |c|
+                m.autoload?(c, false)
+                m.const_defined?(c, false)
+              end
+            end
+            [m.autoload?(:Loaded), m.const_defined?(:Loaded),
+             m.autoload?(:Pending0).nil?, m.const_defined?(:Pending0)]
+          end
+        end
+
+        200.times do |i|
+          path = "#{dir}/extra_#{i}.rb"
+          File.write(path, "")
+          require path
+        end
+
+        ractors.each do |r|
+          assert_equal [nil, false, false, true], r.value
+        end
+      end
+    RUBY
+  end
+
   # The next three make one of the fast path's guards decline. require must still
   # give the right answer, by falling back to the main Ractor as before.
   def test_require_fast_path_declines_on_relative_load_path
@@ -1767,12 +2411,217 @@ class TestRactor < Test::Unit::TestCase
     RUBY
   end
 
+  def test_method_proc_is_shareable
+    pr = 1.method(:+).to_proc
+    assert_make_shareable(pr)
+    assert_equal 3, pr.call(2)
+  end
+
+  def test_method_proc_with_unshareable_receiver_not_shareable
+    pr = Object.new.method(:itself).to_proc
+    assert_unshareable(pr, /receiver of #<Method: .*#itself.*> is not shareable/)
+  end
+
+  def test_shareable_proc_from_method
+    assert_ractor(<<~'RUBY')
+      m = Kernel.method(:format)
+      pr = Ractor.shareable_proc(&m)
+      assert_predicate pr, :lambda?
+      assert_predicate pr, :frozen?
+      assert_not_predicate m, :frozen?, "the Method itself is left alone"
+      assert_equal "a=1", pr.call("a=%d", 1)
+      assert_equal "a=1", Ractor.new(pr) { |pr| pr.call("a=%d", 1) }.value
+      assert_equal 2, Ractor.new(&1.method(:succ)).value
+
+      o = Object.new
+      assert_raise_with_message(Ractor::IsolationError, /receiver of #<Method: .*#itself.*> is not shareable/) do
+        Ractor.new(&o.method(:itself))
+      end
+
+      # the receiver can't be replaced
+      assert_raise_with_message(ArgumentError, /can not replace self/) do
+        Ractor.shareable_proc(self: 5, &1.method(:+))
+      end
+      assert_raise_with_message(ArgumentError, /can not replace self/) do
+        Ractor.shareable_lambda(self: nil, &1.method(:+))
+      end
+    RUBY
+  end
+
+  # $~ set by a shared Method proc must not be written into the frame that
+  # called Method#to_proc, which may belong to another Ractor.
+  def test_shareable_proc_from_method_backref
+    assert_ractor(<<~'RUBY')
+      def make
+        backref = -> { $~ }
+        [Ractor.shareable_proc(&"abc".freeze.method(:match)), backref]
+      end
+      pr, backref = make
+      assert_equal "b", pr.call(/b/)[0]
+      assert_nil backref.call
+      assert_equal ["c", "c"], Ractor.new(pr) { |pr| [pr.call(/c/)[0], $~[0]] }.value
+      assert_nil backref.call
+    RUBY
+  end
+
   # [Bug #21775]
   def test_ifunc_proc_not_shareable
     h = Hash.new { self }
     pr = h.to_proc
-    assert_unshareable(pr, /not supported yet/, exception: RuntimeError)
+    assert_unshareable(pr, /can not make a shareable Proc from #<Proc:/)
   end
+
+  # Traversing a T_DATA replays its GC marking, which reaches the imemo holding its
+  # fields. That imemo used to fail the lazy shareable check.
+  def test_shareable_p_frozen_data_with_object_id
+    set = Set[1, 2].freeze
+    set.object_id
+    assert Ractor.shareable?(set)
+  end
+
+  def test_shareable_p_frozen_data_with_ivar
+    set = Set[1, 2]
+    set.instance_variable_set(:@x, 1)
+    set.freeze
+    assert Ractor.shareable?(set)
+  end
+
+  # Another Ractor must never see a shareable T_OBJECT gain its object_id: that could
+  # move its fields out of full embedded slots or st_insert into its complex table
+  # under lock-free ivar readers (torn reads, segfaults), and object_id reads the id
+  # of a shareable T_OBJECT without the VM lock. With a single Ractor there is no such
+  # reader, so sharing leaves the object alone and creating the first Ractor adds the ids.
+  # assert_ractor starts a Ractor first, so the single-Ractor tests use assert_separately.
+  def test_object_id_not_created_by_make_shareable_with_single_ractor
+    assert_separately(%w[-robjspace], <<~RUBY)
+      #{SHAREABLE_OBJECT_ID_OBJECTS}
+      counts.each do |n|
+        obj = new_obj.(n)
+        local = layout(obj)
+        Ractor.make_shareable(obj)
+        assert_equal local, layout(obj), "\#{n} ivars"
+      end
+    RUBY
+  end
+
+  def test_object_id_not_created_by_lazy_shareable_check_with_single_ractor
+    assert_separately(%w[-robjspace], <<~RUBY)
+      #{SHAREABLE_OBJECT_ID_OBJECTS}
+      counts.each do |n|
+        obj = new_obj.(n)
+        local = layout(obj)
+        assert Ractor.shareable?(obj.freeze)
+        assert_equal local, layout(obj), "\#{n} ivars"
+      end
+    RUBY
+  end
+
+  def test_object_id_created_for_shareable_objects_by_first_ractor
+    assert_separately(%w[-robjspace], <<~RUBY)
+      #{SHAREABLE_OBJECT_ID_OBJECTS}
+      objs = counts.map { |n| Ractor.make_shareable(new_obj.(n)) }
+      Warning[:experimental] = false
+      Ractor.new {}.join
+      counts.zip(objs) { |n, obj| assert_object_id_created(n, obj) }
+    RUBY
+  end
+
+  def test_object_id_created_by_make_shareable_after_first_ractor
+    assert_ractor(<<~RUBY, require: "objspace")
+      #{SHAREABLE_OBJECT_ID_OBJECTS}
+      Ractor.new {}.join
+      counts.each { |n| assert_object_id_created(n, Ractor.make_shareable(new_obj.(n))) }
+    RUBY
+  end
+
+  def test_object_id_created_by_lazy_shareable_check_after_first_ractor
+    assert_ractor(<<~RUBY, require: "objspace")
+      #{SHAREABLE_OBJECT_ID_OBJECTS}
+      Ractor.new {}.join
+      counts.each do |n|
+        obj = new_obj.(n).freeze
+        assert Ractor.shareable?(obj)
+        assert_object_id_created(n, obj)
+      end
+    RUBY
+  end
+
+  SHAREABLE_OBJECT_ID_OBJECTS = <<~'RUBY'
+    def layout(obj) = ObjectSpace.dump(obj).scan(/"(?:embedded|ivars|complex_shape)":[^,}]*/)
+    def assert_object_id_created(n, obj)
+      shared = layout(obj)
+      assert_include shared, %("ivars":#{n + 1}), "#{n} ivars"
+      obj.object_id
+      assert_equal shared, layout(obj), "object_id changed a shared object with #{n} ivars"
+    end
+    counts = [*1..10, 300]
+    new_obj = ->(n) do
+      klass = Class.new do
+        define_method(:initialize) { n.times { instance_variable_set(:"@i#{it}", it) } }
+      end
+      3.times { klass.new }
+      klass.new
+    end
+  RUBY
+
+  # A reader that makes a dead, unabsorbed Ractor's object shareable creates its
+  # object_id only where that allocates no fields object, which would be born in the
+  # reader's objspace: in a free slot or in the complex table.
+  def test_object_id_created_in_free_slot_when_sharing_zombie_object
+    omit 'per-Ractor objspace semantics of the default GC' unless GC.config[:implementation] == 'default'
+    assert_ractor(<<~RUBY, require: "objspace")
+      #{ZOMBIE_OBJECT_ID_LAYOUTS}
+      roomy = layouts.select { |n, before, after| !before.include?('"complex_shape":true') && after.include?(%("ivars":\#{n + 1})) }
+      refute_empty roomy
+      roomy.each { |n, before, after| assert_equal before.grep(/embedded/), after.grep(/embedded/), "\#{n} ivars" }
+    RUBY
+  end
+
+  def test_object_id_created_in_complex_table_when_sharing_zombie_object
+    assert_ractor(<<~RUBY, require: "objspace")
+      #{ZOMBIE_OBJECT_ID_LAYOUTS}
+      n, before, after = layouts.last
+      assert_include before, '"complex_shape":true'
+      assert_include after, %("ivars":\#{n + 1})
+    RUBY
+  end
+
+  def test_object_id_not_created_when_sharing_full_zombie_object
+    omit 'per-Ractor objspace semantics of the default GC' unless GC.config[:implementation] == 'default'
+    assert_ractor(<<~RUBY, require: "objspace")
+      #{ZOMBIE_OBJECT_ID_LAYOUTS}
+      full = layouts.select { |n, before, after| after.include?(%("ivars":\#{n})) }
+      refute_empty full
+      full.each { |n, before, after| assert_equal before, after, "\#{n} ivars" }
+    RUBY
+  end
+
+  # layouts: [ivar count, layout in the owner before it died, layout once main shared it]
+  ZOMBIE_OBJECT_ID_LAYOUTS = <<~'RUBY'
+    def layout(obj) = ObjectSpace.dump(obj).scan(/"(?:shape_id|embedded|ivars|complex_shape)":[^,}]*/)
+    counts = [*1..10, 300]
+    port = Ractor::Port.new
+    r = Ractor.new(port, counts) do |p, counts|
+      klass = Class.new
+      before = counts.map do |n|
+        holder = Class.new do
+          define_method(:initialize) { n.times { instance_variable_set(:"@i#{it}", it) } }
+        end
+        3.times { holder.new }
+        klass.const_set(:"OBJ#{n}", holder.new.freeze)
+        layout(klass.const_get(:"OBJ#{n}"))
+      end
+      p.send([klass, before])
+      nil
+    end
+    klass, before = port.receive
+    r.join
+    layouts = counts.each_with_index.map do |n, i|
+      obj = klass.const_get(:"OBJ#{n}")
+      assert Ractor.shareable?(obj)
+      [n, before[i], layout(obj)]
+    end
+  RUBY
 
   def test_copy_unshareable_object_error_message
     assert_ractor(<<~'RUBY')
@@ -1836,10 +2685,16 @@ class TestRactor < Test::Unit::TestCase
     RUBY
   end
 
-  def test_ractor_new_with_method_proc_is_not_supported
+  def test_ractor_new_with_method_proc
     assert_ractor(<<~'RUBY')
+      module Body
+        def self.run = :ok
+      end
+      assert_equal :ok, Ractor.new(&Body.method(:run)).value
+
+      # the receiver is not replaced by the new Ractor, so it must be shareable
       def ractor_body = :ok
-      assert_raise_with_message(RuntimeError, /not supported yet/) do
+      assert_raise_with_message(Ractor::IsolationError, /receiver of .* is not shareable/) do
         Ractor.new(&method(:ractor_body))
       end
     RUBY

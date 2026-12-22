@@ -71,6 +71,10 @@ class TestRegexp < Test::Unit::TestCase
 
   def test_to_s
     assert_equal '(?-mix:\x00)', Regexp.new("\0").to_s
+    assert_equal "(?x-mi:a#comment\n)", /a#comment/x.to_s
+    assert_equal "(?x-mi:a#comment\n)", /a#comment#{"\n"}/x.to_s
+    assert_equal 'a', Regexp.new(/a#/x.to_s).match('a')[0]
+    assert_equal '(?-mix:a#comment)', /(?-x:a#comment)/x.to_s
 
     str = "abcd\u3042"
     [:UTF_16BE, :UTF_16LE, :UTF_32BE, :UTF_32LE].each do |es|
@@ -84,6 +88,38 @@ class TestRegexp < Test::Unit::TestCase
   def test_to_s_comment_in_char_class
     re = EnvUtil.suppress_warning { Regexp.new('(?:[](?#\x{7FFFFFFF})])') }
     assert_equal('(?-mix:[](?#\x{7FFFFFFF})])', EnvUtil.suppress_warning { re.to_s })
+  end
+
+  def test_to_s_extended_comment_multibyte
+    src = "\u8868#comment".encode(Encoding::Windows_31J)
+    assert_equal "(?x-mi:\u8868#comment\n)".encode(src.encoding), Regexp.new(src, Regexp::EXTENDED).to_s
+    assert_equal "(?x-mi:a#comment\nb)", Regexp.new("a#comment\nb", Regexp::EXTENDED).to_s
+  end
+
+  def test_to_s_extended_comment_nested
+    assert_equal '(?x-mi:[a&&[b]#])', /[a&&[b]#]/x.to_s
+    assert_equal '(?x-mi:\\c#foo)', Regexp.new('\\c#foo', Regexp::EXTENDED).to_s
+    assert_equal "(?x-mi:a(?-x:#)(?x:b#comment\nc))", Regexp.new("a(?-x:#)(?x:b#comment\nc)", Regexp::EXTENDED).to_s
+    assert_equal "(?-mix:a(?x:b#comment\nc))", Regexp.new("a(?x:b#comment\nc)").to_s
+  end
+
+  def test_to_s_character_type_options
+    assert_equal "(?xa-mi:a#comment\n)", /(?ax)a#comment/.to_s
+    assert_equal "(?xd-mi:a#comment\n)", /(?dx)a#comment/.to_s
+    assert_equal "(?xu-mi:a#comment\n)", /(?ux)a#comment/.to_s
+    assert_equal "(?a-mix:a#comment)", /(?a-x)a#comment/x.to_s
+    assert_equal "(?d-mix:a#comment)", /(?d-x)a#comment/x.to_s
+    assert_equal "(?u-mix:a#comment)", /(?u-x)a#comment/x.to_s
+    assert_equal '(?u-mix:\\w+)', /(?adu)\w+/.to_s
+
+    re = /(?a:foo)|[[:alpha:]]/
+    assert_equal '(?-mix:(?a:foo)|[[:alpha:]])', re.to_s
+    assert_match Regexp.new(re.to_s), "\u00e9"
+  end
+
+  def test_to_s_comment_in_interpolated_char_class
+    part = /"(?:[a#b])"/
+    assert_equal '(?-mix:a(?-mix:"(?:[a#b])"))', /a#{part}/.to_s
   end
 
   def test_to_s_escape_in_extended_comment
@@ -1251,10 +1287,6 @@ class TestRegexp < Test::Unit::TestCase
     assert_equal("\\v", Regexp.quote("\v"))
     assert_equal("\u3042\\t", Regexp.quote("\u3042\t"))
     assert_equal("\\t\xff", Regexp.quote("\t" + [0xff].pack("C")))
-
-    bug13034 = '[ruby-core:78646] [Bug #13034]'
-    str = "\x00".force_encoding("UTF-16BE")
-    assert_equal(str, Regexp.quote(str), bug13034)
   end
 
   def test_try_convert
@@ -2320,6 +2352,11 @@ class TestRegexp < Test::Unit::TestCase
     error = assert_raise(SyntaxError) {eval('/\x/', nil, bug3539)}
     assert_match(/invalid hex escape/, error.message)
     assert_equal(1, error.message.scan(/.*invalid .*escape.*/i).size, bug3539)
+
+    str = "\x81".force_encoding(Encoding::Windows_31J)
+    assert_raise(RegexpError) {Regexp.escape(str)}
+    str = "\x00".force_encoding(Encoding::UTF_16BE)
+    assert_raise(RegexpError) {Regexp.escape(str)}
   end
 
   def test_raw_hyphen_and_tk_char_type_after_range

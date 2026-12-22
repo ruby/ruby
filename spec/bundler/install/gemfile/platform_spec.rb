@@ -208,7 +208,6 @@ RSpec.describe "bundle install across platforms" do
         c.checksum gem_repo4, "empyrean", "0.1.0"
         c.checksum gem_repo4, "ffi", "1.9.23", "java"
         c.checksum gem_repo4, "method_source", "0.9.0"
-        c.checksum gem_repo4, "pry", "0.11.3"
         c.checksum gem_repo4, "pry", "0.11.3", "java"
         c.checksum gem_repo4, "spoon", "0.0.6"
       end
@@ -221,9 +220,6 @@ RSpec.describe "bundle install across platforms" do
             empyrean (0.1.0)
             ffi (1.9.23-java)
             method_source (0.9.0)
-            pry (0.11.3)
-              coderay (~> 1.1.0)
-              method_source (~> 0.9.0)
             pry (0.11.3-java)
               coderay (~> 1.1.0)
               method_source (~> 0.9.0)
@@ -331,6 +327,117 @@ RSpec.describe "bundle install across platforms" do
         expect(lockfile).to eq good_lockfile
       end
     end
+  end
+
+  it "does not lock ruby variants when only a java platform is locked" do
+    build_repo4 do
+      build_gem "ffi", "1.17.4"
+      build_gem("ffi", "1.17.4") {|s| s.platform = "java" }
+      build_gem "mini_portile2", "2.8.9"
+      build_gem "racc", "1.8.1"
+      build_gem("racc", "1.8.1") {|s| s.platform = "java" }
+      build_gem "nokogiri", "1.19.7" do |s|
+        s.add_dependency "mini_portile2", "~> 2.8.2"
+        s.add_dependency "racc", "~> 1.4"
+      end
+      build_gem "nokogiri", "1.19.7" do |s|
+        s.platform = "java"
+        s.add_dependency "racc", "~> 1.4"
+      end
+    end
+
+    gemfile <<~G
+      source "https://gem.repo4"
+
+      gem "nokogiri"
+      gem "ffi"
+    G
+
+    checksums = checksums_section_when_enabled do |c|
+      c.checksum gem_repo4, "ffi", "1.17.4", "java"
+      c.checksum gem_repo4, "nokogiri", "1.19.7", "java"
+      c.checksum gem_repo4, "racc", "1.8.1", "java"
+    end
+
+    expected_lockfile = <<~L
+      GEM
+        remote: https://gem.repo4/
+        specs:
+          ffi (1.17.4-java)
+          nokogiri (1.19.7-java)
+            racc (~> 1.4)
+          racc (1.8.1-java)
+
+      PLATFORMS
+        universal-java
+
+      DEPENDENCIES
+        ffi
+        nokogiri
+      #{checksums}
+      BUNDLED WITH
+        #{Bundler::VERSION}
+    L
+
+    simulate_platform "universal-java" do
+      bundle :install
+      expect(lockfile).to eq expected_lockfile
+
+      bundle "update ffi"
+      expect(lockfile).to eq expected_lockfile
+    end
+  end
+
+  it "keeps the ruby variant of a JRuby-only dependency that a native platform needs transitively" do
+    build_repo4 do
+      build_gem "mini_portile2", "2.8.9"
+      build_gem "nokogiri", "1.19.7" do |s|
+        s.add_dependency "mini_portile2", "~> 2.8.2"
+      end
+      build_gem("nokogiri", "1.19.7") {|s| s.platform = "java" }
+      build_gem("loofah", "2.24.0") {|s| s.add_dependency "nokogiri" }
+    end
+
+    gemfile <<~G
+      source "https://gem.repo4"
+
+      gem "loofah"
+      gem "nokogiri", platforms: :jruby
+    G
+
+    simulate_platform "universal-java" do
+      bundle "lock --add-platform x86_64-linux"
+    end
+
+    checksums = checksums_section_when_enabled do |c|
+      c.checksum gem_repo4, "loofah", "2.24.0"
+      c.checksum gem_repo4, "mini_portile2", "2.8.9"
+      c.checksum gem_repo4, "nokogiri", "1.19.7"
+      c.checksum gem_repo4, "nokogiri", "1.19.7", "java"
+    end
+
+    expect(lockfile).to eq <<~L
+      GEM
+        remote: https://gem.repo4/
+        specs:
+          loofah (2.24.0)
+            nokogiri
+          mini_portile2 (2.8.9)
+          nokogiri (1.19.7)
+            mini_portile2 (~> 2.8.2)
+          nokogiri (1.19.7-java)
+
+      PLATFORMS
+        universal-java
+        x86_64-linux
+
+      DEPENDENCIES
+        loofah
+        nokogiri
+      #{checksums}
+      BUNDLED WITH
+        #{Bundler::VERSION}
+    L
   end
 
   it "works with gems with platform-specific dependency having different requirements order" do

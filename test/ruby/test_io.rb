@@ -1682,6 +1682,26 @@ class TestIO < Test::Unit::TestCase
     end
   end
 
+  def test_write_during_string_deduplication
+    size = 120_000
+    existing = -("ab" * (size / 2))
+    text = Class.new(String).new("ab" * (size / 2)).freeze
+
+    with_pipe do |r, w|
+      writer = Thread.new { w.write(text); w.close }
+      Thread.pass until writer.stop?
+
+      -text
+      GC.start
+      junk = Array.new(20) { "zz" * (size / 2) }
+
+      read = r.read
+      writer.join
+      assert_equal size, read.count("ab")
+      assert_equal 20, junk.size
+    end
+  end
+
   def test_write_non_writable
     with_pipe do |r, w|
       assert_raise(IOError) do
@@ -3401,6 +3421,36 @@ class TestIO < Test::Unit::TestCase
         f.close
       end
     }
+  end
+
+  def test_reinitialize_while_iterating
+    make_tempfile do |t|
+      io = IO.new(IO.sysopen(t.path))
+      bytes = +""
+      io.each_byte {|b|
+        io.send(:initialize, IO.sysopen(t.path)) if bytes.empty?
+        bytes << b
+      }
+      assert_equal("ffoo\nbar\nbaz\n", bytes)
+    ensure
+      io&.close
+    end
+  end
+
+  def test_initialize_copy_while_iterating
+    make_tempfile do |t|
+      f = File.open(t.path)
+      other = File.open(t.path)
+      bytes = +""
+      f.each_byte {|b|
+        f.send(:initialize_copy, other) if bytes.empty?
+        bytes << b
+      }
+      assert_equal("ffoo\nbar\nbaz\n", bytes)
+    ensure
+      f&.close
+      other&.close
+    end
   end
 
   def test_new_with_block

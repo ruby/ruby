@@ -91,6 +91,68 @@ class TestEncodingConverter < Test::Unit::TestCase
     assert_not_include(encoding_list, name2)
   end
 
+  def test_initialize_reentrant
+    ec = Encoding::Converter.allocate
+    sname = Object.new
+    sname.define_singleton_method(:to_str) do
+      ec.send(:initialize, "UTF-8", "EUC-JP")
+      "UTF-8"
+    end
+    assert_raise_with_message(TypeError, "already initialized") {
+      ec.send(:initialize, sname, "ISO-8859-1")
+    }
+    assert_equal(Encoding::EUC_JP, ec.destination_encoding)
+    assert_equal("\xA4\xA2".force_encoding("EUC-JP"), ec.convert("\u3042"))
+  end
+
+  def test_initialize_reentrant_convpath
+    ec = Encoding::Converter.allocate
+    convpath = Object.new
+    convpath.define_singleton_method(:to_ary) do
+      ec.send(:initialize, "UTF-8", "EUC-JP")
+      [["UTF-8", "ISO-8859-1"]]
+    end
+    assert_raise_with_message(TypeError, "already initialized") {
+      ec.send(:initialize, convpath)
+    }
+    assert_equal(Encoding::EUC_JP, ec.destination_encoding)
+  end
+
+  def test_initialize_reentrant_transcoder_load
+    assert_separately(%w[-rtmpdir -rrbconfig], "#{<<~"begin;"}\n#{<<~'end;'}")
+    begin;
+      feature = "enc/trans/japanese"
+      real = $LOAD_PATH.map {|d| File.join(d, "#{feature}.#{RbConfig::CONFIG["DLEXT"]}")}.find {|f| File.exist?(f)}
+      omit "#{feature} not found" unless real
+      Dir.mktmpdir do |dir|
+        Dir.mkdir(File.join(dir, "enc"))
+        Dir.mkdir(File.join(dir, "enc/trans"))
+        File.write(File.join(dir, "#{feature}.rb"), <<~RUBY)
+          $ec.send(:initialize, "", "", universal_newline: true)
+          require #{real.dump}
+        RUBY
+        $LOAD_PATH.unshift(dir)
+        $ec = Encoding::Converter.allocate
+        assert_raise_with_message(TypeError, "already initialized") {
+          $ec.send(:initialize, "EUC-JP", "Shift_JIS")
+        }
+        assert_equal(["universal_newline"], $ec.convpath)
+      end
+    end;
+  end
+
+  def test_initialize_convpath_failure
+    assert_separately([], "#{<<~"begin;"}\n#{<<~'end;'}")
+    begin;
+      ec = Encoding::Converter.allocate
+      assert_raise(ArgumentError) {
+        ec.send(:initialize, [["UTF-8", "EUC-JP"], "no-such-decorator"])
+      }
+      assert_kind_of(String, ec.inspect)
+      assert_not_equal(Encoding::Converter.new("UTF-8", "EUC-JP"), ec)
+    end;
+  end
+
   def test_newline_converter_with_ascii_incompatible
     assert_nothing_raised {
       Encoding::Converter.new("UTF-8", "UTF-16BE", Encoding::Converter::UNIVERSAL_NEWLINE_DECORATOR)

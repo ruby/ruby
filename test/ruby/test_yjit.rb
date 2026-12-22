@@ -1121,6 +1121,36 @@ class TestYJIT < Test::Unit::TestCase
     RUBY
   end
 
+  def test_super_in_block_self_switch
+    # [Bug #22562] Compile `super` in a block with a `self` that passes the
+    # is-a check, then run the same code with `self` switched to an Integer.
+    test_src = <<~'RUBY'
+      module SelfSwitchFirst
+        def first(new_self) = new_self.instance_exec { super() }
+      end
+
+      class SuperSelfSwitch < Array
+        include SelfSwitchFirst
+      end
+
+      obj = SuperSelfSwitch.new.push(:elem)
+      obj.first(obj)
+      result = [obj.first(obj)]
+      begin
+        obj.first(0)
+      rescue TypeError => e
+        result << e.message[/\w+ \(expected \w+\)/]
+      end
+      result
+    RUBY
+    stats = assert_compiles(
+      test_src,
+      result: [:elem, "Integer (expected Array)"],
+      exits: { invokesuper: 1 }
+    )
+    assert_equal(1, stats[:guard_invokesuper_self_not_kind_of])
+  end
+
   def test_bmethod_super_block_forwarding
     # super() in a block method forwards the block handler of environment
     # it is in. In this test, the block is in a class, which never has
@@ -1222,6 +1252,31 @@ class TestYJIT < Test::Unit::TestCase
 
       foo(nil)
       foo("example.com")
+    RUBY
+  end
+
+  def test_no_method_lookup_invalidation_on_extend_without_singleton_class
+    # [Bug #22465]
+    assert_compiles(<<~'RUBY', exits: :any, result: [0, true])
+      def lookup(hash) = hash.fetch(0, nil)
+      lookup({})
+      invalidations = -> { RubyVM::YJIT.runtime_stats(:invalidate_method_lookup) }
+      m = Module.new { def fetch(*) = :unused }
+
+      # Nothing could have cached a lookup through the new singleton class
+      before = invalidations.()
+      {}.extend(m)
+      fresh = invalidations.() - before
+
+      # A method lookup could have gone through the existing singleton class
+      h = {}
+      h.singleton_class
+      lookup({})
+      before = invalidations.()
+      h.extend(m)
+      existing = invalidations.() - before
+
+      [fresh, existing > 0]
     RUBY
   end
 
@@ -2034,6 +2089,92 @@ class TestYJIT < Test::Unit::TestCase
     RUBY
   end
 
+  def test_cfunc_splat_mixed_with_positional_args
+    # [Bug #22785]
+    # The SysV x86-64 ABI passes 6 integer arguments in registers and AAPCS64
+    # passes 8. Cover C methods up to arity 8.
+    assert_cfunc_splat_mixed_with_positional_args(0..5, no_send_fallbacks: true)
+    assert_cfunc_splat_mixed_with_positional_args(6..8, no_send_fallbacks: false)
+  end
+
+  private def assert_cfunc_splat_mixed_with_positional_args(arities, no_send_fallbacks:)
+    defs = []
+    calls = []
+    expected = []
+    arities.each do |arity|
+      args = (1..arity).to_a
+      (0..arity).each do |positional|
+        # Use a parameter for the array so compile.c can't fold the splat away.
+        head, tail = args.take(positional), args.drop(positional)
+        defs << "def splat_last_#{arity}_#{positional}(rest) = " \
+          "Bug::Method.cfunc_arity#{arity}(#{[*head, "*rest"].join(", ")})"
+        calls << "splat_last_#{arity}_#{positional}(#{tail.inspect})"
+
+        head, tail = args.take(arity - positional), args.drop(arity - positional)
+        defs << "def splat_first_#{arity}_#{positional}(rest) = " \
+          "Bug::Method.cfunc_arity#{arity}(#{["*rest", *tail].join(", ")})"
+        calls << "splat_first_#{arity}_#{positional}(#{head.inspect})"
+
+        expected << args << args
+      end
+    end
+
+    # Define methods before the require because defining Bug::Method
+    # invalidates the code right after the require.
+    assert_compiles(<<~RUBY, insns: %i[opt_send_without_block], result: expected, no_send_fallbacks:)
+      #{defs.join("\n")}
+
+      require "-test-/method"
+
+      [
+        #{calls.join(",\n")}
+      ]
+    RUBY
+  end
+
+  def test_cfunc_splat_with_too_many_positional_args
+    # [Bug #22785]
+    # More positional arguments than the arity is an ArgumentError even when
+    # the splat is empty.
+    assert_compiles(<<~'RUBY', result: [ArgumentError] * 3)
+      def splat_0(rest) = Bug::Method.cfunc_arity0(1, *rest)
+      def splat_1(rest) = Bug::Method.cfunc_arity1(1, 2, *rest)
+      def splat_5(rest) = Bug::Method.cfunc_arity5(1, 2, 3, 4, 5, 6, *rest)
+
+      require "-test-/method"
+
+      [:splat_0, :splat_1, :splat_5].map do |name|
+        send(name, [])
+      rescue ArgumentError => e
+        e.class
+      end
+    RUBY
+  end
+
+  def test_cfunc_splat_with_wrong_length
+    assert_compiles(<<~'RUBY', result: [ArgumentError] * 4 + [[1, 2, 3]] * 2, exits: { opt_send_without_block: 4 }, no_send_fallbacks: true)
+      def splat_last(rest) = Bug::Method.cfunc_arity3(1, *rest)
+      def splat_first(rest) = Bug::Method.cfunc_arity3(*rest, 3)
+
+      require "-test-/method"
+
+      def error_class
+        yield
+      rescue ArgumentError => e
+        e.class
+      end
+
+      [
+        error_class { splat_last([2]) },
+        error_class { splat_last([2, 3, 4]) },
+        error_class { splat_first([1]) },
+        error_class { splat_first([0, 1, 2]) },
+        splat_last([2, 3]),
+        splat_first([1, 2]),
+      ]
+    RUBY
+  end
+
   def test_cfunc_splat_at_vm_stack_limit
     # A splat into a variadic C function right below the VM stack limit must
     # side-exit and raise SystemStackError instead of writing the array over
@@ -2301,6 +2442,21 @@ class TestYJIT < Test::Unit::TestCase
       result << entry(false) << entry(true)
     RUBY
     assert_equal 1, stats[:invalidate_no_singleton_class]
+  end
+
+  # Invalidated blocks must not keep the method entries they assumed alive [Bug #22618]
+  def test_invalidated_block_does_not_keep_method_entry
+    assert_compiles(<<~RUBY, result: true, exits: :any)
+      class Captured; end
+      class Foo; end
+      100.times do
+        captured = Captured.new
+        Foo.define_method(:bar) { 1 }
+        Foo.new.bar
+      end
+      GC.start
+      ObjectSpace.each_object(Captured).count < 10
+    RUBY
   end
 
   def test_stack_temps_beyond_temp_regs
