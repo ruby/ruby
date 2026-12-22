@@ -182,6 +182,16 @@ class JSONFloatParserFallbackTest < Test::Unit::TestCase
     assert_equal 0.0, JSON.parse("1.00e-9223372036854775807")
     assert_equal 0.0, JSON.parse("-1.00e-9223372036854775807")
     assert_equal 0.0, JSON.parse("0.00e2147483648")
+
+    # Exponents near the int32 limit, and above it with a fractional mantissa.
+    assert_equal Float::INFINITY, JSON.parse("12e2147483646")
+    assert_equal Float::INFINITY, JSON.parse("1.5e2147483647")
+    assert_equal Float::INFINITY, JSON.parse("1.5e2147483648")
+    assert_equal Float::INFINITY, JSON.parse("1.25e2147483648")
+    assert_equal Float::INFINITY, JSON.parse("1.5e99999999999")
+    assert_equal Float::INFINITY, JSON.parse("1.2345678901234567e2147483647")
+    assert_equal(-Float::INFINITY, JSON.parse("-12e2147483646"))
+    assert_equal(-Float::INFINITY, JSON.parse("-1.5e2147483648"))
   end
 
   def test_zero_mantissa_with_large_exponent

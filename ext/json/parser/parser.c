@@ -399,7 +399,7 @@ typedef struct json_frame_struct {
     enum json_frame_type type;
     enum json_frame_phase phase;
     size_t value_stack_head;    // rvalue_stack->head when this container opened
-    size_t start_offset; // object frames only (the '{'); NULL otherwise
+    size_t start_offset; // object frames only (non-resumable, the '{'); 0 otherwise
 } json_frame;
 
 typedef struct json_frame_stack_struct {
@@ -436,6 +436,8 @@ typedef struct JSON_ParserStateStruct {
     size_t in_array;
     size_t current_nesting;
     VALUE parser;
+    const char *resume_token;
+    const char *resume_scan;
 } JSON_ParserState;
 
 static json_frame_stack *json_frame_stack_spill(json_frame_stack *old_stack, VALUE *handle, json_frame_stack **stack_ref);
@@ -584,6 +586,29 @@ static inline char peek(JSON_ParserState *state)
         return 0;
     }
     return *state->cursor;
+}
+
+static inline void json_suspend_scan(JSON_ParserState *state, const char *token, const char *scanned)
+{
+    state->resume_token = token;
+    state->resume_scan = scanned;
+}
+
+static inline bool json_resume_scan(JSON_ParserState *state, const char *token)
+{
+    if (token != state->resume_token) {
+        return false;
+    }
+    state->cursor = state->resume_scan;
+    state->resume_token = NULL;
+    return true;
+}
+
+static inline void json_resume_whitespace(JSON_ParserState *state, const char *bracket)
+{
+    if (!json_resume_scan(state, bracket) && state->resume_token && state->resume_token > bracket) {
+        state->cursor = state->resume_token;
+    }
 }
 
 static void cursor_position(JSON_ParserState *state, size_t *line_out, rb_len_t *column_out)
@@ -799,6 +824,7 @@ json_eat_comments(JSON_ParserState *state, JSON_ParserConfig *config, const char
 
     switch (peek(state)) {
         case '/': {
+            json_resume_scan(state, start);
             const char *newline = memchr(state->cursor, '\n', state->end - state->cursor);
             if (!newline) {
                 // state->parser marks resumable mode, where the buffer end is only a
@@ -806,6 +832,7 @@ json_eat_comments(JSON_ParserState *state, JSON_ParserConfig *config, const char
                 // the comment unterminated instead of consuming to end as a one-shot
                 // parse would.
                 if (state->parser) {
+                    json_suspend_scan(state, start, state->end);
                     raise_eos_error_at("unterminated comment, expected end of line", state, rewind_pos);
                 }
                 state->cursor = state->end;
@@ -816,10 +843,13 @@ json_eat_comments(JSON_ParserState *state, JSON_ParserConfig *config, const char
         }
         case '*': {
             state->cursor++;
+            json_resume_scan(state, start);
 
             while (true) {
                 const char *next_match = memchr(state->cursor, '*', state->end - state->cursor);
                 if (!next_match) {
+                    bool trailing_star = state->end - start > 2 && state->end[-1] == '*';
+                    json_suspend_scan(state, start, trailing_star ? state->end - 1 : state->end);
                     raise_eos_error_at("unterminated comment, expected closing '*/'", state, rewind_pos);
                 }
 
@@ -1334,16 +1364,10 @@ ALWAYS_INLINE(static) bool string_scan(JSON_ParserState *state)
         state->cursor++;
     }
 
-    // If the string ended with an unterminated escape sequence, we might
-    // have gone past the end.
-    if (RB_UNLIKELY(state->cursor > state->end)) {
-        state->cursor = state->end;
-    }
-
     return false;
 }
 
-static VALUE json_parse_escaped_string(JSON_ParserState *state, JSON_ParserConfig *config, bool is_name, const char *start)
+static VALUE json_parse_escaped_string(JSON_ParserState *state, JSON_ParserConfig *config, bool is_name, const char *start, bool resumed)
 {
     const char *backslashes[JSON_MAX_UNESCAPE_POSITIONS];
     JSON_UnescapePositions positions = {
@@ -1355,6 +1379,9 @@ static VALUE json_parse_escaped_string(JSON_ParserState *state, JSON_ParserConfi
     do {
         switch (*state->cursor) {
             case '"': {
+                if (RB_UNLIKELY(resumed)) {
+                    positions = (JSON_UnescapePositions){ .positions = backslashes, .additional_backslashes = SIZE_MAX };
+                }
                 VALUE string = json_string_unescape(state, config, start, state->cursor, is_name, &positions);
                 state->cursor++;
                 return string;
@@ -1379,25 +1406,29 @@ static VALUE json_parse_escaped_string(JSON_ParserState *state, JSON_ParserConfi
         state->cursor++;
     } while (string_scan(state));
 
+    json_suspend_scan(state, start - 1, state->cursor > state->end ? state->end - 1 : state->end);
+    state->cursor = state->end;
     return Qundef;
 }
 
-ALWAYS_INLINE(static) VALUE json_parse_string(JSON_ParserState *state, JSON_ParserConfig *config, bool is_name)
+ALWAYS_INLINE(static) VALUE json_parse_string(JSON_ParserState *state, JSON_ParserConfig *config, bool is_name, bool resumable)
 {
     state->cursor++;
     const char *start = state->cursor;
+    bool resumed = resumable && json_resume_scan(state, start - 1);
 
     if (RB_UNLIKELY(!string_scan(state))) {
+        json_suspend_scan(state, start - 1, state->cursor);
         return Qundef;
     }
 
     VALUE string;
-    if (RB_LIKELY(*state->cursor == '"')) {
+    if (RB_LIKELY(*state->cursor == '"' && !resumed)) {
         string = json_string_fastpath(state, config, start, state->cursor, is_name);
         state->cursor++;
     }
     else {
-        string = json_parse_escaped_string(state, config, is_name, start);
+        string = json_parse_escaped_string(state, config, is_name, start, resumed);
     }
 
     return string;
@@ -1473,8 +1504,18 @@ static inline ssize_t json_parse_digits(JSON_ParserState *state, uint64_t *accum
     return (ssize_t)(state->cursor - start);
 }
 
-static inline VALUE json_parse_number(JSON_ParserState *state, JSON_ParserConfig *config, bool negative, const char *start, bool resumable)
+ALWAYS_INLINE(static) VALUE json_parse_number(JSON_ParserState *state, JSON_ParserConfig *config, bool negative, const char *start, bool resumable)
 {
+    if (RB_UNLIKELY(resumable && json_resume_scan(state, start))) {
+        while (rb_isdigit(peek(state))) {
+            state->cursor++;
+        }
+        if (eos(state)) {
+            return Qundef;
+        }
+        state->cursor = negative ? start + 1 : start;
+    }
+
     bool integer = true;
     const char first_digit = *state->cursor;
 
@@ -1681,6 +1722,7 @@ ALWAYS_INLINE(static) bool json_parse_any(JSON_ParserState *state, JSON_ParserCo
                 // Top level numbers are ambiguous when parsing streams, we can't
                 // know if we parsed all the digits if we hit EOS.
                 if (RB_UNLIKELY(resumable && eos(state))) {
+                    json_suspend_scan(state, value_start, state->cursor);
                     state->cursor = value_start;
                     return false;
                 }
@@ -1697,6 +1739,7 @@ ALWAYS_INLINE(static) bool json_parse_any(JSON_ParserState *state, JSON_ParserCo
                 // Top level numbers are ambiguous when parsing streams, we can't
                 // know if we parsed all the digits if we hit EOS.
                 if (RB_UNLIKELY(resumable && eos(state))) {
+                    json_suspend_scan(state, value_start, state->cursor);
                     state->cursor = value_start;
                     return false;
                 }
@@ -1709,7 +1752,7 @@ ALWAYS_INLINE(static) bool json_parse_any(JSON_ParserState *state, JSON_ParserCo
 
             case '"': {
                 // %r{\A"[^"\\\t\n\x00]*(?:\\[bfnrtu\\/"][^"\\]*)*"}
-                value = json_parse_string(state, config, false);
+                value = json_parse_string(state, config, false, resumable);
 
                 if (RB_UNLIKELY(UNDEF_P(value))) {
                     bool is_eos = eos(state);
@@ -1724,6 +1767,9 @@ ALWAYS_INLINE(static) bool json_parse_any(JSON_ParserState *state, JSON_ParserCo
 
             case '[': {
                 state->cursor++;
+                if (resumable) {
+                    json_resume_whitespace(state, value_start);
+                }
                 // The '[' is consumed but its frame is only pushed below, so a
                 // comment suspending here must resume from the bracket.
                 json_eat_whitespace_resume_at(state, config, true, value_start);
@@ -1737,15 +1783,14 @@ ALWAYS_INLINE(static) bool json_parse_any(JSON_ParserState *state, JSON_ParserCo
                     value = json_decode_array(state, config, 0);
                     break;
                 } else if (resumable && eos(state)) {
+                    json_suspend_scan(state, value_start, state->cursor);
                     state->cursor = value_start;
                     return false;
                 }
 
-                state->current_nesting++;
-                if (RB_UNLIKELY(config->max_nesting && (config->max_nesting < state->current_nesting))) {
-                    rb_raise(eNestingError, "nesting of %"PRIuSIZE" is too deep", state->current_nesting);
+                if (RB_UNLIKELY(config->max_nesting && (config->max_nesting <= state->current_nesting))) {
+                    rb_raise(eNestingError, "nesting of %"PRIuSIZE" is too deep", state->current_nesting + 1);
                 }
-                state->in_array++;
 
                 // Phase stays VALUE: the next iteration reads the first element.
                 frame = json_frame_stack_push(state, (json_frame){
@@ -1753,11 +1798,16 @@ ALWAYS_INLINE(static) bool json_parse_any(JSON_ParserState *state, JSON_ParserCo
                     .phase = JSON_PHASE_VALUE,
                     .value_stack_head = state->value_stack->head,
                 });
+                state->current_nesting++;
+                state->in_array++;
                 goto JSON_PHASE_VALUE;
             }
 
             case '{': {
                 state->cursor++;
+                if (resumable) {
+                    json_resume_whitespace(state, value_start);
+                }
                 // Same as '[': the frame is only pushed below.
                 json_eat_whitespace_resume_at(state, config, true, value_start);
 
@@ -1769,13 +1819,13 @@ ALWAYS_INLINE(static) bool json_parse_any(JSON_ParserState *state, JSON_ParserCo
                     value = json_decode_object(state, config, 0);
                     break;
                 } else if (resumable && eos(state)) {
+                    json_suspend_scan(state, value_start, state->cursor);
                     state->cursor = value_start;
                     return false;
                 }
 
-                state->current_nesting++;
-                if (RB_UNLIKELY(config->max_nesting && (config->max_nesting < state->current_nesting))) {
-                    rb_raise(eNestingError, "nesting of %"PRIuSIZE" is too deep", state->current_nesting);
+                if (RB_UNLIKELY(config->max_nesting && (config->max_nesting <= state->current_nesting))) {
+                    rb_raise(eNestingError, "nesting of %"PRIuSIZE" is too deep", state->current_nesting + 1);
                 }
 
                 // Phase KEY: the next iteration reads the first key.
@@ -1783,8 +1833,9 @@ ALWAYS_INLINE(static) bool json_parse_any(JSON_ParserState *state, JSON_ParserCo
                     .type = JSON_FRAME_OBJECT,
                     .phase = JSON_PHASE_OBJECT_KEY,
                     .value_stack_head = state->value_stack->head,
-                    .start_offset = value_start - state->start,
+                    .start_offset = resumable ? 0 : value_start - state->start,
                 });
+                state->current_nesting++;
                 goto JSON_PHASE_OBJECT_KEY;
             }
 
@@ -1830,7 +1881,7 @@ ALWAYS_INLINE(static) bool json_parse_any(JSON_ParserState *state, JSON_ParserCo
         const char *start = state->cursor;
 
         if (RB_LIKELY(peek(state) == '"')) {
-            VALUE string = json_parse_string(state, config, true);
+            VALUE string = json_parse_string(state, config, true, resumable);
             if (UNDEF_P(string)) {
                 if (resumable && eos(state)) {
                     state->cursor = start;
@@ -1898,13 +1949,17 @@ ALWAYS_INLINE(static) bool json_parse_any(JSON_ParserState *state, JSON_ParserCo
         } else if (next_char == ']') {
             state->cursor++;
             size_t count = json_frame_entry_count(frame, state->value_stack);
+            VALUE array = json_decode_array(state, config, count);
+
+            // Pop the closed frame and update nesting before json_push_value
+            // (which may raise in user on_load) so the frame stack and counters
+            // stay in sync if a resumable parse is resumed after an exception.
             state->current_nesting--;
             state->in_array--;
-
-            json_push_value(state, config, json_decode_array(state, config, count));
             json_frame_stack_pop(state->frames);
             frame = json_frame_stack_peek(state->frames);
 
+            json_push_value(state, config, array);
             json_value_completed(frame);
 
             switch (frame->phase) {
@@ -1939,18 +1994,33 @@ ALWAYS_INLINE(static) bool json_parse_any(JSON_ParserState *state, JSON_ParserCo
             goto JSON_PHASE_OBJECT_KEY;
         } else if (next_char == '}') {
             state->cursor++;
-            state->current_nesting--;
             size_t count = json_frame_entry_count(frame, state->value_stack);
 
-            // Temporary rewind cursor in case an error is raised
-            const char *final_cursor = state->cursor;
-            state->cursor = state->start + frame->start_offset;
-            VALUE object = json_decode_object(state, config, count);
-            state->cursor = final_cursor;
+            VALUE object;
+            if (resumable) {
+                // Line and column are not reported in resumable mode, and
+                // frame->start_offset is only valid for a single fixed buffer.
+                // Rewinding here would move the cursor to an unrelated or
+                // out-of-bounds offset across chunk replacements/compactions,
+                // or backwards past initial_cursor, corrupting parsed_bytes
+                // and rest if json_decode_object raises on a duplicate key.
+                object = json_decode_object(state, config, count);
+            } else {
+                // Temporary rewind cursor in case an error is raised
+                const char *final_cursor = state->cursor;
+                state->cursor = state->start + frame->start_offset;
+                object = json_decode_object(state, config, count);
+                state->cursor = final_cursor;
+            }
 
-            json_push_value(state, config, object);
+            // Update nesting and pop the closed frame only after json_decode_object
+            // succeeds (it can raise on duplicate keys and inspects state for
+            // json_path) and before json_push_value (which may raise in on_load).
+            state->current_nesting--;
             json_frame_stack_pop(state->frames);
             frame = json_frame_stack_peek(state->frames);
+
+            json_push_value(state, config, object);
             json_value_completed(frame);
 
             switch (frame->phase) {
@@ -2092,9 +2162,18 @@ static int parser_config_init_i(VALUE key, VALUE val, VALUE data)
     return ST_CONTINUE;
 }
 
+static void parser_config_reset(JSON_ParserConfig *config)
+{
+    *config = (JSON_ParserConfig){
+        .on_load_proc = Qfalse,
+        .decimal_class = Qfalse,
+        .max_nesting = 100,
+    };
+}
+
 static void parser_config_init(JSON_ParserConfig *config, VALUE opts, VALUE self, bool strict)
 {
-    config->max_nesting = 100;
+    parser_config_reset(config);
 
     struct parser_config_init_args args = {
         .config = config,
@@ -2128,6 +2207,21 @@ static VALUE cParserConfig_initialize(VALUE self, VALUE opts)
     GET_PARSER_CONFIG;
 
     parser_config_init(config, opts, self, false);
+
+    return self;
+}
+
+static VALUE cParserConfig_init_copy(VALUE self, VALUE orig)
+{
+    rb_check_frozen(self);
+    if (self == orig) return self;
+    GET_PARSER_CONFIG;
+    JSON_ParserConfig *orig_config;
+    TypedData_Get_Struct(orig, JSON_ParserConfig, &JSON_ParserConfig_type, orig_config);
+
+    MEMCPY(config, orig_config, JSON_ParserConfig, 1);
+    RB_OBJ_WRITTEN(self, Qundef, config->on_load_proc);
+    RB_OBJ_WRITTEN(self, Qundef, config->decimal_class);
 
     return self;
 }
@@ -2214,7 +2308,9 @@ static VALUE cParser_parse(JSON_ParserConfig *config, VALUE src)
 static VALUE cParserConfig_parse(VALUE self, VALUE Vsource)
 {
     GET_PARSER_CONFIG;
-    return cParser_parse(config, Vsource);
+    VALUE result = cParser_parse(config, Vsource);
+    RB_GC_GUARD(self);
+    return result;
 }
 
 static VALUE cParser_m_parse(VALUE klass, VALUE Vsource, VALUE opts)
@@ -2263,7 +2359,9 @@ static const rb_data_type_t JSON_ParserConfig_type = {
 static VALUE cJSON_parser_s_allocate(VALUE klass)
 {
     JSON_ParserConfig *config;
-    return TypedData_Make_Struct(klass, JSON_ParserConfig, &JSON_ParserConfig_type, config);
+    VALUE obj = TypedData_Make_Struct(klass, JSON_ParserConfig, &JSON_ParserConfig_type, config);
+    parser_config_reset(config);
+    return obj;
 }
 
 static void json_str_clear(VALUE str)
@@ -2282,6 +2380,8 @@ typedef struct JSON_ResumableParserStruct {
     VALUE buffer;
     size_t parsed_bytes;
     size_t incomplete_bytes;
+    size_t resume_token;
+    size_t resume_scan;
     bool complete;
     bool in_use;
     bool initialized;
@@ -2302,6 +2402,9 @@ static void JSON_ResumableParser_free(void *ptr)
     JSON_ResumableParser *parser = (JSON_ResumableParser *)ptr;
     rvalue_stack_free_buffer(&parser->value_stack);
     json_frame_stack_free_buffer(&parser->frames);
+#ifndef HAVE_RUBY_TYPED_EMBEDDABLE
+    JSON_SIZED_FREE(parser);
+#endif
 }
 
 static size_t JSON_ResumableParser_memsize(const void *ptr)
@@ -2403,17 +2506,27 @@ static inline JSON_ResumableParser *cResumableParser_get(VALUE self)
  * === Security
  *
  * An incomplete document is buffered in full and there is no size limit, so when reading
- * from an untrusted source the caller is responsible for bounding how much data is fed.
+ * from an untrusted source the caller is responsible for bounding how much data is fed,
+ * and how long to wait for the complete document.
+ *
  * For example:
  *
+ *  deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + DOCUMENT_TIMEOUT
  *  loop do
- *    if parser.parsed_bytes > DOCUMENT_MAX_SIZE
- *      raise "document too large"
- *    end
- *
- *    parser << read_chunk
- *    while parser.parse
- *      process(parser.value)
+ *    case chunk = socket.read_nonblock(4096, exception: false)
+ *    when :wait_readable
+ *      timeout = deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC)
+ *      if timeout <= 0 || !socket.wait_readable(timeout)
+ *        raise "document took too long"
+ *      end
+ *    when nil
+ *      break # EOF
+ *    else
+ *      parser << chunk
+ *      while parser.parse
+ *        process(parser.value)
+ *        deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + DOCUMENT_TIMEOUT
+ *      end
  *    end
  *  end
  */
@@ -2590,12 +2703,26 @@ static VALUE cResumableParser_parse(VALUE self)
     };
     int status;
     const char *initial_cursor = parser->state.cursor;
+    parser->state.resume_token = NULL;
+    if (parser->resume_scan) {
+        parser->state.resume_token = initial_cursor + parser->resume_token;
+        parser->state.resume_scan = parser->state.resume_token + parser->resume_scan;
+    }
+
     parser->complete = rb_protect(json_parse_any_resumable_safe, (VALUE)&args, &status);
 
     if (status) {
         parser->complete = true; // a parse error is considered complete
     }
 
+    parser->resume_scan = 0;
+    if (!parser->complete && parser->state.resume_token) {
+        JSON_ASSERT(parser->state.resume_token >= parser->state.cursor && parser->state.resume_scan <= parser->state.end);
+        parser->resume_token = parser->state.resume_token - parser->state.cursor;
+        parser->resume_scan = parser->state.resume_scan - parser->state.resume_token;
+    }
+
+    JSON_ASSERT(parser->state.cursor >= initial_cursor && parser->state.cursor <= parser->state.end);
     parser->parsed_bytes += parser->state.cursor - initial_cursor;
     parser->incomplete_bytes = parser->complete ? 0 : parser->state.end - parser->state.cursor;
 
@@ -2672,6 +2799,7 @@ static VALUE cResumableParser_clear(VALUE self)
     parser->complete = true;
     parser->parsed_bytes = 0;
     parser->incomplete_bytes = 0;
+    parser->resume_scan = 0;
     parser->frames.head = 0;
     parser->value_stack.head = 0;
     parser->state.name_cache.length = 0;
@@ -2887,6 +3015,7 @@ void Init_parser(void)
 
     rb_define_alloc_func(cParserConfig, cJSON_parser_s_allocate);
     rb_define_private_method(cParserConfig, "initialize", cParserConfig_initialize, 1);
+    rb_define_method(cParserConfig, "initialize_copy", cParserConfig_init_copy, 1);
     rb_define_method(cParserConfig, "parse", cParserConfig_parse, 1);
 
     VALUE cParser = rb_define_class_under(mExt, "Parser", rb_cObject);
@@ -2895,6 +3024,7 @@ void Init_parser(void)
     VALUE cResumableParser = rb_define_class_under(mJSON, "ResumableParser", rb_cObject);
     rb_define_alloc_func(cResumableParser, cResumableParser_allocate);
     rb_define_private_method(cResumableParser, "initialize", cResumableParser_initialize, -1);
+    rb_undef_method(cResumableParser, "initialize_copy");
     rb_define_method(cResumableParser, "<<", cResumableParser_feed, 1);
     rb_define_method(cResumableParser, "parse", cResumableParser_parse, 0);
     rb_define_method(cResumableParser, "value", cResumableParser_value, 0);
