@@ -306,7 +306,7 @@ RBIMPL_ATTR_NONNULL(())
  * @param[in]  obj                Target object.
  * @param[in]  name               Target instance variable to query.
  * @exception  rb_eEncodingError  `name` is corrupt (contains Hanzi etc.).
- * @retval     RUBY_nil           No such instance variable.
+ * @retval     RUBY_Qnil          No such instance variable.
  * @retval     otherwise          The value assigned to the instance variable.
  */
 VALUE rb_iv_get(VALUE obj, const char *name);

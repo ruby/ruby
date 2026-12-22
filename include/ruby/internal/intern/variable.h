@@ -223,7 +223,7 @@ void rb_free_generic_ivar(VALUE obj);
  *
  * @param[in]  obj        Target object.
  * @param[in]  name       Target instance variable to query.
- * @retval     RUBY_nil   No such instance variable.
+ * @retval     RUBY_Qnil   No such instance variable.
  * @retval     otherwise  The value assigned to the instance variable.
  */
 VALUE rb_ivar_get(VALUE obj, ID name);
@@ -276,7 +276,7 @@ st_index_t rb_ivar_count(VALUE obj);
  *
  * @param[in]  obj        Target object.
  * @param[in]  name       Target instance variable to query.
- * @retval     RUBY_nil   No such instance variable.
+ * @retval     RUBY_Qnil   No such instance variable.
  * @retval     otherwise  The value assigned to the instance variable.
  *
  * @internal
