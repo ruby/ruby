@@ -174,11 +174,8 @@ VALUE rb_f_untrace_var(int argc, const VALUE *argv);
 /**
  * Queries the list of global variables.
  *
- * @return  The list of the name of the global variables.
- *
- * @internal
- *
- * Above description is in fact inaccurate.  This API interfaces with Ractors.
+ * @return     An array of names of global variables.
+ * @exception  Ractor::IsolationError  Called from a non-main Ractor.
  */
 VALUE rb_f_global_variables(void);
 
