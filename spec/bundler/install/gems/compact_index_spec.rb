@@ -715,7 +715,7 @@ RSpec.describe "compact index api" do
       gem 'myrack', '1.0.0'
     G
 
-    bundle :install, artifice: "compact_index"
+    bundle :install, artifice: "compact_index_info_checksums"
 
     info = compact_index_cache_path.join(
       "localgemserver.test.80.dd34752a738ee965a2a4298dc16db6c5", "info", "myrack"
@@ -724,7 +724,7 @@ RSpec.describe "compact index api" do
     info.binwrite original.sub(/^1\.0\.0 /, "1.0.0 missing-dependency:>= 0")
 
     FileUtils.rm bundled_app_lock
-    bundle :lock, artifice: "compact_index"
+    bundle :lock, artifice: "compact_index_info_checksums"
 
     expect(info.binread).to eq(original)
     expect(lockfile).not_to include("missing-dependency")

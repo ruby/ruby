@@ -34,9 +34,9 @@ class Gem::CompactIndexClient
       path = info_path(name)
 
       if remote_checksum && remote_checksum != checksum_for_file(path)
-        # The cached file is known to be wrong, so a matching ETag must not
-        # turn the response into a 304 that keeps it.
-        fetch("info/#{name}", path, info_etag_path(name), conditional: false)
+        # A matching ETag must not turn the response into a 304 that keeps a
+        # file known to be wrong. An empty checksum says nothing about the file.
+        fetch("info/#{name}", path, info_etag_path(name), conditional: remote_checksum.empty?)
       else
         Gem::CompactIndexClient.debug { "update skipped info/#{name} (#{remote_checksum ? "versions index checksum matches local" : "versions index checksum is nil"})" }
         read(path)

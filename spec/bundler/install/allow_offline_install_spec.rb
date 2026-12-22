@@ -49,7 +49,7 @@ RSpec.describe "bundle install allows offline install" do
         source "http://testgemserver.local"
         gem "myrack-obama"
       G
-      bundle :lock, artifice: "compact_index"
+      bundle :lock, artifice: "compact_index_info_checksums"
 
       info = Dir[compact_index_cache_path.join("*/info/myrack-obama").to_s].first
       File.open(info, "a") {|f| f.write "\n" }
