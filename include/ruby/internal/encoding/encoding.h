@@ -254,10 +254,23 @@ int rb_enc_capable(VALUE obj);
 /**
  * Queries the index of the encoding.
  *
- * @param[in]  name          Name of the encoding to find.
- * @exception  rb_eArgError  No such encoding named `name`.
- * @retval     -1            `name` exists, but unable to load.
- * @retval     otherwise     Index of encoding named `name`.
+ * @param[in]  name                     Name to query.
+ * @exception  rb_eArgError             The registered index  does not identify
+ *                                      an encoding.
+ * @retval     -1                       Unknown encoding name.
+ * @retval     rb_ascii8bit_encindex()  Failed to load the encoding.
+ * @retval     otherwise                Index of the  encoding named `name`, or
+ *                                      a   special   index   for   unspecified
+ *                                      encoding   (e.g.   an  unset   internal
+ *                                      encoding).
+ *
+ * @internal
+ *
+ * The "special index" is INT_MAX but it is obviously out of spec.
+ *
+ * @shyouhei is not sure if  returning rb_ascii8bit_encindex() for load failure
+ * is actually intended, or just a coincidence that the rb_ascii8bit_encindex()
+ * return value happens to be `0`.
  */
 int rb_enc_find_index(const char *name);
 
