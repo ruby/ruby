@@ -20,13 +20,14 @@
 #define STR_SHARED                  FL_USER0 /* = ELTS_SHARED */
 #define STR_NOEMBED                 FL_USER1
 #define STR_CHILLED         FL_USER2
+#define STR_READLOCK                FL_USER3
 #define STR_TMPLOCK                 FL_USER7
 #define STR_NOFREE                  FL_USER18
 #define STR_FAKESTR                 FL_USER19
 
 // If none of these flags are set, str_modifiable() and str_independent()
 // can skip their respective slow paths.
-#define STR_UNMODIFIABLE_MASK (FL_FREEZE | STR_TMPLOCK | STR_CHILLED)
+#define STR_UNMODIFIABLE_MASK (FL_FREEZE | STR_TMPLOCK | STR_READLOCK | STR_CHILLED)
 #define STR_DEPENDANT_MASK (STR_UNMODIFIABLE_MASK | STR_SHARED | STR_NOFREE)
 
 enum ruby_rstring_private_flags {
@@ -81,8 +82,8 @@ VALUE rb_str_quote_unprintable(VALUE);
 char *rb_str_fill_terminator(VALUE str, const int termlen);
 void rb_str_change_terminator_length(VALUE str, const int oldtermlen, const int termlen);
 VALUE rb_str_locktmp_ensure(VALUE str, VALUE (*func)(VALUE), VALUE arg);
-VALUE rb_str_try_locktmp(VALUE str);
-void rb_str_try_unlocktmp(VALUE str, VALUE lock);
+VALUE rb_str_try_readlock(VALUE str);
+void rb_str_try_readunlock(VALUE str, VALUE lock);
 VALUE rb_str_chomp_string(VALUE str, VALUE chomp);
 VALUE rb_external_str_with_enc(VALUE str, rb_encoding *eenc);
 VALUE rb_str_cat_conv_enc_opts(VALUE newstr, rb_len_t ofs, const char *ptr, rb_len_t len,
