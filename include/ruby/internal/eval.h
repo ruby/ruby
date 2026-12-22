@@ -394,8 +394,8 @@ RBIMPL_ATTR_NONNULL(())
  *
  * @param[in,out]  orighash  Pointer to a target hash to split.
  * @return         An extracted keyword hash.
- * @post           Upon  successful return  `orighash` points  to another  hash
- *                 object, whose contents are the remainder of the operation.
+ * @post           Upon successful return `*orighash`  is a hash containing the
+ *                 non-symbol keys, or ::RUBY_Qfalse if there are none.
  * @note           The argument hash object is not modified.
  */
 VALUE rb_extract_keywords(VALUE *orighash);
