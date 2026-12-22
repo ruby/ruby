@@ -63,7 +63,8 @@ module ErrorHighlight
 
     else
       if (defined?(RubyVM::AbstractSyntaxTree::Node) && RubyVM::AbstractSyntaxTree::Node === obj) || # CRuby only
-         PrismCompat::Prism::Node === obj
+         PrismCompat::Prism::Node === obj ||
+         (defined?(::Prism::Node) && ::Prism::Node === obj)
         Spotter.new(obj, **opts).spot
       else
         raise TypeError, "Exception is expected"
