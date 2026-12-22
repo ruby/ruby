@@ -461,16 +461,14 @@ VALUE rb_const_get_from(VALUE space, ID name);
 /**
  * Names a constant.
  *
- * @param[out]  space          Target namespace.
- * @param[in]   name           Target name to query.
- * @param[in]   val            Value to define.
- * @exception   rb_eTypeError  `space` is not a module.
+ * @param[out]  space                   Target namespace.
+ * @param[in]   name                    Target name to query.
+ * @param[in]   val                     Value to define.
+ * @exception   rb_eTypeError           `space` is not a module.
+ * @exception   rb_eFrozenError         `space` is frozen.
+ * @exception   Ractor::IsolationError  `space` is owned by another Ractor.
  * @post        `name` is a constant under `space`, whose value is `val`.
  * @note        You can reassign.
- *
- * @internal
- *
- * Above description is in fact inaccurate.  This API interfaces with Ractors.
  */
 void rb_const_set(VALUE space, ID name, VALUE val);
 
