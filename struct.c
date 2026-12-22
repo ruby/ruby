@@ -224,13 +224,17 @@ struct_member_pos(VALUE s, VALUE name)
 }
 
 /*
+ *  :markup: markdown
+ *
  *  call-seq:
- *    StructClass::members -> array_of_symbols
+ *    <created_class>.members -> array_of_symbols
  *
- *  Returns the member names of the Struct descendant as an array:
+ *  Returns an array of the symbol member names in the created class:
  *
- *     Customer = Struct.new(:name, :address, :zip)
- *     Customer.members # => [:name, :address, :zip]
+ *  ```
+ *  Point = Struct.new(:x, :y)
+ *  Point.members # => [:x, :y]
+ *  ```
  *
  */
 
@@ -243,15 +247,19 @@ rb_struct_s_members_m(VALUE klass)
 }
 
 /*
+ *  :markup: markdown
+ *
  *  call-seq:
  *    members -> array_of_symbols
  *
- *  Returns the member names from +self+ as an array:
+ *  Returns an array of the symbol member names in an instance of the created class:
  *
- *     Customer = Struct.new(:name, :address, :zip)
- *     Customer.new.members # => [:name, :address, :zip]
+ *  ```
+ *  Point = Struct.new(:x, :y)
+ *  point = Point.new(2, 3) # => #<struct Point x=2, y=3>
+ *  point.members           # => [:x, :y]
+ *  ```
  *
- *  Related: #to_a.
  */
 
 static VALUE
@@ -2360,7 +2368,7 @@ rb_data_deconstruct_keys(VALUE s, VALUE keys)
  *    for given member names.
  *  - #dig: Returns the object in nested objects that is specified
  *    by a given member name and additional arguments.
- *  - #members: Returns an array of the member names.
+ *  - ::members and #members: Returns an array of the member names.
  *  - #select (aliased as #filter): Returns an array of member values from `self`,
  *    as selected by the given block.
  *  - #values_at: Returns an array containing values for given member names.
