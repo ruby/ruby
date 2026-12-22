@@ -304,15 +304,18 @@ char *rb_string_value_ptr(volatile VALUE *ptr);
 char *rb_string_value_cstr(volatile VALUE *ptr);
 
 /**
- * Identical  to rb_str_to_str(),  except it  additionally converts  the string
- * into default  external encoding.   Ruby has a  concept called  encodings.  A
- * string can  have different encoding  than the environment  expects.  Someone
- * has to make  sure its contents be converted to  something suitable.  This is
- * that routine.  Call it when necessary.
+ * Converts `obj` to the default external  encoding.  Ruby has a concept called
+ * encodings.   A  string can  have  different  encoding than  the  environment
+ * expects.  Someone  has to make sure  its contents be converted  to something
+ * suitable.  This is that routine.  Call it when necessary.
  *
- * @param[in]  obj            Target object.
- * @exception  rb_eTypeError  No implicit conversion to String.
- * @return     Converted ruby string of default external encoding.
+ * If  you   need  implicit   conversion  to   String  first,   consider  using
+ * ExportStringValue() instead.
+ *
+ * @param[in]  obj        Target string.
+ * @retval     obj        Conversion failed, or was unnecessary.
+ * @retval     otherwise  A copy of `obj`, in the default external encoding.
+ * @pre        `obj` must be a String.
  */
 VALUE rb_str_export(VALUE obj);
 
