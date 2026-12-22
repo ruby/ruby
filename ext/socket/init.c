@@ -532,6 +532,7 @@ wait_connectable(VALUE self, VALUE timeout, const struct sockaddr *sockaddr, int
     socklen_t sockerrlen;
     int fd = rb_io_descriptor(self);
 
+#ifndef _WIN32
     sockerrlen = (socklen_t)sizeof(sockerr);
     if (getsockopt(fd, SOL_SOCKET, SO_ERROR, (void *)&sockerr, &sockerrlen) < 0)
         return -1;
@@ -555,6 +556,7 @@ wait_connectable(VALUE self, VALUE timeout, const struct sockaddr *sockaddr, int
         errno = sockerr;
         return -1;
     }
+#endif
 
     /*
      * Stevens book says, successful finish turn on RB_WAITFD_OUT and
@@ -582,6 +584,15 @@ wait_connectable(VALUE self, VALUE timeout, const struct sockaddr *sockaddr, int
 
     if (revents < 0)
         return -1;
+
+#ifdef _WIN32
+    /*
+     * Asking Winsock for SO_ERROR right after a connection is established
+     * blocks for a timer tick (about 15ms).
+     */
+    if ((revents & RUBY_IO_WRITABLE) && !(revents & RUBY_IO_PRIORITY))
+        return 0;
+#endif
 
     sockerrlen = (socklen_t)sizeof(sockerr);
     if (getsockopt(fd, SOL_SOCKET, SO_ERROR, (void *)&sockerr, &sockerrlen) < 0)
