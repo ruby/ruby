@@ -236,10 +236,12 @@ VALUE rb_str_export_to_enc(VALUE obj, rb_encoding *enc);
 /**
  * Encoding conversion main routine.
  *
- * @param[in]  str   String to convert.
- * @param[in]  from  Source encoding.
- * @param[in]  to    Destination encoding.
- * @return     A copy of `str`, with conversion from `from` to `to` applied.
+ * @param[in]  str        String to convert.
+ * @param[in]  from       Source encoding.
+ * @param[in]  to         Destination encoding.
+ * @retval     str        Conversion failed, or was unnecessary.
+ * @retval     otherwise  A copy of `str`, with  conversion from `from` to `to`
+ *                        applied.
  * @note       `from` can be a null pointer.  `str`'s encoding is taken then.
  * @note       `to` can be a null pointer.  No-op then.
  */
