@@ -456,15 +456,15 @@ VALUE rb_big_modulo(VALUE x, VALUE y);
 VALUE rb_big_divmod(VALUE x, VALUE y);
 
 /**
- * Raises `x` to the powerof `y`.
+ * Raises `x` to the power of `y`.
  *
- * @param[in]  x  A bignum.
- * @param[in]  y  Arbitrary ruby object.
+ * @param[in]  x             A bignum.
+ * @param[in]  y             Arbitrary ruby object.
+ * @exception  rb_eArgError  The integer exponent or result is too large.
  * @return     What `x ** y` evaluates to.
  * @see        rb_num_coerce_bin()
- * @note       This can return  an instance of ::rb_cFloat, even  when both `x`
- *             and `y` are bignums.  Or an instance of ::rb_cRational, when for
- *             instance `y` is negative.
+ * @note       A floating-point  exponent can  produce a  Float or  Complex.  A
+ *             negative integer exponent can produce a Rational.
  */
 VALUE rb_big_pow(VALUE x, VALUE y);
 
