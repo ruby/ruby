@@ -76,16 +76,17 @@ int rb_memcicmp(const void *s1,const void *s2, rb_len_t n);
 void rb_match_busy(VALUE md);
 
 /**
- * Identical to rb_reg_nth_match(), except it just returns Boolean.  This could
- * skip allocating a  returning string, resulting in  reduced memory footprints
- * if applicable.
+ * Queries  whether  the  nth  capture   participated  in  the  match,  without
+ * allocating a string for the  captured substring.  This could skip allocating
+ * a returning string, resulting in reduced memory footprint if applicable.
  *
  * @param[in]  n              Match index.
  * @param[in]  md             An instance of ::rb_cMatch.
  * @exception  rb_eTypeError  `md` is not initialised.
  * @retval     RUBY_Qnil      There is no `n`-th capture.
- * @retval     RUBY_Qfalse    There is a `n`-th capture and is empty.
- * @retval     RUBY_Qtrue     There is a `n`-th capture that has something.
+ * @retval     RUBY_Qfalse    The  `n`-th capture  did not  participate in  the
+ *                            match.
+ * @retval     RUBY_Qtrue     The `n`-th capture matched (possibly empty).
  *
  */
 VALUE rb_reg_nth_defined(int n, VALUE md);
