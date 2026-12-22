@@ -122,6 +122,20 @@ class TestGemCommandsSetupCommand < Gem::TestCase
     assert_equal "\t#{default_bundler_bin_path}", out.shift
   end
 
+  def test_execute_does_not_use_predictable_temp_files
+    ENV["TMPDIR"] = File.join(@tempdir, "tmp")
+    Dir.mkdir ENV["TMPDIR"]
+
+    temp_files = ["gem.#{$$}", "gem.bat"].map {|name| File.join(ENV["TMPDIR"], name) }
+    temp_files.each {|file| File.write file, "from another user" }
+
+    @cmd.execute
+
+    temp_files.each {|file| assert_equal "from another user", File.read(file) }
+    assert_equal temp_files.sort, Dir[File.join(ENV["TMPDIR"], "*")].sort
+    assert_match(/\A#!/, File.read(default_gem_bin_path))
+  end
+
   def test_env_shebang_flag
     gem_bin_path = gem_install "a"
     write_file gem_bin_path do |io|
