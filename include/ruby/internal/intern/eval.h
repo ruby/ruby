@@ -47,11 +47,15 @@ void rb_exc_raise(VALUE exc);
 
 RBIMPL_ATTR_NORETURN()
 /**
- * Identical to rb_fatal(), except it  raises the passed exception instance as-
- * is instead of creating new one.
+ * Identical  to  rb_fatal(),  except  it  obtains  the  raising  exception  as
+ * rb_exc_raise() does instead of from string interpretation.
  *
- * @param[in]  exc  An instance of a subclass of ::rb_eException.
- * @exception  exc  What is passed.
+ * @param[in]  exc            An exception class, an exception instance, nil,
+ *                            or an object responding to `exception`.
+ * @exception  rb_eTypeError  `exc` has no `exception` method or the method
+ *                            returns something other than an exception.
+ * @exception  rb_eException  The resulting exception, or an exception raised
+ *                            while obtaining it.
  * @note       It never returns.
  *
  * @internal
