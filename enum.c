@@ -2188,8 +2188,8 @@ rb_nmin_run(VALUE obj, VALUE num, int by, int rev, int ary)
     }
     else {
         RARRAY_PTR_USE(result, ptr, {
-            ruby_qsort(ptr, RARRAY_LEN(result), sizeof(VALUE),
-                       m->cmpfunc, (void *)m);
+            rb_qsort_in_place(ptr, RARRAY_LEN(result), sizeof(VALUE),
+                              m->cmpfunc, (void *)m);
         });
     }
     if (rev) {
