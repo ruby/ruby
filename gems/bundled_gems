@@ -37,7 +37,7 @@ ostruct             0.6.3   https://github.com/ruby/ostruct
 pstore              0.3.0   https://github.com/ruby/pstore
 benchmark           0.5.0   https://github.com/ruby/benchmark
 logger              1.7.0   https://github.com/ruby/logger
-rdoc                8.1.0   https://github.com/ruby/rdoc
+rdoc                8.2.0   https://github.com/ruby/rdoc
 prism               2.3.0   https://github.com/ruby/prism 7ff20e7095fc78a5aaec89b007885295c77c1f7e
 win32ole            1.9.3   https://github.com/ruby/win32ole
 irb                 1.19.0  https://github.com/ruby/irb
