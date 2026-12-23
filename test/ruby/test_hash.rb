@@ -2221,6 +2221,38 @@ class TestHashOnly < Test::Unit::TestCase
     assert_operator ObjectSpace.memsize_of(h), :<, big/10
   end
 
+  def test_memory_size_after_delete_at_shrink_threshold
+    require 'objspace'
+    [4, 8, 16, 64, 256].each do |n|
+      h = {}
+      (2 * n + 1).times {|i| h[i] = i}
+      big = ObjectSpace.memsize_of(h)
+      (n...(2 * n + 1)).each {|i| h.delete(i)}
+      shrunk = ObjectSpace.memsize_of(h)
+      assert_operator shrunk, :<, big, "Hash should shrink at n=#{n}"
+      assert_equal (0...n).map {|i| [i, i]}, h.to_a
+
+      h[2 * n + 1] = true
+      h.delete(2 * n + 1)
+      assert_equal shrunk, ObjectSpace.memsize_of(h)
+    end
+
+    # Repeated delete/insert at minimum ST capacity (4 slots) preserves order
+    h = {}
+    9.times {|i| h[i] = i}
+    (1...9).each {|i| h.delete(i)}
+    min_mem = ObjectSpace.memsize_of(h)
+    10.times do |i|
+      h[100 + i] = i
+      h.delete(100 + i)
+    end
+    assert_equal [[0, 0]], h.to_a
+    assert_equal min_mem, ObjectSpace.memsize_of(h)
+    h.delete(0)
+    assert_equal({}, h)
+    assert_equal min_mem, ObjectSpace.memsize_of(h)
+  end
+
   def test_wrapper
     bug9381 = '[ruby-core:59638] [Bug #9381]'
 
