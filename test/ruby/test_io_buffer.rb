@@ -7,14 +7,6 @@ require '-test-/io_buffer'
 require "-test-/memory_view"
 
 class TestIOBuffer < Test::Unit::TestCase
-  experimental = Warning[:experimental]
-  begin
-    Warning[:experimental] = false
-    IO::Buffer.new(0)
-  ensure
-    Warning[:experimental] = experimental
-  end
-
   def assert_negative(value)
     assert(value < 0, "Expected #{value} to be negative!")
   end
@@ -25,6 +17,10 @@ class TestIOBuffer < Test::Unit::TestCase
 
   def test_version
     assert_equal 4, IO::Buffer::VERSION
+  end
+
+  def test_no_experimental_warning
+    assert_in_out_err(["-W:experimental"], "IO::Buffer.new(1); IO::Buffer.for('test')", [], [])
   end
 
   def test_buffer_and_slice_share_view_interface
