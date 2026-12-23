@@ -120,10 +120,22 @@ static char *w32_getenv(const char *name, UINT cp);
 #define enough_to_put(n) (--(n) >= 0)
 
 #ifdef WIN32_DEBUG
-#define Debug(something) something
+static char debug_flag = 0;
 #else
-#define Debug(something) /* nothing */
+static const char debug_flag = 0;
 #endif
+
+#define DEBUG_PRINT(fmt, ...) \
+    if (debug_flag) { \
+        fprintf(stderr, "%s: " fmt, RUBY_FUNCTION_NAME_STRING, __VA_ARGS__); \
+        fflush(stderr); \
+    } else {}
+#define DEBUG_PAUSE(fmt, ...) do { \
+        DEBUG_PRINT(fmt, __VA_ARGS__); \
+        if (debug_flag == 'P') { \
+            for (int c; (c = getchar()) != EOF && c != '\n';); \
+        } \
+    } while (0)
 
 #define TO_SOCKET(x)	_get_osfhandle(x)
 
@@ -907,6 +919,13 @@ rb_w32_sysinit(int *argc, char ***argv)
 
     // Initialize Winsock
     StartSockets();
+
+#ifdef WIN32_DEBUG
+    {
+        const char *debug_env = getenv("RUBY_W32_DEBUG");
+        debug_flag = debug_env ? *debug_env : 0;
+    }
+#endif
 }
 
 char *
@@ -6549,12 +6568,12 @@ rb_w32_asynchronize(asynchronous_func_t func, uintptr_t self,
 
                 memset(&m, 0, sizeof(m));
                 if (!VirtualQuery(arg.stackaddr, &m, sizeof(m))) {
-                    Debug(fprintf(stderr, "couldn't get stack base:%p:%d\n",
-                                  arg.stackaddr, GetLastError()));
+                    DEBUG_PRINT("couldn't get stack base:%p:%lu\n",
+                                arg.stackaddr, GetLastError());
                 }
                 else if (!VirtualFree(m.AllocationBase, 0, MEM_RELEASE)) {
-                    Debug(fprintf(stderr, "couldn't release stack:%p:%d\n",
-                                  m.AllocationBase, GetLastError()));
+                    DEBUG_PRINT("couldn't release stack:%p:%lu\n",
+                                m.AllocationBase, GetLastError());
                 }
                 errno = EINTR;
             }
@@ -6968,21 +6987,8 @@ rb_w32_pipe(int fds[2])
     int fdRead, fdWrite;
     int ret;
 
-#if defined(W32_PIPE_DEBUG) && W32_PIPE_DEBUG+0
     /* Debug code for manual testing */
     const char *const pipe_name = name + rb_strlen_lit("//./pipe/");
-    const char *debug_env = getenv("RB_W32_PIPE_DEBUG");
-    const char debug = !debug_env ? 0 : *debug_env;
-# define DEBUG_PAUSE(fmt, ...) \
-    if (debug) { \
-        fprintf(stderr, "w32_pipe: " fmt, __VA_ARGS__); fflush(stderr); \
-        if (debug == 'P' && fmt[0] != '!') { \
-            for (int c; (c = getchar()) != EOF && c != '\n';); \
-        } \
-    }
-#else
-# define DEBUG_PAUSE(...) /* nothing */
-#endif
 
     memcpy(name, prefix, width_of_prefix);
     int pos = width_of_prefix;
@@ -7006,7 +7012,7 @@ rb_w32_pipe(int fds[2])
         }
         if (hRead == INVALID_HANDLE_VALUE) {
             DWORD err = GetLastError();
-            DEBUG_PAUSE("!failed to create %s: %u\n", pipe_name, err);
+            DEBUG_PRINT("failed to create %s: %lu\n", pipe_name, err);
             switch (err) {
               case ERROR_PIPE_BUSY:
                 errno = EMFILE;
@@ -7030,7 +7036,7 @@ rb_w32_pipe(int fds[2])
             /* the pipe was stolen? */
             DWORD err = GetLastError();
             CloseHandle(hRead);
-            DEBUG_PAUSE("!failed to connect %s: %u\n", pipe_name, err);
+            DEBUG_PRINT("failed to connect %s: %lu\n", pipe_name, err);
             if (--retry > 0) continue;
             errno = map_errno(err);
             return -1;
