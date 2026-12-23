@@ -179,7 +179,7 @@ bsock_close_write(VALUE sock)
  * local system documentation for details.
  *
  * **Parameters**
-
+ *
  * * +level+ is an integer, usually one of the SOL_ constants such as
  *   Socket::SOL_SOCKET, or a protocol level.
  *   A string or symbol of the name, possibly without prefix, is also
