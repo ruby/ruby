@@ -29,7 +29,7 @@ extern size_t onig_region_memsize(const struct re_registers *regs);
 
 #include <stdbool.h>
 
-#define STRSCAN_VERSION "3.2.0"
+#define STRSCAN_VERSION "3.2.1"
 
 
 #ifdef HAVE_RB_DEPRECATE_CONSTANT
