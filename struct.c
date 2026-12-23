@@ -1765,34 +1765,47 @@ rb_struct_size(VALUE s)
 }
 
 /*
- * call-seq:
- *   dig(name, *identifiers) -> object
- *   dig(n, *identifiers) -> object
+ * :markup: markdown
+ *
+ *  call-seq:
+ *    dig(name, *identifiers) -> object
+ *    dig(n, *identifiers) -> object
  *
  *  Finds and returns an object among nested objects.
  *  The nested objects may be instances of various classes.
  *  See {Dig Methods}[rdoc-ref:dig_methods.rdoc].
  *
+ *  With symbol or string argument `name` given,
+ *  returns the object specified by `name` and `identifiers`:
  *
- *  Given symbol or string argument +name+,
- *  returns the object that is specified by +name+ and +identifiers+:
+ *  ```
+ *  Foo = Struct.new(:a)
+ *  x = Foo.new({b: [1, 2, 3]})
+ *  # => #<struct Foo a={b: [1, 2, 3]}>
+ *  y = Foo.new(x)
+ *  # => #<struct Foo a=#<struct Foo a={b: [1, 2, 3]}>>
+ *  y.dig('a')           # => #<struct Foo a={b: [1, 2, 3]}>
+ *  y.dig(:a, :a)        # => {b: [1, 2, 3]}
+ *  y.dig(:a, :a, :b)    # => [1, 2, 3]
+ *  y.dig(:a, :a, :b, 0) # => 1
+ *  y.dig(:b, 0)         # => nil
+ *  ```
  *
- *   Foo = Struct.new(:a)
- *   f = Foo.new(Foo.new({b: [1, 2, 3]}))
- *   f.dig(:a) # => #<struct Foo a={b: [1, 2, 3]}>
- *   f.dig(:a, :a) # => {b: [1, 2, 3]}
- *   f.dig(:a, :a, :b) # => [1, 2, 3]
- *   f.dig(:a, :a, :b, 0) # => 1
- *   f.dig(:b, 0) # => nil
+ *  With non-negative integer argument `n` given,
+ *  returns the object specified by `n` and `identifiers`:
  *
- *  Given integer argument +n+,
- *  returns the object that is specified by +n+ and +identifiers+:
+ *  ```
+ *  y.dig(0)
+ *  # => #<struct Foo a={b: [1, 2, 3]}>
+ *  ```
  *
- *   f.dig(0) # => #<struct Foo a={b: [1, 2, 3]}>
- *   f.dig(0, 0) # => {b: [1, 2, 3]}
- *   f.dig(0, 0, :b) # => [1, 2, 3]
- *   f.dig(0, 0, :b, 0) # => 1
- *   f.dig(:b, 0) # => nil
+ *  With negative integer argument `n` given,
+ *  counts backward from the last member in `self`:
+ *
+ *  ```
+ *  y.dig(-1)
+ *  # => #<struct Foo a={b: [1, 2, 3]}>
+ *  ```
  *
  */
 
