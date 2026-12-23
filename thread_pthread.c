@@ -1399,7 +1399,7 @@ ruby_stack_overflowed_p(const rb_execution_context_t *ec, const void *addr)
     }
     else {
         if (size > (size_t)base) size = (size_t)base;
-        if (addr > (void *)((char *)base - size) && addr <= base) return 1;
+        if (addr >= (void *)((char *)base - size) && addr <= base) return 1;
     }
     return 0;
 }
