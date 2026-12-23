@@ -4248,6 +4248,16 @@ sockaddr_eql(int af, const sockaddr_any *sock1, int len1,
         int cap = (len1 < len2 ? len1 : len2) -
             (int)offsetof(struct sockaddr_un, sun_path);
         if (strncmp(s1->sun_path, s2->sun_path, cap) != 0) return FALSE;
+
+        ULONG peer_pid = 0;
+        DWORD peer_size = 0;
+        int result = WSAIoctl(rsock, SIO_AF_UNIX_GETPEERPID, NULL, 0,
+                              &peer_pid, sizeof(peer_pid),
+                              &peer_size, NULL, NULL);
+        if (result == SOCKET_ERROR) return FALSE;
+        DEBUG_PRINT("Peer-ID = %lu (%lu bytes)\n", peer_pid, peer_size);
+        if (peer_size && peer_size != sizeof(peer_pid)) return FALSE;
+        if (peer_pid != rb_w32_getpid()) return FALSE;
         break;
       }
 #endif
