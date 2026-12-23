@@ -338,7 +338,8 @@ unblock_function_set(rb_thread_t *th, rb_unblock_function_t *func, void *arg, in
             }
         }
         else {
-            RUBY_VM_CHECK_INTS(th->ec);
+            // blocking from here: an :on_blocking interrupt is due
+            RUBY_VM_CHECK_INTS_BLOCKING(th->ec);
         }
         if (flags & RB_NOGVL_PENDING_INTR_FAIL) {
             if (!rb_threadptr_pending_interrupt_empty_p(th)) {
@@ -1271,6 +1272,8 @@ thread_join_sleep(VALUE arg)
         end = rb_hrtime_add(*limit, rb_hrtime_now());
     }
 
+    RUBY_VM_CHECK_INTS_BLOCKING(th->ec); // also before the first sleep
+
     while (!thread_finished(target_th)) {
         VALUE scheduler = rb_fiber_scheduler_current_for_threadptr(th);
 
@@ -2147,6 +2150,8 @@ thread_io_wait_events(rb_thread_t *th, int fd, int events, const struct timeval 
 
         enum thread_sched_waiting_flag flags = waitfd_to_waiting_flag(events);
         if (known_not_ready) flags |= thread_sched_waiting_io_force;
+
+        RUBY_VM_CHECK_INTS_BLOCKING(th->ec); // as on entering a blocking region
 
         switch (thread_sched_wait_events(TH_SCHED(th), th, fd, flags, prel)) {
           case thread_sched_wait_event:

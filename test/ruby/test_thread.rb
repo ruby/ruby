@@ -923,6 +923,41 @@ class TestThread < Test::Unit::TestCase
     assert_equal(:ok, r)
   end
 
+  # An interrupt which is already pending must stop the blocking operation
+  # (without that, the operations wait forever).
+  def assert_handle_interrupt_blocking_pending(mn_threads)
+    assert_separately([{'RUBY_MN_THREADS' => mn_threads}], "#{<<~"begin;"}\n#{<<~'end;'}")
+    begin;
+      Thread.report_on_exception = false
+      r, _w = IO.pipe
+      m = Thread::Mutex.new.lock
+      sleeper = Thread.new { sleep }
+      {
+        read: -> { r.read(1) },
+        sysread: -> { r.sysread(1) },
+        wait_readable: -> { r.wait_readable },
+        lock: -> { m.lock },
+        join: -> { sleeper.join },
+      }.each do |name, blocking|
+        th = Thread.new do
+          Thread.handle_interrupt(RuntimeError => :on_blocking) do
+            Thread.current.raise RuntimeError, "pending"
+            blocking.call
+          end
+        end
+        assert_raise_with_message(RuntimeError, "pending", name.to_s) { th.join }
+      end
+    end;
+  end
+
+  def test_handle_interrupt_blocking_pending
+    assert_handle_interrupt_blocking_pending(nil)
+  end
+
+  def test_handle_interrupt_blocking_pending_mn_threads
+    assert_handle_interrupt_blocking_pending('2')
+  end
+
   def test_handle_interrupt_masks_sigint
     assert_in_out_err([], <<-INPUT, %w(outer false), [])
       waiting = Thread::Queue.new

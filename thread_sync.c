@@ -339,6 +339,11 @@ do_mutex_lock(struct mutex_args *args, int interruptible_p)
             rb_raise(rb_eThreadError, "deadlock; recursive locking");
         }
 
+        if (interruptible_p) {
+            RUBY_VM_CHECK_INTS_BLOCKING(ec); // also before the first sleep
+            if (!mutex->ec_serial) mutex_set_owner(mutex, th, ec_serial); // unlocked meanwhile
+        }
+
         while (mutex->ec_serial != ec_serial) {
             VM_ASSERT(mutex->ec_serial != 0);
 
