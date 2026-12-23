@@ -339,7 +339,7 @@ proc_entry_ptr(VALUE proc_entry)
  * If a block is given, it will be used to calculate the size of
  * the enumerator without the need to iterate it (see Enumerator#size).
  *
- * === Examples
+ * Examples:
  *
  *   str = "xyz"
  *
@@ -593,7 +593,7 @@ enumerator_block_call(VALUE obj, rb_block_call_func *func, VALUE arg)
  * Iterates over the block according to how this Enumerator was constructed.
  * If no block and no arguments are given, returns self.
  *
- * === Examples
+ * Examples:
  *
  *   "Hello, world!".scan(/\w+/)                     #=> ["Hello", "world"]
  *   "Hello, world!".to_enum(:scan, /\w+/).to_a      #=> ["Hello", "world"]
