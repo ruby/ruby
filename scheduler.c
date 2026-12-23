@@ -174,8 +174,9 @@ rb_fiber_scheduler_interrupt_target_invalidate(VALUE self)
 typedef enum {
     RB_FIBER_SCHEDULER_BLOCKING_OPERATION_STATUS_QUEUED,    // Submitted but not started
     RB_FIBER_SCHEDULER_BLOCKING_OPERATION_STATUS_EXECUTING, // Currently running
+    RB_FIBER_SCHEDULER_BLOCKING_OPERATION_STATUS_CANCELLING, // Cancelled, but still running
     RB_FIBER_SCHEDULER_BLOCKING_OPERATION_STATUS_COMPLETED, // Finished (success/error)
-    RB_FIBER_SCHEDULER_BLOCKING_OPERATION_STATUS_CANCELLED  // Cancelled
+    RB_FIBER_SCHEDULER_BLOCKING_OPERATION_STATUS_CANCELLED  // Cancelled, and not running
 } rb_fiber_blocking_operation_status_t;
 
 struct rb_fiber_scheduler_blocking_operation {
@@ -190,6 +191,9 @@ struct rb_fiber_scheduler_blocking_operation {
 
     // Execution status
     volatile rb_atomic_t status;
+
+    // Used to detect if the thread executing the operation was lost due to fork.
+    rb_serial_t fork_generation;
 };
 
 static size_t
@@ -224,6 +228,7 @@ blocking_operation_alloc(VALUE klass)
     blocking_operation->flags = 0;
     blocking_operation->state = NULL;
     blocking_operation->status = RB_FIBER_SCHEDULER_BLOCKING_OPERATION_STATUS_QUEUED;
+    blocking_operation->fork_generation = GET_VM()->fork_gen;
 
     return obj;
 }
@@ -237,6 +242,64 @@ get_blocking_operation(VALUE obj)
     rb_fiber_scheduler_blocking_operation_t *blocking_operation;
     TypedData_Get_Struct(obj, rb_fiber_scheduler_blocking_operation_t, &blocking_operation_data_type, blocking_operation);
     return blocking_operation;
+}
+
+/*
+ * Mark an executing operation as finished. The waiting fiber may continue as soon
+ * as the status changes, so the state must not be used after that.
+ *
+ * Returns whether the operation completed without being cancelled.
+ */
+static bool
+blocking_operation_finish(rb_fiber_scheduler_blocking_operation_t *blocking_operation)
+{
+    rb_atomic_t expected = RB_FIBER_SCHEDULER_BLOCKING_OPERATION_STATUS_EXECUTING;
+    if (RUBY_ATOMIC_CAS(blocking_operation->status, expected, RB_FIBER_SCHEDULER_BLOCKING_OPERATION_STATUS_COMPLETED) == expected) {
+        return true;
+    }
+
+    // Was cancelled during execution:
+    blocking_operation->state->saved_errno = EINTR;
+    RUBY_ATOMIC_SET(blocking_operation->status, RB_FIBER_SCHEDULER_BLOCKING_OPERATION_STATUS_CANCELLED);
+    return false;
+}
+
+static void
+blocking_operation_interrupt_thread(void *thread)
+{
+    rb_threadptr_interrupt(thread);
+}
+
+struct blocking_operation_call_arguments {
+    rb_fiber_scheduler_blocking_operation_t *blocking_operation;
+    rb_unblock_function_t *unblock_function;
+    void *data2;
+};
+
+static VALUE
+blocking_operation_call_nogvl(VALUE _arguments)
+{
+    struct blocking_operation_call_arguments *arguments = (void *)_arguments;
+    rb_fiber_scheduler_blocking_operation_t *blocking_operation = arguments->blocking_operation;
+
+    // The operation must be executed here, not offloaded again:
+    int flags = blocking_operation->flags & ~RB_NOGVL_OFFLOAD_SAFE;
+
+    blocking_operation->state->result = rb_nogvl(blocking_operation->function, blocking_operation->data,
+                                         arguments->unblock_function, arguments->data2, flags);
+    blocking_operation->state->saved_errno = rb_errno();
+
+    return Qnil;
+}
+
+static VALUE
+blocking_operation_call_ensure(VALUE _arguments)
+{
+    struct blocking_operation_call_arguments *arguments = (void *)_arguments;
+
+    blocking_operation_finish(arguments->blocking_operation);
+
+    return Qnil;
 }
 
 /*
@@ -264,17 +327,26 @@ blocking_operation_call(VALUE self)
         rb_raise(rb_eRuntimeError, "Blocking operation has no result object!");
     }
 
+    struct blocking_operation_call_arguments arguments = {
+        .blocking_operation = blocking_operation,
+        .unblock_function = blocking_operation->unblock_function,
+        .data2 = blocking_operation->data2,
+    };
+
+    // Cancelling the operation must interrupt this thread, which then calls the
+    // original unblock function if required:
+    blocking_operation->unblock_function = blocking_operation_interrupt_thread;
+    blocking_operation->data2 = GET_THREAD();
+
     // Mark as executing
-    blocking_operation->status = RB_FIBER_SCHEDULER_BLOCKING_OPERATION_STATUS_EXECUTING;
+    rb_atomic_t expected = RB_FIBER_SCHEDULER_BLOCKING_OPERATION_STATUS_QUEUED;
+    if (RUBY_ATOMIC_CAS(blocking_operation->status, expected, RB_FIBER_SCHEDULER_BLOCKING_OPERATION_STATUS_EXECUTING) != expected) {
+        rb_raise(rb_eRuntimeError, "Blocking operation has already been executed!");
+    }
 
-    // Execute the blocking operation without GVL
-    blocking_operation->state->result = rb_nogvl(blocking_operation->function, blocking_operation->data,
-                                         blocking_operation->unblock_function, blocking_operation->data2,
-                                         blocking_operation->flags);
-    blocking_operation->state->saved_errno = rb_errno();
-
-    // Mark as completed
-    blocking_operation->status = RB_FIBER_SCHEDULER_BLOCKING_OPERATION_STATUS_COMPLETED;
+    // Execute the blocking operation without GVL. This may raise, e.g. if the
+    // thread is killed, but the operation must always be marked as finished:
+    rb_ensure(blocking_operation_call_nogvl, (VALUE)&arguments, blocking_operation_call_ensure, (VALUE)&arguments);
 
     return Qnil;
 }
@@ -329,16 +401,7 @@ rb_fiber_scheduler_blocking_operation_execute(rb_fiber_scheduler_blocking_operat
     blocking_operation->state->result = blocking_operation->function(blocking_operation->data);
     blocking_operation->state->saved_errno = errno;
 
-    // Atomically transition to completed (unless cancelled during execution)
-    expected = RB_FIBER_SCHEDULER_BLOCKING_OPERATION_STATUS_EXECUTING;
-    if (RUBY_ATOMIC_CAS(blocking_operation->status, expected, RB_FIBER_SCHEDULER_BLOCKING_OPERATION_STATUS_COMPLETED) == expected) {
-        // Successfully completed
-        return 0;
-    } else {
-        // Was cancelled during execution
-        blocking_operation->state->saved_errno = EINTR;
-        return -1;
-    }
+    return blocking_operation_finish(blocking_operation) ? 0 : -1;
 }
 
 /*
@@ -1223,6 +1286,102 @@ rb_fiber_scheduler_address_resolve(VALUE scheduler, VALUE hostname)
     return rb_check_funcall(scheduler, id_address_resolve, 1, arguments);
 }
 
+static void *
+blocking_operation_pause(void *_)
+{
+    rb_nativethread_lock_t lock;
+    rb_nativethread_cond_t condition;
+
+    rb_native_mutex_initialize(&lock);
+    rb_native_cond_initialize(&condition);
+
+    rb_native_mutex_lock(&lock);
+    rb_native_cond_timedwait(&condition, &lock, 1);
+    rb_native_mutex_unlock(&lock);
+
+    rb_native_cond_destroy(&condition);
+    rb_native_mutex_destroy(&lock);
+
+    return NULL;
+}
+
+/*
+ * Ensure the operation is not executing, and never will be. It uses memory owned
+ * by the waiting fiber, so this must be done before the fiber can continue.
+ *
+ * Returns whether the operation was executed.
+ */
+static bool
+blocking_operation_stop(rb_fiber_scheduler_blocking_operation_t *blocking_operation)
+{
+    rb_atomic_t status = RUBY_ATOMIC_CAS(blocking_operation->status, RB_FIBER_SCHEDULER_BLOCKING_OPERATION_STATUS_QUEUED, RB_FIBER_SCHEDULER_BLOCKING_OPERATION_STATUS_CANCELLED);
+
+    if (status == RB_FIBER_SCHEDULER_BLOCKING_OPERATION_STATUS_QUEUED) {
+        return false;
+    }
+
+    // Normally, the scheduler has already waited for the operation to finish. If
+    // not, no other exception can be raised until it has finished.
+    rb_execution_context_t *ec = GET_EC();
+    rb_atomic_t saved_interrupt_mask = ec->interrupt_mask;
+    ec->interrupt_mask = ~(rb_atomic_t)0;
+
+    while (true) {
+        status = RUBY_ATOMIC_CAS(blocking_operation->status, RB_FIBER_SCHEDULER_BLOCKING_OPERATION_STATUS_EXECUTING, RB_FIBER_SCHEDULER_BLOCKING_OPERATION_STATUS_CANCELLING);
+
+        if (status != RB_FIBER_SCHEDULER_BLOCKING_OPERATION_STATUS_EXECUTING &&
+            status != RB_FIBER_SCHEDULER_BLOCKING_OPERATION_STATUS_CANCELLING) {
+            break;
+        }
+
+        if (blocking_operation->fork_generation != GET_VM()->fork_gen) {
+            // The thread executing the operation doesn't exist in this process.
+            break;
+        }
+
+        // The operation can miss this if it hasn't blocked yet, so keep trying:
+        rb_thread_call_unblock_function(blocking_operation->unblock_function, blocking_operation->data2);
+
+        rb_nogvl(blocking_operation_pause, NULL, NULL, NULL, RB_NOGVL_INTR_FAIL);
+    }
+
+    ec->interrupt_mask = saved_interrupt_mask;
+
+    return true;
+}
+
+struct blocking_operation_wait_arguments {
+    VALUE scheduler;
+    VALUE blocking_operation;
+    bool executed;
+};
+
+static VALUE
+blocking_operation_wait_call(VALUE _arguments)
+{
+    struct blocking_operation_wait_arguments *arguments = (void *)_arguments;
+
+    return rb_funcall(arguments->scheduler, id_blocking_operation_wait, 1, arguments->blocking_operation);
+}
+
+static VALUE
+blocking_operation_wait_ensure(VALUE _arguments)
+{
+    struct blocking_operation_wait_arguments *arguments = (void *)_arguments;
+    rb_fiber_scheduler_blocking_operation_t *operation = get_blocking_operation(arguments->blocking_operation);
+
+    arguments->executed = blocking_operation_stop(operation);
+
+    // Invalidate the operation now that we're done with it
+    operation->function = NULL;
+    operation->state = NULL;
+    operation->data = NULL;
+    operation->data2 = NULL;
+    operation->unblock_function = NULL;
+
+    return Qnil;
+}
+
 /*
  *  Document-method: Fiber::Scheduler#blocking_operation_wait
  *  call-seq: blocking_operation_wait(blocking_operation)
@@ -1239,6 +1398,11 @@ rb_fiber_scheduler_address_resolve(VALUE scheduler, VALUE hostname)
  *     def blocking_operation_wait(blocking_operation)
  *       Thread.new { blocking_operation.call }.join
  *     end
+ *
+ *  If this method returns or raises an exception while the blocking operation is still
+ *  executing, Ruby interrupts the operation and blocks the current thread until it has
+ *  finished. The scheduler should avoid this by waiting for the operation itself, so that
+ *  other fibers can run in the meantime.
  */
 VALUE rb_fiber_scheduler_blocking_operation_wait(VALUE scheduler, void* (*function)(void *), void *data, rb_unblock_function_t *unblock_function, void *data2, int flags, struct rb_fiber_scheduler_blocking_operation_state *state)
 {
@@ -1250,24 +1414,19 @@ VALUE rb_fiber_scheduler_blocking_operation_wait(VALUE scheduler, void* (*functi
     // Create a new BlockingOperation with the blocking operation
     VALUE blocking_operation = rb_fiber_scheduler_blocking_operation_new(function, data, unblock_function, data2, flags, state);
 
-    VALUE result = rb_funcall(scheduler, id_blocking_operation_wait, 1, blocking_operation);
+    struct blocking_operation_wait_arguments arguments = {
+        .scheduler = scheduler,
+        .blocking_operation = blocking_operation,
+        .executed = false,
+    };
 
-    // Get the operation data to check if it was executed
-    rb_fiber_scheduler_blocking_operation_t *operation = get_blocking_operation(blocking_operation);
-    rb_atomic_t current_status = RUBY_ATOMIC_LOAD(operation->status);
-
-    // Invalidate the operation now that we're done with it
-    operation->function = NULL;
-    operation->state = NULL;
-    operation->data = NULL;
-    operation->data2 = NULL;
-    operation->unblock_function = NULL;
+    VALUE result = rb_ensure(blocking_operation_wait_call, (VALUE)&arguments, blocking_operation_wait_ensure, (VALUE)&arguments);
 
     // Ensure that the blocking operation remains visible until this point:
     RB_GC_GUARD(blocking_operation);
 
     // If the blocking operation was never executed, return Qundef to signal the caller to use rb_nogvl instead
-    if (current_status == RB_FIBER_SCHEDULER_BLOCKING_OPERATION_STATUS_QUEUED) {
+    if (!arguments.executed) {
         return Qundef;
     }
 
@@ -1372,7 +1531,7 @@ rb_fiber_scheduler_blocking_operation_cancel(rb_fiber_scheduler_blocking_operati
 
         case RB_FIBER_SCHEDULER_BLOCKING_OPERATION_STATUS_EXECUTING:
             // Work is running - mark cancelled AND call unblock function
-            if (RUBY_ATOMIC_CAS(blocking_operation->status, current_state, RB_FIBER_SCHEDULER_BLOCKING_OPERATION_STATUS_CANCELLED) != current_state) {
+            if (RUBY_ATOMIC_CAS(blocking_operation->status, current_state, RB_FIBER_SCHEDULER_BLOCKING_OPERATION_STATUS_CANCELLING) != current_state) {
                 // State changed between load and CAS - operation may have completed:
                 return 0;
             }
@@ -1385,6 +1544,7 @@ rb_fiber_scheduler_blocking_operation_cancel(rb_fiber_scheduler_blocking_operati
             // Cancelled during execution (unblock function called):
             return 1;
 
+        case RB_FIBER_SCHEDULER_BLOCKING_OPERATION_STATUS_CANCELLING:
         case RB_FIBER_SCHEDULER_BLOCKING_OPERATION_STATUS_COMPLETED:
         case RB_FIBER_SCHEDULER_BLOCKING_OPERATION_STATUS_CANCELLED:
             // Already finished or cancelled:

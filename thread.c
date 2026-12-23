@@ -1772,6 +1772,37 @@ rb_thread_resolve_unblock_function(rb_unblock_function_t **unblock_function, voi
     return false;
 }
 
+/*
+ * Call a resolved unblock function for an operation which may be about to finish
+ * on another thread. The GVL must be held, so that the other thread can't exit, and
+ * this must be retried until the operation has finished.
+ *
+ * Unlike calling ubf_select directly, this doesn't register the thread to be woken
+ * up repeatedly, as it would remain registered if it had already left the blocking
+ * region.
+ */
+void
+rb_thread_call_unblock_function(rb_unblock_function_t *unblock_function, void *data2)
+{
+    if (!unblock_function) return;
+
+#ifdef USE_UBF_LIST
+    if (unblock_function == ubf_select) {
+        rb_thread_t *th = data2;
+        if (!th) return;
+
+        rb_native_mutex_lock(&th->interrupt_lock);
+        if (th->unblock.func) {
+            ubf_wakeup_thread(th);
+        }
+        rb_native_mutex_unlock(&th->interrupt_lock);
+        return;
+    }
+#endif
+
+    unblock_function(data2);
+}
+
 void *
 rb_nogvl(void *(*func)(void *), void *data1,
          rb_unblock_function_t *ubf, void *data2,
