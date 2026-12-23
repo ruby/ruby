@@ -5683,6 +5683,64 @@ class TestString < Test::Unit::TestCase
     end
   end
 
+  def test_locked_string_contents_are_not_shared
+    size = 5000
+    {
+      dup: :dup.to_proc,
+      clone: :clone.to_proc,
+      new: ->(string) {String.new(string)},
+      replace: ->(string) {(+"").replace(string)},
+      b: :b.to_proc,
+      frozen: ->(string) {string.dup.freeze},
+      suffix: ->(string) {string[0..]},
+      substring: ->(string) {string[0, size - 1]},
+      split: ->(string) {string.split("|").first},
+      match: ->(string) {string.match(/A+/)[0]},
+      match_string: ->(string) {string.match(/A/).string},
+      buffer: ->(string) {IO::Buffer.for(string)},
+    }.each do |name, operation|
+      [false, true].each do |shared|
+        string = "A" * size
+        copy = nil
+        IO::Buffer.for(string) do |buffer|
+          # Copying the string into a buffer without the GVL can also share it:
+          Bug::String.no_gvl_safe_acquire_release(string) if shared
+          copy = operation.call(string)
+          buffer.set_string("BBB")
+        end
+        copy = copy.get_string if copy.is_a?(IO::Buffer)
+
+        assert_equal "AAA", copy[0, 3], "#{name}, shared: #{shared}"
+        assert_equal "BBB", string[0, 3], "#{name}, shared: #{shared}"
+      end
+    end
+  end
+
+  def test_locked_string_contents_are_not_shared_while_reading
+    IO.pipe do |reader, writer|
+      string = "A" * 5000
+      thread = Thread.new {reader.sysread(5000, string)}
+      begin
+        Thread.pass until thread.stop?
+        copy = string.dup
+        writer << "BBB"
+      ensure
+        thread.join
+      end
+      assert_equal "A" * 5000, copy
+    end
+  end
+
+  def test_locked_string_frozen_by_kernel_freeze
+    string = "A" * 5000
+    IO::Buffer.for(string) do
+      Kernel.instance_method(:freeze).bind_call(string)
+    end
+    copies = [string.dup, string[1..], string.b, String.new(string)]
+    GC.start
+    assert_equal [5000, 4999, 5000, 5000], copies.map {|copy| copy.count("A")}
+  end
+
   private
 
   def assert_bytesplice_result(expected, s, *args)
