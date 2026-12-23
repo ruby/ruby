@@ -779,7 +779,7 @@ fn gen_insn(cb: &mut CodeBlock, jit: &mut JITState, asm: &mut Assembler, functio
         &Insn::InvokeSuper { cd, blockiseq, state, reason, .. } => gen_invokesuper(jit, asm, function, cd, blockiseq, &function.frame_state(state), reason),
         &Insn::InvokeSuperForward { cd, blockiseq, state, reason, .. } => gen_invokesuperforward(jit, asm, function, cd, blockiseq, &function.frame_state(state), reason),
         &Insn::InvokeBlock { cd, state, reason, .. } => gen_invokeblock(jit, asm, function, cd, &function.frame_state(state), reason),
-        Insn::InvokeBlockIfunc { cd, block_handler, args, state, .. } => gen_invokeblock_ifunc(jit, asm, function, *cd, opnd!(block_handler), opnds!(args), &function.frame_state(*state)),
+        Insn::InvokeBlockIfunc { cd, captured, args, state, .. } => gen_invokeblock_ifunc(jit, asm, function, *cd, opnd!(captured), opnds!(args), &function.frame_state(*state)),
         Insn::InvokeProc { recv, args, state } => gen_invokeproc(jit, asm, function, opnd!(recv), opnds!(args), &function.frame_state(*state)),
         Insn::InvokeBuiltin { bf, leaf, args, state, .. } => gen_invokebuiltin(jit, asm, function, &function.frame_state(*state), unsafe { &**bf }, *leaf, opnds!(args)),
         Insn::InvokeBlockIseqDirect { iseq, captured, args, state } => gen_invoke_block_iseq_direct(cb, jit, asm, function, *iseq, opnd!(captured), opnds!(args), &function.frame_state(*state)),
@@ -2054,7 +2054,7 @@ fn gen_invokeblock_ifunc(
     asm: &mut Assembler,
     function: &Function,
     cd: *const rb_call_data,
-    block_handler: Opnd,
+    captured: Opnd,
     args: Vec<Opnd>,
     state: &FrameState,
 ) -> lir::Opnd {
@@ -2064,11 +2064,6 @@ fn gen_invokeblock_ifunc(
 
     // Push args to memory so we can pass argv pointer
     let argv_ptr = gen_push_opnds(jit, asm, &args);
-
-    // Untag the block handler to get the captured block pointer
-    // captured = block_handler & ~0x3
-    asm_comment!(asm, "untag block handler to get captured block");
-    let captured = asm.and(block_handler, Opnd::Imm(!0x3i64));
 
     asm_comment!(asm, "call rb_vm_yield_with_cfunc");
     unsafe extern "C" {
