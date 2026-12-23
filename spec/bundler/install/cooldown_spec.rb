@@ -140,6 +140,73 @@ RSpec.describe "bundle install with the cooldown setting" do
           s.platform = "x86_64-linux"
           s.date = now - (1 * 86_400)
         end
+
+        # 2.0.0 has no generic build, and the x86_64-linux one was pushed later
+        build_gem "late_binary", "1.0.0" do |s|
+          s.date = now - (30 * 86_400)
+        end
+        build_gem "late_binary", "2.0.0" do |s|
+          s.platform = "arm64-darwin"
+          s.date = now - (30 * 86_400)
+        end
+        build_gem "late_binary", "2.0.0" do |s|
+          s.platform = "x86_64-linux"
+          s.date = now - (1 * 86_400)
+        end
+
+        # the generic build of 2.0.0 conflicts with late_dep 1.0.0, the binary does not
+        build_gem "late_dep", "1.0.0" do |s|
+          s.date = now - (30 * 86_400)
+        end
+        build_gem "late_dep", "2.0.0" do |s|
+          s.date = now - (30 * 86_400)
+        end
+        build_gem "late_conflict", "1.0.0" do |s|
+          s.date = now - (30 * 86_400)
+        end
+        build_gem "late_conflict", "2.0.0" do |s|
+          s.add_dependency "late_dep", "~> 2.0"
+          s.date = now - (30 * 86_400)
+        end
+        build_gem "late_conflict", "2.0.0" do |s|
+          s.platform = "x86_64-linux"
+          s.date = now - (1 * 86_400)
+        end
+
+        build_gem "late_parent", "1.0.0" do |s|
+          s.date = now - (30 * 86_400)
+        end
+        build_gem "late_parent", "2.0.0" do |s|
+          s.add_dependency "late_conflict", "~> 2.0"
+          s.date = now - (30 * 86_400)
+        end
+
+        # the generic build of 2.0.0 depends on a gem without an x86_64-linux build
+        build_gem "late_darwin_dep", "1.0.0" do |s|
+          s.platform = "arm64-darwin"
+          s.date = now - (30 * 86_400)
+        end
+        build_gem "late_missing_dep", "2.0.0" do |s|
+          s.add_dependency "late_darwin_dep"
+          s.date = now - (30 * 86_400)
+        end
+        build_gem "late_missing_dep", "2.0.0" do |s|
+          s.platform = "x86_64-linux"
+          s.date = now - (1 * 86_400)
+        end
+
+        # the binary of 2.0.0 does not support the running Ruby
+        build_gem "late_generic", "1.0.0" do |s|
+          s.date = now - (30 * 86_400)
+        end
+        build_gem "late_generic", "2.0.0" do |s|
+          s.date = now - (1 * 86_400)
+        end
+        build_gem "late_generic", "2.0.0" do |s|
+          s.platform = "x86_64-linux"
+          s.required_ruby_version = "< #{Gem.ruby_version.segments[0, 2].join(".")}.0.a"
+          s.date = now - (1 * 86_400)
+        end
       end
     end
 
@@ -1189,6 +1256,148 @@ RSpec.describe "bundle install with the cooldown setting" do
       # assert on the lockfile instead of the installed platform.
       expect(lockfile).to include("late_platform (2.0.0")
       expect(lockfile).not_to include("late_platform (1.0.0)")
+    end
+
+    context "when a build was published after its version was locked" do
+      def lock_builds(name, builds, platforms)
+        gemfile <<-G
+          source "https://gem.repo3", cooldown: 7
+          gem "#{name}"
+        G
+
+        lockfile <<~L
+          GEM
+            remote: https://gem.repo3/
+            specs:
+          #{builds.map {|build| "    #{name} (#{build})" }.join("\n")}
+
+          PLATFORMS
+          #{platforms.map {|platform| "  #{platform}" }.join("\n")}
+
+          DEPENDENCIES
+            #{name}
+
+          BUNDLED WITH
+             #{Bundler::VERSION}
+        L
+      end
+
+      ["update --all", "update late_platform", "lock --update"].each do |command|
+        it "does not adopt it on bundle #{command}" do
+          lock_builds "late_platform", ["2.0.0"], ["ruby", "x86_64-linux"]
+
+          simulate_platform "x86_64-linux" do
+            bundle command, artifice: "compact_index_v2"
+          end
+
+          expect(lockfile).to include("late_platform (2.0.0)\n")
+          expect(lockfile).not_to include("late_platform (2.0.0-x86_64-linux)")
+        end
+      end
+
+      it "adopts it when --cooldown 0 bypasses the filter" do
+        lock_builds "late_platform", ["2.0.0"], ["ruby", "x86_64-linux"]
+
+        simulate_platform "x86_64-linux" do
+          bundle "update --all --cooldown 0", artifice: "compact_index_v2"
+        end
+
+        expect(lockfile).to include("late_platform (2.0.0-x86_64-linux)")
+      end
+
+      it "does not adopt it when it is already installed" do
+        lock_builds "late_platform", ["2.0.0"], ["ruby", "x86_64-linux"]
+
+        simulate_platform "x86_64-linux" do
+          bundle "update --all --cooldown 0", artifice: "compact_index_v2"
+          lock_builds "late_platform", ["2.0.0"], ["ruby", "x86_64-linux"]
+          bundle "update --all", artifice: "compact_index_v2"
+        end
+
+        expect(lockfile).not_to include("late_platform (2.0.0-x86_64-linux)")
+      end
+
+      it "keeps it when the lockfile lists it" do
+        lock_builds "late_platform", ["2.0.0", "2.0.0-x86_64-linux"], ["ruby", "x86_64-linux"]
+
+        simulate_platform "x86_64-linux" do
+          bundle "update --all", artifice: "compact_index_v2"
+        end
+
+        expect(lockfile).to include("late_platform (2.0.0-x86_64-linux)")
+      end
+
+      ["install", "update late_binary", "lock --add-platform x86_64-linux"].each do |command|
+        it "uses it instead of downgrading on a platform without another build on bundle #{command}" do
+          lock_builds "late_binary", ["2.0.0-arm64-darwin"], ["arm64-darwin"]
+
+          simulate_platform "x86_64-linux" do
+            bundle command, artifice: "compact_index_v2"
+          end
+
+          expect(lockfile).to include("late_binary (2.0.0-arm64-darwin)")
+          expect(lockfile).to include("late_binary (2.0.0-x86_64-linux)")
+        end
+      end
+
+      ["update late_conflict", "update --all"].each do |command|
+        it "uses it instead of downgrading when the locked build conflicts with the bundle on bundle #{command}" do
+          lock_builds "late_conflict", ["2.0.0"], ["x86_64-linux"]
+          lockfile lockfile.sub("    late_conflict (2.0.0)\n", "    late_conflict (2.0.0)\n      late_dep (~> 2.0)\n    late_dep (2.0.0)\n")
+          gemfile "#{gemfile}\ngem \"late_dep\", \"~> 1.0\"\n"
+
+          simulate_platform "x86_64-linux" do
+            bundle command, artifice: "compact_index_v2"
+          end
+
+          expect(lockfile).to include("late_conflict (2.0.0-x86_64-linux)")
+          expect(lockfile).not_to include("late_conflict (1.0.0)")
+        end
+      end
+
+      it "uses it instead of downgrading a gem that depends on it" do
+        lock_builds "late_parent", ["2.0.0"], ["x86_64-linux"]
+        lockfile lockfile.sub("    late_parent (2.0.0)\n", <<-L)
+    late_conflict (2.0.0)
+      late_dep (~> 2.0)
+    late_dep (2.0.0)
+    late_parent (2.0.0)
+      late_conflict (~> 2.0)
+        L
+        gemfile "#{gemfile}\ngem \"late_dep\", \"~> 1.0\"\n"
+
+        simulate_platform "x86_64-linux" do
+          bundle "update late_parent", artifice: "compact_index_v2"
+        end
+
+        expect(lockfile).to include("late_parent (2.0.0)")
+        expect(lockfile).to include("late_conflict (2.0.0-x86_64-linux)")
+      end
+
+      it "uses it when a dependency of the locked build is missing on the current platform" do
+        lock_builds "late_missing_dep", ["2.0.0"], ["arm64-darwin", "x86_64-linux"]
+        lockfile lockfile.sub("    late_missing_dep (2.0.0)\n", <<-L)
+    late_darwin_dep (1.0.0-arm64-darwin)
+    late_missing_dep (2.0.0)
+      late_darwin_dep
+        L
+
+        simulate_platform "x86_64-linux" do
+          bundle "update late_missing_dep", artifice: "compact_index_v2"
+        end
+
+        expect(lockfile).to include("late_missing_dep (2.0.0-x86_64-linux)")
+      end
+
+      it "uses it instead of downgrading when the locked build does not support the running Ruby" do
+        lock_builds "late_generic", ["2.0.0-x86_64-linux"], ["x86_64-linux"]
+
+        simulate_platform "x86_64-linux" do
+          bundle "install", artifice: "compact_index_v2"
+        end
+
+        expect(the_bundle).to include_gems("late_generic 2.0.0")
+      end
     end
 
     it "applies CLI --cooldown on bundle lock --update" do

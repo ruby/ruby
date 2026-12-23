@@ -22,6 +22,8 @@ module Bundler
       @gem_version_promoter = gem_version_promoter
       @most_specific_locked_platform = most_specific_locked_platform
       @cooldown_skipped = []
+      @held_late_builds = []
+      @released_late_builds = []
       @cooldown_skipped_specs = {}
     end
 
@@ -35,6 +37,16 @@ module Bundler
       Bundler.ui.info "Resolving dependencies...", true
 
       solve_versions(root: root, logger: logger)
+    end
+
+    # Returns whether there was any build to release, that is, whether
+    # resolving again can make a difference.
+    def release_late_builds
+      return false if (@held_late_builds - @released_late_builds).empty?
+
+      Bundler.ui.debug "Will retry with the builds held back by the cooldown...", true
+      @released_late_builds |= @held_late_builds
+      true
     end
 
     def setup_solver
@@ -101,7 +113,7 @@ module Bundler
           dependency = s.incompatible_metadata_dependency(@base.overrides)
           [s, dependency] if dependency
         end
-        break solution if incompatible.empty?
+        break solution if incompatible.empty? && !(downgrades?(solution) && release_late_builds)
 
         incompatible.each {|s, dep| (@incompatible_specs[s.name] ||= {})[s.full_name] = dep }
         root, logger = setup_solver
@@ -142,6 +154,11 @@ module Bundler
         root, logger = setup_solver
 
         Bundler.ui.debug "Retrying resolution...", true
+        retry
+      end
+
+      if release_late_builds
+        root, logger = setup_solver
         retry
       end
 
@@ -349,6 +366,7 @@ module Bundler
           specs = compatible unless compatible.empty?
         end
 
+        specs = hold_back_late_builds(specs, package)
         platform_specs = package.platform_specs(specs)
 
         # If package is a top-level dependency,
@@ -540,6 +558,57 @@ module Bundler
       specs.reject {|s| excluded_versions.include?([s.name, s.version]) }
     end
 
+    # The lockfile adopts the builds it lists, not every build published later
+    # under the same version, so those still have to age on their own. This only
+    # holds on platforms already in the lockfile where a listed build works.
+    # Elsewhere waiting could downgrade the gem or leave it without a build.
+    def hold_back_late_builds(specs, package)
+      return specs if @released_late_builds.include?(package.name)
+
+      late = specs.select {|s| late_build_of_locked_version?(s) }
+      return specs if late.empty?
+
+      working = locked_builds(late.first).select {|locked| works_on_current_ruby?(locked) }
+      unserved = (@base.locked_platforms | package.platforms).reject do |platform|
+        working.any? {|locked| locked.installable_on_platform?(platform) }
+      end
+
+      held = late.select do |s|
+        @base.locked_platforms.any? {|platform| s.installable_on_platform?(platform) } &&
+          unserved.none? {|platform| s.installable_on_platform?(platform) }
+      end
+      @held_late_builds |= [package.name] if held.any?
+      specs - held
+    end
+
+    # Checks every gem, since holding back a build can also downgrade the gems
+    # that depend on it.
+    def downgrades?(solution)
+      solution.any? do |package, version|
+        locked_version = @base.locked_specs.version_for(package.name)
+        locked_version && version.version < locked_version
+      end
+    end
+
+    def late_build_of_locked_version?(spec)
+      # A java build is another implementation, so a generic one cannot stand in.
+      return false if spec.platform == Gem::Platform::JAVA
+
+      in_cooldown_window?(spec) && locked_by_lockfile?(spec) &&
+        locked_builds(spec).none? {|locked| locked.platform == spec.platform }
+    end
+
+    def locked_builds(spec)
+      @base.locked_specs[spec.name].select {|locked| locked.version == spec.version }
+    end
+
+    def works_on_current_ruby?(locked)
+      full_names = [locked.full_name, *locked.content_addressed_full_names]
+      @all_specs[locked.name].any? do |s|
+        full_names.include?(s.full_name) && s.matches_current_metadata_with_overrides?(@base.overrides)
+      end
+    end
+
     def cooldown_excluded_versions(specs)
       excluded = {}
       specs.each do |spec|
@@ -557,11 +626,14 @@ module Bundler
     end
 
     def cooldown_excluded?(spec)
+      in_cooldown_window?(spec) && !locked_by_lockfile?(spec)
+    end
+
+    def in_cooldown_window?(spec)
       return false unless spec.respond_to?(:created_at) && spec.created_at
       return false unless spec.respond_to?(:remote) && spec.remote
       days = spec.remote.effective_cooldown
       return false if days.nil? || days <= 0
-      return false if locked_by_lockfile?(spec)
       (cooldown_now - spec.created_at) < (days * 86_400)
     end
 
