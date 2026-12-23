@@ -3115,10 +3115,8 @@ pub struct Function {
     /// Whether previously, a function for this ISEQ was invalidated due to
     /// singleton class creation (violation of NoSingletonClass invariant).
     was_invalidated_for_singleton_class_creation: bool,
-    /// Whether `self` is guaranteed to be a heap (non-immediate) object. When set,
-    /// the `self`-producing instructions (`LoadSelf` and the `SelfParam` `LoadArg`)
-    /// are typed `HeapBasicObject` instead of `BasicObject`. Sourced from
-    /// `IseqPayload::self_is_heap_object`.
+    /// Whether `self` is guaranteed to be a heap (non-immediate) object, from
+    /// `rb_zjit_iseq_self_is_heap_object_p()`.
     self_is_heap_object: bool,
     /// Controls code generation strategy for optimization passes.
     policy: CompilePolicy,
@@ -3409,7 +3407,7 @@ impl Function {
         Function {
             iseq,
             was_invalidated_for_singleton_class_creation: false,
-            self_is_heap_object: false,
+            self_is_heap_object: !iseq.is_null() && unsafe { rb_zjit_iseq_self_is_heap_object_p(iseq) },
             policy: CompilePolicy::new(iseq),
             insns: vec![],
             insn_types: vec![],
@@ -10086,7 +10084,6 @@ pub fn iseq_to_hir(iseq: *const rb_iseq_t) -> Result<Function, ParseError> {
     let payload = get_or_create_iseq_payload(iseq);
     let mut fun = Function::new(iseq);
     fun.was_invalidated_for_singleton_class_creation = payload.was_invalidated_for_singleton_class_creation;
-    fun.self_is_heap_object = payload.self_is_heap_object;
 
     let result = add_iseq_to_hir(&mut fun, iseq, AddIseqMode::Standalone)?;
     fun.profiles = Some(result.profiles);
@@ -12154,7 +12151,7 @@ fn compile_jit_entry_state(fun: &mut Function, jit_entry_block: BlockId, jit_ent
 
     let mut arg_idx: u32 = 0;
     // For `def` methods on classes that can only produce heap (non-immediate)
-    // instances, `self` is a HeapBasicObject. See `iseq_self_is_heap_object`.
+    // instances, `self` is a HeapBasicObject. See `rb_zjit_iseq_self_is_heap_object_p`.
     let self_type = if fun.self_is_heap_object { types::HeapBasicObject } else { types::BasicObject };
     let self_param = fun.push_insn(jit_entry_block, Insn::LoadArg { idx: arg_idx, id: FieldName::SelfParam, val_type: self_type });
     arg_idx += 1;

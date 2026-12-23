@@ -673,6 +673,29 @@ class TestThread < Test::Unit::TestCase
     assert_nil(t.value)
   end
 
+  def test_mutex_unlock_wakeup_passed_on_after_interrupt
+    bug22719 = '[Bug #22719]'
+    %i[raise kill].each do |how|
+      m = Thread::Mutex.new
+      m.lock
+      a = Thread.new { m.lock rescue nil }
+      Thread.pass until a.stop?
+      b = Thread.new { m.synchronize { :b } }
+      Thread.pass until b.stop?
+
+      # a is woken but cannot run before it is interrupted
+      m.unlock
+      how == :raise ? a.raise : a.kill
+
+      assert_equal(b, b.join(10), "#{bug22719} #{how}: the second waiter must not keep sleeping")
+      assert_equal(:b, b.value)
+      assert_not_predicate(m, :locked?)
+    ensure
+      a&.kill&.join
+      b&.kill&.join
+    end
+  end
+
   def test_mutex_illegal_unlock
     m = Thread::Mutex.new
     m.lock
