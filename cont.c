@@ -2325,6 +2325,10 @@ fiber_t_alloc(VALUE fiber_value, unsigned int blocking)
     fiber->killed = 0;
     cont_init(&fiber->cont, th);
 
+    /* A fiber created in a TracePoint hook must not inherit the hook's
+     * rb_trace_arg_t: it lives on the creator's stack, and while it is set
+     * no hook runs in the fiber. [Bug #22794] */
+    fiber->cont.saved_ec.trace_arg = NULL;
     fiber->cont.saved_ec.fiber_ptr = fiber;
     fiber->cont.saved_ec.serial = next_ec_serial(th->ractor);
     rb_ec_clear_vm_stack(&fiber->cont.saved_ec);
