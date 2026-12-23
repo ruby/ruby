@@ -19,8 +19,10 @@ module Lrama
         return unless @warnings
 
         grammar.rule_builders.each do |builder|
-          if builder.rhs.empty?
-            @logger.warn("warning: empty rule without %empty")
+          if builder.rhs.empty? && !builder.explicit_empty
+            lhs = builder.lhs #: Lrama::Grammar::Symbol::Id
+            location = builder.lhs_location #: Lrama::Lexer::Location
+            @logger.warn(location.generate_error_message("empty rule for #{lhs.name} without %empty").chomp)
           end
         end
       end
