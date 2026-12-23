@@ -1439,8 +1439,10 @@ pub enum Insn {
     IntLt      { left: InsnId, right: InsnId },
     IntAnd     { left: InsnId, right: InsnId },
     IntOr      { left: InsnId, right: InsnId },
-    FixnumLShift { left: InsnId, right: InsnId, state: InsnId },
-    FixnumRShift { left: InsnId, right: InsnId },
+    /// Shift a Fixnum left by a compile-time constant amount in [0, 63]. Side-exits on overflow.
+    FixnumLShift { left: InsnId, shift_amount: u8, state: InsnId },
+    /// Arithmetic shift of a Fixnum right by a compile-time constant amount in [0, 63].
+    FixnumRShift { left: InsnId, shift_amount: u8 },
 
     /// Float arithmetic: delegates to rb_float_plus/minus/mul/div with GC preparation
     FloatAdd  { recv: InsnId, other: InsnId, state: InsnId },
@@ -1656,11 +1658,17 @@ macro_rules! for_each_operand_impl {
             | Insn::FixnumMult { left, right, state }
             | Insn::FixnumDiv { left, right, state }
             | Insn::FixnumMod { left, right, state }
-            | Insn::ArrayExtend { left, right, state }
-            | Insn::FixnumLShift { left, right, state } => {
+            | Insn::ArrayExtend { left, right, state } => {
                 $visit_one!(*left);
                 $visit_one!(*right);
                 $visit_one!(*state);
+            }
+            Insn::FixnumLShift { left, shift_amount: _, state } => {
+                $visit_one!(*left);
+                $visit_one!(*state);
+            }
+            Insn::FixnumRShift { left, shift_amount: _ } => {
+                $visit_one!(*left);
             }
             Insn::FloatAdd { recv, other, state }
             | Insn::FloatSub { recv, other, state }
@@ -1686,7 +1694,6 @@ macro_rules! for_each_operand_impl {
             | Insn::IntLt { left, right }
             | Insn::IntAnd { left, right }
             | Insn::IntOr { left, right }
-            | Insn::FixnumRShift { left, right }
             | Insn::IsBitEqual { left, right }
             | Insn::IsBitNotEqual { left, right } => {
                 $visit_one!(*left);
@@ -2560,8 +2567,8 @@ impl<'a> std::fmt::Display for InsnPrinter<'a> {
             Insn::IntLt      { left, right } => { write!(f, "IntLt {left}, {right}") },
             Insn::IntAnd     { left, right } => { write!(f, "IntAnd {left}, {right}") },
             Insn::IntOr      { left, right } => { write!(f, "IntOr {left}, {right}") },
-            Insn::FixnumLShift { left, right, .. } => { write!(f, "FixnumLShift {left}, {right}") },
-            Insn::FixnumRShift { left, right, .. } => { write!(f, "FixnumRShift {left}, {right}") },
+            Insn::FixnumLShift { left, shift_amount, .. } => { write!(f, "FixnumLShift {left}, {shift_amount}") },
+            Insn::FixnumRShift { left, shift_amount } => { write!(f, "FixnumRShift {left}, {shift_amount}") },
             Insn::GuardType { val, guard_type, recompile, .. } => {
                 write!(f, "GuardType {val}, {}", guard_type.print(self.ptr_map))?;
                 if recompile.is_some() {
@@ -7879,10 +7886,8 @@ impl Function {
                             // shift. Both Ruby's Integer#/ and a sign-extending shift round the
                             // quotient towards negative infinity, so this holds for all fixnums.
                             (None, Some(d)) if is_power_of_two(d) => {
-                                let shift = self.new_insn(Insn::Const { val: Const::Value(VALUE::fixnum_from_isize(d.trailing_zeros() as isize)) });
-                                self.insn_types[shift] = self.infer_type(shift);
-                                new_insns.push(shift);
-                                let replacement = self.new_insn(Insn::FixnumRShift { left, right: shift });
+                                let shift_amount = d.trailing_zeros() as u8;
+                                let replacement = self.new_insn(Insn::FixnumRShift { left, shift_amount });
                                 self.make_equal_to(insn_id, replacement);
                                 self.insn_types[replacement] = self.infer_type(replacement);
                                 new_insns.push(replacement);
@@ -9257,18 +9262,11 @@ impl Function {
             Insn::FloatToInt { recv, .. } => {
                 self.assert_subtype(insn_id, recv, types::Flonum)
             }
-            Insn::FixnumLShift { left, right, .. }
-            | Insn::FixnumRShift { left, right, .. } => {
+            Insn::FixnumLShift { left, shift_amount, .. }
+            | Insn::FixnumRShift { left, shift_amount } => {
                 self.assert_subtype(insn_id, left, types::Fixnum)?;
-                self.assert_subtype(insn_id, right, types::Fixnum)?;
-                let Some(obj) = self.type_of(right).fixnum_value() else {
-                    return Err(ValidationError::MismatchedOperandType(insn_id, right, "<a compile-time constant>".into(), "<unknown>".into()));
-                };
-                if obj < 0 {
-                    return Err(ValidationError::MismatchedOperandType(insn_id, right, "<positive>".into(), format!("{obj}")));
-                }
-                if obj > 63 {
-                    return Err(ValidationError::MismatchedOperandType(insn_id, right, "<less than 64>".into(), format!("{obj}")));
+                if shift_amount > 63 {
+                    return Err(ValidationError::MiscValidationError(insn_id, format!("shift amount {shift_amount} must be less than 64")));
                 }
                 Ok(())
             }

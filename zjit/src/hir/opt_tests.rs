@@ -689,11 +689,10 @@ mod hir_opt_tests {
           v15:Fixnum[8] = Const Value(8)
           PatchPoint MethodRedefined(Integer@0x1008, /@0x1010, cme:0x1018)
           v28:Fixnum = GuardType v10, Fixnum recompile
-          v30:Fixnum[3] = Const Value(3)
-          v31:Fixnum = FixnumRShift v28, v30
+          v30:Fixnum = FixnumRShift v28, 3
           PatchPoint NoEPEscape(test)
           CheckInterrupts
-          Return v31
+          Return v30
         ");
     }
 
@@ -3265,13 +3264,12 @@ mod hir_opt_tests {
           v15:Fixnum[12] = Const Value(12)
           PatchPoint MethodRedefined(Integer@0x1008, []@0x1010, cme:0x1018)
           v28:Fixnum = GuardType v10, Fixnum recompile
-          v29:Fixnum[12] = Const Value(12)
-          v30:Fixnum = FixnumRShift v28, v29
-          v31:Fixnum[1] = Const Value(1)
-          v32:Fixnum = FixnumAnd v30, v31
+          v29:Fixnum = FixnumRShift v28, 12
+          v30:Fixnum[1] = Const Value(1)
+          v31:Fixnum = FixnumAnd v29, v30
           PatchPoint NoEPEscape(test)
           CheckInterrupts
-          Return v32
+          Return v31
         ");
     }
 
@@ -18168,7 +18166,7 @@ mod hir_opt_tests {
           v15:Fixnum[5] = Const Value(5)
           PatchPoint MethodRedefined(Integer@0x1008, <<@0x1010, cme:0x1018)
           v28:Fixnum = GuardType v10, Fixnum recompile
-          v29:Fixnum = FixnumLShift v28, v15
+          v29:Fixnum = FixnumLShift v28, 5
           PatchPoint NoEPEscape(test)
           CheckInterrupts
           Return v29
@@ -18292,7 +18290,7 @@ mod hir_opt_tests {
           v15:Fixnum[5] = Const Value(5)
           PatchPoint MethodRedefined(Integer@0x1008, >>@0x1010, cme:0x1018)
           v27:Fixnum = GuardType v10, Fixnum recompile
-          v28:Fixnum = FixnumRShift v27, v15
+          v28:Fixnum = FixnumRShift v27, 5
           PatchPoint NoEPEscape(test)
           CheckInterrupts
           Return v28
@@ -32271,6 +32269,122 @@ mod hir_opt_tests {
         bb4():
           v26:NilClass = Const Value(nil)
           SideExit UnhandledYARVInsn(trace_leave)
+        ");
+    }
+
+    #[test]
+    fn test_fixnum_lshift_type_empty_regression() {
+        // See https://github.com/Shopify/ruby/issues/1124
+        eval(r"def test = 1<<(* =1)");
+        assert_snapshot!(hir_string("test"), @"
+        fn test@<compiled>:1:
+        bb1():
+          EntryPoint interpreter
+          v1:BasicObject = LoadSelf
+          Jump bb3(v1)
+        bb2():
+          EntryPoint JIT(0)
+          v4:BasicObject = LoadArg :self@0
+          Jump bb3(v4)
+        bb3(v6:BasicObject):
+          v10:Fixnum[1] = Const Value(1)
+          v13:Fixnum[1] = Const Value(1)
+          v16 = GuardType v13, ArrayExact
+          PatchPoint MethodRedefined(Integer@0x1000, <<@0x1008, cme:0x1010)
+          v28:Fixnum = FixnumLShift v10, 1
+          CheckInterrupts
+          Return v28
+        ");
+    }
+
+    #[test]
+    fn test_fixnum_rshift_type_empty_regression() {
+        // See https://github.com/Shopify/ruby/issues/1124
+        eval(r"def test = 1>>(* =1)");
+        assert_snapshot!(hir_string("test"), @"
+        fn test@<compiled>:1:
+        bb1():
+          EntryPoint interpreter
+          v1:BasicObject = LoadSelf
+          Jump bb3(v1)
+        bb2():
+          EntryPoint JIT(0)
+          v4:BasicObject = LoadArg :self@0
+          Jump bb3(v4)
+        bb3(v6:BasicObject):
+          v10:Fixnum[1] = Const Value(1)
+          v13:Fixnum[1] = Const Value(1)
+          v16 = GuardType v13, ArrayExact
+          PatchPoint MethodRedefined(Integer@0x1000, >>@0x1008, cme:0x1010)
+          v27:Fixnum = FixnumRShift v10, 1
+          CheckInterrupts
+          Return v27
+        ");
+    }
+
+    #[test]
+    fn test_fixnum_lshift_unreachable_empty_regression() {
+        // See https://github.com/Shopify/ruby/issues/1124
+        eval(r"
+            def test = (loop { break }; 1 << 3)
+            test
+        ");
+        assert_snapshot!(hir_string("test"), @"
+        fn test@<compiled>:2:
+        bb1():
+          EntryPoint interpreter
+          v1:BasicObject = LoadSelf
+          Jump bb3(v1)
+        bb2():
+          EntryPoint JIT(0)
+          v4:BasicObject = LoadArg :self@0
+          Jump bb3(v4)
+        bb3(v6:BasicObject):
+          PatchPoint MethodRedefined(#<Class:#<Object>>@0x1000, loop@0x1008, cme:0x1010)
+          v26:ObjectSubclass[class_exact:#<Class:#<Object>>] = GuardType v6, ObjectSubclass[class_exact:#<Class:#<Object>>] recompile
+          v84:NilClass = Const Value(nil)
+          PushInlineFrame :loop, v26 (0x1038), num_args=0, block=0x1058
+          PatchPoint NoEPEscape(loop)
+          PopInlineFrame
+          v14:Fixnum[1] = Const Value(1)
+          v16:Fixnum[3] = Const Value(3)
+          PatchPoint MethodRedefined(Integer@0x1078, <<@0x1080, cme:0x1088)
+          v31:Fixnum = FixnumLShift v14, 3
+          CheckInterrupts
+          Return v31
+        ");
+    }
+
+    #[test]
+    fn test_fixnum_rshift_unreachable_empty_regression() {
+        // See https://github.com/Shopify/ruby/issues/1124
+        eval(r"
+            def test = (loop { break }; 1 >> 3)
+            test
+        ");
+        assert_snapshot!(hir_string("test"), @"
+        fn test@<compiled>:2:
+        bb1():
+          EntryPoint interpreter
+          v1:BasicObject = LoadSelf
+          Jump bb3(v1)
+        bb2():
+          EntryPoint JIT(0)
+          v4:BasicObject = LoadArg :self@0
+          Jump bb3(v4)
+        bb3(v6:BasicObject):
+          PatchPoint MethodRedefined(#<Class:#<Object>>@0x1000, loop@0x1008, cme:0x1010)
+          v25:ObjectSubclass[class_exact:#<Class:#<Object>>] = GuardType v6, ObjectSubclass[class_exact:#<Class:#<Object>>] recompile
+          v83:NilClass = Const Value(nil)
+          PushInlineFrame :loop, v25 (0x1038), num_args=0, block=0x1058
+          PatchPoint NoEPEscape(loop)
+          PopInlineFrame
+          v14:Fixnum[1] = Const Value(1)
+          v16:Fixnum[3] = Const Value(3)
+          PatchPoint MethodRedefined(Integer@0x1078, >>@0x1080, cme:0x1088)
+          v30:Fixnum = FixnumRShift v14, 3
+          CheckInterrupts
+          Return v30
         ");
     }
 }
