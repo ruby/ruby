@@ -224,13 +224,17 @@ struct_member_pos(VALUE s, VALUE name)
 }
 
 /*
+ *  :markup: markdown
+ *
  *  call-seq:
- *    StructClass::members -> array_of_symbols
+ *    <created_class>.members -> array_of_symbols
  *
- *  Returns the member names of the Struct descendant as an array:
+ *  Returns an array of the symbol member names in the created class:
  *
- *     Customer = Struct.new(:name, :address, :zip)
- *     Customer.members # => [:name, :address, :zip]
+ *  ```
+ *  Point = Struct.new(:x, :y)
+ *  Point.members # => [:x, :y]
+ *  ```
  *
  */
 
@@ -243,15 +247,19 @@ rb_struct_s_members_m(VALUE klass)
 }
 
 /*
+ *  :markup: markdown
+ *
  *  call-seq:
  *    members -> array_of_symbols
  *
- *  Returns the member names from +self+ as an array:
+ *  Returns an array of the symbol member names in an instance of the created class:
  *
- *     Customer = Struct.new(:name, :address, :zip)
- *     Customer.new.members # => [:name, :address, :zip]
+ *  ```
+ *  Point = Struct.new(:x, :y)
+ *  point = Point.new(2, 3) # => #<struct Point x=2, y=3>
+ *  point.members           # => [:x, :y]
+ *  ```
  *
- *  Related: #to_a.
  */
 
 static VALUE
@@ -363,19 +371,29 @@ rb_data_s_new(int argc, const VALUE *argv, VALUE klass)
 #if 0 /* for RDoc */
 
 /*
- * call-seq:
- *   StructClass::keyword_init? -> true or falsy value
+ * :markup: markdown
  *
- * Returns +true+ if the class was initialized with <tt>keyword_init: true</tt>.
- * Otherwise returns +nil+ or +false+.
+ * call-seq:
+ *   <created_class>.keyword_init? -> nil, true, or false
+ *
+ * Returns the setting for keyword initialization in the created class.
+ * See section "Keyword and Positional Arguments" in ::new.
+ *
+ * The returned value is:
+ *
+ * - `nil` if the setting was given as `nil` (the default).
+ * - `false` if the setting was given as `false`.
+ * - `true` otherwise.
  *
  * Examples:
- *   Foo = Struct.new(:a)
- *   Foo.keyword_init? # => nil
- *   Bar = Struct.new(:a, keyword_init: true)
- *   Bar.keyword_init? # => true
- *   Baz = Struct.new(:a, keyword_init: false)
- *   Baz.keyword_init? # => false
+ *
+ * ```
+ * Struct.new(:x).keyword_init?                      # => nil
+ * Struct.new(:x, keyword_init: true).keyword_init?  # => true
+ * Struct.new(:x, keyword_init: false).keyword_init? # => false
+ * Struct.new(:x, keyword_init: 1).keyword_init?     # => true
+ * ```
+ *
  */
 static VALUE
 rb_struct_s_keyword_init_p(VALUE obj)
@@ -635,8 +653,10 @@ rb_struct_define_under(VALUE outer, const char *class_name, ...)
     point = Struct::Point.new(2, 3) # => #<struct Struct::Point x=2, y=3>
  *  ```
  *
+ *  **Keyword And Positional Arguments**
+ *
  *  With keyword `keyword_init` given as `nil` (the default),
- *  theconstructor method in the created class
+ *  the constructor method in the created class
  *  may take either positional or keyword arguments:
  *
  *  ```
@@ -1583,23 +1603,38 @@ recursive_equal(VALUE s, VALUE s2, int recur)
 
 
 /*
+ *  :markup: markdown
+ *
  *  call-seq:
  *    self == other -> true or false
  *
- *  Returns whether both the following are true:
+ *  Returns whether each of the following is true:
  *
- *  - <tt>other.class == self.class</tt>.
- *  - For each member name +name+, <tt>other.name == self.name</tt>.
+ *  - `self.class == other.class`.
+ *  - For each member `name`, `self[name] == other[name]`.
  *
  *  Examples:
  *
- *    Customer = Struct.new(:name, :address, :zip)
- *    joe    = Customer.new("Joe Smith", "123 Maple, Anytown NC", 12345)
- *    joe_jr = Customer.new("Joe Smith", "123 Maple, Anytown NC", 12345)
- *    joe_jr == joe # => true
- *    joe_jr[:name] = 'Joe Smith, Jr.'
- *    # => "Joe Smith, Jr."
- *    joe_jr == joe # => false
+ *  ```
+ *  Point_0 = Struct.new(:x, :y)
+ *  point_0 = Point_0.new(2, 3) # => #<struct Point_0 x=2, y=3>
+ *  point_1 = Point_0.new(2, 3) # => #<struct Point_0 x=2, y=3>
+ *  point_0 == point_1          # => true   # All good.
+ *
+ *  Point_1 = Struct.new(:x, :y)
+ *  point_2 = Point_1.new(2, 3) # => #<struct Point_1 x=2, y=3>
+ *  point_0 == point_2          # => false  # Different classes.
+ *
+ *  point_3 = Point_1.new(3, 2) # => #<struct Point_1 x=3, y=2>
+ *  point_2 == point_3          # => false  # Same class, different values.
+ *
+ *  i = Point_0.new(2, 3)       # => #<struct Point_0 x=2, y=3>
+ *  f = Point_0.new(2.0, 3.0)   # => #<struct Point_0 x=2.0, y=3.0>
+ *  i == f                      # => true   # Because 2 == 2.0 and 3 == 3.0.
+ *  i.eql? f                    # => false  # Because 2.eql? 2.0 is false.
+ *  ```
+ *
+ *  Related: #eql?.
  */
 
 static VALUE
@@ -2360,7 +2395,7 @@ rb_data_deconstruct_keys(VALUE s, VALUE keys)
  *    for given member names.
  *  - #dig: Returns the object in nested objects that is specified
  *    by a given member name and additional arguments.
- *  - #members: Returns an array of the member names.
+ *  - ::members and #members: Returns an array of the member names.
  *  - #select (aliased as #filter): Returns an array of member values from `self`,
  *    as selected by the given block.
  *  - #values_at: Returns an array containing values for given member names.
@@ -2385,6 +2420,7 @@ rb_data_deconstruct_keys(VALUE s, VALUE keys)
  *  ### Methods for Querying
  *
  *  - #hash: Returns the integer hash code.
+ *  - ::keyword_init?: Returns the setting for keyword initialization.
  *  - #size (aliased as #length): Returns the number of members.
  *
  */

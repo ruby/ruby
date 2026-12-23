@@ -338,7 +338,8 @@ unblock_function_set(rb_thread_t *th, rb_unblock_function_t *func, void *arg, in
             }
         }
         else {
-            RUBY_VM_CHECK_INTS(th->ec);
+            // blocking from here: an :on_blocking interrupt is due
+            RUBY_VM_CHECK_INTS_BLOCKING(th->ec);
         }
         if (flags & RB_NOGVL_PENDING_INTR_FAIL) {
             if (!rb_threadptr_pending_interrupt_empty_p(th)) {
@@ -1271,6 +1272,8 @@ thread_join_sleep(VALUE arg)
         end = rb_hrtime_add(*limit, rb_hrtime_now());
     }
 
+    RUBY_VM_CHECK_INTS_BLOCKING(th->ec); // also before the first sleep
+
     while (!thread_finished(target_th)) {
         VALUE scheduler = rb_fiber_scheduler_current_for_threadptr(th);
 
@@ -1805,29 +1808,14 @@ rb_nogvl(void *(*func)(void *), void *data1,
     }
 
     void *val = 0;
-    rb_vm_t *vm = rb_ec_vm_ptr(ec);
-    bool is_main_thread = vm->ractor.main_thread == th;
     int saved_errno = 0;
 
-    bool sentinel_ubf = rb_thread_resolve_unblock_function(&ubf, &data2, th);
+    rb_thread_resolve_unblock_function(&ubf, &data2, th);
 
-    if (ubf && rb_ractor_living_thread_num(th->ractor) == 1 && is_main_thread) {
-        // ubf_select, which the sentinel ubfs resolve to, takes ubf_list_lock
-        // and the ractor scheduler lock: not async-signal-safe, whatever the
-        // caller claims.
-        if ((flags & RB_NOGVL_UBF_ASYNC_SAFE) && !sentinel_ubf) {
-            vm->ubf_async_safe = 1;
-        }
-    }
-
-    rb_vm_t *volatile saved_vm = vm;
     BLOCKING_REGION(th, {
         val = func(data1);
         saved_errno = rb_errno();
     }, ubf, data2, flags);
-    vm = saved_vm;
-
-    if (is_main_thread) vm->ubf_async_safe = 0;
 
     if ((flags & RB_NOGVL_INTR_FAIL) == 0) {
         RUBY_VM_CHECK_INTS_BLOCKING(ec);
@@ -2162,6 +2150,8 @@ thread_io_wait_events(rb_thread_t *th, int fd, int events, const struct timeval 
 
         enum thread_sched_waiting_flag flags = waitfd_to_waiting_flag(events);
         if (known_not_ready) flags |= thread_sched_waiting_io_force;
+
+        RUBY_VM_CHECK_INTS_BLOCKING(th->ec); // as on entering a blocking region
 
         switch (thread_sched_wait_events(TH_SCHED(th), th, fd, flags, prel)) {
           case thread_sched_wait_event:

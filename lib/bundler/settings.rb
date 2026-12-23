@@ -232,6 +232,24 @@ module Bundler
       end
     end
 
+    def printable_value(value, key)
+      converted = converted_value(value, key)
+      return converted unless converted.is_a?(String)
+
+      if self.class.key_to_s(key).start_with?("mirror.")
+        # Match bytewise, because the value may not be valid UTF-8.
+        converted.b.sub(URL_USERINFO) {|userinfo| redacted_userinfo(userinfo) }.force_encoding(converted.encoding)
+      elsif is_string(key)
+        converted
+      elsif is_credential(key)
+        "[REDACTED]"
+      elsif is_userinfo(converted)
+        redacted_userinfo(converted)
+      else
+        converted
+      end
+    end
+
     def pretty_values_for(exposed_key)
       key = key_for(exposed_key)
 
@@ -758,27 +776,21 @@ module Bundler
       end
     end
 
-    def printable_value(value, key)
-      converted = converted_value(value, key)
-      return converted unless converted.is_a?(String)
+    URL_USERINFO = %r{\A[a-z][a-z0-9+.-]*://\K[^/?#]+(?=@)}i
 
-      if is_string(key)
-        converted
-      elsif is_credential(key)
-        "[REDACTED]"
-      elsif is_userinfo(converted)
-        username, pass = converted.split(":", 2)
+    def redacted_userinfo(userinfo)
+      username, pass = userinfo.split(":", 2)
 
-        if pass == "x-oauth-basic"
-          username = "[REDACTED]"
-        else
-          pass = "[REDACTED]"
-        end
+      # Without a password, the username is the token.
+      return "[REDACTED]" if pass.nil? || pass.empty?
 
-        [username, pass].join(":")
+      if pass == "x-oauth-basic"
+        username = "[REDACTED]"
       else
-        converted
+        pass = "[REDACTED]"
       end
+
+      [username, pass].join(":")
     end
 
     def global_config_file

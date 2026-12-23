@@ -1439,8 +1439,10 @@ pub enum Insn {
     IntLt      { left: InsnId, right: InsnId },
     IntAnd     { left: InsnId, right: InsnId },
     IntOr      { left: InsnId, right: InsnId },
-    FixnumLShift { left: InsnId, right: InsnId, state: InsnId },
-    FixnumRShift { left: InsnId, right: InsnId },
+    /// Shift a Fixnum left by a compile-time constant amount in [0, 63]. Side-exits on overflow.
+    FixnumLShift { left: InsnId, shift_amount: u8, state: InsnId },
+    /// Arithmetic shift of a Fixnum right by a compile-time constant amount in [0, 63].
+    FixnumRShift { left: InsnId, shift_amount: u8 },
 
     /// Float arithmetic: delegates to rb_float_plus/minus/mul/div with GC preparation
     FloatAdd  { recv: InsnId, other: InsnId, state: InsnId },
@@ -1656,11 +1658,17 @@ macro_rules! for_each_operand_impl {
             | Insn::FixnumMult { left, right, state }
             | Insn::FixnumDiv { left, right, state }
             | Insn::FixnumMod { left, right, state }
-            | Insn::ArrayExtend { left, right, state }
-            | Insn::FixnumLShift { left, right, state } => {
+            | Insn::ArrayExtend { left, right, state } => {
                 $visit_one!(*left);
                 $visit_one!(*right);
                 $visit_one!(*state);
+            }
+            Insn::FixnumLShift { left, shift_amount: _, state } => {
+                $visit_one!(*left);
+                $visit_one!(*state);
+            }
+            Insn::FixnumRShift { left, shift_amount: _ } => {
+                $visit_one!(*left);
             }
             Insn::FloatAdd { recv, other, state }
             | Insn::FloatSub { recv, other, state }
@@ -1686,7 +1694,6 @@ macro_rules! for_each_operand_impl {
             | Insn::IntLt { left, right }
             | Insn::IntAnd { left, right }
             | Insn::IntOr { left, right }
-            | Insn::FixnumRShift { left, right }
             | Insn::IsBitEqual { left, right }
             | Insn::IsBitNotEqual { left, right } => {
                 $visit_one!(*left);
@@ -1964,7 +1971,7 @@ impl Insn {
             Insn::StringAppend { .. } => effects::Any,
             Insn::StringAppendCodepoint { .. } => effects::Any,
             Insn::StringEqual { .. } => Effect::write(abstract_heaps::Allocator),
-            Insn::LoadFixnum { .. } => Effect::read(abstract_heaps::Other),
+            Insn::LoadFixnum { .. } => Effect::read_write(abstract_heaps::Other, abstract_heaps::Empty),
             Insn::ToRegexp { .. } => effects::Any,
             Insn::PutSpecialObject { .. } => effects::Any,
             Insn::ToArray { .. } => effects::Any,
@@ -2560,8 +2567,8 @@ impl<'a> std::fmt::Display for InsnPrinter<'a> {
             Insn::IntLt      { left, right } => { write!(f, "IntLt {left}, {right}") },
             Insn::IntAnd     { left, right } => { write!(f, "IntAnd {left}, {right}") },
             Insn::IntOr      { left, right } => { write!(f, "IntOr {left}, {right}") },
-            Insn::FixnumLShift { left, right, .. } => { write!(f, "FixnumLShift {left}, {right}") },
-            Insn::FixnumRShift { left, right, .. } => { write!(f, "FixnumRShift {left}, {right}") },
+            Insn::FixnumLShift { left, shift_amount, .. } => { write!(f, "FixnumLShift {left}, {shift_amount}") },
+            Insn::FixnumRShift { left, shift_amount } => { write!(f, "FixnumRShift {left}, {shift_amount}") },
             Insn::GuardType { val, guard_type, recompile, .. } => {
                 write!(f, "GuardType {val}, {}", guard_type.print(self.ptr_map))?;
                 if recompile.is_some() {
@@ -3115,10 +3122,8 @@ pub struct Function {
     /// Whether previously, a function for this ISEQ was invalidated due to
     /// singleton class creation (violation of NoSingletonClass invariant).
     was_invalidated_for_singleton_class_creation: bool,
-    /// Whether `self` is guaranteed to be a heap (non-immediate) object. When set,
-    /// the `self`-producing instructions (`LoadSelf` and the `SelfParam` `LoadArg`)
-    /// are typed `HeapBasicObject` instead of `BasicObject`. Sourced from
-    /// `IseqPayload::self_is_heap_object`.
+    /// Whether `self` is guaranteed to be a heap (non-immediate) object, from
+    /// `rb_zjit_iseq_self_is_heap_object_p()`.
     self_is_heap_object: bool,
     /// Controls code generation strategy for optimization passes.
     policy: CompilePolicy,
@@ -3140,6 +3145,8 @@ pub struct Function {
     /// Entry block for JIT-to-JIT calls. Length will be `opt_num+1`, for callers
     /// fulfilling `(0..=opt_num)` optional parameters.
     jit_entry_blocks: Vec<BlockId>,
+    /// FrameState at the start of each of `jit_entry_blocks`, used to side-exit on stack overflow.
+    jit_entry_states: Vec<FrameState>,
     profiles: Option<ProfileOracle>,
     /// Rough estimate for the number of (actually executable) instructions in the function. Does
     /// not count Snapshot, PatchPoint, etc.
@@ -3409,7 +3416,7 @@ impl Function {
         Function {
             iseq,
             was_invalidated_for_singleton_class_creation: false,
-            self_is_heap_object: false,
+            self_is_heap_object: !iseq.is_null() && unsafe { rb_zjit_iseq_self_is_heap_object_p(iseq) },
             policy: CompilePolicy::new(iseq),
             insns: vec![],
             insn_types: vec![],
@@ -3419,6 +3426,7 @@ impl Function {
             entries_block: BlockId(0),
             entry_block: BlockId(1),
             jit_entry_blocks: vec![],
+            jit_entry_states: vec![],
             param_types: vec![],
             profiles: None,
             num_instructions: 0,
@@ -4393,7 +4401,6 @@ impl Function {
         }
         let proxy_class = unsafe { rb_block_param_proxy }.class_of();
         summary.buckets().iter()
-            .filter(|profiled_type| !profiled_type.is_empty())
             .try_fold(false, |saw_proxy, profiled_type| {
                 if profiled_type.class() == proxy_class {
                     Some(true)
@@ -5035,7 +5042,7 @@ impl Function {
     /// If every profiled type is a String, Array, or Hash of the same class and flags, differing
     /// only in its shape ID (which depends on the slot size), return the first one.
     fn single_class_ignoring_slot_size(buckets: &[ProfiledType]) -> Option<ProfiledType> {
-        let mut types = buckets.iter().filter(|profiled_type| !profiled_type.is_empty());
+        let mut types = buckets.iter();
         let first = *types.next()?;
         if first.flags().is_immediate() || first.flags().is_t_object()
             || !Type::from_profiled_type(first).is_subtype(types::String.union(types::Array).union(types::Hash)) {
@@ -5106,7 +5113,7 @@ impl Function {
         if summary.is_megamorphic() || summary.is_skewed_megamorphic() {
             return None;
         }
-        summary.buckets().iter().filter(|profiled_type| !profiled_type.is_empty())
+        summary.buckets().iter()
             .map(|&profiled_type| Type::from_profiled_type(profiled_type))
             .reduce(|acc, ty| acc.union(ty))
     }
@@ -7851,20 +7858,14 @@ impl Function {
                             (_, Some(0)) => { self.make_equal_to(insn_id, left); continue; }
                             _ => {}
                         }
-                        self.fold_fixnum_bop(insn_id, left, right, |l, r| match (l, r) {
-                            (Some(l), Some(r)) => l.checked_add(r),
-                            _ => None,
-                        })
+                        self.fold_fixnum_bop(insn_id, left, right, |l, r| l?.checked_add(r?))
                     }
                     &Insn::FixnumSub { left, right, .. } => {
                         match (self.type_of(left).fixnum_value(), self.type_of(right).fixnum_value()) {
                             (_, Some(0)) => { self.make_equal_to(insn_id, left); continue; }
                             _ => {}
                         }
-                        self.fold_fixnum_bop(insn_id, left, right, |l, r| match (l, r) {
-                            (Some(l), Some(r)) => l.checked_sub(r),
-                            _ => None,
-                        })
+                        self.fold_fixnum_bop(insn_id, left, right, |l, r| l?.checked_sub(r?))
                     }
                     &Insn::FixnumMult { left, right, .. } => {
                         match (self.type_of(left).fixnum_value(), self.type_of(right).fixnum_value()) {
@@ -7885,10 +7886,8 @@ impl Function {
                             // shift. Both Ruby's Integer#/ and a sign-extending shift round the
                             // quotient towards negative infinity, so this holds for all fixnums.
                             (None, Some(d)) if is_power_of_two(d) => {
-                                let shift = self.new_insn(Insn::Const { val: Const::Value(VALUE::fixnum_from_isize(d.trailing_zeros() as isize)) });
-                                self.insn_types[shift] = self.infer_type(shift);
-                                new_insns.push(shift);
-                                let replacement = self.new_insn(Insn::FixnumRShift { left, right: shift });
+                                let shift_amount = d.trailing_zeros() as u8;
+                                let replacement = self.new_insn(Insn::FixnumRShift { left, shift_amount });
                                 self.make_equal_to(insn_id, replacement);
                                 self.insn_types[replacement] = self.infer_type(replacement);
                                 new_insns.push(replacement);
@@ -7933,54 +7932,22 @@ impl Function {
                             _ => None,
                         })
                     }
-                    &Insn::FixnumXor { left, right, .. } => {
-                        self.fold_fixnum_bop(insn_id, left, right, |l, r| match (l, r) {
-                            (Some(l), Some(r)) => Some(l ^ r),
-                            _ => None,
-                        })
-                    }
-                    &Insn::FixnumAnd { left, right, .. } => {
-                        self.fold_fixnum_bop(insn_id, left, right, |l, r| match (l, r) {
-                            (Some(l), Some(r)) => Some(l & r),
-                            _ => None,
-                        })
-                    }
-                    &Insn::FixnumOr { left, right, .. } => {
-                        self.fold_fixnum_bop(insn_id, left, right, |l, r| match (l, r) {
-                            (Some(l), Some(r)) => Some(l | r),
-                            _ => None,
-                        })
-                    }
-                    &Insn::FixnumEq { left, right, .. } => {
-                        self.fold_fixnum_pred(insn_id, left, right, |l, r| match (l, r) {
-                            (Some(l), Some(r)) => Some(l == r),
-                            _ => None,
-                        })
-                    }
-                    &Insn::FixnumLt { left, right, .. } => {
-                        self.fold_fixnum_pred(insn_id, left, right, |l, r| match (l, r) {
-                            (Some(l), Some(r)) => Some(l < r),
-                            _ => None,
-                        })
-                    }
-                    &Insn::FixnumLe { left, right, .. } => {
-                        self.fold_fixnum_pred(insn_id, left, right, |l, r| match (l, r) {
-                            (Some(l), Some(r)) => Some(l <= r),
-                            _ => None,
-                        })
-                    }
-                    &Insn::FixnumGt { left, right, .. } => {
-                        self.fold_fixnum_pred(insn_id, left, right, |l, r| match (l, r) {
-                            (Some(l), Some(r)) => Some(l > r),
-                            _ => None,
-                        })
-                    }
-                    &Insn::FixnumGe { left, right, .. } => {
-                        self.fold_fixnum_pred(insn_id, left, right, |l, r| match (l, r) {
-                            (Some(l), Some(r)) => Some(l >= r),
-                            _ => None,
-                        })
-                    }
+                    &Insn::FixnumXor { left, right, .. } =>
+                        self.fold_fixnum_bop(insn_id, left, right, |l, r| Some(l? ^ r?)),
+                    &Insn::FixnumAnd { left, right, .. } =>
+                        self.fold_fixnum_bop(insn_id, left, right, |l, r| Some(l? & r?)),
+                    &Insn::FixnumOr { left, right, .. } =>
+                        self.fold_fixnum_bop(insn_id, left, right, |l, r| Some(l? | r?)),
+                    &Insn::FixnumEq { left, right, .. } =>
+                        self.fold_fixnum_pred(insn_id, left, right, |l, r| Some(l? == r?)),
+                    &Insn::FixnumLt { left, right, .. } =>
+                        self.fold_fixnum_pred(insn_id, left, right, |l, r| Some(l? < r?)),
+                    &Insn::FixnumLe { left, right, .. } =>
+                        self.fold_fixnum_pred(insn_id, left, right, |l, r| Some(l? <= r?)),
+                    &Insn::FixnumGt { left, right, .. } =>
+                        self.fold_fixnum_pred(insn_id, left, right, |l, r| Some(l? > r?)),
+                    &Insn::FixnumGe { left, right, .. } =>
+                        self.fold_fixnum_pred(insn_id, left, right, |l, r| Some(l? >= r?)),
                     &Insn::ArrayAref { array, index }
                         if self.type_of(array).ruby_object_known()
                             && self.type_of(index).is_subtype(types::CInt64) => {
@@ -8415,11 +8382,85 @@ impl Function {
         }
     }
 
+    /// Return `(stack_growth_slots, state)` if `insn` pushes a VM control frame.
+    fn frame_push_stack_growth(&self, insn: &Insn) -> Option<(usize, InsnId)> {
+        match insn {
+            &Insn::PushInlineFrame { iseq, state, .. } => {
+                let local_size = unsafe { get_iseq_body_local_table_size(iseq) }.to_usize();
+                let slots = self.frame_state_ref(state).stack_size()
+                    + local_size
+                    + unsafe { get_iseq_body_stack_max(iseq) }.to_usize();
+                Some((slots, state))
+            }
+            Insn::CCallWithFrame(data) => {
+                Some((self.frame_state_ref(data.state).stack_size(), data.state))
+            }
+            Insn::CCallVariadic(data) => {
+                Some((self.frame_state_ref(data.state).stack_size(), data.state))
+            }
+            Insn::SendDirect(data) => {
+                let forwarded_argc = if unsafe { data.iseq.params().flags.forwardable() } { data.args.len() } else { 0 };
+                let local_size = unsafe { get_iseq_body_local_table_size(data.iseq) }.to_usize() + forwarded_argc;
+                let slots = self.frame_state_ref(data.state).stack_size()
+                    + local_size
+                    + unsafe { get_iseq_body_stack_max(data.iseq) }.to_usize();
+                Some((slots, data.state))
+            }
+            &Insn::InvokeBlockIseqDirect { iseq, state, .. } => {
+                let local_size = unsafe { get_iseq_body_local_table_size(iseq) }.to_usize();
+                let slots = self.frame_state_ref(state).stack_size()
+                    + local_size
+                    + unsafe { get_iseq_body_stack_max(iseq) }.to_usize();
+                Some((slots, state))
+            }
+            _ => None,
+        }
+    }
+
+    /// Return total `(frames, slots)` required from the top-level frame, including inlined frames.
+    fn total_stack_growth(&self, slots: usize, state: InsnId) -> (usize, usize) {
+        let mut current = self.frame_state_ref(state);
+        let total_frames = 1 + current.depth;
+        let mut total_slots = slots;
+        while let Some(caller) = current.caller() {
+            let caller_state = self.frame_state_ref(caller);
+            let local_size = unsafe { get_iseq_body_local_table_size(current.iseq) }.to_usize();
+            total_slots += caller_state.stack_size()
+                + usize::from(caller_state.inlined_frame_has_receiver())
+                + local_size
+                + VM_ENV_DATA_SIZE.to_usize();
+            current = caller_state;
+        }
+        debug_assert_eq!(current.depth, 0);
+        (total_frames, total_slots)
+    }
+
+    /// Return the peak VM stack overflow margin in bytes across all reachable frame pushes,
+    /// or 0 for leaf functions that push no VM control frames.
+    pub fn max_stack_overflow_bytes(&self) -> usize {
+        let mut max_bytes = 0;
+        for block_id in self.reverse_post_order() {
+            for &insn_id in &self.blocks[block_id].insns {
+                if let Some((slots, state)) = self.frame_push_stack_growth(self.find_ref(insn_id)) {
+                    let (frames, total_slots) = self.total_stack_growth(slots, state);
+                    // CHECK_VM_STACK_OVERFLOW0 adds one extra control frame margin with `&bounds[1]`.
+                    let bytes = (frames + 1) * RUBY_SIZEOF_CONTROL_FRAME + total_slots * SIZEOF_VALUE;
+                    max_bytes = max_bytes.max(bytes);
+                }
+            }
+        }
+        max_bytes
+    }
+
     /// Return a list that has entry_block and then jit_entry_blocks
     fn entry_blocks(&self) -> Vec<BlockId> {
         let mut entry_blocks = self.jit_entry_blocks.clone();
         entry_blocks.insert(0, self.entry_block);
         entry_blocks
+    }
+
+    pub fn jit_entry_state(&self, jit_entry_idx: usize) -> &FrameState {
+        &self.jit_entry_states[jit_entry_idx]
     }
 
     pub fn is_entry_block(&self, block_id: BlockId) -> bool {
@@ -9221,18 +9262,11 @@ impl Function {
             Insn::FloatToInt { recv, .. } => {
                 self.assert_subtype(insn_id, recv, types::Flonum)
             }
-            Insn::FixnumLShift { left, right, .. }
-            | Insn::FixnumRShift { left, right, .. } => {
+            Insn::FixnumLShift { left, shift_amount, .. }
+            | Insn::FixnumRShift { left, shift_amount } => {
                 self.assert_subtype(insn_id, left, types::Fixnum)?;
-                self.assert_subtype(insn_id, right, types::Fixnum)?;
-                let Some(obj) = self.type_of(right).fixnum_value() else {
-                    return Err(ValidationError::MismatchedOperandType(insn_id, right, "<a compile-time constant>".into(), "<unknown>".into()));
-                };
-                if obj < 0 {
-                    return Err(ValidationError::MismatchedOperandType(insn_id, right, "<positive>".into(), format!("{obj}")));
-                }
-                if obj > 63 {
-                    return Err(ValidationError::MismatchedOperandType(insn_id, right, "<less than 64>".into(), format!("{obj}")));
+                if shift_amount > 63 {
+                    return Err(ValidationError::MiscValidationError(insn_id, format!("shift amount {shift_amount} must be less than 64")));
                 }
                 Ok(())
             }
@@ -9632,6 +9666,13 @@ impl FrameState {
     /// Get the YARV instruction index for the current instruction
     pub fn insn_idx(&self) -> YarvInsnIdx {
         self.insn_idx
+    }
+
+    /// Whether an inlined frame called from this state has its receiver below its local table.
+    /// A method call does, while an inlined block called by `invokeblock` doesn't.
+    pub fn inlined_frame_has_receiver(&self) -> bool {
+        let caller_opcode = unsafe { rb_iseq_bare_opcode_at_pc(self.iseq, self.pc) } as u32;
+        caller_opcode != YARVINSN_invokeblock
     }
 
     /// Return itself without stack. Used by leaf calls with GC to reset SP to the base pointer.
@@ -10052,7 +10093,6 @@ impl ProfileOracle {
 fn polymorphic_arms(summary: &TypeDistributionSummary) -> Vec<(Type, Vec<ProfiledType>)> {
     let mut arms: Vec<(Type, Vec<ProfiledType>)> = Vec::with_capacity(summary.buckets().len());
     for &profiled_type in summary.buckets() {
-        if profiled_type.is_empty() { break; }
         let expected = Type::from_profiled_type(profiled_type);
         match arms.iter_mut().find(|(ty, _)| ty.bit_equal(expected)) {
             Some((_, buckets)) => buckets.push(profiled_type),
@@ -10126,7 +10166,6 @@ pub fn iseq_to_hir(iseq: *const rb_iseq_t) -> Result<Function, ParseError> {
     let payload = get_or_create_iseq_payload(iseq);
     let mut fun = Function::new(iseq);
     fun.was_invalidated_for_singleton_class_creation = payload.was_invalidated_for_singleton_class_creation;
-    fun.self_is_heap_object = payload.self_is_heap_object;
 
     let result = add_iseq_to_hir(&mut fun, iseq, AddIseqMode::Standalone)?;
     fun.profiles = Some(result.profiles);
@@ -10625,8 +10664,6 @@ fn add_iseq_to_hir(
                         // same shape can share code.
                         let mut seen_shape = Vec::with_capacity(summary.buckets().len());
                         for &profiled_type in summary.buckets() {
-                            // End of the buckets
-                            if profiled_type.is_empty() { break; }
                             let Some(profiled_shape) = can_optimize(profiled_type) else { continue };
                             if seen_shape.contains(&profiled_shape) { continue; }
                             seen_shape.push(profiled_shape);
@@ -11211,6 +11248,24 @@ fn add_iseq_to_hir(
                 YARVINSN_throw => {
                     let throw_state = get_arg(pc, 0).as_u32();
                     let val = state.stack_pop()?;
+                    // In a method frame with no covering ensure and no return TracePoint,
+                    // `throw TAG_RETURN` returns from this frame like `leave`.
+                    if throw_state == RUBY_TAG_RETURN
+                        && unsafe { rb_get_iseq_body_type(iseq) } == ISEQ_TYPE_METHOD
+                        && !unsafe { rb_zjit_iseq_ensure_covers_p(iseq, insn_idx) }
+                        && !unsafe { rb_zjit_iseq_return_traced_p(iseq) } {
+                        fun.push_insn(block, Insn::PatchPoint { invariant: Invariant::NoTracePoint, state: exit_id });
+                        match mode {
+                            AddIseqMode::Standalone => {
+                                fun.push_insn(block, Insn::CheckInterrupts { state: exit_id });
+                                fun.push_insn(block, Insn::Return { val });
+                            }
+                            AddIseqMode::Inlined { return_block, .. } => {
+                                fun.push_insn(block, Insn::Jump(BranchEdge { target: return_block, args: vec![val] }));
+                            }
+                        }
+                        break;
+                    }
                     // In an inlined block, turn a `throw` into a jump or a Return if the frames it
                     // unwinds are part of this function. See inlined_block_throw_targets.
                     if let AddIseqMode::Inlined { throw_targets: Some(targets), .. } = mode {
@@ -11600,9 +11655,6 @@ fn add_iseq_to_hir(
                         if can_direct_invoke_block(flags)
                             && (summary.is_monomorphic() || summary.is_polymorphic() || summary.is_skewed_polymorphic()) {
                             for &profiled_type in summary.buckets() {
-                                if profiled_type.is_empty() {
-                                    break;
-                                }
                                 let obj = profiled_type.class();
                                 if unsafe { rb_IMEMO_TYPE_P(obj, imemo_iseq) == 1 } {
                                     let iseq = obj.as_iseq();
@@ -11677,10 +11729,8 @@ fn add_iseq_to_hir(
                     let self_param = fun.guard_heap(block, self_param, exit_id);
                     // Filter out profiled types we don't care to optimize
                     let profiled_types = summary.buckets().iter().filter(|profiled_type| {
-                        // Don't read past the end of the profiled types
-                        !profiled_type.is_empty()
                         // Instance variable lookups on immediate values are always nil; don't bother
-                        && !profiled_type.flags().is_immediate()
+                        !profiled_type.flags().is_immediate()
                         // Too-complex shapes use hash tables for ivars;
                         // rb_shape_get_iv_index doesn't work for them.
                         // Let the fallthrough GetIvar handle these.
@@ -11721,9 +11771,6 @@ fn add_iseq_to_hir(
                     let mut specs = Vec::with_capacity(summary.buckets().len());
                     let mut unoptimized_reason = None;
                     for &profiled_type in summary.buckets() {
-                        if profiled_type.is_empty() {
-                            continue;
-                        }
                         let shape = if profiled_type.flags().is_immediate() {
                             INVALID_SHAPE_ID
                         } else {
@@ -12164,6 +12211,7 @@ fn compile_jit_entry_block(fun: &mut Function, jit_entry_idx: usize, target_bloc
 
     // Prepare entry_state with basic block params
     let (self_param, entry_state) = compile_jit_entry_state(fun, jit_entry_block, jit_entry_idx);
+    fun.jit_entry_states.push(entry_state.clone());
 
     if get_option!(stats) {
         fun.count_iseq_calls(jit_entry_block);
@@ -12186,11 +12234,14 @@ fn compile_jit_entry_state(fun: &mut Function, jit_entry_block: BlockId, jit_ent
 
     let mut arg_idx: u32 = 0;
     // For `def` methods on classes that can only produce heap (non-immediate)
-    // instances, `self` is a HeapBasicObject. See `iseq_self_is_heap_object`.
+    // instances, `self` is a HeapBasicObject. See `rb_zjit_iseq_self_is_heap_object_p`.
     let self_type = if fun.self_is_heap_object { types::HeapBasicObject } else { types::BasicObject };
     let self_param = fun.push_insn(jit_entry_block, Insn::LoadArg { idx: arg_idx, id: FieldName::SelfParam, val_type: self_type });
     arg_idx += 1;
     let mut entry_state = FrameState::new(iseq);
+    let insn_idx = fun.blocks[jit_entry_block].insn_idx;
+    entry_state.insn_idx = insn_idx.to_usize();
+    entry_state.pc = unsafe { rb_iseq_pc_at_idx(iseq, insn_idx) };
     let mut ep: Option<InsnId> = None;
     for local_idx in 0..num_locals(iseq) {
         let local = if (lead_num + passed_opt_num..lead_num + opt_num).contains(&local_idx) {

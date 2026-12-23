@@ -436,6 +436,23 @@ class TestObjSpace < Test::Unit::TestCase
     RUBY
   end
 
+  def test_internal_typed_data_not_plain_object
+    assert_separately(%w[-robjspace], <<~'RUBY')
+      ObjectSpace.trace_object_allocations_start
+      lazy = (1..10).lazy.map { _1 * 2 }.select(&:even?).take(3)
+      assert_equal([2, 4, 6], lazy.to_a)
+      packed = ["abc", "def"].pack("pP")
+      assert_equal(["abc"], packed.unpack("p"))
+
+      # ENV is the only TypedData object meant to be a plain Object.
+      leaked = ObjectSpace.each_object(Object).select do |o|
+        o.instance_of?(Object) && !o.equal?(ENV) && ObjectSpace.dump(o).include?('"type":"DATA"')
+      end
+      ObjectSpace.trace_object_allocations_stop
+      assert_empty(leaked.map { ObjectSpace.dump(_1) })
+    RUBY
+  end
+
   def test_dump_flags
     # Ensure that the fstring is promoted to old generation
     4.times { GC.start }

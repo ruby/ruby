@@ -9761,10 +9761,9 @@ rb_io_buffer_init(struct rb_io_internal_buffer *buf)
     buf->capa = 0;
 }
 
-static inline rb_io_t *
-rb_io_fptr_new(void)
+static inline void
+rb_io_fptr_init(rb_io_t *fp)
 {
-    rb_io_t *fp = ALLOC(rb_io_t);
     fp->self = Qnil;
     fp->fd = -1;
     fp->stdio_file = NULL;
@@ -9793,23 +9792,34 @@ rb_io_fptr_new(void)
     fp->closing_ec = NULL;
     fp->wakeup_mutex = Qnil;
     fp->fork_generation = GET_VM()->fork_gen;
+}
+
+static inline rb_io_t *
+rb_io_fptr_new(void)
+{
+    rb_io_t *fp = ALLOC(rb_io_t);
+    rb_io_fptr_init(fp);
     return fp;
 }
 
 rb_io_t *
 rb_io_make_open_file(VALUE obj)
 {
-    rb_io_t *fp = 0;
+    rb_io_t *fp;
 
     Check_Type(obj, T_FILE);
     if (RFILE(obj)->fptr) {
         rb_io_close(obj);
-        rb_io_fptr_finalize(RFILE(obj)->fptr);
-        RFILE(obj)->fptr = 0;
+        fp = RFILE(obj)->fptr;
+        /* Methods may still hold fp across a block call, so reset it in place instead of freeing it. */
+        rb_io_fptr_cleanup_all(fp);
+        rb_io_fptr_init(fp);
     }
-    fp = rb_io_fptr_new();
+    else {
+        fp = rb_io_fptr_new();
+        RFILE(obj)->fptr = fp;
+    }
     fp->self = obj;
-    RFILE(obj)->fptr = fp;
     return fp;
 }
 
@@ -10458,7 +10468,7 @@ argf_forward(int argc, VALUE *argv, VALUE argf)
 
 #define next_argv() argf_next_argv(argf)
 #define ARGF_GENERIC_INPUT_P() \
-    (ARGF.current_file == rb_stdin && !RB_TYPE_P(ARGF.current_file, T_FILE))
+    (!RB_TYPE_P(ARGF.current_file, T_FILE))
 #define ARGF_FORWARD(argc, argv) do {\
     if (ARGF_GENERIC_INPUT_P())\
         return argf_forward((argc), (argv), argf);\
@@ -15123,6 +15133,7 @@ argf_write_io(VALUE argf)
     if (!RTEST(ARGF.current_file)) {
         rb_raise(rb_eIOError, "not opened for writing");
     }
+    ARGF_FORWARD(0, 0);
     return GetWriteIO(ARGF.current_file);
 }
 
@@ -15135,7 +15146,12 @@ argf_write_io(VALUE argf)
 static VALUE
 argf_write(int argc, VALUE *argv, VALUE argf)
 {
-    return rb_io_writev(argf_write_io(argf), argc, argv);
+    if (RTEST(ARGF.current_file) && ARGF_GENERIC_INPUT_P()) {
+        return rb_io_writev(ARGF.current_file, argc, argv);
+    }
+    else {
+        return rb_io_writev(argf_write_io(argf), argc, argv);
+    }
 }
 
 void

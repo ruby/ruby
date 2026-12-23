@@ -602,12 +602,14 @@ transcode_restartable0(const unsigned char **in_pos, unsigned char **out_pos,
         switch (next_info & 0x1F) {
           case NOMAP:
             {
-                const unsigned char *p = inchar_start;
-                writebuf_off = 0;
-                while (p < in_p) {
-                    TRANSCODING_WRITEBUF(tc)[writebuf_off++] = (unsigned char)*p++;
+                const unsigned char *char_start;
+                size_t char_len;
+                char_start = transcode_char_start(tc, *in_pos, inchar_start, in_p, &char_len);
+                writebuf_len = 0;
+                while (writebuf_len < (ssize_t)char_len) {
+                    TRANSCODING_WRITEBUF(tc)[writebuf_len] = char_start[writebuf_len];
+                    writebuf_len++;
                 }
-                writebuf_len = writebuf_off;
                 writebuf_off = 0;
                 while (writebuf_off < writebuf_len) {
                     SUSPEND_OBUF(3);
@@ -1635,6 +1637,21 @@ insert_before(unsigned char *start, unsigned char **end_p, const unsigned char *
     *end_p += len;
 }
 
+static int
+convertible_p(const rb_transcoder *tr, const unsigned char *str, size_t len)
+{
+    rb_transcoding *tc = rb_transcoding_open_by_transcoder(tr, 0);
+    unsigned char buf[256], *out;
+    rb_econv_result_t res;
+
+    do {
+        out = buf;
+        res = rb_transcoding_convert(tc, &str, str+len, &out, buf+sizeof(buf), 0);
+    } while (res == econv_destination_buffer_full);
+    rb_transcoding_close(tc);
+    return res == econv_finished;
+}
+
 /* result: 0:success -1:failure */
 int
 rb_econv_insert_output(rb_econv_t *ec,
@@ -1701,6 +1718,9 @@ rb_econv_insert_output(rb_econv_t *ec,
     }
     else if (ec->elems[trans_index].tc->transcoder->asciicompat_type == asciicompat_encoder) {
         tc = ec->elems[trans_index].tc;
+        /* Inserting what the transcoder rejects would fail again forever. */
+        if (!convertible_p(tc->transcoder, insert_str, insert_len))
+            goto fail;
         need += tc->readagain_len;
         if (need < insert_len)
             goto fail;

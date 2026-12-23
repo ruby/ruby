@@ -3423,6 +3423,36 @@ class TestIO < Test::Unit::TestCase
     }
   end
 
+  def test_reinitialize_while_iterating
+    make_tempfile do |t|
+      io = IO.new(IO.sysopen(t.path))
+      bytes = +""
+      io.each_byte {|b|
+        io.send(:initialize, IO.sysopen(t.path)) if bytes.empty?
+        bytes << b
+      }
+      assert_equal("ffoo\nbar\nbaz\n", bytes)
+    ensure
+      io&.close
+    end
+  end
+
+  def test_initialize_copy_while_iterating
+    make_tempfile do |t|
+      f = File.open(t.path)
+      other = File.open(t.path)
+      bytes = +""
+      f.each_byte {|b|
+        f.send(:initialize_copy, other) if bytes.empty?
+        bytes << b
+      }
+      assert_equal("ffoo\nbar\nbaz\n", bytes)
+    ensure
+      f&.close
+      other&.close
+    end
+  end
+
   def test_new_with_block
     assert_in_out_err([], "r, w = IO.pipe; r.autoclose=false; IO.new(r.fileno) {}.close", [], /^.+$/)
     n = "IO\u{5165 51fa 529b}"

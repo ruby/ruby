@@ -150,6 +150,15 @@ class TestRegexp < Test::Unit::TestCase
     end
   end
 
+  def test_to_s_too_many_open_parentheses_in_wide_char
+    # to_s counts more open groups here than the pattern has
+    src = "[[:#{'a' * 30}:](?x)]#" + "(" * 300
+    [Encoding::UTF_8, Encoding::UTF_16LE, Encoding::UTF_16BE, Encoding::UTF_32LE, Encoding::UTF_32BE].each do |enc|
+      re = EnvUtil.suppress_warning { Regexp.new(src.encode(enc)) }
+      assert_raise_with_message(RegexpError, /too many open parentheses/, enc.name) { re.to_s }
+    end
+  end
+
   def test_to_s_under_gc_compact_stress
     EnvUtil.under_gc_compact_stress do
       str = "abcd\u3042"
@@ -1247,6 +1256,27 @@ class TestRegexp < Test::Unit::TestCase
     # the replace happened in the other match only if it is still running
     omit "the other match finished first" unless in_match.()
     assert_raise_with_message(RuntimeError, /string modified/) { th.join }
+  end
+
+  # Threads of non-main Ractors are M:N: after a thread switch in the match,
+  # the thread may resume on another native thread, possibly after the first
+  # one exited.  The state of the match must not be in its thread-locals.
+  def test_match_thread_switch_in_ractors
+    assert_ractor("#{<<~"begin;"}\n#{<<~'end;'}", args: [{"RUBY_THREAD_TIMESLICE" => "1"}], timeout: 60)
+    begin;
+      Warning[:experimental] = false
+      s = ("a" * 2000 + "-" * 1000).freeze
+      5.times do
+        rs = Array.new(4) do
+          Ractor.new(s) do |s|
+            Array.new(4) {
+              Thread.new { Array.new(5) { /(\w)\1*\d/.match?(s) } }
+            }.flat_map(&:value)
+          end
+        end
+        rs.each { |r| assert_equal([false] * 20, r.value) }
+      end
+    end;
   end
 
   def test_eqq

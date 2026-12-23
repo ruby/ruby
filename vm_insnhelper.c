@@ -1508,6 +1508,8 @@ vm_setivar_class(VALUE obj, VALUE val, rb_setivar_cache cache)
         RBASIC_SET_SHAPE_ID_ATOMIC(obj, dest_shape_id);
         RBASIC_SET_SHAPE_ID(fields_obj, dest_shape_id);
     }
+    // other Ractors read the public copy of fields_obj
+    rb_class_pub_ivar_written(obj, cache.index, val, shape_id != dest_shape_id);
 
     RB_DEBUG_COUNTER_INC(ivar_set_ic_hit);
 
@@ -6536,7 +6538,7 @@ vm_define_method(const rb_execution_context_t *ec, VALUE obj, ID id, VALUE iseqv
         rb_raise(rb_eTypeError, "no class/module to add method");
     }
 
-    rb_zjit_iseq_cref_bound((const rb_iseq_t *)iseqval);
+    rb_zjit_iseq_method_bound((const rb_iseq_t *)iseqval, klass);
     rb_add_method_iseq(klass, id, (const rb_iseq_t *)iseqval, cref, visi);
     // Set max_iv_count on klasses based on number of ivar sets that are in the initialize method
     if (id == idInitialize && RB_TYPE_P(klass, T_CLASS) &&

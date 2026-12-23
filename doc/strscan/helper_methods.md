@@ -93,16 +93,16 @@ def put_match_values(scanner)
   puts "#   matched  :      #{scanner.matched.inspect}"
   puts "#   post_match:     #{scanner.post_match.inspect}"
   puts '# Captured match values:'
-  puts "#   size:           #{scanner.size}"
-  puts "#   captures:       #{scanner.captures}"
+  puts "#   size:           #{scanner.size.inspect}"
+  puts "#   captures:       #{scanner.captures.inspect}"
   puts "#   named_captures: #{scanner.named_captures}"
   if scanner.size.nil?
-    puts "#   values_at:      #{scanner.values_at(0)}"
-    puts "#   [0]:            #{scanner[0]}"
+    puts "#   values_at:      #{scanner.values_at(0).inspect}"
+    puts "#   [0]:            #{scanner[0].inspect}"
   else
     puts "#   values_at:      #{scanner.values_at(*(0..scanner.size))}"
     puts "#   []:"
-    scanner.size.times do |i|
+    (0..scanner.size).each do |i|
       puts "#     [#{i}]:          #{scanner[i].inspect}"
     end
   end

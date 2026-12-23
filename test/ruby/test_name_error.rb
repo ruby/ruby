@@ -153,4 +153,18 @@ class TestNameError < Test::Unit::TestCase
     end
     assert_match(/\Auninitialized constant #{'A' * 120}::FOO$/, error.message)
   end
+
+  def test_message_initialize_copy
+    assert_separately([], <<~'RUBY')
+      mesg_class = ObjectSpace.each_object(Class).find { |c| c.name == "NameError::message" }
+      a = (undefined_method_a rescue $!)
+      b = (undefined_method_b rescue $!)
+      a_mesg = ObjectSpace.each_object(mesg_class).find { |m| m.to_str.include?("undefined_method_a") }
+      b_mesg = ObjectSpace.each_object(mesg_class).find { |m| m.to_str.include?("undefined_method_b") }
+      assert_raise_with_message(TypeError, /already initialized/) { a_mesg.send(:initialize_copy, b_mesg) }
+      assert_match(/undefined_method_a/, a.message)
+      assert_match(/undefined_method_b/, b.message)
+      assert_equal(a_mesg.to_str, a_mesg.clone.to_str)
+    RUBY
+  end
 end

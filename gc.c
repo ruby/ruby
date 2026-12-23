@@ -736,6 +736,7 @@ typedef struct gc_function_map {
     void (*writebarrier_unprotect)(void *objspace_ptr, VALUE obj);
     void (*writebarrier_remember)(void *objspace_ptr, VALUE obj);
     void (*obj_became_shareable)(void *objspace_ptr, VALUE obj);
+    void (*shref_forget)(void *objspace_ptr, VALUE obj);
     // Heap walking
     void (*each_objects)(void *objspace_ptr, int (*callback)(void *, void *, size_t, void *), void *data);
     void (*each_objects_shareable)(void *objspace_ptr, int (*callback)(void *, void *, size_t, void *), void *data);
@@ -934,6 +935,7 @@ ruby_modular_gc_init(void)
     load_modular_gc_func(writebarrier_unprotect);
     load_modular_gc_func(writebarrier_remember);
     load_modular_gc_func(obj_became_shareable);
+    load_modular_gc_func(shref_forget);
     // Heap walking
     load_modular_gc_func(each_objects);
     load_modular_gc_func(each_objects_shareable);
@@ -1041,6 +1043,7 @@ ruby_modular_gc_init(void)
 # define rb_gc_impl_writebarrier_unprotect rb_gc_functions.writebarrier_unprotect
 # define rb_gc_impl_writebarrier_remember rb_gc_functions.writebarrier_remember
 # define rb_gc_impl_obj_became_shareable rb_gc_functions.obj_became_shareable
+# define rb_gc_impl_shref_forget rb_gc_functions.shref_forget
 // Heap walking
 # define rb_gc_impl_each_objects rb_gc_functions.each_objects
 # define rb_gc_impl_each_objects_shareable rb_gc_functions.each_objects_shareable
@@ -2524,10 +2527,16 @@ object_id(VALUE obj)
         break;
     }
 
-    if (UNLIKELY(rb_gc_multi_ractor_p() && rb_ractor_shareable_p(obj))) {
+    if (UNLIKELY(rb_gc_multi_ractor_p() && RB_OBJ_SHAREABLE_P(obj))) {
         if (BUILTIN_TYPE(obj) == T_DATA) {
             VALUE existing_id = shareable_data_object_id(obj);
             if (existing_id) return existing_id;
+        }
+
+        // A shareable T_OBJECT has its id before another Ractor can reach it.
+        shape_id_t shape_id = RBASIC_SHAPE_ID(obj);
+        if (BUILTIN_TYPE(obj) == T_OBJECT && rb_shape_has_object_id(shape_id)) {
+            return object_id_get(obj, shape_id);
         }
 
         unsigned int lock_lev = RB_GC_VM_LOCK();
@@ -2537,6 +2546,25 @@ object_id(VALUE obj)
     }
 
     return object_id0(obj);
+}
+
+static int
+shareable_object_id_i(void *vstart, void *vend, size_t stride, void *data)
+{
+    for (VALUE v = (VALUE)vstart; v != (VALUE)vend; v += stride) {
+        if (!internal_object_p(v) && BUILTIN_TYPE(v) == T_OBJECT && RB_OBJ_SHAREABLE_P(v)) {
+            rb_obj_id(v);
+        }
+    }
+    return 0;
+}
+
+// With a single Ractor, mark_shareable leaves a T_OBJECT without its object_id.
+void
+rb_gc_create_shareable_object_ids(void)
+{
+    RUBY_ASSERT(!rb_multi_ractor_p());
+    rb_gc_impl_each_objects(rb_gc_get_objspace(), shareable_object_id_i, NULL);
 }
 
 void
@@ -3856,6 +3884,7 @@ gc_mark_classext_module(rb_classext_t *ext, bool prime, VALUE box_value, void *a
     mark_m_tbl(ctx, RCLASSEXT_M_TBL(ext));
 
     gc_mark_internal(ctx, RCLASSEXT_FIELDS_OBJ(ext));
+    gc_mark_internal(ctx, RCLASSEXT_PUB_FIELDS_OBJ(ext));
     gc_mark_internal(ctx, RCLASSEXT_CVC_TBL(ext));
 
     if (!RCLASSEXT_SHARED_CONST_TBL(ext) && RCLASSEXT_CONST_TBL(ext)) {
@@ -4216,6 +4245,14 @@ void
 rb_gc_obj_became_shareable(VALUE obj)
 {
     rb_gc_impl_obj_became_shareable(rb_gc_get_objspace(), obj);
+}
+
+/* No shareable object references obj, unshareable and the current Ractor's, any more, and
+ * none ever lent it to another Ractor: drop its shref so a local GC may free it. */
+void
+rb_gc_shref_forget(VALUE obj)
+{
+    rb_gc_impl_shref_forget(rb_gc_get_objspace(), obj);
 }
 
 /* Pin an in-flight message payload in its owner's (the sender's) objspace, so the
@@ -4793,8 +4830,8 @@ rb_gc_single_objspace_p(void)
 {
     if (!rb_gc_impl_multi_objspace_p()) return true;
     rb_vm_t *vm = GET_VM();
-    /* One Ractor is not one objspace: a forked child re-enters single-Ractor mode while
-     * the pre-fork Ractors' objspaces are still parked in zombie_objspaces. */
+    /* One Ractor is not one objspace: a forked child has a single Ractor while the
+     * pre-fork Ractors' objspaces are still parked in zombie_objspaces. */
     return (ruby_single_main_ractor != NULL || vm->ractor.cnt == 1) &&
            vm->gc.zombie_objspaces_count == 0 && gc_absorbing_zombie == 0 &&
            !gc_absorbed_since_global_gc &&
@@ -5190,6 +5227,7 @@ update_classext(rb_classext_t *ext, bool is_prime, VALUE box_value, void *arg)
     update_m_tbl(objspace, RCLASSEXT_M_TBL(ext));
 
     UPDATE_IF_MOVED(objspace, ext->fields_obj);
+    UPDATE_IF_MOVED(objspace, ext->pub_fields_obj);
     if (!RCLASSEXT_SHARED_CONST_TBL(ext)) {
         update_const_tbl(objspace, RCLASSEXT_CONST_TBL(ext));
     }

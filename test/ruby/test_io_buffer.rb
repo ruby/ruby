@@ -1228,15 +1228,25 @@ class TestIOBuffer < Test::Unit::TestCase
 
   def test_transfer_in_block
     hello = %w"Hello World".join(" ")
-    buffer = IO::Buffer.for(hello, &:transfer)
-    assert_equal "Hello World", buffer.get_string
-    buffer.set_string("Ciao!")
-    assert_equal "Ciao! World", hello
-    hello.freeze
-    assert_raise IO::Buffer::AccessError do
-      buffer.set_string("Hola")
+    IO::Buffer.for(hello) do |buffer|
+      # The transferred buffer would outlive the lock on the string:
+      assert_raise(IO::Buffer::AccessError) {buffer.transfer}
+
+      # The buffer is still usable:
+      buffer.set_string("Ciao!")
     end
     assert_equal "Ciao! World", hello
+
+    assert_raise(IO::Buffer::AccessError) do
+      IO::Buffer.string(4, &:transfer)
+    end
+  end
+
+  def test_transfer_in_block_frozen
+    hello = "Hello World".freeze
+    buffer = IO::Buffer.for(hello, &:transfer)
+    assert_equal "Hello World", buffer.get_string
+    assert_predicate buffer, :readonly?
   end
 
   def test_transfer_frozen
@@ -2289,6 +2299,25 @@ class TestIOBuffer < Test::Unit::TestCase
     assert_predicate buf, :empty?
   end
 
+  def test_set_string_source_modified_during_copy
+    size = 64 * 1024 * 1024
+    buffer = IO::Buffer.new(size)
+    source = "A" * size
+
+    writer = Thread.new {buffer.set_string(source)}
+    # The buffer is locked while the copy is running without the GVL.
+    Thread.pass until buffer.locked? || !writer.alive?
+    source.replace("") if buffer.locked?
+    replacement = "B" * size
+
+    assert_equal size, writer.value
+    assert_equal size, buffer.get_string.count("A")
+    assert_equal size, replacement.bytesize
+  ensure
+    writer&.join
+    buffer&.free
+  end
+
   def test_set_string_resize_race
     assert_normal_exit("#{<<-"begin;"}\n#{<<-'end;'}")
     begin;
@@ -2317,6 +2346,27 @@ class TestIOBuffer < Test::Unit::TestCase
       writer.join
       resizer.join
     end;
+  end
+
+  def test_set_string_unlocks_after_large_bounds_error
+    buffer = IO::Buffer.new(16)
+
+    assert_raise(ArgumentError) {buffer.set_string("A" * (2 * 1024 * 1024))}
+    refute_predicate buffer, :locked?
+  end
+
+  def test_set_string_unlocks_after_interrupt
+    size = 64 * 1024 * 1024
+    buffer = IO::Buffer.new(size)
+    source = "A" * size
+
+    writer = Thread.new {buffer.set_string(source)}
+    # The buffer is locked while the copy is running without the GVL.
+    Thread.pass until buffer.locked? || !writer.alive?
+    writer.kill
+    writer.join
+
+    refute_predicate buffer, :locked?
   end
 
   # https://bugs.ruby-lang.org/issues/21210

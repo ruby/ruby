@@ -172,7 +172,7 @@ static VALUE
 pack_associates_new(void)
 {
     struct pack_associates *data;
-    return TypedData_Make_Struct(rb_cObject, struct pack_associates, &pack_associates_type, data);
+    return TypedData_Make_Struct(0, struct pack_associates, &pack_associates_type, data);
 }
 
 static void
