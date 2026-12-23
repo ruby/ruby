@@ -233,6 +233,10 @@ module Bundler
     end
 
     def printable_value(value, key)
+      # A config file edited by hand can hold a YAML array or boolean here,
+      # which the conversion does not expect.
+      return value if (is_array(key) || is_num(key)) && !value.is_a?(String)
+
       converted = converted_value(value, key)
       return converted unless converted.is_a?(String)
 

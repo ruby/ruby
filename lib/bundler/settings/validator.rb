@@ -33,6 +33,11 @@ module Bundler
           end
         end
 
+        # A config file edited by hand can hold no value or a YAML array.
+        def groups(settings, key)
+          Array(settings[k(key)] || []).flat_map {|v| v.to_s.split(":") }.map(&:to_sym)
+        end
+
         def k(key)
           Bundler.settings.key_for(key)
         end
@@ -63,8 +68,8 @@ module Bundler
       end
 
       rule %w[with without], "a group cannot be in both `with` & `without` simultaneously" do |key, value, settings|
-        with = settings.fetch(k(:with), "").split(":").map(&:to_sym)
-        without = settings.fetch(k(:without), "").split(":").map(&:to_sym)
+        with = groups(settings, :with)
+        without = groups(settings, :without)
 
         other_key = key == "with" ? :without : :with
         other_setting = key == "with" ? without : with

@@ -578,6 +578,28 @@ E
       expect(home(".bundle/config").read).to include("user:new")
     end
 
+    it "set replaces existing values stored as a YAML array" do
+      create_file bundled_app(".bundle/config"), <<~YAML
+        ---
+        BUNDLE_WITH: []
+        BUNDLE_WITHOUT:
+          - dev
+          - prod
+      YAML
+
+      bundle "config set --local with test"
+      expect(out).to eq "You are replacing the current local value of with, which is currently []"
+
+      bundle "config set --local without doc"
+      expect(out).to eq "You are replacing the current local value of without, which is currently [\"dev\", \"prod\"]"
+
+      expect(bundled_app(".bundle/config").read).to eq <<~YAML
+        ---
+        BUNDLE_WITH: test
+        BUNDLE_WITHOUT: doc
+      YAML
+    end
+
     it "unset" do
       bundle "config unset foo"
       expect(out).to eq ""
