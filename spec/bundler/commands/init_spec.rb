@@ -66,6 +66,8 @@ RSpec.describe "bundle init" do
     let(:subdir) { "child_dir" }
 
     it "notifies the user that it cannot write to it" do
+      skip_if_root
+
       FileUtils.mkdir bundled_app(subdir)
       # chmod a-w it
       mode = File.stat(bundled_app(subdir)).mode ^ 0o222

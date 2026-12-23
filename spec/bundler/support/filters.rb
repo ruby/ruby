@@ -44,6 +44,8 @@ RSpec.configure do |config|
 
   config.filter_run_when_matching :focus unless ENV["CI"]
 
+  config.before(:each, :permissions) { skip_if_root }
+
   config.before(:each, :bundler) do |example|
     bundle_config "simulate_version #{example.metadata[:bundler]}"
   end
