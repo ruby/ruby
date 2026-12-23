@@ -44,6 +44,9 @@ RSpec.describe "bundle doctor ssl" do
     end
 
     it "fails due to certificate verification", :ruby_repo do
+      ENV["SSL_CERT_FILE"] = nil
+      ENV["SSL_CERT_DIR"] = nil
+
       net_http = Class.new(Artifice::Net::HTTP) do
         def connect
           raise OpenSSL::SSL::SSLError, "certificate verify failed"
