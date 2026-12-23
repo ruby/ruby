@@ -2372,9 +2372,8 @@ rb_ary_rindex(int argc, VALUE *argv, VALUE ary)
         if (nargc == 0 ? RTEST(rb_yield(e)) : rb_equal(e, val)) {
             return LEN2NUM(i);
         }
-        if (i > RARRAY_LEN(ary)) {
-            break;
-        }
+        rb_len_t len = RARRAY_LEN(ary);
+        if (i > len) i = len;
     }
     return Qnil;
 }

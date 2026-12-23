@@ -3025,6 +3025,11 @@ class TestArray < Test::Unit::TestCase
     assert_equal(0, a.rindex(0, offset: o))
   end
 
+  def test_rindex_continues_from_new_end_when_block_shrinks_array
+    a = [0, 1, 2]
+    assert_equal(0, a.rindex {|x| a.pop(2) if x == 2; x == 0 })
+  end
+
   def test_ary_to_ary
     o = Object.new
     def o.to_ary; [1, 2, 3]; end
