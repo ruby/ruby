@@ -804,18 +804,8 @@ fn gen_insn(cb: &mut CodeBlock, jit: &mut JITState, asm: &mut Assembler, functio
         }
         Insn::IntAnd { left, right } => asm.and(opnd!(left), opnd!(right)),
         Insn::IntOr { left, right } => gen_int_or(asm, opnd!(left), opnd!(right)),
-        &Insn::FixnumLShift { left, right, state } => {
-            // We only create FixnumLShift when we know the shift amount statically and it's in [0,
-            // 63].
-            let shift_amount = function.type_of(right).fixnum_value().unwrap() as u64;
-            gen_fixnum_lshift(jit, asm, function, opnd!(left), shift_amount, &function.frame_state(state))
-        }
-        &Insn::FixnumRShift { left, right } => {
-            // We only create FixnumRShift when we know the shift amount statically and it's in [0,
-            // 63].
-            let shift_amount = function.type_of(right).fixnum_value().unwrap() as u64;
-            gen_fixnum_rshift(asm, opnd!(left), shift_amount)
-        }
+        &Insn::FixnumLShift { left, shift_amount, state } => gen_fixnum_lshift(jit, asm, function, opnd!(left), shift_amount, &function.frame_state(state)),
+        &Insn::FixnumRShift { left, shift_amount } => gen_fixnum_rshift(asm, opnd!(left), shift_amount),
         &Insn::FixnumMod { left, right, state } => gen_fixnum_mod(jit, asm, function, opnd!(left), opnd!(right), &function.frame_state(state)),
         &Insn::FixnumAref { recv, index } => gen_fixnum_aref(asm, opnd!(recv), opnd!(index)),
         &Insn::IsMethodCfunc { val, cd, cfunc, state } => gen_is_method_cfunc(asm, opnd!(val), cd, cfunc, &function.frame_state(state)),
@@ -3165,9 +3155,10 @@ fn gen_fixnum_xor(asm: &mut Assembler, left: lir::Opnd, right: lir::Opnd) -> lir
 }
 
 /// Compile Fixnum << Fixnum
-fn gen_fixnum_lshift(jit: &mut JITState, asm: &mut Assembler, function: &Function, left: lir::Opnd, shift_amount: u64, state: &FrameState) -> lir::Opnd {
+fn gen_fixnum_lshift(jit: &mut JITState, asm: &mut Assembler, function: &Function, left: lir::Opnd, shift_amount: u8, state: &FrameState) -> lir::Opnd {
     // Shift amount is known statically to be in the range [0, 63]
     assert!(shift_amount < 64);
+    let shift_amount = u64::from(shift_amount);
     let in_val = asm.sub(left, Opnd::UImm(1));  // Drop tag bit
     let out_val = asm.lshift(in_val, shift_amount.into());
     let unshifted = asm.rshift(out_val, shift_amount.into());
@@ -3179,9 +3170,10 @@ fn gen_fixnum_lshift(jit: &mut JITState, asm: &mut Assembler, function: &Functio
 }
 
 /// Compile Fixnum >> Fixnum
-fn gen_fixnum_rshift(asm: &mut Assembler, left: lir::Opnd, shift_amount: u64) -> lir::Opnd {
+fn gen_fixnum_rshift(asm: &mut Assembler, left: lir::Opnd, shift_amount: u8) -> lir::Opnd {
     // Shift amount is known statically to be in the range [0, 63]
     assert!(shift_amount < 64);
+    let shift_amount = u64::from(shift_amount);
     let result = asm.rshift(left, shift_amount.into());
     // Re-tag the output value
     asm.or(result, 1.into())
