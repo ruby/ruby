@@ -103,6 +103,26 @@ class TestRegexp < Test::Unit::TestCase
     assert_equal "(?-mix:a(?x:b#comment\nc))", Regexp.new("a(?x:b#comment\nc)").to_s
   end
 
+  def test_to_s_extended_comment_after_literal_posix_bracket
+    [
+      "[[:a:b:]x #comment",
+      "[[:#{'a' * 21}:]x #comment",
+      "[[:a\\]:]x #comment",
+    ].each do |src|
+      re = EnvUtil.suppress_warning { Regexp.new(src, Regexp::EXTENDED) }
+      assert_equal "(?x-mi:#{src}\n)", re.to_s
+    end
+    assert_equal "(?x-mi:[[:alpha:]] #comment\n)", /[[:alpha:]] #comment/x.to_s
+    assert_equal "(?x-mi:[[:^alpha:]] #comment\n)", /[[:^alpha:]] #comment/x.to_s
+    assert_equal "(?x-mi:[[:a]#]x)", Regexp.new("[[:a]#]x", Regexp::EXTENDED).to_s
+
+    src = "[[:#{'a' * 30}:](?x)]#" + "(" * 300
+    [Encoding::UTF_8, Encoding::UTF_16LE, Encoding::UTF_16BE, Encoding::UTF_32LE, Encoding::UTF_32BE].each do |enc|
+      re = EnvUtil.suppress_warning { Regexp.new(src.encode(enc)) }
+      assert_equal "(?-mix:#{src}\n)".encode(enc), re.to_s, enc.name
+    end
+  end
+
   def test_to_s_character_type_options
     assert_equal "(?xa-mi:a#comment\n)", /(?ax)a#comment/.to_s
     assert_equal "(?xd-mi:a#comment\n)", /(?dx)a#comment/.to_s
@@ -147,15 +167,6 @@ class TestRegexp < Test::Unit::TestCase
     [Encoding::UTF_16LE, Encoding::UTF_16BE].each do |enc|
       src = "(?mi:ab)".force_encoding(enc)
       assert_equal("(?-mix:".encode(enc) + src + ")".encode(enc), Regexp.new(src).to_s)
-    end
-  end
-
-  def test_to_s_too_many_open_parentheses_in_wide_char
-    # to_s counts more open groups here than the pattern has
-    src = "[[:#{'a' * 30}:](?x)]#" + "(" * 300
-    [Encoding::UTF_8, Encoding::UTF_16LE, Encoding::UTF_16BE, Encoding::UTF_32LE, Encoding::UTF_32BE].each do |enc|
-      re = EnvUtil.suppress_warning { Regexp.new(src.encode(enc)) }
-      assert_raise_with_message(RegexpError, /too many open parentheses/, enc.name) { re.to_s }
     end
   end
 
