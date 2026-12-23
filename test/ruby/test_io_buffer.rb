@@ -1228,15 +1228,25 @@ class TestIOBuffer < Test::Unit::TestCase
 
   def test_transfer_in_block
     hello = %w"Hello World".join(" ")
-    buffer = IO::Buffer.for(hello, &:transfer)
-    assert_equal "Hello World", buffer.get_string
-    buffer.set_string("Ciao!")
-    assert_equal "Ciao! World", hello
-    hello.freeze
-    assert_raise IO::Buffer::AccessError do
-      buffer.set_string("Hola")
+    IO::Buffer.for(hello) do |buffer|
+      # The transferred buffer would outlive the lock on the string:
+      assert_raise(IO::Buffer::AccessError) {buffer.transfer}
+
+      # The buffer is still usable:
+      buffer.set_string("Ciao!")
     end
     assert_equal "Ciao! World", hello
+
+    assert_raise(IO::Buffer::AccessError) do
+      IO::Buffer.string(4, &:transfer)
+    end
+  end
+
+  def test_transfer_in_block_frozen
+    hello = "Hello World".freeze
+    buffer = IO::Buffer.for(hello, &:transfer)
+    assert_equal "Hello World", buffer.get_string
+    assert_predicate buffer, :readonly?
   end
 
   def test_transfer_frozen
