@@ -470,6 +470,18 @@ regulate_path(WCHAR *path)
     }
 }
 
+enum {width_of_random_fill = (int)sizeof(uint64_t) * 2};
+
+/* License: Ruby's */
+static int
+fill_random_name(char *ptr)
+{
+    uint64_t serial;
+    ruby_fill_random_bytes(&serial, sizeof(serial), TRUE);
+    return snprintf(ptr, width_of_random_fill + 1, "%.*" PRIx64,
+                    width_of_random_fill, serial);
+}
+
 /* License: Ruby's */
 static FARPROC
 get_proc_address(const char *module, const char *func, HANDLE *mh)
@@ -4132,7 +4144,6 @@ socketpair_unix_path(struct sockaddr_un *sock_un, WCHAR *wpath, const int maxpat
      * directories and putting high-res time and PID in the filename.
      */
     for (int try = 0; ; try++) {
-        LARGE_INTEGER ticks;
         int path_len = 0;
         static const WCHAR FALLBACK_TEMP[] = L"C:/Temp/"; // always C: exists?
         static const int FALLBACK_TEMP_SIZE = numberof(FALLBACK_TEMP) - 1;
@@ -4166,12 +4177,12 @@ socketpair_unix_path(struct sockaddr_un *sock_un, WCHAR *wpath, const int maxpat
 
         /* Windows UNIXSocket implementation expects UTF-8 instead of UTF16 */
         int un_len = WideCharToMultiByte(CP_UTF8, 0, wpath, path_len, sock_un->sun_path, maxpath, NULL, NULL);
-        QueryPerformanceCounter(&ticks);
-        int base_len = snprintf(sock_un->sun_path + un_len,
-                 maxpath - un_len,
-                 "%lld-%ld.($)",
-                 ticks.QuadPart,
-                 GetCurrentProcessId());
+        if (maxpath - un_len < width_of_random_fill + 1) continue;
+        int base_len = fill_random_name(sock_un->sun_path + un_len);
+        base_len += snprintf(sock_un->sun_path + un_len + base_len,
+                             maxpath - un_len - base_len,
+                             "-%ld.($)",
+                             GetCurrentProcessId());
         if (un_len + base_len >= maxpath) continue;
 
         /* Convert to UTF16 for DeleteFileW */
@@ -6974,12 +6985,10 @@ rb_w32_pipe(int fds[2])
      * give attackers more opportunities */
     static const int max_tries = 3;
 
-    uint64_t serial;
     enum {
         width_of_prefix = (int)sizeof(prefix) - 1,
         width_of_pid = (int)sizeof(rb_pid_t) * 2,
-        width_of_serial = (int)sizeof(serial) * 2,
-        width_of_ids = width_of_pid + 1 + width_of_serial + 1
+        width_of_ids = width_of_pid + 1 + width_of_random_fill + 1
     };
     char name[sizeof(prefix) + width_of_ids];
     SECURITY_ATTRIBUTES sec;
@@ -6994,16 +7003,15 @@ rb_w32_pipe(int fds[2])
     int pos = width_of_prefix;
     pos += snprintf(name + pos, width_of_pid + 2, "%.*"PRI_PIDT_PREFIX"x-",
                     width_of_pid, rb_w32_getpid());
-    RUBY_ASSERT(pos + width_of_serial < sizeof(name),
-                "%zd >= %zd", pos + width_of_serial, sizeof(name));
+    RUBY_ASSERT(pos + width_of_random_fill < sizeof(name),
+                "%zd >= %zd", pos + width_of_random_fill, sizeof(name));
 
     sec.nLength = sizeof(sec);
     sec.lpSecurityDescriptor = NULL;
     sec.bInheritHandle = FALSE;
 
     for (int retry = max_tries;;) {
-        ruby_fill_random_bytes(&serial, sizeof(serial), TRUE);
-        snprintf(name + pos, width_of_serial + 1, "%.*" PRIx64, width_of_serial, serial);
+        fill_random_name(name + pos);
 
         DEBUG_PAUSE("creating %s\n", pipe_name);
         RUBY_CRITICAL {
