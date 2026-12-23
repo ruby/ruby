@@ -50,7 +50,9 @@ def gemfile(force_latest_compatible = false, options = {}, &gemfile)
   Bundler.unbundle_env!
 
   # The cooldown isn't tied to a surrounding bundle, so it applies to this and any later inline gemfile
-  ENV["BUNDLE_COOLDOWN"] = cooldown if cooldown
+  # An unusable value stays out, because it would hide a cooldown set in a config file.
+  require "rubygems/cooldown_settings"
+  ENV["BUNDLE_COOLDOWN"] = cooldown if Gem::CooldownSettings.days(cooldown)
 
   begin
     Bundler.instance_variable_set(:@bundle_path, Pathname.new(Gem.dir))
