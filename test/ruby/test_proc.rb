@@ -2972,6 +2972,84 @@ class TestProc < Test::Unit::TestCase
       }
     }
   end if proc{}.respond_to? :isolate
+
+  def test_proc_args_splat_to_ary_mutates_splat_array
+    make_case = ->(mutate) {
+      a = []
+      o = Object.new
+      o.define_singleton_method(:to_ary) do
+        mutate.call(a)
+        nil
+      end
+      a << o
+      [a, o]
+    }
+
+    [
+      ->(a) { a.clear },
+      ->(a) { a.push(:extra1, :extra2) },
+      ->(a) { a[0] = :replaced },
+    ].each do |mutate|
+      a, o = make_case.call(mutate)
+      assert_equal([[], o], proc { |*r, post| [r, post] }.call(*a))
+
+      a, o = make_case.call(mutate)
+      assert_equal([o, []], proc { |x, *r| [x, r] }.call(*a))
+
+      a, o = make_case.call(mutate)
+      assert_equal([o, nil], proc { |x, y| [x, y] }.call(*a))
+
+      a, o = make_case.call(mutate)
+      assert_equal([o, :default], proc { |x, y = :default| [x, y] }.call(*a))
+    end
+
+    a = []
+    o = Object.new
+    o.define_singleton_method(:to_ary) do
+      a.push(:extra1, :extra2)
+      nil
+    end
+    assert_equal([o, :default], proc { |x, y = :default| [x, y] }.call(o, *a))
+  end
+
+  def test_yield_splat_mut_to_ary_does_not_mutate_returned_array
+    yielder = Object.new
+    def yielder.run(a)
+      yield(*a, *[])
+    end
+
+    frozen_ary = [1, 2].freeze
+    o = Object.new
+    o.define_singleton_method(:to_ary) { frozen_ary }
+
+    assert_equal([1, [], 2], yielder.run([o]) { |x, *r, z| [x, r, z] })
+    assert_equal([1, 2, nil, []], yielder.run([o]) { |x, y, z, *r| [x, y, z, r] })
+    assert_equal(1, yielder.run([o]) { |x,| x })
+
+    frozen_ary3 = [1, 2, 3].freeze
+    o3 = Object.new
+    o3.define_singleton_method(:to_ary) { frozen_ary3 }
+    assert_equal([1, 2], yielder.run([o3]) { |x, y = nil| [x, y] })
+
+    mutable_ary = [1, 2]
+    o2 = Object.new
+    o2.define_singleton_method(:to_ary) { mutable_ary }
+
+    assert_equal([1, [], 2], yielder.run([o2]) { |x, *r, z| [x, r, z] })
+    assert_equal([1, 2], mutable_ary)
+
+    assert_equal([1, 2, nil, []], yielder.run([o2]) { |x, y, z, *r| [x, y, z, r] })
+    assert_equal([1, 2], mutable_ary)
+
+    assert_equal(1, yielder.run([o2]) { |x,| x })
+    assert_equal([1, 2], mutable_ary)
+
+    mutable_ary3 = [1, 2, 3]
+    o4 = Object.new
+    o4.define_singleton_method(:to_ary) { mutable_ary3 }
+    assert_equal([1, 2], yielder.run([o4]) { |x, y = nil| [x, y] })
+    assert_equal([1, 2, 3], mutable_ary3)
+  end
 end
 
 class TestProcKeywords < Test::Unit::TestCase
