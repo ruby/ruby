@@ -1940,9 +1940,7 @@ lazy_add_method(VALUE obj, int argc, VALUE *argv, VALUE args, VALUE memo,
  * methods to postpone enumeration and enumerate values only on an
  * as-needed basis.
  *
- * === Example
- *
- * The following program finds pythagorean triples:
+ * The following program finds Pythagorean triples:
  *
  *   def pythagorean_triples
  *     (1..Float::INFINITY).lazy.flat_map {|z|
