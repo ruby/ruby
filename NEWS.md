@@ -158,6 +158,9 @@ Note: We're only listing outstanding class updates.
 
 * IO::Buffer
 
+    * `IO::Buffer` no longer emits an experimental warning. It is still
+      experimental, and the interface may change. [[Feature #22274]]
+
     * `read`, `write`, `pread`, and `pwrite` now perform one IO operation using
       `(offset, length)`, where `length` is the maximum transfer size. Short
       transfers are returned directly. [[GH-18483]]
@@ -1135,6 +1138,7 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
 [Feature #22236]: https://bugs.ruby-lang.org/issues/22236
 [Feature #22238]: https://bugs.ruby-lang.org/issues/22238
 [Feature #22255]: https://bugs.ruby-lang.org/issues/22255
+[Feature #22274]: https://bugs.ruby-lang.org/issues/22274
 [Feature #22277]: https://bugs.ruby-lang.org/issues/22277
 [Feature #22279]: https://bugs.ruby-lang.org/issues/22279
 [Feature #22297]: https://bugs.ruby-lang.org/issues/22297
