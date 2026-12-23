@@ -2235,6 +2235,33 @@ class TestTranscode < Test::Unit::TestCase
     check_both_ways(utf8, cesu, 'CESU-8')
   end
 
+  def test_nomap_after_readagain
+    s = "\xCE\xCE\x8F".force_encoding("CESU-8").encode("UTF-8", invalid: :replace)
+    assert_equal("\uFFFD\u038F", s)
+    assert_predicate(s, :valid_encoding?)
+
+    %w[UTF8-MAC UTF8-DoCoMo UTF8-KDDI UTF8-SoftBank].each do |enc|
+      s = "\xCE\xCE\xB1".force_encoding("UTF-8").encode(enc, invalid: :replace)
+      assert_equal("?\u03B1".force_encoding(enc), s, enc)
+      assert_predicate(s, :valid_encoding?, enc)
+    end
+  end
+
+  def test_nomap_after_decorator
+    s = "\u3042\u3044"
+    assert_equal(s.encode("CESU-8"), s.encode("CESU-8", universal_newline: true))
+    assert_equal(s.encode("CESU-8"), s.encode("CESU-8", crlf_newline: true))
+  end
+
+  def test_nomap_partial_input
+    ec = Encoding::Converter.new("CESU-8", "UTF-8")
+    dst = +""
+    assert_equal(:source_buffer_empty, ec.primitive_convert("\xCE", dst, nil, nil, partial_input: true))
+    assert_equal(:source_buffer_empty, ec.primitive_convert("\x8F", dst, nil, nil, partial_input: true))
+    assert_equal(:finished, ec.primitive_convert("", dst))
+    assert_equal("\u038F", dst)
+  end
+
   def test_nothing_changed
     a = "James".force_encoding("US-ASCII")
     b = a.encode("Shift_JIS")

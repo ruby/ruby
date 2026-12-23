@@ -602,12 +602,14 @@ transcode_restartable0(const unsigned char **in_pos, unsigned char **out_pos,
         switch (next_info & 0x1F) {
           case NOMAP:
             {
-                const unsigned char *p = inchar_start;
-                writebuf_off = 0;
-                while (p < in_p) {
-                    TRANSCODING_WRITEBUF(tc)[writebuf_off++] = (unsigned char)*p++;
+                const unsigned char *char_start;
+                size_t char_len;
+                char_start = transcode_char_start(tc, *in_pos, inchar_start, in_p, &char_len);
+                writebuf_len = 0;
+                while (writebuf_len < (ssize_t)char_len) {
+                    TRANSCODING_WRITEBUF(tc)[writebuf_len] = char_start[writebuf_len];
+                    writebuf_len++;
                 }
-                writebuf_len = writebuf_off;
                 writebuf_off = 0;
                 while (writebuf_off < writebuf_len) {
                     SUSPEND_OBUF(3);
