@@ -245,6 +245,9 @@ module Bundler
         "[REDACTED]"
       elsif is_userinfo(converted)
         redacted_userinfo(converted)
+      elsif is_host(key)
+        # Without a colon, the whole value is the token.
+        "[REDACTED]"
       else
         converted
       end
@@ -560,6 +563,13 @@ module Bundler
 
     def is_credential(key)
       key == "gem.push_key"
+    end
+
+    # Broader than #credential_store_key?, because this one only decides what to
+    # hide. A host name without a dot looks the same as an unknown setting.
+    def is_host(key)
+      key = self.class.key_to_s(key)
+      CREDENTIAL_URL_KEY.match?(key) || key.include?(".")
     end
 
     def is_userinfo(value)

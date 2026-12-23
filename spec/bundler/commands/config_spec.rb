@@ -499,6 +499,14 @@ E
       expect(out).to eq "gems.myserver.com=api_token:x-oauth-basic"
     end
 
+    it "list with a token without a colon" do
+      bundle "config list", env: { "BUNDLE_GEMS__MYSERVER__COM" => "api_token" }
+      expect(out).to eq "Settings are listed in order of priority. The top value will be used.\ngems.myserver.com\nSet via BUNDLE_GEMS__MYSERVER__COM: \"[REDACTED]\""
+
+      bundle "config list", parseable: true, env: { "BUNDLE_GEMS__MYSERVER__COM" => "api_token" }
+      expect(out).to eq "gems.myserver.com=api_token"
+    end
+
     it "list and get with credentials in a mirror URL" do
       bundle "config set mirror.https://rubygems.org https://user:password@mirror.example.com/gems"
 
