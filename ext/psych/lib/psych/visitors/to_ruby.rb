@@ -448,14 +448,11 @@ module Psych
         hash
       end
 
-      HASH_SIZE = ::Hash.instance_method(:size)
-      private_constant :HASH_SIZE
-
       def merge_hash hash, other
         other = ::Hash.try_convert(other)
         raise TypeError, "merge value is not a Hash" unless other
 
-        @merged_count += HASH_SIZE.bind(other).call
+        @merged_count += ::Hash.instance_method(:size).bind(other).call
         if @merged_count > MERGE_LIMIT
           raise MergeLimitExceeded
         end
