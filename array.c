@@ -3598,6 +3598,166 @@ rb_ary_rotate_m(int argc, VALUE *argv, VALUE ary)
     return rotated;
 }
 
+/* Ranges up to this size are sorted by insertion */
+#define ARY_SORT_INSERTION_MAX 4
+
+/* Buffer for rb_ary_merge_sort that does not fit in the machine stack. */
+struct ary_sort_buffer {
+    size_t len;
+    VALUE values[FLEX_ARY_LEN];
+};
+
+static void
+ary_sort_buffer_mark(void *ptr)
+{
+    const struct ary_sort_buffer *buffer = ptr;
+
+    for (size_t i = 0; i < buffer->len; i++) {
+        rb_gc_mark_movable(buffer->values[i]);
+    }
+}
+
+static void
+ary_sort_buffer_compact(void *ptr)
+{
+    struct ary_sort_buffer *buffer = ptr;
+
+    for (size_t i = 0; i < buffer->len; i++) {
+        buffer->values[i] = rb_gc_location(buffer->values[i]);
+    }
+}
+
+static size_t
+ary_sort_buffer_size(size_t len)
+{
+    return offsetof(struct ary_sort_buffer, values) + len * sizeof(VALUE);
+}
+
+static size_t
+ary_sort_buffer_memsize(const void *ptr)
+{
+    return ary_sort_buffer_size(((const struct ary_sort_buffer *)ptr)->len);
+}
+
+static const rb_data_type_t ary_sort_buffer_type = {
+    .wrap_struct_name = "array_sort_buffer",
+    .function = {
+        .dmark = ary_sort_buffer_mark,
+        .dfree = RUBY_TYPED_DEFAULT_FREE,
+        .dsize = ary_sort_buffer_memsize,
+        .dcompact = ary_sort_buffer_compact,
+    },
+    .flags = RUBY_TYPED_THREAD_SAFE_FREE,
+};
+
+struct ary_merge_sort {
+    VALUE *buffer;
+    size_t width;
+    int (*cmp)(const void *, const void *, void *);
+    void *data;
+};
+
+static inline void
+ary_sort_copy(VALUE *dest, const VALUE *src, size_t width)
+{
+    dest[0] = src[0];
+    if (width > 1) dest[1] = src[1];
+}
+
+static inline void
+ary_sort_swap(VALUE *a, VALUE *b, size_t width)
+{
+    VALUE tmp[2];
+
+    ary_sort_copy(tmp, a, width);
+    ary_sort_copy(a, b, width);
+    ary_sort_copy(b, tmp, width);
+}
+
+static void
+ary_merge_sort(const struct ary_merge_sort *sort, VALUE *ptr, size_t n)
+{
+    const size_t width = sort->width;
+
+    if (n <= ARY_SORT_INSERTION_MAX) {
+        VALUE *const end = ptr + n * width;
+        for (VALUE *i = ptr + width; i < end; i += width) {
+            for (VALUE *j = i; j > ptr && sort->cmp(j - width, j, sort->data) > 0; j -= width) {
+                ary_sort_swap(j - width, j, width);
+            }
+        }
+        return;
+    }
+
+    VALUE *left = ptr, *const left_end = ptr + n / 2 * width;
+    VALUE *right = left_end, *const right_end = ptr + n * width;
+
+    ary_merge_sort(sort, left, n / 2);
+    ary_merge_sort(sort, right, n - n / 2);
+
+    /* Already in order */
+    if (sort->cmp(right - width, right, sort->data) <= 0) return;
+
+    VALUE *out = sort->buffer;
+    do {
+        if (sort->cmp(left, right, sort->data) <= 0) {
+            ary_sort_copy(out, left, width);
+            left += width;
+        }
+        else {
+            ary_sort_copy(out, right, width);
+            right += width;
+        }
+        out += width;
+    } while (left < left_end && right < right_end);
+
+    /* The rest of the right side is already in place, but the rest of the left
+     * side has to move to the end. */
+    MEMMOVE(right - (left_end - left), left, VALUE, left_end - left);
+    MEMCPY(ptr, sort->buffer, VALUE, out - sort->buffer);
+}
+
+void
+rb_ary_merge_sort(VALUE ary, rb_len_t n, size_t width,
+                  int (*cmp)(const void *, const void *, void *), void *data)
+{
+    struct ary_merge_sort sort = {
+        .width = width,
+        .cmp = cmp,
+        .data = data,
+    };
+
+    RUBY_ASSERT(width == 1 || width == 2);
+    RUBY_ASSERT(n * (rb_len_t)width <= RARRAY_LEN(ary));
+
+    if (n <= 1) return;
+
+    RARRAY_PTR_USE(ary, ptr, {
+        const size_t len = n * width;
+
+        if (n <= ARY_SORT_INSERTION_MAX) {
+            ary_merge_sort(&sort, ptr, n);
+        }
+        else if (len * sizeof(VALUE) <= RUBY_ALLOCV_LIMIT) {
+            sort.buffer = ALLOCA_N(VALUE, len);
+            ary_merge_sort(&sort, ptr, n);
+        }
+        else {
+            /* Zero-filled, so that the GC never sees uninitialized values */
+            VALUE obj = rb_data_typed_object_zalloc(0, ary_sort_buffer_size(len), &ary_sort_buffer_type);
+            struct ary_sort_buffer *buffer = RTYPEDDATA_GET_DATA(obj);
+            buffer->len = len;
+            sort.buffer = buffer->values;
+
+            ary_merge_sort(&sort, ptr, n);
+
+            DATA_PTR(obj) = NULL;
+            ruby_xfree_sized(buffer, ary_sort_buffer_size(len));
+            RB_GC_GUARD(obj);
+        }
+    }); /* WB: no new reference */
+}
+
 struct ary_sort_data {
     VALUE ary;
     VALUE receiver;
@@ -3670,10 +3830,7 @@ rb_ary_sort_bang(VALUE ary)
         RBASIC_CLEAR_CLASS(tmp);
         data.ary = tmp;
         data.receiver = ary;
-        RARRAY_PTR_USE(tmp, ptr, {
-            rb_qsort_in_place(ptr, len, sizeof(VALUE),
-                              rb_block_given_p()?sort_1:sort_2, &data);
-        }); /* WB: no new reference */
+        rb_ary_merge_sort(tmp, len, 1, rb_block_given_p() ? sort_1 : sort_2, &data);
         rb_ary_modify(ary);
         if (ARY_EMBED_P(tmp)) {
             if (ARY_SHARED_P(ary)) { /* ary might be destructively operated in the given block */
