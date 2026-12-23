@@ -82,6 +82,9 @@ struct rb_io_buffer_storage {
     // Only Storage objects carry allocation-lifetime state, even for borrowed
     // storage. Slice objects contain only the common view header above.
     size_t lock_count;
+    // The source String was locked by a block which has since returned, so it must
+    // be unlocked with the last lock on this buffer.
+    bool unlock_source;
 #ifdef _WIN32
     HANDLE mapping;
 #endif
@@ -237,6 +240,7 @@ io_buffer_storage_zero(struct rb_io_buffer_storage *storage)
     storage->view.flags = 0;
     storage->view.source = Qnil;
     storage->lock_count = 0;
+    storage->unlock_source = false;
 #if defined(_WIN32)
     storage->mapping = NULL;
 #endif
@@ -279,6 +283,7 @@ io_buffer_storage_initialize(VALUE self, struct rb_io_buffer_storage *storage, v
     // Public flags cannot change the payload's representation.
     buffer->flags = flags & ~IO_BUFFER_SLICE;
     storage->lock_count = 0;
+    storage->unlock_source = false;
     RB_OBJ_WRITE(self, &buffer->source, source);
 
 #if defined(_WIN32)
@@ -656,6 +661,38 @@ static VALUE io_buffer_for_make_instance(VALUE klass, VALUE string, enum rb_io_b
     return instance;
 }
 
+static void
+io_buffer_unlock_string(VALUE string)
+{
+    // Kernel#freeze can freeze a locked String, which then can't be unlocked:
+    if (!RB_OBJ_FROZEN(string)) {
+        rb_str_unlocktmp(string);
+    }
+}
+
+// Release the buffer and the lock on the String after the block has returned.
+static void
+io_buffer_for_release(VALUE instance, VALUE string, int locked)
+{
+    if (instance == Qnil) return;
+
+    struct rb_io_buffer_storage *storage = get_io_buffer_storage(instance);
+
+    if (locked) {
+        if (storage->lock_count && storage->view.source == string) {
+            // The contents of the String are still being used, e.g. by another
+            // thread, so leave it to the last user of the buffer to unlock it.
+            storage->unlock_source = true;
+        }
+        else {
+            io_buffer_unlock_string(string);
+        }
+    }
+
+    // This raises an exception if the buffer is locked:
+    rb_io_buffer_free(instance);
+}
+
 struct io_buffer_for_yield_instance_arguments {
     VALUE klass;
     VALUE string;
@@ -684,13 +721,7 @@ io_buffer_for_yield_instance_ensure(VALUE _arguments)
 {
     struct io_buffer_for_yield_instance_arguments *arguments = (struct io_buffer_for_yield_instance_arguments *)_arguments;
 
-    if (arguments->instance != Qnil) {
-        rb_io_buffer_free(arguments->instance);
-    }
-
-    if (arguments->locked && !RB_OBJ_FROZEN(arguments->string)) {
-        rb_str_unlocktmp(arguments->string);
-    }
+    io_buffer_for_release(arguments->instance, arguments->string, arguments->locked);
 
     return Qnil;
 }
@@ -754,13 +785,7 @@ io_buffer_for_callback_ensure(VALUE _arguments)
 {
     struct io_buffer_for_callback_arguments *arguments = (struct io_buffer_for_callback_arguments *)_arguments;
 
-    if (arguments->instance != Qnil) {
-        rb_io_buffer_free(arguments->instance);
-    }
-
-    if (arguments->locked) {
-        rb_str_unlocktmp(arguments->string);
-    }
+    io_buffer_for_release(arguments->instance, arguments->string, arguments->locked);
 
     return Qnil;
 }
@@ -836,7 +861,9 @@ rb_io_buffer_for_writing(VALUE string_or_buffer, VALUE (*callback)(VALUE, VALUE)
  *  buffer and updating the buffer will update the string.
  *
  *  In the block form, the string is locked and cannot be modified while the
- *  block is executing.
+ *  block is executing. If the buffer is still locked when the block returns, e.g.
+ *  by another thread, IO::Buffer::LockedError is raised and the string remains
+ *  locked until the buffer is unlocked.
  *
  *  If the string is frozen, it will create a read-only buffer which cannot be
  *  modified. If the string is shared, it may trigger a copy-on-write when
@@ -1838,6 +1865,18 @@ rb_io_buffer_lock(VALUE self)
 }
 
 static void
+io_buffer_storage_unlock(struct rb_io_buffer_storage *storage)
+{
+    storage->lock_count -= 1;
+
+    if (storage->lock_count == 0 && storage->unlock_source) {
+        VALUE string = storage->view.source;
+        io_buffer_storage_release(storage);
+        io_buffer_unlock_string(string);
+    }
+}
+
+static void
 io_buffer_unlock(struct rb_io_buffer_view *buffer)
 {
     struct rb_io_buffer_storage *owner = io_buffer_lock_owner(buffer);
@@ -1846,7 +1885,7 @@ io_buffer_unlock(struct rb_io_buffer_view *buffer)
         rb_raise(rb_eIOBufferLockedError, "Buffer not locked!");
     }
 
-    owner->lock_count -= 1;
+    io_buffer_storage_unlock(owner);
 }
 
 VALUE
@@ -1866,7 +1905,7 @@ rb_io_buffer_try_unlock(VALUE self)
     struct rb_io_buffer_storage *owner = io_buffer_lock_owner(buffer);
 
     if (owner->lock_count > 0) {
-        owner->lock_count -= 1;
+        io_buffer_storage_unlock(owner);
 
         return 1;
     }

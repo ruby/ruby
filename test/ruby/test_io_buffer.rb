@@ -663,6 +663,111 @@ class TestIOBuffer < Test::Unit::TestCase
     assert_equal "hello World", string
   end
 
+  # Lock the target returned by the block, until after IO::Buffer.for has returned.
+  def assert_string_unlocked_after_buffer(string, target = :itself.to_proc)
+    locked = Thread::Queue.new
+    continue = Thread::Queue.new
+    buffer = thread = nil
+
+    assert_raise(IO::Buffer::LockedError) do
+      IO::Buffer.for(string) do |instance|
+        buffer = instance
+        thread = Thread.new do
+          target.call(buffer).locked do
+            locked << true
+            continue.pop
+            # The string is still locked, so it's safe to use the buffer:
+            assert_equal string, buffer.get_string
+          end
+        end
+        locked.pop
+      end
+    end
+
+    assert_raise(RuntimeError) {string << "!"}
+    continue << true
+    thread.join
+
+    string << "!"
+    assert_predicate buffer, :null?
+    refute_predicate buffer, :locked?
+  ensure
+    continue << true
+    thread&.join
+  end
+
+  def test_string_mapped_buffer_locked_after_block
+    assert_string_unlocked_after_buffer(+"Hello World")
+    assert_string_unlocked_after_buffer("Hello World" * 1000)
+  end
+
+  def test_string_mapped_slice_locked_after_block
+    assert_string_unlocked_after_buffer(+"Hello World", ->(buffer) {buffer.slice(0, 5)})
+  end
+
+  def test_string_mapped_buffer_nested_locks_after_block
+    string = +"Hello World"
+    fiber = nil
+
+    assert_raise(IO::Buffer::LockedError) do
+      IO::Buffer.for(string) do |buffer|
+        fiber = Fiber.new do
+          buffer.locked do
+            buffer.locked {Fiber.yield}
+            Fiber.yield
+          end
+        end
+        fiber.resume
+      end
+    end
+
+    fiber.resume
+    assert_raise(RuntimeError) {string << "!"}
+    fiber.resume
+    assert_equal "Hello World!", string << "!"
+  end
+
+  def test_string_mapped_buffer_string_frozen_in_block
+    freeze = Kernel.instance_method(:freeze)
+
+    string = +"Hello World"
+    IO::Buffer.for(string) {freeze.bind_call(string)}
+    assert_predicate string, :frozen?
+
+    string = +"Hello World"
+    fiber = nil
+    assert_raise(IO::Buffer::LockedError) do
+      IO::Buffer.for(string) do |buffer|
+        freeze.bind_call(string)
+        fiber = Fiber.new {buffer.locked {Fiber.yield}}
+        fiber.resume
+      end
+    end
+    assert_nothing_raised {fiber.resume}
+  end
+
+  def test_string_mapped_buffer_replaced_and_locked_after_block
+    string = +"Hello World"
+    fiber = buffer = nil
+
+    assert_raise(IO::Buffer::LockedError) do
+      IO::Buffer.for(string) do |instance|
+        buffer = instance
+        # The buffer no longer uses the string:
+        buffer.free
+        buffer.resize(8)
+        fiber = Fiber.new {buffer.locked {Fiber.yield}}
+        fiber.resume
+      end
+    end
+
+    assert_equal "Hello World!", string << "!"
+    fiber.resume
+    assert_equal 8, buffer.size
+  ensure
+    buffer&.free
+  end
+
   def test_string_mapped_buffer_frozen
     string = "Hello World".freeze
     IO::Buffer.for(string) do |buffer|
