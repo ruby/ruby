@@ -1140,6 +1140,13 @@ refine_sym_proc_call(RB_BLOCK_CALL_FUNC_ARGLIST(yielded_arg, callback_arg))
     return rb_vm_call0(ec, obj, mid, argc, argv, me, kw_splat);
 }
 
+static inline bool
+vm_symbol_to_proc_basic_p(void)
+{
+    return BASIC_OP_UNREDEFINED_P(BOP_TO_PROC, SYMBOL_REDEFINED_OP_FLAG) ||
+        rb_method_basic_definition_p(rb_cSymbol, idTo_proc);
+}
+
 static VALUE
 vm_caller_setup_arg_block(const rb_execution_context_t *ec, rb_control_frame_t *reg_cfp,
                           const struct rb_callinfo *ci, const rb_iseq_t *blockiseq, const int is_super)
@@ -1153,7 +1160,7 @@ vm_caller_setup_arg_block(const rb_execution_context_t *ec, rb_control_frame_t *
         else if (block_code == rb_block_param_proxy) {
             return VM_CF_BLOCK_HANDLER(reg_cfp);
         }
-        else if (SYMBOL_P(block_code) && rb_method_basic_definition_p(rb_cSymbol, idTo_proc)) {
+        else if (SYMBOL_P(block_code) && vm_symbol_to_proc_basic_p()) {
             const rb_cref_t *cref = vm_env_cref(reg_cfp->ep);
             if (cref && !NIL_P(cref->refinements)) {
                 VALUE ref = cref->refinements;

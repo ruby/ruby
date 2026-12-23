@@ -1,0 +1,63 @@
+# Cost of passing a Symbol as a block (`&:sym`). The *_unused and *_block_given
+# cases never call the block, so they isolate the setup done by the caller.
+prelude: |
+  def unused; end
+  def given = block_given?
+  def yield_once = yield(1)
+  def delegate(&b) = yield_once(&b)
+
+  module Refined
+    refine(Integer) { def refined_itself = self }
+  end
+
+  sym = :itself
+  dsym = "dynamic_symbol_#{1}".to_sym
+  ary0 = []
+  ary1 = [1]
+  ary10 = [1] * 10
+  ary100 = [1] * 100
+benchmark:
+  - name: no_block
+    script: unused
+  - name: iseq_block_unused
+    script: unused { }
+  - name: symbol_unused
+    script: unused(&:itself)
+  - name: symbol_lvar_unused
+    script: unused(&sym)
+  - name: dynamic_symbol_unused
+    script: unused(&dsym)
+  - name: symbol_block_given
+    script: given(&:itself)
+  - name: symbol_yield
+    script: yield_once(&:itself)
+  - name: symbol_delegate
+    script: delegate(&:itself)
+  - name: symbol_send
+    script: __send__(:unused, &:itself)
+  - name: symbol_map_0
+    script: ary0.map(&:itself)
+  - name: symbol_map_1
+    script: ary1.map(&:itself)
+  - name: symbol_map_10
+    script: ary10.map(&:itself)
+  - name: symbol_map_100
+    script: ary100.map(&:itself)
+    loop_count: 400000
+  # An active refinement takes the cached refine_sym_proc_call path.
+  - name: symbol_refinement_unused
+    prelude: using Refined
+    script: unused(&:refined_itself)
+  # Symbol#to_proc keeps its builtin definition, but is flagged as redefined.
+  - name: symbol_to_proc_refined_unused
+    prelude: "Module.new { refine(Symbol) { def to_proc = super } }"
+    script: unused(&:itself)
+  # Symbol#to_proc really is redefined, so it is called every time.
+  - name: symbol_to_proc_redefined_unused
+    prelude: |
+      ITSELF = :itself.to_proc
+      class Symbol
+        def to_proc = ITSELF
+      end
+    script: unused(&:itself)
+loop_count: 20000000

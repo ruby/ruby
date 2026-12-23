@@ -347,6 +347,7 @@ impl<'a> std::fmt::Display for InvariantPrinter<'a> {
                     BOP_DEFAULT  => write!(f, "BOP_DEFAULT")?,
                     BOP_PACK     => write!(f, "BOP_PACK")?,
                     BOP_INCLUDE_P => write!(f, "BOP_INCLUDE_P")?,
+                    BOP_TO_PROC  => write!(f, "BOP_TO_PROC")?,
                     _ => write!(f, "{bop}")?,
                 }
                 write!(f, ")")
