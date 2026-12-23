@@ -9,6 +9,7 @@ RSpec.describe Bundler::Fetcher do
   subject(:fetcher) { Bundler::Fetcher.new(remote) }
 
   before do
+    unset_proxy_env
     allow(Bundler).to receive(:root) { Pathname.new("root") }
   end
 

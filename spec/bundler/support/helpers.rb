@@ -616,6 +616,16 @@ module Spec
       end
     end
 
+    # Proxies are not unset for the whole suite because recording realworld
+    # cassettes and building Rust extensions may need them. The original values
+    # are restored after each example.
+    def unset_proxy_env
+      %w[http_proxy https_proxy no_proxy].each do |name|
+        ENV.delete(name)
+        ENV.delete(name.upcase)
+      end
+    end
+
     def require_rack_test
       # need to hack, so we can require rack for testing
       old_gem_home = ENV["GEM_HOME"]
