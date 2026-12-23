@@ -3040,6 +3040,7 @@ mod hir_opt_tests {
           v14:Fixnum[10] = Const Value(10)
           v16:Fixnum[20] = Const Value(20)
           v18:Fixnum[30] = Const Value(30)
+          PatchPoint MethodRedefined(#<Class:#<Object>>@0x1000, target@0x1008, cme:0x1010)
           PushInlineFrame :target, v44 (0x1038), num_args=3
           v122:Fixnum[4] = Const Value(4)
           v137:ArrayExact = NewArray v14, v16, v18, v122
@@ -6642,6 +6643,7 @@ mod hir_opt_tests {
           v22:Fixnum[2] = Const Value(2)
           v24:Fixnum[4] = Const Value(4)
           v26:Fixnum[3] = Const Value(3)
+          PatchPoint MethodRedefined(#<Class:#<Object>>@0x1000, foo@0x1008, cme:0x1010)
           v43:Fixnum[0] = Const Value(0)
           PushInlineFrame :foo, v37 (0x1038), num_args=5
           v90:ArrayExact = NewArray v22, v26
@@ -6685,6 +6687,7 @@ mod hir_opt_tests {
           v20:Fixnum[2] = Const Value(2)
           v22:Fixnum[40] = Const Value(40)
           v24:Fixnum[30] = Const Value(30)
+          PatchPoint MethodRedefined(#<Class:#<Object>>@0x1000, foo@0x1008, cme:0x1010)
           v42:Fixnum[0] = Const Value(0)
           PushInlineFrame :foo, v35 (0x1038), num_args=5
           v93:ArrayExact = NewArray v18, v20, v24, v22
@@ -13624,6 +13627,7 @@ mod hir_opt_tests {
           v11:ArrayExact = ArrayDup v10
           PatchPoint NoSingletonClass(Array@0x1008)
           PatchPoint MethodRedefined(Array@0x1008, map@0x1010, cme:0x1018)
+          v153:NilClass = Const Value(nil)
           v154:NilClass = Const Value(nil)
           v155:NilClass = Const Value(nil)
           PushInlineFrame :map, v11 (0x1040), num_args=0, block=0x1060
@@ -15820,6 +15824,87 @@ mod hir_opt_tests {
           v21:ArrayExact = CCallWithFrame v10, :Array#reverse@0x1038
           CheckInterrupts
           Return v21
+        ");
+    }
+
+    #[test]
+    fn test_keep_patch_points_across_array_reverse() {
+        eval(r#"
+            def test(a)
+              before = a.length
+              reversed = a.reverse
+              [before, reversed, a.length]
+            end
+            test([1, 2])
+        "#);
+        assert_snapshot!(hir_string("test"), @"
+        fn test@<compiled>:3:
+        bb1():
+          EntryPoint interpreter
+          v1:BasicObject = LoadSelf
+          v2:CPtr = LoadSP
+          v3:BasicObject = LoadField v2, :a@0x1000
+          Jump bb3(v1, v3)
+        bb2():
+          EntryPoint JIT(0)
+          v8:BasicObject = LoadArg :self@0
+          v9:BasicObject = LoadArg :a@1
+          Jump bb3(v8, v9)
+        bb3(v13:BasicObject, v14:BasicObject):
+          v63:NilClass = Const Value(nil)
+          v62:NilClass = Const Value(nil)
+          PatchPoint NoSingletonClass(Array@0x1008)
+          PatchPoint MethodRedefined(Array@0x1008, length@0x1010, cme:0x1018)
+          v48:ArrayExact = GuardType v14, ArrayExact recompile
+          v49:CInt64 = ArrayLength v48
+          v50:Fixnum = BoxFixnum v49
+          PatchPoint MethodRedefined(Array@0x1008, reverse@0x1040, cme:0x1048)
+          v55:ArrayExact = CCallWithFrame v48, :Array#reverse@0x1070
+          PatchPoint NoEPEscape(test)
+          PatchPoint NoSingletonClass(Array@0x1008)
+          PatchPoint MethodRedefined(Array@0x1008, length@0x1010, cme:0x1018)
+          v60:CInt64 = ArrayLength v48
+          v61:Fixnum = BoxFixnum v60
+          v39:ArrayExact = NewArray v50, v55, v61
+          CheckInterrupts
+          Return v39
+        ");
+    }
+
+    #[test]
+    fn test_remove_redundant_patch_points_across_string_eq() {
+        eval(r#"
+            def test(a, b, c) = [a == b, a == c]
+            test("a", "a", "b")
+        "#);
+        assert_snapshot!(hir_string("test"), @"
+        fn test@<compiled>:2:
+        bb1():
+          EntryPoint interpreter
+          v1:BasicObject = LoadSelf
+          v2:CPtr = LoadSP
+          v3:BasicObject = LoadField v2, :a@0x1000
+          v4:BasicObject = LoadField v2, :b@0x1001
+          v5:BasicObject = LoadField v2, :c@0x1002
+          Jump bb3(v1, v3, v4, v5)
+        bb2():
+          EntryPoint JIT(0)
+          v8:BasicObject = LoadArg :self@0
+          v9:BasicObject = LoadArg :a@1
+          v10:BasicObject = LoadArg :b@2
+          v11:BasicObject = LoadArg :c@3
+          Jump bb3(v8, v9, v10, v11)
+        bb3(v13:BasicObject, v14:BasicObject, v15:BasicObject, v16:BasicObject):
+          PatchPoint NoSingletonClass(String@0x1008)
+          PatchPoint MethodRedefined(String@0x1008, ==@0x1010, cme:0x1018)
+          v39:StringExact = GuardType v14, StringExact recompile
+          v40:String = GuardType v15, String recompile
+          v41:BoolExact = StringEqual v39, v40
+          v46:String = GuardType v16, String recompile
+          v47:BoolExact = StringEqual v39, v46
+          v30:ArrayExact = NewArray v41, v47
+          CheckInterrupts
+          Return v30
         ");
     }
 
@@ -26563,6 +26648,7 @@ mod hir_opt_tests {
           v11:ArrayExact = ArrayDup v10
           PatchPoint NoSingletonClass(Array@0x1008)
           PatchPoint MethodRedefined(Array@0x1008, each@0x1010, cme:0x1018)
+          v117:NilClass = Const Value(nil)
           PushInlineFrame :each, v11 (0x1040), num_args=0, block=0x1060
           v55:Fixnum[0] = Const Value(0)
           Jump bb10(v55)
@@ -29936,16 +30022,21 @@ mod hir_opt_tests {
           StoreField v85, :shape_id@0x1088, v134
           PopInlineFrame
           v42:NilClass = Const Value(nil)
+          PatchPoint StableConstantNames(0x1000, Point)
           v45:ClassSubclass[Point@0x1008] = Const Value(VALUE(0x1008))
           v47:Fixnum[1] = Const Value(1)
           v49:Fixnum[2] = Const Value(2)
+          PatchPoint MethodRedefined(Point@0x1008, new@0x1009, cme:0x1010)
           v95:ObjectSubclass[class_exact:Point] = ObjectAllocClass Point:VALUE(0x1008)
+          PatchPoint NoSingletonClass(Point@0x1008)
+          PatchPoint MethodRedefined(Point@0x1008, initialize@0x1038, cme:0x1040)
           PushInlineFrame :initialize, v95 (0x1068), num_args=2
           v155:CShape = LoadField v95, :shape_id@0x1088
           v156:CShape[0x1089] = GuardBitEquals v155, CShape(0x1089) recompile
           StoreField v95, :@x@0x108a, v47
           v159:CShape[0x108b] = Const CShape(0x108b)
           StoreField v95, :shape_id@0x1088, v159
+          PatchPoint NoEPEscape(initialize)
           StoreField v95, :@y@0x108c, v49
           v173:CShape[0x108d] = Const CShape(0x108d)
           StoreField v95, :shape_id@0x1088, v173

@@ -1955,7 +1955,10 @@ impl Insn {
     // TODO(Jacob): Model SP. ie, all allocations modify stack size but using the effect for stack modification feels excessive
     // TODO(Jacob): Add sideeffect failure bit
     fn effects_of(&self) -> Effect {
-        const allocates: Effect = Effect::read_write(abstract_heaps::PC.union(abstract_heaps::Allocator), abstract_heaps::Allocator);
+        // An allocation can run a GC that stops this Ractor at a VM barrier, where another Ractor can
+        // invalidate an Invariant (e.g., by redefining a method). So, every instruction that may
+        // allocate writes to PatchPoint as well as Allocator.
+        const allocates: Effect = Effect::read_write(abstract_heaps::PC.union(abstract_heaps::Allocator), abstract_heaps::Allocator.union(abstract_heaps::PatchPoint));
         match &self {
             Insn::Comment { .. } => effects::Empty,
             Insn::Const { .. } => effects::Empty,
@@ -1970,7 +1973,7 @@ impl Insn {
             Insn::StringSetbyteFixnum { .. } => effects::Any,
             Insn::StringAppend { .. } => effects::Any,
             Insn::StringAppendCodepoint { .. } => effects::Any,
-            Insn::StringEqual { .. } => Effect::write(abstract_heaps::Allocator),
+            Insn::StringEqual { .. } => Effect::write(abstract_heaps::Empty),
             Insn::LoadFixnum { .. } => Effect::read_write(abstract_heaps::Other, abstract_heaps::Empty),
             Insn::ToRegexp { .. } => effects::Any,
             Insn::PutSpecialObject { .. } => effects::Any,
@@ -1981,7 +1984,7 @@ impl Insn {
                 // NewHash's operands may be hashed and compared for equality, which could have
                 // side-effects. Empty hashes are definitely elidable.
                 if elements.is_empty() {
-                    Effect::write(abstract_heaps::Allocator)
+                    allocates
                 }
                 else {
                     effects::Any
@@ -2061,8 +2064,10 @@ impl Insn {
                 ),
             Insn::CondBranchTest { .. } => Effect::read_write(abstract_heaps::Empty, abstract_heaps::Control),
             Insn::CCall { elidable, .. } => {
+                // We only use a CCall for C functions that don't allocate. An elidable one must not
+                // stop at a VM barrier at all, since we deduplicate PatchPoints across it.
                 if *elidable {
-                    Effect::write(abstract_heaps::Allocator)
+                    Effect::write(abstract_heaps::Empty)
                 }
                 else {
                     effects::Any
@@ -2070,7 +2075,7 @@ impl Insn {
             },
             Insn::CCallWithFrame(insn) => {
                 if insn.elidable {
-                    Effect::write(abstract_heaps::Allocator)
+                    Effect::write(abstract_heaps::Allocator.union(abstract_heaps::PatchPoint))
                 }
                 else {
                     effects::Any
@@ -2164,13 +2169,10 @@ impl Insn {
     /// Return true if we can safely omit the instruction. This occurs when one of the following
     /// conditions are met.
     /// 1. The instruction does not write anything.
-    /// 2. The instruction only allocates and writes nothing else.
-    /// Calling the effects of our instruction `insn_effects`, we need:
-    /// `effects::Empty` to include `insn_effects.write` or `effects::Allocator` to include
-    /// `insn_effects.write`.
-    /// We can simplify this to `effects::Empty.union(effects::Allocator).includes(insn_effects.write)`.
-    /// But the union of `Allocator` and `Empty` is simply `Allocator`, so our entire function
-    /// collapses to `effects::Allocator.includes(insn_effects.write)`.
+    /// 2. The instruction only allocates, which writes to `Allocator` and `PatchPoint`, and writes
+    ///    nothing else.
+    /// The second condition covers the first, so we only need to check that `Allocator` and
+    /// `PatchPoint` include everything the instruction writes.
     /// Note: These are restrictions on the `write` `EffectSet` only. Even instructions with
     /// `read: effects::Any` could potentially be omitted.
     fn is_elidable(&self) -> bool {
@@ -2180,7 +2182,7 @@ impl Insn {
             return false;
         }
 
-        abstract_heaps::Allocator.includes(self.effects_of().write_bits())
+        abstract_heaps::Allocator.union(abstract_heaps::PatchPoint).includes(self.effects_of().write_bits())
     }
 
     fn counts_against_inlining_budget(&self) -> bool {
