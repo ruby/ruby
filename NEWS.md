@@ -883,8 +883,23 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
   shareable-object growth, reclaiming dead Ractors' heaps).  Allocation-heavy
   Ractor programs now scale like forked processes. [[Feature #22227]]
 
-* `RUBY_GC_RACTOR_HEAP_INIT_BYTES` is added to configure the initial heap
-  size of non-main Ractors.  [[GH-18806]]
+* `RUBY_GC_RACTOR_HEAP_INIT_BYTES` is added to configure the initial size
+  of each heap of a non-main Ractor. It is the counterpart of
+  `RUBY_GC_HEAP_INIT_BYTES`, which now applies to the main Ractor only, and
+  accepts the same `k`, `m` and `g` suffixes. [[GH-18806]]
+
+  The value is also a floor for the life of the Ractor: a heap below it
+  grows without running a GC, and the GC keeps that much free space for
+  reuse instead of releasing it.
+  By default the floor is the smallest heap that works. This keeps Ractors
+  cheap to create and suits programs that run many of them, but a Ractor
+  that allocates a lot runs GCs more often throughout its life.
+
+  Programs with few, long-lived Ractors should raise the value. For
+  example, a server that keeps a pool of Ractors and handles one request
+  per Ractor may want something like `RUBY_GC_RACTOR_HEAP_INIT_BYTES=4M`.
+  The cost is memory: the size applies to every heap of every non-main
+  Ractor.
 
 * `GC.start(global: false)` can be used when multiple Ractors are running to force
    a Ractor-local GC. By default, `GC.start` runs a global GC (all Ractors) like
