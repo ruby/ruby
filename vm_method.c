@@ -3330,7 +3330,7 @@ rb_mod_public(int argc, VALUE *argv, VALUE module)
  *  Accepts no arguments, a splat of method names (symbols or strings) or an
  *  array of method names. Returns the arguments that it received.
  *
- *  == Important difference between protected in other languages
+ *  <b>Important difference between protected in other languages</b>
  *
  *  Protected methods in Ruby are different from other languages such as Java,
  *  where methods are marked as protected to give access to subclasses. In Ruby,
@@ -3344,12 +3344,12 @@ rb_mod_public(int argc, VALUE *argv, VALUE module)
  *  to expose a method for comparison between objects of the same class without
  *  making the method public to objects of other classes.
  *
- *  == Performance considerations
+ *  <b>Performance considerations>/b>
  *
  *  Protected methods are slower than others because they can't use inline
  *  cache.
  *
- *  == Example
+ *  <b>Example</b>
  *
  *    class Account
  *      # Mark balance as protected, so that we can compare between accounts
