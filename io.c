@@ -10539,7 +10539,7 @@ argf_next_argv(VALUE argf)
 
                 if (ARGF.inplace) {
                     struct stat st;
-#ifndef NO_SAFE_RENAME
+#ifndef _WIN32
                     struct stat st2;
 #endif
                     VALUE str;
@@ -10588,14 +10588,11 @@ argf_next_argv(VALUE argf)
                         }
 #endif
                     }
+#ifdef _WIN32
                     fw = rb_sysopen(filename, O_WRONLY|O_CREAT|O_TRUNC, 0666);
-#ifndef NO_SAFE_RENAME
-                    fstat(fw, &st2);
-#ifdef HAVE_FCHMOD
-                    fchmod(fw, st.st_mode);
 #else
-                    chmod(fn, st.st_mode);
-#endif
+                    fw = rb_sysopen(filename, O_WRONLY|O_CREAT|O_EXCL, 0600);
+                    fstat(fw, &st2);
                     if (st.st_uid!=st2.st_uid || st.st_gid!=st2.st_gid) {
                         int err;
 #ifdef HAVE_FCHOWN
@@ -10613,6 +10610,11 @@ argf_next_argv(VALUE argf)
                             goto retry;
                         }
                     }
+#ifdef HAVE_FCHMOD
+                    fchmod(fw, st.st_mode);
+#else
+                    chmod(fn, st.st_mode);
+#endif
 #endif
                     write_io = prep_io(fw, FMODE_WRITABLE, rb_cFile, fn);
                     rb_ractor_stdout_set(write_io);

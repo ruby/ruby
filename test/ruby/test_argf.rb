@@ -407,6 +407,48 @@ class TestArgf < Test::Unit::TestCase
     assert_equal("1\n2\n", File.read("#{@t1.path}.bak"))
   end
 
+  def test_inplace_file_mode
+    omit "not supported" if no_safe_rename
+    modes = [0600, 0644, 0755, 0640]
+    [0022, 0077, 0000].each do |umask|
+      ["", ".bak"].each do |suffix|
+        paths = modes.map do |mode|
+          t = make_tempfile
+          File.chmod(mode, t.path)
+          t.path
+        end
+        owners = paths.map {|path| st = File.stat(path); [st.uid, st.gid]}
+        assert_in_out_err(["-", *paths], <<~RUBY)
+          File.umask(#{umask})
+          ARGF.inplace_mode = #{suffix.dump}
+          while line = ARGF.gets
+            puts line.chomp + ".new"
+          end
+        RUBY
+        msg = "umask: %04o, suffix: %p" % [umask, suffix]
+        paths.zip(modes, owners) do |path, mode, owner|
+          st = File.stat(path)
+          assert_equal("foo.new\nbar.new\nbaz.new\n", File.read(path), msg)
+          assert_equal("%04o" % mode, "%04o" % (st.mode & 07777), msg)
+          assert_equal(owner, [st.uid, st.gid], msg)
+        end
+      end
+    end
+  end
+
+  def test_inplace_backup_hardlink
+    omit "not supported" if no_safe_rename
+    t = make_tempfile
+    begin
+      File.link(t.path, t.path + ".bak")
+    rescue NotImplementedError, SystemCallError
+      omit "hard link is not available"
+    end
+    assert_in_out_err(["-i.bak", "-pe", "", t.path], "", [], /EEXIST/)
+    assert_equal("foo\nbar\nbaz\n", File.read(t.path))
+    assert_equal("foo\nbar\nbaz\n", File.read(t.path + ".bak"))
+  end
+
   def test_encoding
     ruby('-e', "#{<<~"{#"}\n#{<<~'};'}", @t1.path, @t2.path, @t3.path) do |f|
       {#
