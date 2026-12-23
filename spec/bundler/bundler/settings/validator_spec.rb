@@ -42,7 +42,14 @@ RSpec.describe Bundler::Settings::Validator do
         validate!("without", "", "BUNDLE_WITH" => "a")
         validate!("without", nil, "BUNDLE_WITH" => "a")
         validate!("without", "b:c", "BUNDLE_WITH" => "a")
+        [nil, false, [], %w[a]].each do |other|
+          validate!("without", "b:c", "BUNDLE_WITH" => other)
+          validate!("with", "b:c", "BUNDLE_WITHOUT" => other)
+        end
       end.not_to raise_error
+
+      expect { validate!("without", "b:c", "BUNDLE_WITH" => %w[c d]) }.to raise_error(Bundler::InvalidOption, /the `c` groups conflict/)
+      expect { validate!("with", "b:c", "BUNDLE_WITHOUT" => %w[c d]) }.to raise_error(Bundler::InvalidOption, /the `c` groups conflict/)
 
       expect { validate!("with", "b:c", "BUNDLE_WITHOUT" => "c:d") }.to raise_error Bundler::InvalidOption, <<~EOS.strip
         Setting `with` to "b:c" failed:
