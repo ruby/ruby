@@ -258,4 +258,31 @@ class TestSocket_BasicSocket < Test::Unit::TestCase
       s&.close
     end
   end
+
+  def test_recv_locks_buffer_while_waiting
+    socks do |sserv, ssock, csock|
+      csock.nonblock = true unless /mswin|mingw/ =~ RUBY_PLATFORM
+      buf = +""
+      th = Thread.new { csock.recv(1000, 0, buf) }
+      Thread.pass until th.stop?
+      sleep 0.1 # let recv go on to wait for readability
+      assert_raise_with_message(RuntimeError, /temporarily locked/) { buf.replace("x") }
+      ssock.write("a" * 1000)
+      assert_same(buf, th.value)
+      assert_match(/\Aa+\z/, buf)
+      buf.replace("x")
+      assert_equal("x", buf)
+    end
+  end
+
+  def test_recv_unlocks_buffer_when_killed
+    socks do |sserv, ssock, csock|
+      buf = +""
+      th = Thread.new { csock.recv(1000, 0, buf) }
+      Thread.pass until th.stop?
+      th.kill.join
+      buf.replace("x")
+      assert_equal("x", buf)
+    end
+  end
 end if defined?(BasicSocket)
