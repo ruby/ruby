@@ -3,5 +3,9 @@
 
 require_relative "../bundler/support/setup"
 
+# turbo_tests parses the UTF-8 output of its workers using the default external
+# encoding, and hangs on non-ASCII output if no UTF-8 locale is set.
+Encoding.default_external = Encoding::UTF_8
+
 require "turbo_tests"
 TurboTests::CLI.new(ARGV).run
