@@ -335,6 +335,27 @@ RSpec.describe "bundler plugin install" do
       plugin_should_be_installed_with_version("foo", "1.1")
     end
 
+    it "applies --cooldown to plugins installed by bundle update" do
+      now = Time.now.utc
+      build_repo3 do
+        build_plugin "ripe_plugin", "1.0.0" do |s|
+          s.date = now - (30 * 86_400)
+        end
+        build_plugin "ripe_plugin", "2.0.0" do |s|
+          s.date = now - (1 * 86_400)
+        end
+      end
+
+      gemfile <<-G
+        source "https://gem.repo3"
+        plugin "ripe_plugin"
+      G
+
+      bundle "update --all --cooldown 7", artifice: "compact_index_v2"
+
+      plugin_should_be_installed_with_version("ripe_plugin", "1.0.0")
+    end
+
     it "overrides the index with the new plugin version" do
       gemfile <<-G
         source 'https://gem.repo2'
