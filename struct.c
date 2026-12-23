@@ -1272,20 +1272,33 @@ rb_struct_to_h(VALUE s)
 }
 
 /*
+ *  :markup: markdown
+ *
  *  call-seq:
- *    deconstruct_keys(array_of_names) -> hash
+ *    deconstruct_keys(array_or_nil) -> hash
  *
- *  Returns a hash of the name/value pairs for the given member names.
+ *  Returns a hash.
  *
- *    Customer = Struct.new(:name, :address, :zip)
- *    joe = Customer.new("Joe Smith", "123 Maple, Anytown NC", 12345)
- *    h = joe.deconstruct_keys([:zip, :address])
- *    h # => {zip: 12345, address: "123 Maple, Anytown NC"}
+ *  With an array of names and indexes given,
+ *  returns a hash whose keys are the given names indexes,
+ *  and whose values are the values in `self` for those names and indexes:
  *
- *  Returns all names and values if +array_of_names+ is +nil+:
+ *  ```
+ *  Rectangle = Struct.new(:x, :y, :width, :height)
+ *  rect = Rectangle.new(2, 4, 10, 20)
+ *  # => #<struct Rectangle x=2, y=4, width=10, height=20>
+ *  rect.deconstruct_keys([3, 2, :x, 'height'])
+ *  # => {3 => 20, 2 => 10, x: 2, "height" => 20}
+ *  rect.deconstruct_keys([-3, -2, :x, 'height'])
+ *  # => {-3 => 4, -2 => 10, x: 2, "height" => 20}
+ *  ```
  *
- *    h = joe.deconstruct_keys(nil)
- *    h # => {name: "Joseph Smith, Jr.", address: "123 Maple, Anytown NC", zip: 12345}
+ *  With `nil` given, equivalent to #to_h:
+ *
+ *  ```
+ *  rect.deconstruct_keys(nil)
+ *  # => {x: 2, y: 4, width: 10, height: 20}
+ *  ```
  *
  */
 static VALUE
