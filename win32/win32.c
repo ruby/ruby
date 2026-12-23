@@ -4119,19 +4119,8 @@ rb_w32_getservbyport(int port, const char *proto)
 
 /* License: Ruby's */
 static size_t
-socketpair_unix_path(struct sockaddr_un *sock_un, WCHAR *wpath, const int maxpath)
+socketpair_unix_path(SOCKET socket, struct sockaddr_un *sock_un, WCHAR *wpath, const int maxpath)
 {
-    SOCKET listener;
-
-    /* AF_UNIX/SOCK_STREAM became available in Windows 10
-     * See https://devblogs.microsoft.com/commandline/af_unix-comes-to-windows
-     */
-    listener = socket(AF_UNIX, SOCK_STREAM, 0);
-    if (listener == INVALID_SOCKET) {
-        errno = EAFNOSUPPORT;
-        return 0;
-    }
-
     memset(sock_un, 0, sizeof(*sock_un));
     sock_un->sun_family = AF_UNIX;
 
@@ -4170,7 +4159,7 @@ socketpair_unix_path(struct sockaddr_un *sock_un, WCHAR *wpath, const int maxpat
             path_len = 0;
             break;
           case 3:
-            closesocket(listener);
+            closesocket(socket);
             errno = EADDRNOTAVAIL;
             return 0;
         }
@@ -4188,13 +4177,24 @@ socketpair_unix_path(struct sockaddr_un *sock_un, WCHAR *wpath, const int maxpat
         /* Convert to UTF16 for DeleteFileW */
         MultiByteToWideChar(CP_UTF8, 0, sock_un->sun_path + un_len, base_len + 1, wpath + path_len, maxpath - path_len);
 
-        if (bind(listener, (struct sockaddr *)sock_un, sizeof(*sock_un)) != SOCKET_ERROR)
+        if (bind(socket, (struct sockaddr *)sock_un, sizeof(*sock_un)) != SOCKET_ERROR) {
+            DEBUG_PRINT("bound to [%.*s]\n", (int)sizeof(sock_un->sun_path), sock_un->sun_path);
             break;
+        }
     }
-    closesocket(listener);
-    DeleteFileW(wpath);
     return sizeof(*sock_un);
 }
+
+# define DEBUG_PRINT_SUN(af, ...) \
+    if (af != AF_UNIX) {} else DEBUG_PRINT(__VA_ARGS__)
+# define DEBUG_PAUSE_SUN(af, ...) \
+    if (af != AF_UNIX) {} else DEBUG_PAUSE(__VA_ARGS__)
+
+#else
+
+# define DEBUG_PRINT_SUN(af, ...) if (false)  /* nothing */
+# define DEBUG_PAUSE_SUN(af, ...)   /* nothing */
+
 #endif
 
 typedef union {
@@ -4210,7 +4210,8 @@ typedef union {
 } sockaddr_any;
 
 static BOOL
-sockaddr_eql(int af, const sockaddr_any *sock1, int len1, const sockaddr_any *sock2, int len2)
+sockaddr_eql(int af, const sockaddr_any *sock1, int len1,
+             const sockaddr_any *sock2, int len2, SOCKET rsock)
 {
     if (af != sock1->storage.ss_family) return FALSE;
     if (af != sock2->storage.ss_family) return FALSE;
@@ -4240,9 +4241,13 @@ sockaddr_eql(int af, const sockaddr_any *sock1, int len1, const sockaddr_any *so
       case AF_UNIX: {
         const struct sockaddr_un *s1 = &sock1->un;
         const struct sockaddr_un *s2 = &sock2->un;
-        if (len1 < (int)offsetof(struct sockaddr_un, sun_path)) return FALSE;
-        if (len2 < (int)offsetof(struct sockaddr_un, sun_path)) return FALSE;
-        if (strcmp(s1->sun_path, s2->sun_path) != 0) return FALSE;
+        DEBUG_PRINT("sock1 = [%.*s]\n", len1, sock1->un.sun_path);
+        DEBUG_PRINT("sock2 = [%.*s]\n", len2, sock2->un.sun_path);
+        if (len1 <= (int)offsetof(struct sockaddr_un, sun_path)) return FALSE;
+        if (len2 <= (int)offsetof(struct sockaddr_un, sun_path)) return FALSE;
+        int cap = (len1 < len2 ? len1 : len2) -
+            (int)offsetof(struct sockaddr_un, sun_path);
+        if (strncmp(s1->sun_path, s2->sun_path, cap) != 0) return FALSE;
         break;
       }
 #endif
@@ -4262,7 +4267,8 @@ socketpair_internal(int af, int type, int protocol, SOCKET *sv)
     sockaddr_any sock = {{0}};
 
 #ifdef HAVE_AFUNIX_H
-    WCHAR wpath[numberof(sock.un.sun_path)] = L"";
+    enum {un_path_max = numberof(sock.un.sun_path)};
+    WCHAR wpath[un_path_max] = L"";
 #endif
 
     struct sockaddr *const addr = &sock.addr;
@@ -4288,8 +4294,6 @@ socketpair_internal(int af, int type, int protocol, SOCKET *sv)
 #endif
 #ifdef HAVE_AFUNIX_H
       case AF_UNIX:
-        len = socketpair_unix_path(&sock.un, wpath, numberof(wpath));
-        if (!len) return -1;
         break;
 #endif
       default:
@@ -4305,25 +4309,48 @@ socketpair_internal(int af, int type, int protocol, SOCKET *sv)
     sv[1] = (SOCKET)INVALID_HANDLE_VALUE;
     RUBY_CRITICAL {
         sockaddr_any w_sock;
-        int w_len, err = 0;
+        int w_len = sizeof(w_sock), err = 0;
 
         do {
             svr = open_ifs_socket(af, type, protocol);
             if (svr == INVALID_SOCKET)
                 break;
-            if (bind(svr, addr, len) < 0)
-                break;
-            if (getsockname(svr, addr, &len) < 0)
-                break;
+
+#ifdef HAVE_AFUNIX_H
+            if (af == AF_UNIX) {
+                len = socketpair_unix_path(svr, &sock.un, wpath, un_path_max);
+                if (!len) break;
+                DEBUG_PAUSE("listening on [%.*s]\n", len, sock.un.sun_path);
+            }
+            else
+#endif
+            {
+                if (bind(svr, addr, len) < 0)
+                    break;
+                if (getsockname(svr, addr, &len) < 0)
+                    break;
+            }
             if (type == SOCK_STREAM)
                 listen(svr, 5);
 
             w = open_ifs_socket(af, type, protocol);
             if (w == INVALID_SOCKET)
                 break;
+#ifdef HAVE_AFUNIX_H
+            if (af == AF_UNIX) {
+                WCHAR wsock_path[un_path_max] = L"";
+                w_len = socketpair_unix_path(w, &w_sock.un, wsock_path, un_path_max);
+                if (w_len) {
+                    DEBUG_PRINT("bound to [%.*s]\n", w_len, w_sock.un.sun_path);
+                    DeleteFileW(wsock_path);
+                    ret = connect(w, addr, len);
+                }
+                DeleteFileW(wpath); /* svr's path created by bind() */
+                break;
+            }
+#endif
             if (connect(w, addr, len) < 0)
                 break;
-            w_len = sizeof(w_sock);
             if (getsockname(w, &w_sock.addr, &w_len))
                 break;
 
@@ -4338,10 +4365,12 @@ socketpair_internal(int af, int type, int protocol, SOCKET *sv)
                     ret = -1;
                     break;
                 }
-                if (sockaddr_eql(af, &r_sock, r_len, &w_sock, w_len)) {
+                DEBUG_PRINT_SUN(af, "accepted from [%.*s]\n", r_len, r_sock.un.sun_path);
+                if (sockaddr_eql(af, &r_sock, r_len, &w_sock, w_len, r)) {
                     break;
                 }
                 closesocket(r);
+                r = INVALID_SOCKET;
                 if (!--retry) {
                     ret = -1;
                     err = EAGAIN;
@@ -4364,10 +4393,6 @@ socketpair_internal(int af, int type, int protocol, SOCKET *sv)
         }
         if (svr != INVALID_SOCKET)
             closesocket(svr);
-#ifdef HAVE_AFUNIX_H
-        if (sock.un.sun_family == AF_UNIX)
-            DeleteFileW(wpath);
-#endif
     }
 
     return ret;
