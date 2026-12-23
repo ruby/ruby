@@ -1004,7 +1004,7 @@ io_restore_read_buffer(VALUE str, rb_io_t *fptr)
     if (fptr->rbuf.ptr == NULL || fptr->rbuf.capa >= len + fptr->rbuf.len) {
         io_ungetbyte(str, fptr);
     }
-    else {
+    else if (!rb_thread_io_reading_p(fptr)) {
         int pending = fptr->rbuf.len;
         int capa = (int)len + pending;
         char *ptr = ALLOC_N(char, capa);

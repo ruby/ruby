@@ -1968,6 +1968,18 @@ rb_io_blocking_operation_pop(struct rb_io *io, struct rb_io_blocking_operation *
     ccan_list_del(&blocking_operation->list);
 }
 
+bool
+rb_thread_io_reading_p(struct rb_io *io)
+{
+    struct rb_io_blocking_operation *blocking_operation;
+
+    ccan_list_for_each(rb_io_blocking_operations(io), blocking_operation, list) {
+        if (blocking_operation->events != RUBY_IO_WRITABLE) return true;
+    }
+
+    return false;
+}
+
 struct io_blocking_operation_arguments {
     struct rb_io *io;
     struct rb_io_blocking_operation *blocking_operation;
@@ -2077,10 +2089,11 @@ rb_thread_io_blocking_operation_body(VALUE _arguments)
  * @parameter self The IO object
  * @parameter function The function to execute that will perform the blocking operation
  * @parameter argument The argument to pass to the function
+ * @parameter events The events the operation waits for, or 0 if unknown
  * @returns The result of the blocking operation function
  */
 VALUE
-rb_thread_io_blocking_operation(VALUE self, VALUE(*function)(VALUE), VALUE argument)
+rb_thread_io_blocking_operation(VALUE self, VALUE(*function)(VALUE), VALUE argument, int events)
 {
     struct rb_io *io;
     RB_IO_POINTER(self, io);
@@ -2089,6 +2102,7 @@ rb_thread_io_blocking_operation(VALUE self, VALUE(*function)(VALUE), VALUE argum
     struct rb_io_blocking_operation blocking_operation = {
         .ec = ec,
         .scheduler_interrupt_target = Qnil,
+        .events = events,
     };
     rb_io_blocking_operation_enter(io, &blocking_operation);
 
@@ -2213,6 +2227,7 @@ rb_thread_io_blocking_call(struct rb_io* io, rb_blocking_function_t *func, void 
     struct rb_io_blocking_operation blocking_operation = {
         .ec = ec,
         .scheduler_interrupt_target = Qnil,
+        .events = events,
     };
     rb_io_blocking_operation_enter(io, &blocking_operation);
 
@@ -4950,6 +4965,7 @@ thread_io_wait(rb_thread_t *th, struct rb_io *io, int fd, int events, struct tim
     if (io) {
         blocking_operation.ec = ec;
         blocking_operation.scheduler_interrupt_target = Qnil;
+        blocking_operation.events = events;
 COMPILER_WARNING_PUSH
 #if RBIMPL_COMPILER_SINCE(GCC, 12, 0, 0)
 COMPILER_WARNING_IGNORED(-Wdangling-pointer)
@@ -5132,6 +5148,7 @@ thread_io_wait(rb_thread_t *th, struct rb_io *io, int fd, int events, struct tim
         args.io = io;
         blocking_operation.ec = th->ec;
         blocking_operation.scheduler_interrupt_target = Qnil;
+        blocking_operation.events = events;
         rb_io_blocking_operation_enter(io, &blocking_operation);
         args.blocking_operation = &blocking_operation;
     }
