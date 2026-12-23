@@ -583,42 +583,46 @@ Ruby 4.1 bundles RubyGems and Bundler version 4.1. See the following links for d
   `x = begin; return; 1; end` and a `case` whose branches all `return`.
   [[Bug #21669]]
 
-* A class or module can now be modified only by the Ractor which created it,
-  its *owner*.  Defining, removing or undefining methods, `alias`, changing
-  visibility, `include`/`prepend`, `Module#refine`, defining or removing
-  constants, registering an `autoload`, writing the class's own instance
-  variables and class variables, `Module#freeze` and
-  `Module#set_temporary_name` raise `Ractor::IsolationError` in any other
-  Ractor.  Reading is unchanged.  Everything defined at boot or by the main
-  Ractor, `require`d libraries included, is owned by the main Ractor, so a
-  non-main Ractor can no longer monkey-patch it; and since defining a constant
-  in a foreign class is prohibited, it can not define a top-level class or
-  module name either.  In exchange a Ractor has full use of the classes it
-  creates itself, including unshareable constant, instance variable and class
-  variable values, which not even the main Ractor could do before.  See
-  doc/language/ractor.md. [[Feature #22226]]
-
-* `Kernel#at_exit` and `END {}` now raise `Ractor::IsolationError` when called
-  in a non-main Ractor.  Previously the registered handler ran in the main
-  Ractor at process exit, which was confusing. [[Feature #22139]]
-
-* `Ractor.make_shareable` now raises `Ractor::Error` for an `IO` object, and
-  `Ractor.shareable?` returns `false` for it.  A frozen `IO` used to be
-  shareable, but almost all of its methods raise `FrozenError` and it can
-  still refer to unshareable objects through the members of `rb_io_t`.
-  [[GH-18174]]
-
 * Ractor
 
-    * `Ractor.new` and `Ractor.shareable_proc` raise
-      `Ractor::IsolationError` instead of `ArgumentError` for an
-      unshareable outer variable.  [[Bug #21551]]
+    * A class or module can now be modified only by the Ractor which created
+      it, its *owner*.  Defining, removing or undefining methods, `alias`,
+      changing visibility, `include`/`prepend`, `Module#refine`, defining or
+      removing constants, registering an `autoload`, writing the class's own
+      instance variables and class variables, `Module#freeze` and
+      `Module#set_temporary_name` raise `Ractor::IsolationError` in any other
+      Ractor. Reading is unchanged. Everything defined at boot or by the main
+      Ractor, `require`d libraries included, is owned by the main Ractor, so a
+      non-main Ractor can no longer monkey-patch it. Since defining a constant
+      in a foreign class is prohibited, it can not define a top-level class or
+      module name either. In exchange, a Ractor has full use of the classes it
+      creates itself, including unshareable constants, instance variables and
+      class variable values, which not even the main Ractor could do before.
+      See doc/language/ractor.md. [[Feature #22226]]
+
+    * `Kernel#at_exit` and `END {}` now raise `Ractor::IsolationError` when
+      called in a non-main Ractor. Previously the registered handler ran in
+      the main Ractor at process exit, which was confusing. [[Feature #22139]]
+
+    * `Ractor.make_shareable` now raises `Ractor::Error` for an `IO` object,
+      and `Ractor.shareable?` returns `false` for it. A frozen `IO` used to be
+      shareable, but almost all of its methods raise `FrozenError` and it can
+      still refer to unshareable objects through the members of `rb_io_t`.
+      [[GH-18174]]
+
+    * `Ractor.new` and `Ractor.shareable_proc` raise `Ractor::IsolationError`
+      instead of `ArgumentError` for an unshareable outer variable.
+      [[Bug #21551]]
+
     * A new Ractor no longer inherits the fiber storage and the
       `Thread.handle_interrupt` state of the creating thread.
       [[GH-17639]] [[GH-17640]]
+
     * `Ractor.new(&method(:foo))` raises `RuntimeError`.  [[GH-19358]]
+
     * `Ractor.select` raises `Ractor::ClosedError` if any of the ports is
       closed and has no more messages.  [[GH-19947]]
+
     * Copying a class or module owned by another Ractor raises
       `Ractor::IsolationError`.  [[GH-19491]]
 
@@ -875,12 +879,12 @@ The following APIs, which have been deprecated for many years, are removed.
 
 ### Ractor
 
-A lot of work has gone into making Ractors more stable, performant, and usable. These improvements bring Ractor implementation closer to leaving experimental status.
+A lot of work has gone into making Ractors more stable, performant, and usable. These improvements bring the Ractor implementation closer to leaving experimental status.
 
 * The default GC now runs **per Ractor**: each Ractor collects its own heap
-  on its own thread without stopping the others, and a stop-the-world
+  on its own thread without stopping the others. A stop-the-world
   collection only runs when it is really needed (explicit full `GC.start`,
-  shareable-object growth, reclaiming dead Ractors' heaps).  Allocation-heavy
+  shareable-object growth, reclaiming dead Ractors' heaps). Allocation-heavy
   Ractor programs now scale like forked processes. [[Feature #22227]]
 
 * `RUBY_GC_RACTOR_HEAP_INIT_BYTES` is added to configure the initial size
@@ -909,11 +913,11 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
 
   Visible behavior changes:
 
-  * `Ractor#value` returns the value only once; a second call raises
+  * `Ractor#value` returns the value only once. A second call raises
     `Ractor::Error`.
-  * `GC.disable`/`GC.enable` act as per-Ractor holds on a process-wide
-    switch: one Ractor's `GC.enable` no longer overrides another Ractor's
-    `GC.disable`.
+  * `GC.disable` in any Ractor stops automatic GC in all Ractors until
+    every Ractor that called it has called `GC.enable`. One Ractor's
+    `GC.enable` no longer overrides another Ractor's `GC.disable`.
   * `ObjectSpace.each_object` enumerates the calling Ractor's own objects
     plus other Ractors' shareable objects (`ObjectSpace.dump_all` still
     covers everything).
@@ -923,7 +927,7 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
 * `Ractor#monitor` now sends an Array naming the Ractor and what happened to
   it, `[ractor, :exited]` or `[ractor, :aborted]`, where it used to send the
   bare Symbol `:exited` or `:aborted`.  Several Ractors can then report to one
-  port and the receiver still knows which one finished.  The Array is built for
+  port and the receiver still knows which one finished. The Array is built for
   the receiving Ractor, so watching many Ractors leaves no shareable objects
   behind. [[GH-18805]]
 
