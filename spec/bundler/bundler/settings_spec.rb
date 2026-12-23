@@ -463,6 +463,17 @@ that would suck --ehhh=oh geez it looks like i might have broken bundler somehow
       ]
     end
 
+    it "redacts credentials for a host that are not valid UTF-8" do
+      ENV["BUNDLE_GEMS__EXAMPLE__COM"] = "us\xE9r:pass\xE9"
+      expect(settings.pretty_values_for("gems.example.com")).to eq [
+        "Set via BUNDLE_GEMS__EXAMPLE__COM: #{ENV["BUNDLE_GEMS__EXAMPLE__COM"].inspect.sub(/:.*(?=")/, ":[REDACTED]")}",
+      ]
+    end
+
+    it "keeps a non-ASCII user name readable when redacting credentials for a host" do
+      expect(settings.printable_value("\u00E9ric:pass", "gems.example.com")).to eq "\u00E9ric:[REDACTED]"
+    end
+
     it "prints a non-mirror value that is not valid UTF-8" do
       ENV["BUNDLE_LOCAL__FOO"] = "/tmp/\xE9"
       expect(settings.pretty_values_for("local.foo")).to eq [
