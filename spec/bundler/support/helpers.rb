@@ -192,10 +192,12 @@ module Spec
 
     def sys_exec(cmd, options = {}, &block)
       env = options[:env] || {}
-      if ENV["RGV"] == "system"
+      rubygems_lib = ENV["BUNDLER_SPEC_RUBYGEMS_LIB"]
+      if ENV["RGV"] == "system" || rubygems_lib
         # Spawned processes must boot system RubyGems untouched, so don't make
         # them switch, and drop the load path override the harness runs with.
-        env["RUBYOPT"] = opt_add(env["RUBYOPT"] || "", opt_remove("-I#{source_lib_dir}", ENV["RUBYOPT"]))
+        env["RUBYOPT"] = opt_remove("-I#{source_lib_dir}", opt_add(env["RUBYOPT"] || "", ENV["RUBYOPT"]))
+        env["RUBYOPT"] = opt_add("-I#{spec_dir}/support/tagged_rubygems", env["RUBYOPT"]) if rubygems_lib
       else
         env["RUBYOPT"] = opt_add(opt_add("-r#{spec_dir}/support/switch_rubygems.rb", env["RUBYOPT"]), ENV["RUBYOPT"])
       end
