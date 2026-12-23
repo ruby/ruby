@@ -347,6 +347,27 @@ class TestGemGemcutterUtilities < Gem::TestCase
     assert_equal "OTHER", @cmd.api_key
   end
 
+  def test_api_key_for_host_with_double_underscore
+    underscored = "http://my__gems.example.com"
+    dotted = "http://my.gems.example.com"
+
+    {
+      { underscored => "UNDERSCORED", dotted => "DOTTED" } => { underscored => "UNDERSCORED", dotted => "DOTTED" },
+      { underscored => "UNDERSCORED" } => { underscored => "UNDERSCORED", dotted => "KEY" },
+      { dotted => "DOTTED" } => { underscored => "KEY", dotted => "DOTTED" },
+    }.each do |keys, expected|
+      File.open Gem.configuration.credentials_path, "w" do |f|
+        f.write Gem::ConfigFile.dump_with_rubygems_yaml({ rubygems_api_key: "KEY" }.merge(keys))
+      end
+      Gem.configuration.load_api_keys
+
+      expected.each do |host, key|
+        @cmd.host = host
+        assert_equal key, @cmd.api_key, "#{host} with #{keys}"
+      end
+    end
+  end
+
   def test_host
     assert_equal "https://rubygems.org", @cmd.host
   end
