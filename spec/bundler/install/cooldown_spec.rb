@@ -1451,6 +1451,41 @@ RSpec.describe "bundle install with the cooldown setting" do
       expect(bundled_app("vendor/cache/ripe_gem-1.0.0.gem")).to exist
     end
 
+    it "applies BUNDLE_COOLDOWN to inline gemfiles" do
+      ruby <<-RUBY, artifice: "compact_index_v2", env: { "BUNDLE_COOLDOWN" => "7" }
+        require "bundler/inline"
+
+        gemfile do
+          source "https://gem.repo3"
+          gem "ripe_gem"
+        end
+
+        puts RIPE_GEM
+      RUBY
+
+      expect(out).to eq("1.0.0")
+    end
+
+    it "applies BUNDLE_COOLDOWN to every inline gemfile in a script" do
+      ruby <<-RUBY, artifice: "compact_index_v2", env: { "BUNDLE_COOLDOWN" => "7" }
+        require "bundler/inline"
+
+        gemfile do
+          source "https://gem.repo3"
+          gem "ripe_gem"
+        end
+
+        gemfile do
+          source "https://gem.repo3"
+          gem "mid_gem"
+        end
+
+        puts MID_GEM
+      RUBY
+
+      expect(out).to eq("1.5.0")
+    end
+
     it "ignores cooldown and installs the locked version when frozen" do
       # Frozen installs read the lockfile instead of resolving, so cooldown has
       # no say. A version already locked inside the window must still install.
