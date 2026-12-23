@@ -423,6 +423,12 @@ RSpec.describe Bundler::MirrorSockets do
   end
 
   it "resolves an IPv6 literal host" do
+    begin
+      Socket.new(:INET6, :STREAM).close
+    rescue Errno::EAFNOSUPPORT
+      skip "IPv6 is not supported by this kernel"
+    end
+
     expect(probed_addresses("http://[::1]:9292")).to eq(["::1"])
   end
 end
