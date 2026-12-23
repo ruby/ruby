@@ -1395,28 +1395,43 @@ invalid_struct_pos(VALUE s, VALUE idx)
 }
 
 /*
+ *  :markup: markdown
+ *
  *  call-seq:
- *    struct[name] -> object
- *    struct[n] -> object
+ *    self[name] -> object
+ *    self[n] -> object
  *
- *  Returns a value from +self+.
+ *  Returns a value from `self`.
  *
- *  With symbol or string argument +name+ given, returns the value for the named member:
+ *  With symbol or string argument `name` given,
+ *  returns the value for the named member:
  *
- *    Customer = Struct.new(:name, :address, :zip)
- *    joe = Customer.new("Joe Smith", "123 Maple, Anytown NC", 12345)
- *    joe[:zip] # => 12345
+ *  ```
+ *  Rectangle = Struct.new(:x, :y, :width, :height)
+ *  rect = Rectangle.new(2, 4, 10, 20)
+ *  # => #<struct Rectangle x=2, y=4, width=10, height=20>
+ *  rect['x'] # => 2
+ *  rect[:y]  # => 4
+ *  rect[:z]  # Raises NameError: no member 'z' in struct.
+ *  ```
  *
- *  Raises NameError if +name+ is not the name of a member.
+ *  With non-negative integer argument `n` given,
+ *  returns the `n`th value from `self`:
  *
- *  With integer argument +n+ given, returns <tt>self.values[n]</tt>
- *  if +n+ is in range;
- *  see Array@Array+Indexes:
+ *  ```
+ *  rect[0]   # => 2
+ *  rect[3]   # => 20
+ *  rect[4]   # Raises IndexError: offset 4 too large for struct(size:4).
+ *  ```
  *
- *    joe[2]  # => 12345
- *    joe[-2] # => "123 Maple, Anytown NC"
+ *  With negative integer argument `n` given,
+ *  counts backward from the last value:
  *
- *  Raises IndexError if +n+ is out of range.
+ *  ```
+ *  rect[-1]  # => 20
+ *  rect[-3]  # => 4
+ *  rect[-5]  # Raises IndexError: offset -5 too small for struct(size:4).
+ *  ```
  *
  */
 
