@@ -355,8 +355,12 @@ module Bundler
 
     def set_path
       validate_bundle_path
-      paths = (ENV["PATH"] || "").split(File::PATH_SEPARATOR)
-      paths.unshift "#{Bundler.bundle_path}/bin"
+      path = ENV["PATH"] || ""
+      bin_path = "#{Bundler.bundle_path}/bin"
+      # Without a UTF-8 locale, a non-ASCII bundle path read from the config is
+      # UTF-8 while ENV is not
+      bin_path.force_encoding(path.encoding) unless Encoding.compatible?(path, bin_path)
+      paths = path.split(File::PATH_SEPARATOR).unshift(bin_path)
       Bundler::SharedHelpers.set_env "PATH", paths.uniq.join(File::PATH_SEPARATOR)
     end
 
