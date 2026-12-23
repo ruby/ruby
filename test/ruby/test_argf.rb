@@ -1178,6 +1178,14 @@ class TestArgf < Test::Unit::TestCase
     };
   end
 
+  def test_rewind_uninitialized_stdin
+    assert_separately([], "#{<<~"{#"}\n#{<<~'};'}")
+    {#
+      $stdin = IO.allocate
+      assert_raise(IOError) { ARGF.rewind }
+    };
+  end
+
   def test_binmode_stdin_not_io
     assert_separately([], "#{<<~"{#"}\n#{<<~'};'}")
     {#
