@@ -794,6 +794,17 @@ rb_vm_ci_lookup(ID mid, unsigned int flag, unsigned int argc, const struct rb_ca
     return ci;
 }
 
+static int
+ci_free_i(st_data_t *key, st_data_t *value, st_data_t data, int existing)
+{
+    // The table compares by equality, we only want to delete the entry
+    // if it point to this exact instance (identity).
+    if (existing && *key == data) {
+        return ST_DELETE;
+    }
+    return ST_STOP;
+}
+
 void
 rb_vm_ci_free(const struct rb_callinfo *ci)
 {
@@ -801,8 +812,7 @@ rb_vm_ci_free(const struct rb_callinfo *ci)
 
     rb_vm_t *vm = GET_VM();
 
-    st_data_t key = (st_data_t)ci;
-    st_delete(&vm->ci_table, &key, NULL);
+    st_update(&vm->ci_table, (st_data_t)ci, ci_free_i, (st_data_t)ci);
 }
 
 struct cc_refinement_entries {
