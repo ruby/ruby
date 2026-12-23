@@ -329,6 +329,34 @@ io_buffer_storage_release(struct rb_io_buffer_storage *storage)
 }
 
 static void
+io_buffer_storage_lock(struct rb_io_buffer_storage *storage)
+{
+    if (storage->lock_count == SIZE_MAX) {
+        rb_raise(rb_eIOBufferLockedError, "It's locks all the way down!");
+    }
+
+    storage->lock_count += 1;
+}
+
+static void
+io_buffer_storage_unlock(struct rb_io_buffer_storage *storage)
+{
+    if (storage->lock_count == 0) {
+        rb_raise(rb_eIOBufferLockedError, "Buffer not locked!");
+    }
+
+    storage->lock_count -= 1;
+
+    // Only IO::Buffer.for and IO::Buffer.string with a block use a mutable String,
+    // which is locked for as long as the buffer is:
+    VALUE source = storage->view.source;
+    if (storage->lock_count == 0 && RB_TYPE_P(source, T_STRING) && !RB_OBJ_FROZEN(source)) {
+        io_buffer_storage_release(storage);
+        rb_str_unlocktmp(source);
+    }
+}
+
+static void
 rb_io_buffer_type_mark(void *_buffer)
 {
     struct rb_io_buffer_view *buffer = _buffer;
@@ -656,12 +684,39 @@ static VALUE io_buffer_for_make_instance(VALUE klass, VALUE string, enum rb_io_b
     return instance;
 }
 
+// Lock a mutable String and its buffer while the block or callback is using them.
+static bool
+io_buffer_for_lock(VALUE instance, VALUE string)
+{
+    if (RB_OBJ_FROZEN(string)) return false;
+
+    rb_str_locktmp(string);
+    io_buffer_storage_lock(get_io_buffer_storage(instance));
+
+    return true;
+}
+
+static void
+io_buffer_for_release(VALUE instance, bool locked)
+{
+    if (NIL_P(instance)) return;
+
+    struct rb_io_buffer_storage *storage = get_io_buffer_storage(instance);
+
+    // If the buffer is still being used, e.g. by another thread, the String remains
+    // locked until that has finished:
+    if (locked) io_buffer_storage_unlock(storage);
+
+    // This raises an exception if the buffer is still locked:
+    rb_io_buffer_free(instance);
+}
+
 struct io_buffer_for_yield_instance_arguments {
     VALUE klass;
     VALUE string;
     VALUE instance;
     enum rb_io_buffer_flags flags;
-    int locked;
+    bool locked;
 };
 
 static VALUE
@@ -671,10 +726,7 @@ io_buffer_for_yield_instance(VALUE _arguments)
 
     arguments->instance = io_buffer_for_make_instance(arguments->klass, arguments->string, arguments->flags);
 
-    if (!RB_OBJ_FROZEN(arguments->string)) {
-        rb_str_locktmp(arguments->string);
-        arguments->locked = 1;
-    }
+    arguments->locked = io_buffer_for_lock(arguments->instance, arguments->string);
 
     return rb_yield(arguments->instance);
 }
@@ -684,13 +736,7 @@ io_buffer_for_yield_instance_ensure(VALUE _arguments)
 {
     struct io_buffer_for_yield_instance_arguments *arguments = (struct io_buffer_for_yield_instance_arguments *)_arguments;
 
-    if (arguments->instance != Qnil) {
-        rb_io_buffer_free(arguments->instance);
-    }
-
-    if (arguments->locked && !RB_OBJ_FROZEN(arguments->string)) {
-        rb_str_unlocktmp(arguments->string);
-    }
+    io_buffer_for_release(arguments->instance, arguments->locked);
 
     return Qnil;
 }
@@ -700,7 +746,7 @@ struct io_buffer_for_callback_arguments {
     VALUE string;
     VALUE instance;
     enum rb_io_buffer_flags flags;
-    int locked;
+    bool locked;
     VALUE (*callback)(VALUE, VALUE);
     VALUE argument;
 };
@@ -741,10 +787,7 @@ io_buffer_for_callback_call(VALUE _arguments)
 
     arguments->instance = io_buffer_for_make_instance(arguments->klass, arguments->string, arguments->flags);
 
-    if (!RB_OBJ_FROZEN(arguments->string)) {
-        rb_str_locktmp(arguments->string);
-        arguments->locked = 1;
-    }
+    arguments->locked = io_buffer_for_lock(arguments->instance, arguments->string);
 
     return io_buffer_for_locked_callback(arguments->instance, arguments->callback, arguments->argument);
 }
@@ -754,13 +797,7 @@ io_buffer_for_callback_ensure(VALUE _arguments)
 {
     struct io_buffer_for_callback_arguments *arguments = (struct io_buffer_for_callback_arguments *)_arguments;
 
-    if (arguments->instance != Qnil) {
-        rb_io_buffer_free(arguments->instance);
-    }
-
-    if (arguments->locked) {
-        rb_str_unlocktmp(arguments->string);
-    }
+    io_buffer_for_release(arguments->instance, arguments->locked);
 
     return Qnil;
 }
@@ -778,7 +815,6 @@ rb_io_buffer_for_reading(VALUE string_or_buffer, VALUE (*callback)(VALUE, VALUE)
             .string = string_or_buffer,
             .instance = Qnil,
             .flags = RB_IO_BUFFER_READONLY,
-            .locked = 0,
             .callback = callback,
             .argument = argument,
         };
@@ -811,7 +847,6 @@ rb_io_buffer_for_writing(VALUE string_or_buffer, VALUE (*callback)(VALUE, VALUE)
             .string = string_or_buffer,
             .instance = Qnil,
             .flags = 0,
-            .locked = 0,
             .callback = callback,
             .argument = argument,
         };
@@ -835,8 +870,11 @@ rb_io_buffer_for_writing(VALUE string_or_buffer, VALUE (*callback)(VALUE, VALUE)
  *  is provided, the buffer is associated directly with the string's internal
  *  buffer and updating the buffer will update the string.
  *
- *  In the block form, the string is locked and cannot be modified while the
- *  block is executing.
+ *  In the block form, both the string and the buffer are locked while the block is
+ *  executing: the string cannot be modified, and the buffer cannot be freed or
+ *  transferred. If the buffer is still locked when the block returns, e.g. by another
+ *  thread, IO::Buffer::LockedError is raised and the string remains locked until the
+ *  buffer is unlocked. A frozen string and its buffer are not locked.
  *
  *  If the string is frozen, it will create a read-only buffer which cannot be
  *  modified. If the string is shared, it may trigger a copy-on-write when
@@ -874,7 +912,6 @@ rb_io_buffer_type_for(VALUE klass, VALUE string)
             .string = string,
             .instance = Qnil,
             .flags = 0,
-            .locked = 0,
         };
 
         return rb_ensure(io_buffer_for_yield_instance, (VALUE)&arguments, io_buffer_for_yield_instance_ensure, (VALUE)&arguments);
@@ -910,7 +947,6 @@ rb_io_buffer_type_string(VALUE klass, VALUE length)
         .klass = klass,
         .string = string,
         .instance = Qnil,
-        .locked = 0,
     };
 
     rb_ensure(io_buffer_for_yield_instance, (VALUE)&arguments, io_buffer_for_yield_instance_ensure, (VALUE)&arguments);
@@ -1818,13 +1854,7 @@ io_buffer_readonly(VALUE self)
 static void
 io_buffer_lock(struct rb_io_buffer_view *buffer)
 {
-    struct rb_io_buffer_storage *owner = io_buffer_lock_owner(buffer);
-
-    if (owner->lock_count == SIZE_MAX) {
-        rb_raise(rb_eIOBufferLockedError, "It's locks all the way down!");
-    }
-
-    owner->lock_count += 1;
+    io_buffer_storage_lock(io_buffer_lock_owner(buffer));
 }
 
 VALUE
@@ -1840,13 +1870,7 @@ rb_io_buffer_lock(VALUE self)
 static void
 io_buffer_unlock(struct rb_io_buffer_view *buffer)
 {
-    struct rb_io_buffer_storage *owner = io_buffer_lock_owner(buffer);
-
-    if (owner->lock_count == 0) {
-        rb_raise(rb_eIOBufferLockedError, "Buffer not locked!");
-    }
-
-    owner->lock_count -= 1;
+    io_buffer_storage_unlock(io_buffer_lock_owner(buffer));
 }
 
 VALUE
@@ -1866,7 +1890,7 @@ rb_io_buffer_try_unlock(VALUE self)
     struct rb_io_buffer_storage *owner = io_buffer_lock_owner(buffer);
 
     if (owner->lock_count > 0) {
-        owner->lock_count -= 1;
+        io_buffer_storage_unlock(owner);
 
         return 1;
     }
@@ -2323,13 +2347,6 @@ rb_io_buffer_transfer(VALUE self)
         rb_raise(rb_eIOBufferLockedError, "Cannot transfer ownership of locked buffer!");
     }
 
-    // A mutable String is only locked until the block given to IO::Buffer.for or
-    // IO::Buffer.string returns, so its buffer must not outlive the block.
-    VALUE source = buffer->view.source;
-    if (RB_TYPE_P(source, T_STRING) && !RB_OBJ_FROZEN(source)) {
-        rb_raise(rb_eIOBufferAccessError, "Cannot transfer ownership of mutable string!");
-    }
-
     VALUE instance = rb_io_buffer_type_allocate(rb_class_of(self));
     struct rb_io_buffer_storage *transferred = get_io_buffer_storage(instance);
 
@@ -2368,7 +2385,7 @@ rb_io_buffer_transfer(VALUE self)
  *  IO::Buffer.for or IO::Buffer.string, so it cannot be transferred:
  *
  *    IO::Buffer.for(+'test') {|buffer| buffer.transfer}
- *    # in `transfer': Cannot transfer ownership of mutable string! (IO::Buffer::AccessError)
+ *    # in `transfer': Cannot transfer ownership of locked buffer! (IO::Buffer::LockedError)
  */
 static VALUE
 io_buffer_transfer(VALUE self)
@@ -2470,16 +2487,16 @@ io_buffer_storage_resize(VALUE self, struct rb_io_buffer_storage *storage, size_
     struct rb_io_buffer_view *buffer = &storage->view;
     io_buffer_validate_for_reading(buffer);
 
-    if (storage->lock_count) {
-        rb_raise(rb_eIOBufferLockedError, "Cannot resize locked buffer!");
-    }
-
     // An external buffer (including a String-backed buffer, whose base is an
     // offset into the source) does not own its memory and cannot be resized.
     // This must be checked before the empty-buffer case below, since a
     // String-backed buffer at offset 0 has a NULL `base`.
     if (buffer->flags & RB_IO_BUFFER_EXTERNAL) {
         rb_raise(rb_eIOBufferAccessError, "Cannot resize external buffer!");
+    }
+
+    if (storage->lock_count) {
+        rb_raise(rb_eIOBufferLockedError, "Cannot resize locked buffer!");
     }
 
     if (buffer->base == NULL) {
