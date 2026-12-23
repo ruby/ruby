@@ -786,7 +786,10 @@ module Bundler
       end
     end
 
-    URL_USERINFO = %r{\A[a-z][a-z0-9+.-]*://\K[^/?#]+(?=@)}i
+    # Credentials may hold an unescaped `/`, `?`, `#` or `@`, so match up to the
+    # last `@`. One that follows a `/` is taken as a path such as `/@scope/`,
+    # unless the text after the first colon cannot be a port.
+    URL_USERINFO = %r{\A[a-z][a-z0-9+.-]*://\K(?:.*[^/]|(?!\[)[^/?#:]*:(?!\d+[/?#]).*)(?=@)}im
 
     def redacted_userinfo(userinfo)
       username, pass = userinfo.split(":", 2)

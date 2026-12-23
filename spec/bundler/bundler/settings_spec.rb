@@ -424,12 +424,34 @@ that would suck --ehhh=oh geez it looks like i might have broken bundler somehow
       "https://api_token:x-oauth-basic@mirror.test" => "https://[REDACTED]:x-oauth-basic@mirror.test",
       "https://api_token@mirror.test" => "https://[REDACTED]@mirror.test",
       "https://api_token:@mirror.test" => "https://[REDACTED]@mirror.test",
+      "https://user:pa/ss@mirror.test/gems" => "https://user:[REDACTED]@mirror.test/gems",
+      "https://user:pa?ss@mirror.test" => "https://user:[REDACTED]@mirror.test",
+      "https://user:pa#ss@mirror.test" => "https://user:[REDACTED]@mirror.test",
+      "https://user:/p@ss@mirror.test" => "https://user:[REDACTED]@mirror.test",
+      "https://user:80pa/ss@mirror.test" => "https://user:[REDACTED]@mirror.test",
+      "https://user:123/ss@mirror.test" => "https://user:[REDACTED]@mirror.test",
+      "https://user:pass/@mirror.test" => "https://user:[REDACTED]@mirror.test",
+      "https://user:p@ss/word@mirror.test" => "https://user:[REDACTED]@mirror.test",
+      "https://api/token@mirror.test" => "https://[REDACTED]@mirror.test",
+      "https://api/token:x-oauth-basic@mirror.test" => "https://[REDACTED]:x-oauth-basic@mirror.test",
+      "https://user:pass@mirror.test/@scope/" => "https://user:[REDACTED]@mirror.test/@scope/",
+      "https://mirror.test/@scope/" => "https://mirror.test/@scope/",
       "https://mirror.test:8080/@scope/" => "https://mirror.test:8080/@scope/",
+      "https://[::1]:8080/@scope/" => "https://[::1]:8080/@scope/",
     }.each do |value, printed|
       it "prints the mirror #{value} as #{printed}" do
         settings.set_local("mirror.all", value)
         expect(settings.pretty_values_for("mirror.all")).to eq [
           "Set for your local app (#{bundled_app("config")}): #{printed.inspect}",
+        ]
+      end
+    end
+
+    %w[gems.example.com my_gems.example.com https://gems.example.com/ http://localhost:9292/].each do |key|
+      it "redacts a token without a colon set for #{key}" do
+        settings.set_local(key, "api_token")
+        expect(settings.pretty_values_for(key)).to eq [
+          "Set for your local app (#{bundled_app("config")}): \"[REDACTED]\"",
         ]
       end
     end
@@ -442,15 +464,6 @@ that would suck --ehhh=oh geez it looks like i might have broken bundler somehow
     end
 
     it "prints a non-mirror value that is not valid UTF-8" do
-    %w[gems.example.com my_gems.example.com https://gems.example.com/ http://localhost:9292/].each do |key|
-      it "redacts a token without a colon set for #{key}" do
-        settings.set_local(key, "api_token")
-        expect(settings.pretty_values_for(key)).to eq [
-          "Set for your local app (#{bundled_app("config")}): \"[REDACTED]\"",
-        ]
-      end
-    end
-
       ENV["BUNDLE_LOCAL__FOO"] = "/tmp/\xE9"
       expect(settings.pretty_values_for("local.foo")).to eq [
         "Set via BUNDLE_LOCAL__FOO: #{ENV["BUNDLE_LOCAL__FOO"].inspect}",
