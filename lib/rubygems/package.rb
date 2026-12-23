@@ -186,15 +186,16 @@ class Gem::Package
     spec = format.spec
 
     metadata = nil
+    limit = 10 * 1024 * 1024
 
     File.open path, Gem.binary_mode do |io|
       tar = Gem::Package::TarReader.new io
       tar.each_entry do |entry|
         case entry.full_name
         when "metadata" then
-          metadata = entry.read
+          metadata = format.send(:limit_read, entry, "metadata", limit)
         when "metadata.gz" then
-          metadata = Gem::Util.gunzip entry.read
+          metadata = Zlib::GzipReader.wrap(entry) {|gzio| format.send(:limit_read, gzio, "metadata.gz", limit) }
         end
       end
     end
@@ -504,6 +505,9 @@ EOM
 
       raise Gem::Package::SymlinkError.new(name, real_destination, destination_dir) unless
         normalize_path(real_destination).start_with? normalize_path(destination_dir + "/")
+
+      # Check the parent at the point of use, as for the other entries.
+      verify_extraction_dir File.dirname(destination), destination_dir
 
       create_symlink(target, destination)
     end

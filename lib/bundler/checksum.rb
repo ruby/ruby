@@ -67,7 +67,7 @@ module Bundler
     alias_method :eql?, :==
 
     def same_source?(other)
-      sources.include?(other.sources.first)
+      sources == other.sources
     end
 
     def match?(other)
@@ -184,7 +184,8 @@ module Bundler
       # "darwin20" and "darwin-20", both of which resolve to darwin-20.
       # In the Index, the later gem replaces the former, so we do that here.
       #
-      # However, if the new checksum is from a different source, we register like normal.
+      # However, if the checksums do not come from exactly the same sources, we
+      # register like normal.
       # This ensures a mismatch error where there are multiple top level sources
       # that contain the same gem with different checksums.
       def replace(spec, checksum)

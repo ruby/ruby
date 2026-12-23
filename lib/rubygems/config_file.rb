@@ -571,6 +571,14 @@ if you believe they were disclosed to a third party.
 
   private
 
+  # A trailing slash, or the underscore pair standing in for a dot, comes back
+  # rewritten from #load_file, so a raw host would silently miss.
+  def self.normalize_credentials_key(host)
+    return host unless host.is_a?(String)
+
+    deep_transform_config_keys!(host => host).keys.first
+  end
+
   def self.deep_transform_config_keys!(config)
     config.transform_keys! do |k|
       if k.match?(/\A:(.*)\z/)
