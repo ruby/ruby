@@ -1,5 +1,5 @@
 .\"Ruby is copyrighted by Yukihiro Matsumoto <matz@netlab.jp>.
-.Dd December 21, 2026
+.Dd December 24, 2026
 .Dt RUBY 1 "Ruby Programmer's Reference Guide"
 .Os UNIX
 .Sh NAME
@@ -613,6 +613,12 @@ Replaces RUBY_GC_HEAP_INIT_SLOTS (introduced in Ruby 2.1) and
 .Ev RUBY_GC_HEAP_ Ns Ar n Ns Ev _INIT_SLOTS
 (introduced in Ruby 3.3), which are ignored.
 Introduced in Ruby 4.1, default: 2560KB
+.Pp
+.It Ev RUBY_GC_RACTOR_HEAP_INIT_BYTES
+Initial allocation of each heap of a non-main Ractor in bytes.
+The default suits many short-lived Ractors.
+Raise it (e.g. 4M) for few long-lived ones.
+Introduced in Ruby 4.1, default: the smallest size that works
 .Pp
 .It Ev RUBY_GC_HEAP_FREE_SLOTS
 Prepare at least this amount of slots after GC.
