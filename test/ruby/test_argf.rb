@@ -1156,6 +1156,28 @@ class TestArgf < Test::Unit::TestCase
     };
   end
 
+  def test_write_stdin_not_io
+    assert_separately([], "#{<<~"{#"}\n#{<<~'};'}")
+    {#
+      o = Object.new
+      def o.write(str) = str.bytesize
+      def o.to_write_io = :write_io
+      $stdin = o
+      ARGF.file
+      assert_equal(2, ARGF.write("ab"))
+      assert_equal(:write_io, ARGF.to_write_io)
+    };
+
+    assert_separately([], "#{<<~"{#"}\n#{<<~'};'}")
+    {#
+      o = Object.new
+      o.instance_variable_set(:@word, 1)
+      $stdin = o
+      ARGF.file
+      assert_raise(NoMethodError) { ARGF.write("ab") }
+    };
+  end
+
   def test_binmode_stdin_not_io
     assert_separately([], "#{<<~"{#"}\n#{<<~'};'}")
     {#

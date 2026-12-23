@@ -15133,6 +15133,7 @@ argf_write_io(VALUE argf)
     if (!RTEST(ARGF.current_file)) {
         rb_raise(rb_eIOError, "not opened for writing");
     }
+    ARGF_FORWARD(0, 0);
     return GetWriteIO(ARGF.current_file);
 }
 
@@ -15145,7 +15146,12 @@ argf_write_io(VALUE argf)
 static VALUE
 argf_write(int argc, VALUE *argv, VALUE argf)
 {
-    return rb_io_writev(argf_write_io(argf), argc, argv);
+    if (RTEST(ARGF.current_file) && ARGF_GENERIC_INPUT_P()) {
+        return rb_io_writev(ARGF.current_file, argc, argv);
+    }
+    else {
+        return rb_io_writev(argf_write_io(argf), argc, argv);
+    }
 }
 
 void
