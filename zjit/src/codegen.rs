@@ -3011,7 +3011,14 @@ fn gen_entry_point(jit: &mut JITState, asm: &mut Assembler, function: &Function,
 
     if let Some(jit_entry_idx) = jit_entry_idx {
         if jit.max_stack_overflow_bytes > 0 {
-            let exit = jit_entry_stack_overflow_exit(jit, function, jit_entry_idx);
+            let state = function.jit_entry_state(jit_entry_idx);
+            // Compile nil locals here, as their Const comes later or may have been optimized away.
+            for &local in state.locals() {
+                if let &Insn::Const { val: Const::Value(val) } = function.find_ref(local) {
+                    jit.opnds[local] = Some(gen_const_value(val));
+                }
+            }
+            let exit = side_exit(jit, function, state, StackOverflow);
             gen_check_stack_overflow(jit, asm, jit.max_stack_overflow_bytes, exit);
         }
     }
@@ -3946,64 +3953,6 @@ fn gen_check_stack_overflow(jit: &mut JITState, asm: &mut Assembler, peak_bytes:
     let stack_limit = asm.lea(Opnd::mem(64, SP, i32::try_from(peak_bytes).expect("stack overflow check offset overflow")));
     asm.cmp(CFP, stack_limit);
     asm.jbe(jit, target);
-}
-
-/// Build a StackOverflow SideExit for a JIT entry point, materializing all local slots
-/// from the pre-compiled LoadArg VRegs and Qnil for omitted optionals and other locals.
-fn jit_entry_stack_overflow_exit(jit: &JITState, function: &Function, jit_entry_idx: usize) -> Target {
-    let iseq = jit.iseq();
-    let params = unsafe { iseq.params() };
-    let param_size = params.size.to_usize();
-    let lead_num: usize = params.lead_num.try_into().expect("iseq param lead_num >= 0");
-    let opt_num: usize = params.opt_num.try_into().expect("iseq param opt_num >= 0");
-    let local_size = unsafe { get_iseq_body_local_table_size(iseq) }.to_usize();
-
-    // Collect pre-compiled LoadArg VRegs indexed by calling-convention argument position.
-    let mut load_args: Vec<Option<Opnd>> = Vec::new();
-    for &insn_id in function.block(function.jit_entry_block(jit_entry_idx)).insns() {
-        let insn_id = function.find_id(insn_id);
-        if let &Insn::LoadArg { idx, .. } = crate::hir::ResolvedInsnId(insn_id).insn(function) {
-            let idx = idx.to_usize();
-            if load_args.len() <= idx {
-                load_args.resize(idx + 1, None);
-            }
-            load_args[idx] = Some(jit.get_opnd(insn_id));
-        }
-    }
-
-    // Mirror compile_jit_entry_state() to map each local slot to its LoadArg VReg or Qnil.
-    let mut arg_idx: usize = 1; // 0 is self
-    let mut locals = Vec::with_capacity(local_size);
-    for local_idx in 0..local_size {
-        let opnd = if (lead_num + jit_entry_idx..lead_num + opt_num).contains(&local_idx) {
-            Opnd::Value(Qnil)
-        } else if local_idx < param_size {
-            let opnd = load_args.get(arg_idx).copied().flatten().unwrap_or(Opnd::Value(Qnil));
-            arg_idx += 1;
-            opnd
-        } else {
-            Opnd::Value(Qnil)
-        };
-        locals.push(opnd);
-    }
-
-    let mut stack = Vec::with_capacity(1 + local_size);
-    stack.push(StackMapEntry::SkipVmEnvData);
-    stack.extend(locals.into_iter().rev().map(StackMapEntry::Opnd));
-
-    let pc = entry_pc(iseq, Some(jit_entry_idx));
-    let exit = SideExit {
-        pc: Opnd::const_ptr(pc),
-        vm_stack_size: 0,
-        iseq,
-        stack_map: SideExitStackMap {
-            stack,
-            frame_depth: 0,
-            jit_frame: PendingJITFrame::new_iseq(pc, iseq),
-        },
-        recompile: None,
-    };
-    Target::SideExit(Box::new(SideExitTarget { exit, reason: StackOverflow }))
 }
 
 /// Convert ISEQ into High-level IR

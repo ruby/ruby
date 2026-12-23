@@ -3140,6 +3140,8 @@ pub struct Function {
     /// Entry block for JIT-to-JIT calls. Length will be `opt_num+1`, for callers
     /// fulfilling `(0..=opt_num)` optional parameters.
     jit_entry_blocks: Vec<BlockId>,
+    /// FrameState at the start of each of `jit_entry_blocks`, used to side-exit on stack overflow.
+    jit_entry_states: Vec<FrameState>,
     profiles: Option<ProfileOracle>,
     /// Rough estimate for the number of (actually executable) instructions in the function. Does
     /// not count Snapshot, PatchPoint, etc.
@@ -3419,6 +3421,7 @@ impl Function {
             entries_block: BlockId(0),
             entry_block: BlockId(1),
             jit_entry_blocks: vec![],
+            jit_entry_states: vec![],
             param_types: vec![],
             profiles: None,
             num_instructions: 0,
@@ -8453,8 +8456,8 @@ impl Function {
         entry_blocks
     }
 
-    pub fn jit_entry_block(&self, jit_entry_idx: usize) -> BlockId {
-        self.jit_entry_blocks[jit_entry_idx]
+    pub fn jit_entry_state(&self, jit_entry_idx: usize) -> &FrameState {
+        &self.jit_entry_states[jit_entry_idx]
     }
 
     pub fn is_entry_block(&self, block_id: BlockId) -> bool {
@@ -12195,6 +12198,7 @@ fn compile_jit_entry_block(fun: &mut Function, jit_entry_idx: usize, target_bloc
 
     // Prepare entry_state with basic block params
     let (self_param, entry_state) = compile_jit_entry_state(fun, jit_entry_block, jit_entry_idx);
+    fun.jit_entry_states.push(entry_state.clone());
 
     if get_option!(stats) {
         fun.count_iseq_calls(jit_entry_block);
@@ -12222,6 +12226,9 @@ fn compile_jit_entry_state(fun: &mut Function, jit_entry_block: BlockId, jit_ent
     let self_param = fun.push_insn(jit_entry_block, Insn::LoadArg { idx: arg_idx, id: FieldName::SelfParam, val_type: self_type });
     arg_idx += 1;
     let mut entry_state = FrameState::new(iseq);
+    let insn_idx = fun.blocks[jit_entry_block].insn_idx;
+    entry_state.insn_idx = insn_idx.to_usize();
+    entry_state.pc = unsafe { rb_iseq_pc_at_idx(iseq, insn_idx) };
     let mut ep: Option<InsnId> = None;
     for local_idx in 0..num_locals(iseq) {
         let local = if (lead_num + passed_opt_num..lead_num + opt_num).contains(&local_idx) {

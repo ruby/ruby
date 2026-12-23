@@ -10593,7 +10593,7 @@ fn test_stack_overflow_at_method_entry() {
             pad = (0...20).map { |i| "_l#{i} = 0\n" }.join
 
             def so_opt(n, a = 10, b = a + 20)
-              extra = nil
+              extra = n if n > 0
               return [a, b, extra] if n == 0
               so_big(n)
             end
