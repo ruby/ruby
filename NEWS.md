@@ -427,7 +427,7 @@ They are still available on rubygems.org and can be installed with
   * 0.2.2 to [v0.3.0][shellwords-v0.3.0]
 * stringio 3.2.3
   * 3.2.0 to [v3.2.1][stringio-v3.2.1], [v3.2.2][stringio-v3.2.2], [v3.2.3][stringio-v3.2.3]
-* strscan 3.2.0
+* strscan 3.2.1
   * 3.1.6 to [v3.1.7][strscan-v3.1.7], [v3.1.8][strscan-v3.1.8], [v3.1.9][strscan-v3.1.9], [v3.2.0][strscan-v3.2.0]
 * syntax_suggest 3.1.0
   * 2.0.2 to [v3.1.0][syntax_suggest-v3.1.0]
