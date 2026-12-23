@@ -10,7 +10,7 @@ module Bundler
         be sure to check out these resources:
 
         1. Check out our troubleshooting guide for quick fixes to common issues:
-        https://github.com/ruby/rubygems/blob/master/doc/bundler/TROUBLESHOOTING.md
+        https://guides.rubygems.org/troubleshooting/
 
         2. Instructions for common Bundler uses can be found on the documentation
         site: https://guides.rubygems.org/
