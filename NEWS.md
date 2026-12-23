@@ -749,6 +749,11 @@ Ruby 4.1 bundles RubyGems and Bundler version 4.1. See the following links for d
       `IO::Buffer` functions, and `RUBY_IO_BUFFER_MAP_ALIGNMENT`
       [[Feature #21700]] [[GH-18429]] [[GH-19122]]
 
+* The `length` and `offset` parameters of `rb_io_buffer_read`,
+  `rb_io_buffer_pread`, `rb_io_buffer_write`, `rb_io_buffer_pwrite` and
+  the corresponding `rb_fiber_scheduler_io_*` functions are swapped to
+  `(offset, length)`.
+
 * The following APIs are deprecated.
 
     * `RHASH_TBL` [[Feature #22232]]
