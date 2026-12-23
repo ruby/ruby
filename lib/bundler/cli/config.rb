@@ -14,18 +14,19 @@ module Bundler
     scope_options
     method_option :delete, type: :boolean, banner: "delete"
     def base(name = nil, *value)
+      scopes = ARGV & %w[--global --local]
       new_args =
         if ARGV.size == 1
           ["config", "list"]
         elsif ARGV.include?("--delete")
-          ARGV.map {|arg| arg == "--delete" ? "unset" : arg }
-        elsif ARGV.include?("--global") || ARGV.include?("--local") || ARGV.size == 3
-          ["config", "set", *ARGV[1..-1]]
+          ["config", "unset", *scopes, name]
+        elsif scopes.any? || ARGV.size == 3
+          ["config", "set", *scopes, name, ("<value>" if value.any?)]
         else
           ["config", "get", ARGV[1]]
         end
 
-      message = "Using the `config` command without a subcommand [list, get, set, unset] is deprecated and will be removed in the future. Use `bundle #{new_args.join(" ")}` instead."
+      message = "Using the `config` command without a subcommand [list, get, set, unset] is deprecated and will be removed in the future. Use `bundle #{new_args.compact.join(" ")}` instead."
       SharedHelpers.feature_deprecated! message
 
       Base.new(options, name, value, self).run
@@ -146,19 +147,23 @@ module Bundler
           "#{name}=#{new_value}" if new_value
         elsif scope == "global"
           if !locations[:local].nil?
-            "Your application has set #{name} to #{locations[:local].inspect}. " \
+            "Your application has set #{name} to #{printable(locations[:local])}. " \
               "This will override the global value you are currently setting"
           elsif locations[:env]
             "You have a bundler environment variable for #{name} set to " \
-              "#{locations[:env].inspect}. This will take precedence over the global value you are setting"
+              "#{printable(locations[:env])}. This will take precedence over the global value you are setting"
           elsif !locations[:global].nil? && locations[:global] != value
             "You are replacing the current global value of #{name}, which is currently " \
-              "#{locations[:global].inspect}"
+              "#{printable(locations[:global])}"
           end
         elsif scope == "local" && !locations[:local].nil? && locations[:local] != value
           "You are replacing the current local value of #{name}, which is currently " \
-            "#{locations[:local].inspect}"
+            "#{printable(locations[:local])}"
         end
+      end
+
+      def printable(current_value)
+        Bundler.settings.printable_value(current_value, name).inspect
       end
 
       def show_pretty_values_for(setting)

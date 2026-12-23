@@ -306,7 +306,7 @@ RSpec.describe "major deprecations" do
       end
 
       it "warns", bundler: "4" do
-        expect(deprecations).to include("Using the `config` command without a subcommand [list, get, set, unset] is deprecated and will be removed in the future. Use `bundle config set waka wakapun` instead.")
+        expect(deprecations).to include("Using the `config` command without a subcommand [list, get, set, unset] is deprecated and will be removed in the future. Use `bundle config set waka <value>` instead.")
       end
 
       pending "fails with a helpful error", bundler: "5"
@@ -318,7 +318,7 @@ RSpec.describe "major deprecations" do
       end
 
       it "warns", bundler: "4" do
-        expect(deprecations).to include("Using the `config` command without a subcommand [list, get, set, unset] is deprecated and will be removed in the future. Use `bundle config set --local waka wakapun` instead.")
+        expect(deprecations).to include("Using the `config` command without a subcommand [list, get, set, unset] is deprecated and will be removed in the future. Use `bundle config set --local waka <value>` instead.")
       end
 
       pending "fails with a helpful error", bundler: "5"
@@ -330,7 +330,7 @@ RSpec.describe "major deprecations" do
       end
 
       it "warns", bundler: "4" do
-        expect(deprecations).to include("Using the `config` command without a subcommand [list, get, set, unset] is deprecated and will be removed in the future. Use `bundle config set --global waka wakapun` instead.")
+        expect(deprecations).to include("Using the `config` command without a subcommand [list, get, set, unset] is deprecated and will be removed in the future. Use `bundle config set --global waka <value>` instead.")
       end
 
       pending "fails with a helpful error", bundler: "5"

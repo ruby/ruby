@@ -49,7 +49,10 @@ module Gem::GemcutterUtilities
     elsif options[:key]
       verify_api_key options[:key]
     elsif Gem.configuration.api_keys.key?(host)
+      # A plugin can add a key under a spelling that loading the file rewrites.
       Gem.configuration.api_keys[host]
+    elsif Gem.configuration.api_keys.key?(credentials_key = Gem::ConfigFile.normalize_credentials_key(host))
+      Gem.configuration.api_keys[credentials_key]
     else
       Gem.configuration.rubygems_api_key
     end

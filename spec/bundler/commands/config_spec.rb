@@ -499,6 +499,21 @@ E
       expect(out).to eq "gems.myserver.com=api_token:x-oauth-basic"
     end
 
+    it "list and get with credentials in a mirror URL" do
+      bundle "config set mirror.https://rubygems.org https://user:password@mirror.example.com/gems"
+
+      bundle "config list"
+      expect(out).to include("\"https://user:[REDACTED]@mirror.example.com/gems\"")
+      expect(out).not_to include("password")
+
+      bundle "config get mirror.https://rubygems.org"
+      expect(out).to include("\"https://user:[REDACTED]@mirror.example.com/gems\"")
+      expect(out).not_to include("password")
+
+      bundle "config list", parseable: true
+      expect(out).to eq "mirror.https://rubygems.org/=https://user:password@mirror.example.com/gems"
+    end
+
     it "get" do
       ENV["BUNDLE_BAR"] = "bar_val"
 
@@ -534,6 +549,19 @@ E
       bundle "config set --global --local foo 5", raise_on_error: false
       expect(last_command).to be_failure
       expect(err).to eq "The options global and local were specified. Please only use one of the switches at a time."
+    end
+
+    it "set does not print the credentials it replaces" do
+      bundle "config set --local gems.myserver.com user:password"
+      bundle "config set --local gems.myserver.com user:new"
+      expect(out).to eq "You are replacing the current local value of gems.myserver.com, which is currently \"user:[REDACTED]\""
+
+      bundle "config set --local mirror.all https://user:password@mirror.example.com"
+      bundle "config set --local mirror.all https://mirror.example.com"
+      expect(out).to eq "You are replacing the current local value of mirror.all, which is currently \"https://user:[REDACTED]@mirror.example.com\""
+
+      bundle "config set --global gems.myserver.com user:global"
+      expect(out).to eq "Your application has set gems.myserver.com to \"user:[REDACTED]\". This will override the global value you are currently setting"
     end
 
     it "unset" do
