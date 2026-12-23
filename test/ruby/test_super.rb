@@ -820,4 +820,14 @@ class TestSuper < Test::Unit::TestCase
       assert_equal :ok, "[Bug #21694]".no_super
     end;
   end
+
+  def test_rb_call_super_kw_in_basic_object
+    # [Bug #22806]
+    assert_separately(["-r-test-/rb_call_super_kw"], <<~'RUBY')
+      BasicObject.define_method(:m, Bug::RbCallSuperKw.instance_method(:m))
+      assert_raise_with_message(NoMethodError, /\Asuper: no superclass method 'm'/) do
+        BasicObject.new.__send__(:m)
+      end
+    RUBY
+  end
 end
