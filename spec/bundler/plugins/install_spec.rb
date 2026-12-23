@@ -37,10 +37,11 @@ RSpec.describe "bundler plugin install" do
   end
 
   it "shows help when --help flag is given" do
-    bundle "plugin install --help"
+    with_fake_man do
+      bundle "plugin install --help"
+    end
 
-    # The help message defined in ../../lib/bundler/man/bundle-plugin.1.ronn will be output.
-    expect(out).to include("You can install, uninstall, and list plugin(s)")
+    expect(out).to include("bundle-plugin.1")
   end
 
   context "plugin is already installed" do
