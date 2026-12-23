@@ -2323,6 +2323,13 @@ rb_io_buffer_transfer(VALUE self)
         rb_raise(rb_eIOBufferLockedError, "Cannot transfer ownership of locked buffer!");
     }
 
+    // A mutable String is only locked until the block given to IO::Buffer.for or
+    // IO::Buffer.string returns, so its buffer must not outlive the block.
+    VALUE source = buffer->view.source;
+    if (RB_TYPE_P(source, T_STRING) && !RB_OBJ_FROZEN(source)) {
+        rb_raise(rb_eIOBufferAccessError, "Cannot transfer ownership of mutable string!");
+    }
+
     VALUE instance = rb_io_buffer_type_allocate(rb_class_of(self));
     struct rb_io_buffer_storage *transferred = get_io_buffer_storage(instance);
 
@@ -2356,6 +2363,12 @@ rb_io_buffer_transfer(VALUE self)
  *    buffer = IO::Buffer.for('test').freeze
  *    buffer.transfer
  *    # in `transfer': can't modify frozen IO::Buffer (FrozenError)
+ *
+ *  A buffer for a mutable string is only valid within the block given to
+ *  IO::Buffer.for or IO::Buffer.string, so it cannot be transferred:
+ *
+ *    IO::Buffer.for(+'test') {|buffer| buffer.transfer}
+ *    # in `transfer': Cannot transfer ownership of mutable string! (IO::Buffer::AccessError)
  */
 static VALUE
 io_buffer_transfer(VALUE self)
