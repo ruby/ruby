@@ -910,4 +910,116 @@ class TestSocket_UNIXSocket < Test::Unit::TestCase
       assert_equal :wait_readable, serv.accept_nonblock(exception: false)
     }
   end
+
+  def test_accept_interrupted_by_close
+    assert_interrupted_accept_closes_socket {|serv, _| serv.close }
+  end
+
+  def test_accept_interrupted_by_kill
+    assert_interrupted_accept_closes_socket {|_, accept_thread| accept_thread.kill }
+  end
+
+  def assert_interrupted_accept_closes_socket
+    30.times do
+      bound_unix_socket(UNIXServer) do |serv, path|
+        accepted = Thread::Queue.new
+        accept_thread = Thread.new do
+          first = true
+          Thread.handle_interrupt(Object => :on_blocking) do
+            loop do
+              serv.accept.close
+              if first
+                accepted.push(true)
+                first = false
+              end
+            end
+          end
+        rescue IOError
+        end
+        connecting = true
+        client_threads = Array.new(4) do
+          Thread.new do
+            if /darwin/ =~ RUBY_PLATFORM
+              # macOS XNU can leave a client connected to an orphaned kernel
+              # peer when connect(2) races with closing the listening socket.
+              while connecting
+                UNIXSocket.open(path) {|s| s.wait_readable(0.01) }
+              end
+              true
+            else
+              nil while UNIXSocket.open(path) {|s| s.wait_readable(10) }
+            end
+          rescue Errno::ECONNREFUSED, Errno::ECONNRESET, Errno::ECONNABORTED, Errno::ENOENT, Errno::ENOBUFS
+            true
+          end
+        end
+        assert(accepted.pop(timeout: 10), "accept thread did not accept a connection")
+        sleep(rand * 0.005)
+        yield serv, accept_thread
+        accept_thread.join
+        serv.close
+        if /darwin/ =~ RUBY_PLATFORM
+          connecting = false
+          assert_equal([true] * 4, client_threads.map(&:value), "[Bug #22286]")
+          leaked = Dir.children("/dev/fd").count do |n|
+            s = BasicSocket.for_fd(n.to_i)
+            s.autoclose = false
+            if s.local_address.unix_path == path
+              s.close
+              true
+            else
+              false
+            end
+          rescue SystemCallError, SocketError
+            false
+          end
+          assert_equal(0, leaked, "[Bug #22286]")
+        else
+          assert_equal([true] * 4, client_threads.map(&:value), "[Bug #22286]")
+        end
+      ensure
+        connecting = false
+        serv.close
+        accept_thread&.kill&.join
+        client_threads&.each {|t| t.kill.join }
+      end
+    end
+  end
+
+  def test_recv_io_interrupted_by_close
+    assert_interrupted_recv_io_closes_descriptor {|s, _| s.close }
+  end
+
+  def test_recv_io_interrupted_by_kill
+    assert_interrupted_recv_io_closes_descriptor {|_, receive_thread| receive_thread.kill }
+  end
+
+  def assert_interrupted_recv_io_closes_descriptor
+    30.times do
+      r, w = IO.pipe
+      s1, s2 = UNIXSocket.pair
+      s1.send_io(w)
+      receive_thread = Thread.new do
+        Thread.handle_interrupt(Object => :on_blocking) { loop { s2.recv_io.close } }
+      rescue IOError, Errno::EBADF
+      end
+      send_thread = Thread.new do
+        loop { s1.send_io(w) }
+      rescue SystemCallError, IOError
+      end
+      sleep(rand * 0.005)
+      yield s2, receive_thread
+      receive_thread.join
+      s2.close
+      send_thread.join
+      s1.close
+      w.close
+      assert(r.wait_readable(10), "[Bug #22286]")
+    ensure
+      [r, w, s1, s2].each {|io| io&.close }
+      [receive_thread, send_thread].each {|t| t&.kill&.join }
+    end
+  rescue NotImplementedError => error
+    omit error.message
+  end
 end if defined?(UNIXSocket) && /cygwin/ !~ RUBY_PLATFORM
