@@ -30,6 +30,9 @@ struct rb_io_blocking_operation {
 
     // An operation-scoped target passed to the Fiber scheduler if interrupted.
     VALUE scheduler_interrupt_target;
+
+    // The events the operation waits for, or 0 if unknown.
+    int events;
 };
 
 /** Ruby's IO, metadata and buffers. */
