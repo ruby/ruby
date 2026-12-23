@@ -2289,6 +2289,25 @@ class TestIOBuffer < Test::Unit::TestCase
     assert_predicate buf, :empty?
   end
 
+  def test_set_string_source_modified_during_copy
+    size = 64 * 1024 * 1024
+    buffer = IO::Buffer.new(size)
+    source = "A" * size
+
+    writer = Thread.new {buffer.set_string(source)}
+    # The buffer is locked while the copy is running without the GVL.
+    Thread.pass until buffer.locked? || !writer.alive?
+    source.replace("") if buffer.locked?
+    replacement = "B" * size
+
+    assert_equal size, writer.value
+    assert_equal size, buffer.get_string.count("A")
+    assert_equal size, replacement.bytesize
+  ensure
+    writer&.join
+    buffer&.free
+  end
+
   def test_set_string_resize_race
     assert_normal_exit("#{<<-"begin;"}\n#{<<-'end;'}")
     begin;
