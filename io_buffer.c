@@ -3439,8 +3439,9 @@ struct io_buffer_copy_arguments {
 };
 
 // This is the innermost callback for IO::Buffer#copy and #set_string. If memmove
-// may release the GVL, the destination must be locked for writing. IO::Buffer#copy
-// also locks the source for reading.
+// may release the GVL, the destination must be locked for writing, and the source
+// must be kept alive: IO::Buffer#copy locks it for reading, and #set_string uses
+// rb_str_no_gvl_safe_acquire.
 static VALUE
 io_buffer_copy_to(void *base, size_t size, VALUE _arguments)
 {
@@ -3698,7 +3699,14 @@ io_buffer_set_string(int argc, VALUE *argv, VALUE self)
         result = io_buffer_copy_to(base, size, (VALUE)&arguments);
     }
     else {
+        // The copy may release the GVL, allowing another thread to modify the
+        // String and free its contents, so keep them alive.
+        VALUE source = rb_str_no_gvl_safe_acquire(string);
+        arguments.source_base = RSTRING_PTR(source);
+
         result = rb_io_buffer_locked_for_writing(self, io_buffer_copy_to, (VALUE)&arguments);
+
+        rb_str_no_gvl_safe_release(string, source);
     }
 
     RB_GC_GUARD(string);
