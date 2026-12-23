@@ -384,9 +384,9 @@ They are still available on rubygems.org and can be installed with
 ### The following default gems are updated.
 
 * RubyGems 4.1.4
-  * 4.0.3 to [v4.0.4][RubyGems-v4.0.4], [v4.0.5][RubyGems-v4.0.5], [v4.0.6][RubyGems-v4.0.6], [v4.0.7][RubyGems-v4.0.7], [v4.0.8][RubyGems-v4.0.8], [v4.0.9][RubyGems-v4.0.9], [v4.0.10][RubyGems-v4.0.10], [v4.0.11][RubyGems-v4.0.11], [v4.0.12][RubyGems-v4.0.12], [v4.0.13][RubyGems-v4.0.13], [v4.0.14][RubyGems-v4.0.14], [v4.0.15][RubyGems-v4.0.15], [v4.0.16][RubyGems-v4.0.16], [v4.0.17][RubyGems-v4.0.17], [v4.0.18][RubyGems-v4.0.18], [v4.0.19][RubyGems-v4.0.19], [v4.0.20][RubyGems-v4.0.20], [v4.0.21][RubyGems-v4.0.21], [v4.0.22][RubyGems-v4.0.22], [v4.0.23][RubyGems-v4.0.23], [v4.0.24][RubyGems-v4.0.24], [v4.0.25][RubyGems-v4.0.25], [v4.0.26][RubyGems-v4.0.26], [v4.1.0.beta1][RubyGems-v4.1.0.beta1], [v4.1.0.beta2][RubyGems-v4.1.0.beta2], [v4.1.0.beta3][RubyGems-v4.1.0.beta3], [v4.1.0][RubyGems-v4.1.0], [v4.1.1][RubyGems-v4.1.1], [v4.1.2][RubyGems-v4.1.2], [v4.1.3][RubyGems-v4.1.3]
+  * 4.0.3 to [v4.0.4][RubyGems-v4.0.4], [v4.0.5][RubyGems-v4.0.5], [v4.0.6][RubyGems-v4.0.6], [v4.0.7][RubyGems-v4.0.7], [v4.0.8][RubyGems-v4.0.8], [v4.0.9][RubyGems-v4.0.9], [v4.0.10][RubyGems-v4.0.10], [v4.0.11][RubyGems-v4.0.11], [v4.0.12][RubyGems-v4.0.12], [v4.0.13][RubyGems-v4.0.13], [v4.0.14][RubyGems-v4.0.14], [v4.0.15][RubyGems-v4.0.15], [v4.0.16][RubyGems-v4.0.16], [v4.0.17][RubyGems-v4.0.17], [v4.0.18][RubyGems-v4.0.18], [v4.0.19][RubyGems-v4.0.19], [v4.0.20][RubyGems-v4.0.20], [v4.0.21][RubyGems-v4.0.21], [v4.0.22][RubyGems-v4.0.22], [v4.0.23][RubyGems-v4.0.23], [v4.0.24][RubyGems-v4.0.24], [v4.0.25][RubyGems-v4.0.25], [v4.0.26][RubyGems-v4.0.26], [v4.1.0.beta1][RubyGems-v4.1.0.beta1], [v4.1.0.beta2][RubyGems-v4.1.0.beta2], [v4.1.0.beta3][RubyGems-v4.1.0.beta3], [v4.1.0][RubyGems-v4.1.0], [v4.1.1][RubyGems-v4.1.1], [v4.1.2][RubyGems-v4.1.2], [v4.1.3][RubyGems-v4.1.3], [v4.1.4][RubyGems-v4.1.4]
 * bundler 4.1.4
-  * 4.0.3 to [v4.0.4][bundler-v4.0.4], [v4.0.5][bundler-v4.0.5], [v4.0.6][bundler-v4.0.6], [v4.0.7][bundler-v4.0.7], [v4.0.8][bundler-v4.0.8], [v4.0.9][bundler-v4.0.9], [v4.0.10][bundler-v4.0.10], [v4.0.11][bundler-v4.0.11], [v4.0.12][bundler-v4.0.12], [v4.0.13][bundler-v4.0.13], [v4.0.14][bundler-v4.0.14], [v4.0.15][bundler-v4.0.15], [v4.0.16][bundler-v4.0.16], [v4.0.17][bundler-v4.0.17], [v4.0.18][bundler-v4.0.18], [v4.0.19][bundler-v4.0.19], [v4.0.20][bundler-v4.0.20], [v4.0.21][bundler-v4.0.21], [v4.0.22][bundler-v4.0.22], [v4.0.23][bundler-v4.0.23], [v4.0.24][bundler-v4.0.24], [v4.0.25][bundler-v4.0.25], [v4.0.26][bundler-v4.0.26], [v4.1.0.beta1][bundler-v4.1.0.beta1], [v4.1.0.beta2][bundler-v4.1.0.beta2], [v4.1.0.beta3][bundler-v4.1.0.beta3], [v4.1.0][bundler-v4.1.0], [v4.1.1][bundler-v4.1.1], [v4.1.2][bundler-v4.1.2], [v4.1.3][bundler-v4.1.3]
+  * 4.0.3 to [v4.0.4][bundler-v4.0.4], [v4.0.5][bundler-v4.0.5], [v4.0.6][bundler-v4.0.6], [v4.0.7][bundler-v4.0.7], [v4.0.8][bundler-v4.0.8], [v4.0.9][bundler-v4.0.9], [v4.0.10][bundler-v4.0.10], [v4.0.11][bundler-v4.0.11], [v4.0.12][bundler-v4.0.12], [v4.0.13][bundler-v4.0.13], [v4.0.14][bundler-v4.0.14], [v4.0.15][bundler-v4.0.15], [v4.0.16][bundler-v4.0.16], [v4.0.17][bundler-v4.0.17], [v4.0.18][bundler-v4.0.18], [v4.0.19][bundler-v4.0.19], [v4.0.20][bundler-v4.0.20], [v4.0.21][bundler-v4.0.21], [v4.0.22][bundler-v4.0.22], [v4.0.23][bundler-v4.0.23], [v4.0.24][bundler-v4.0.24], [v4.0.25][bundler-v4.0.25], [v4.0.26][bundler-v4.0.26], [v4.1.0.beta1][bundler-v4.1.0.beta1], [v4.1.0.beta2][bundler-v4.1.0.beta2], [v4.1.0.beta3][bundler-v4.1.0.beta3], [v4.1.0][bundler-v4.1.0], [v4.1.1][bundler-v4.1.1], [v4.1.2][bundler-v4.1.2], [v4.1.3][bundler-v4.1.3], [v4.1.4][bundler-v4.1.4]
 * date 3.7.1
   * 3.5.1 to [v3.6.0][date-v3.6.0], [v3.7.0][date-v3.7.0], [v3.7.1][date-v3.7.1]
 * delegate 0.7.0
@@ -428,7 +428,7 @@ They are still available on rubygems.org and can be installed with
 * stringio 3.2.3
   * 3.2.0 to [v3.2.1][stringio-v3.2.1], [v3.2.2][stringio-v3.2.2], [v3.2.3][stringio-v3.2.3]
 * strscan 3.2.1
-  * 3.1.6 to [v3.1.7][strscan-v3.1.7], [v3.1.8][strscan-v3.1.8], [v3.1.9][strscan-v3.1.9], [v3.2.0][strscan-v3.2.0]
+  * 3.1.6 to [v3.1.7][strscan-v3.1.7], [v3.1.8][strscan-v3.1.8], [v3.1.9][strscan-v3.1.9], [v3.2.0][strscan-v3.2.0], [v3.2.1][strscan-v3.2.1]
 * syntax_suggest 3.1.0
   * 2.0.2 to [v3.1.0][syntax_suggest-v3.1.0]
 * tempfile 0.3.2
@@ -465,7 +465,7 @@ They are still available on rubygems.org and can be installed with
   * 0.5.1 to [v0.5.2][net-smtp-v0.5.2]
 * rbs 4.4.0
   * 3.10.0 to [v3.10.1][rbs-v3.10.1], [v3.10.2][rbs-v3.10.2], [v3.10.3][rbs-v3.10.3], [v3.10.4][rbs-v3.10.4], [v4.0.0.dev.1][rbs-v4.0.0.dev.1], [v4.0.0.dev.2][rbs-v4.0.0.dev.2], [v4.0.0.dev.3][rbs-v4.0.0.dev.3], [v4.0.0.dev.4][rbs-v4.0.0.dev.4], [v4.0.0.dev.5][rbs-v4.0.0.dev.5], [v4.0.0][rbs-v4.0.0], [v4.0.1.dev.1][rbs-v4.0.1.dev.1], [v4.0.1.dev.2][rbs-v4.0.1.dev.2], [v4.0.1][rbs-v4.0.1], [v4.0.2][rbs-v4.0.2], [v4.0.3][rbs-v4.0.3], [v4.1.0.pre.1][rbs-v4.1.0.pre.1], [v4.1.0.pre.2][rbs-v4.1.0.pre.2], [v4.1.0][rbs-v4.1.0], [v4.1.1.pre.1][rbs-v4.1.1.pre.1], [v4.1.1][rbs-v4.1.1], [v4.1.2][rbs-v4.1.2], [v4.1.3][rbs-v4.1.3], [v4.2.0.pre.1][rbs-v4.2.0.pre.1], [v4.2.0][rbs-v4.2.0], [v4.2.1.pre.1][rbs-v4.2.1.pre.1], [v4.3.0.pre.1][rbs-v4.3.0.pre.1], [v4.3.0.pre.2][rbs-v4.3.0.pre.2], [v4.3.0][rbs-v4.3.0]
-* typeprof 0.33.2
+* typeprof 0.33.3
 * debug 1.13.3
   * 1.11.1 to [v1.11.2][debug-v1.11.2], [v1.12.0][debug-v1.12.0], [v1.13.0][debug-v1.13.0], [v1.13.1][debug-v1.13.1], [v1.13.2][debug-v1.13.2], [v1.13.3][debug-v1.13.3]
 * mutex_m 0.3.0
@@ -883,8 +883,23 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
   shareable-object growth, reclaiming dead Ractors' heaps).  Allocation-heavy
   Ractor programs now scale like forked processes. [[Feature #22227]]
 
-* `RUBY_GC_RACTOR_HEAP_INIT_BYTES` is added to configure the initial heap
-  size of non-main Ractors.  [[GH-18806]]
+* `RUBY_GC_RACTOR_HEAP_INIT_BYTES` is added to configure the initial size
+  of each heap of a non-main Ractor. It is the counterpart of
+  `RUBY_GC_HEAP_INIT_BYTES`, which now applies to the main Ractor only, and
+  accepts the same `k`, `m` and `g` suffixes. [[GH-18806]]
+
+  The value is also a floor for the life of the Ractor: a heap below it
+  grows without running a GC, and the GC keeps that much free space for
+  reuse instead of releasing it.
+  By default the floor is the smallest heap that works. This keeps Ractors
+  cheap to create and suits programs that run many of them, but a Ractor
+  that allocates a lot runs GCs more often throughout its life.
+
+  Programs with few, long-lived Ractors should raise the value. For
+  example, a server that keeps a pool of Ractors and handles one request
+  per Ractor may want something like `RUBY_GC_RACTOR_HEAP_INIT_BYTES=4M`.
+  The cost is memory: the size applies to every heap of every non-main
+  Ractor.
 
 * `GC.start(global: false)` can be used when multiple Ractors are running to force
    a Ractor-local GC. By default, `GC.start` runs a global GC (all Ractors) like
@@ -1253,6 +1268,7 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
 [RubyGems-v4.1.1]: https://github.com/ruby/rubygems/releases/tag/v4.1.1
 [RubyGems-v4.1.2]: https://github.com/ruby/rubygems/releases/tag/v4.1.2
 [RubyGems-v4.1.3]: https://github.com/ruby/rubygems/releases/tag/v4.1.3
+[RubyGems-v4.1.4]: https://github.com/ruby/rubygems/releases/tag/v4.1.4
 [bundler-v4.0.4]: https://github.com/ruby/rubygems/releases/tag/bundler-v4.0.4
 [bundler-v4.0.5]: https://github.com/ruby/rubygems/releases/tag/bundler-v4.0.5
 [bundler-v4.0.6]: https://github.com/ruby/rubygems/releases/tag/bundler-v4.0.6
@@ -1283,6 +1299,7 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
 [bundler-v4.1.1]: https://github.com/ruby/rubygems/releases/tag/v4.1.1
 [bundler-v4.1.2]: https://github.com/ruby/rubygems/releases/tag/v4.1.2
 [bundler-v4.1.3]: https://github.com/ruby/rubygems/releases/tag/v4.1.3
+[bundler-v4.1.4]: https://github.com/ruby/rubygems/releases/tag/v4.1.4
 [date-v3.6.0]: https://github.com/ruby/date/releases/tag/v3.6.0
 [date-v3.7.0]: https://github.com/ruby/date/releases/tag/v3.7.0
 [date-v3.7.1]: https://github.com/ruby/date/releases/tag/v3.7.1
@@ -1371,6 +1388,7 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
 [strscan-v3.1.8]: https://github.com/ruby/strscan/releases/tag/v3.1.8
 [strscan-v3.1.9]: https://github.com/ruby/strscan/releases/tag/v3.1.9
 [strscan-v3.2.0]: https://github.com/ruby/strscan/releases/tag/v3.2.0
+[strscan-v3.2.1]: https://github.com/ruby/strscan/releases/tag/v3.2.1
 [syntax_suggest-v3.1.0]: https://github.com/ruby/syntax_suggest/releases/tag/v3.1.0
 [tempfile-v0.3.2]: https://github.com/ruby/tempfile/releases/tag/v0.3.2
 [time-v0.5.0]: https://github.com/ruby/time/releases/tag/v0.5.0

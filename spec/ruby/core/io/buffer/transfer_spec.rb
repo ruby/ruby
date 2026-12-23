@@ -61,9 +61,9 @@ describe "IO::Buffer#transfer" do
       end
 
       ruby_version_is "4.1" do
-        it "raises IO::Buffer::AccessError for a mutable String, without nullifying the buffer" do
+        it "raises IO::Buffer::LockedError for a mutable String, without nullifying the buffer" do
           IO::Buffer.for(+"test") do |buffer|
-            -> { buffer.transfer }.should.raise(IO::Buffer::AccessError, "Cannot transfer ownership of mutable string!")
+            -> { buffer.transfer }.should.raise(IO::Buffer::LockedError, "Cannot transfer ownership of locked buffer!")
             buffer.get_string.should == "test"
           end
         end
@@ -93,9 +93,9 @@ describe "IO::Buffer#transfer" do
     end
 
     ruby_version_is "4.1" do
-      it "raises IO::Buffer::AccessError without nullifying the buffer" do
+      it "raises IO::Buffer::LockedError without nullifying the buffer" do
         IO::Buffer.string(4) do |buffer|
-          -> { buffer.transfer }.should.raise(IO::Buffer::AccessError, "Cannot transfer ownership of mutable string!")
+          -> { buffer.transfer }.should.raise(IO::Buffer::LockedError, "Cannot transfer ownership of locked buffer!")
           buffer.null?.should == false
         end
       end

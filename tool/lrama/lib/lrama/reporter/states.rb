@@ -15,10 +15,8 @@ module Lrama
 
       # @rbs (IO io, Lrama::States states, ielr: bool) -> void
       def report(io, states, ielr: false)
-        cex = Counterexamples.new(states) if @counterexamples
-
         states.compute_la_sources_for_conflicted_states
-        report_split_states(io, states.states) if ielr
+        report_split_states(io, states) if ielr
 
         states.states.each do |state|
           report_state_header(io, state)
@@ -29,7 +27,7 @@ module Lrama
           report_reduces(io, state)
           report_nterm_transitions(io, state)
           report_conflict_resolutions(io, state) if @solved
-          report_counterexamples(io, state, cex) if @counterexamples && state.has_conflicts? # @type var cex: Lrama::Counterexamples
+          report_counterexamples(io, states.counterexamples_for(state)) if @counterexamples && state.has_conflicts?
           report_verbose_info(io, state, states) if @verbose
           # End of Report State
           io << "\n"
@@ -38,16 +36,18 @@ module Lrama
 
       private
 
-      # @rbs (IO io, Array[Lrama::State] states) -> void
+      # @rbs (IO io, Lrama::States states) -> void
       def report_split_states(io, states)
-        ss = states.select(&:split_state?)
+        ss = states.states.select(&:split_state?)
 
         return if ss.empty?
 
         io << "Split States\n\n"
 
         ss.each do |state|
-          io << "    State #{state.id} is split from state #{state.lalr_isocore.id}\n"
+          core = state.lalr_isocore
+          origin = states.include?(core) ? "state #{core.id}" : "an omitted LALR state"
+          io << "    State #{state.id} is split from #{origin}\n"
         end
 
         io << "\n"
@@ -67,9 +67,9 @@ module Lrama
           r = item.empty_rule? ? "ε •" : item.rhs.map(&:display_name).insert(item.position, "•").join(" ")
 
           l = if item.lhs == last_lhs
-            " " * item.lhs.id.s_value.length + "|"
+            " " * item.lhs.name.length + "|"
           else
-            item.lhs.id.s_value + ":"
+            item.lhs.name + ":"
           end
 
           la = ""
@@ -102,7 +102,7 @@ module Lrama
             io << "shift/reduce(#{conflict.reduce.item.rule.lhs.display_name})\n"
 
             conflict.symbols.each do |token|
-              conflict.reduce.look_ahead_sources[token].each do |goto| # steep:ignore NoMethod
+              conflict.reduce.look_ahead_sources&.dig(token)&.each do |goto|
                 io << "      #{token.display_name} comes from state #{goto.from_state.id} goto by #{goto.next_sym.display_name}\n"
               end
             end
@@ -111,11 +111,11 @@ module Lrama
             io << "reduce(#{conflict.reduce1.item.rule.lhs.display_name})/reduce(#{conflict.reduce2.item.rule.lhs.display_name})\n"
 
             conflict.symbols.each do |token|
-              conflict.reduce1.look_ahead_sources[token].each do |goto| # steep:ignore NoMethod
+              conflict.reduce1.look_ahead_sources&.dig(token)&.each do |goto|
                 io << "      #{token.display_name} comes from state #{goto.from_state.id} goto by #{goto.next_sym.display_name}\n"
               end
 
-              conflict.reduce2.look_ahead_sources[token].each do |goto| # steep:ignore NoMethod
+              conflict.reduce2.look_ahead_sources&.dig(token)&.each do |goto|
                 io << "      #{token.display_name} comes from state #{goto.from_state.id} goto by #{goto.next_sym.display_name}\n"
               end
             end
@@ -146,7 +146,7 @@ module Lrama
 
       # @rbs (IO io, Lrama::State state) -> void
       def report_nonassoc_errors(io, state)
-        error_symbols = state.resolved_conflicts.select { |resolved| resolved.which == :error }.map { |error| error.symbol.display_name }
+        error_symbols = state.nonassoc_error_symbols.map(&:display_name)
 
         return if error_symbols.empty?
 
@@ -162,8 +162,9 @@ module Lrama
       def report_reduces(io, state)
         reduce_pairs = [] #: Array[[Lrama::Grammar::Symbol, Lrama::State::Action::Reduce]]
 
+        errors = state.nonassoc_error_symbols
         state.non_default_reduces.each do |reduce|
-          reduce.look_ahead&.each do |term|
+          (reduce.selected_look_ahead.compact - errors).each do |term|
             reduce_pairs << [term, reduce]
           end
         end
@@ -202,10 +203,10 @@ module Lrama
         end
 
         max_len = goto_transitions.map(&:next_sym).map do |nterm|
-          nterm.id.s_value.length
+          nterm.name.length
         end.max
         goto_transitions.each do |goto|
-          io << "    #{goto.next_sym.id.s_value.ljust(max_len)}  go to state #{goto.to_state.id}\n"
+          io << "    #{goto.next_sym.name.ljust(max_len)}  go to state #{goto.to_state.id}\n"
         end
 
         io << "\n"
@@ -222,30 +223,21 @@ module Lrama
         io << "\n"
       end
 
-      # @rbs (IO io, Lrama::State state, Lrama::Counterexamples cex) -> void
-      def report_counterexamples(io, state, cex)
-        examples = cex.compute(state)
-
+      # @rbs (IO io, Array[Counterexamples::Example] examples) -> void
+      def report_counterexamples(io, examples)
         examples.each do |example|
           is_shift_reduce = example.type == :shift_reduce
-          label0 = is_shift_reduce ? "shift/reduce" : "reduce/reduce"
-          label1 = is_shift_reduce ? "Shift derivation" : "First Reduce derivation"
-          label2 = is_shift_reduce ? "Reduce derivation" : "Second Reduce derivation"
+          items = if is_shift_reduce
+            [example.path2_item, example.path1_item]
+          else
+            [example.path1_item, example.path2_item]
+          end.uniq
 
-          io << "    #{label0} conflict on token #{example.conflict_symbol.id.s_value}:\n"
-          io << "        #{example.path1_item}\n"
-          io << "        #{example.path2_item}\n"
-          io << "      #{label1}\n"
-
-          example.derivations1.render_strings_for_report.each do |str|
-            io << "        #{str}\n"
+          io << "    #{example.conflict_description}:\n"
+          items.each do |item|
+            io << "        #{item}\n"
           end
-
-          io << "      #{label2}\n"
-
-          example.derivations2.render_strings_for_report.each do |str|
-            io << "        #{str}\n"
-          end
+          example.each_line { |line| io << "      #{line}\n" }
         end
       end
 
@@ -269,8 +261,8 @@ module Lrama
           terms = direct_read_sets[goto]
           next unless terms && !terms.empty?
 
-          str = terms.map { |sym| sym.id.s_value }.join(", ")
-          io << "    read #{goto.next_sym.id.s_value}  shift #{str}\n"
+          str = terms.map(&:name).join(", ")
+          io << "    read #{goto.next_sym.name}  shift #{str}\n"
         end
 
         io << "\n"
@@ -285,7 +277,8 @@ module Lrama
           next unless goto2
 
           goto2.each do |goto2|
-            io << "    (State #{goto2.from_state.id}, #{goto2.next_sym.id.s_value})\n"
+            next unless states.include?(goto2.from_state)
+            io << "    (State #{goto2.from_state.id}, #{goto2.next_sym.name})\n"
           end
         end
 
@@ -302,7 +295,7 @@ module Lrama
           next unless terms && !terms.empty?
 
           terms.each do |sym|
-            io << "    #{sym.id.s_value}\n"
+            io << "    #{sym.name}\n"
           end
         end
 
@@ -318,7 +311,8 @@ module Lrama
           next unless gotos
 
           gotos.each do |goto2|
-            io << "    (State #{state.id}, #{goto.next_sym.id.s_value}) -> (State #{goto2.from_state.id}, #{goto2.next_sym.id.s_value})\n"
+            next unless states.include?(goto2.from_state)
+            io << "    (State #{state.id}, #{goto.next_sym.name}) -> (State #{goto2.from_state.id}, #{goto2.next_sym.name})\n"
           end
         end
 
@@ -329,12 +323,15 @@ module Lrama
       def report_lookback_relation(io, state, states)
         io << "  [Lookback Relation]\n"
 
-        states.rules.each do |rule|
-          gotos = states.lookback_relation.dig(state.id, rule.id)
-          next unless gotos
+        if (by_rule = states.lookback_relation[state.id])
+          states.rules.each do |rule|
+            gotos = by_rule[rule.id]
+            next unless gotos
 
-          gotos.each do |goto2|
-            io << "    (Rule: #{rule.display_name}) -> (State #{goto2.from_state.id}, #{goto2.next_sym.id.s_value})\n"
+            gotos.each do |goto2|
+              next unless states.include?(goto2.from_state)
+              io << "    (Rule: #{rule.display_name}) -> (State #{goto2.from_state.id}, #{goto2.next_sym.name})\n"
+            end
           end
         end
 
@@ -351,7 +348,7 @@ module Lrama
           next unless terms
 
           terms.each do |sym|
-            io << "    #{goto.next_sym.id.s_value} -> #{sym.id.s_value}\n"
+            io << "    #{goto.next_sym.name} -> #{sym.name}\n"
           end
         end
 
@@ -363,20 +360,22 @@ module Lrama
         io << "  [Look-Ahead Sets]\n"
         look_ahead_rules = [] #: Array[[Lrama::Grammar::Rule, Array[Lrama::Grammar::Symbol]]]
 
-        states.rules.each do |rule|
-          syms = states.la.dig(state.id, rule.id)
-          next unless syms
+        if (by_rule = states.la[state.id])
+          states.rules.each do |rule|
+            syms = by_rule[rule.id]
+            next unless syms
 
-          look_ahead_rules << [rule, syms]
+            look_ahead_rules << [rule, syms]
+          end
         end
 
         return if look_ahead_rules.empty?
 
-        max_len = look_ahead_rules.flat_map { |_, syms| syms.map { |s| s.id.s_value.length } }.max
+        max_len = look_ahead_rules.flat_map { |_, syms| syms.map { |s| s.name.length } }.max
 
         look_ahead_rules.each do |rule, syms|
           syms.each do |sym|
-            io << "    #{sym.id.s_value.ljust(max_len)}  reduce using rule #{rule.id} (#{rule.lhs.id.s_value})\n"
+            io << "    #{sym.name.ljust(max_len)}  reduce using rule #{rule.id} (#{rule.lhs.name})\n"
           end
         end
 

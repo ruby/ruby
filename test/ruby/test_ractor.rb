@@ -1676,6 +1676,65 @@ class TestRactor < Test::Unit::TestCase
     RUBY
   end
 
+  def test_copying_io_inside_hook_payload_raises
+    # A dump hook's payload is not walked by the copy preflight, so an IO in it is
+    # only found while capturing. It must raise, not take the source's fptr.
+    assert_ractor(<<~'RUBY')
+      r, w = IO.pipe
+      err = assert_raise(Ractor::Error) { Ractor.current.send(Set.new([r])) }
+      assert_match(/can not copy a IO object/, err.message)
+      assert_not_predicate r, :closed?
+      w.write "x"
+      w.close
+      assert_equal "x", r.read
+    RUBY
+  end
+
+  def test_copying_uninitialized_io_inside_hook_payload_raises
+    # An IO without an fptr is refused as a copy, not with the move-only message.
+    assert_ractor(<<~'RUBY')
+      err = assert_raise(Ractor::Error) { Ractor.current.send(Set.new([IO.allocate])) }
+      assert_match(/can not copy a IO object/, err.message)
+    RUBY
+  end
+
+  def test_copying_uninitialized_io_with_dump_hook
+    # An IO subclass that dumps itself is copied through its hook, which never
+    # needs the fptr.
+    assert_ractor(<<~'RUBY')
+      class DumpableIO < IO
+        attr_reader :loaded
+        def marshal_dump = 42
+        def marshal_load(v) = @loaded = v
+      end
+      Ractor.current.send(DumpableIO.allocate)
+      copy = Ractor.receive
+      assert_instance_of DumpableIO, copy
+      assert_equal 42, copy.loaded
+    RUBY
+  end
+
+  def test_copying_open_io_with_dump_hook
+    # An open IO subclass that dumps itself is copied through its hook too, and the
+    # source keeps its fptr.
+    assert_ractor(<<~'RUBY')
+      class DumpableIO < IO
+        attr_reader :loaded
+        def marshal_dump = fileno
+        def marshal_load(v) = @loaded = v
+      end
+      r, w = IO.pipe
+      io = DumpableIO.new(r.fileno, autoclose: false)
+      Ractor.current.send(io)
+      copy = Ractor.receive
+      assert_instance_of DumpableIO, copy
+      assert_equal r.fileno, copy.loaded
+      w.write "x"
+      w.close
+      assert_equal "x", io.read
+    RUBY
+  end
+
   def test_sending_object_compacted_during_build
     # A source captured before a dump hook compacts the heap is still found when the
     # message references it again after.

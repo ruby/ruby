@@ -1456,6 +1456,22 @@ sort_by_i(RB_BLOCK_CALL_FUNC_ARGLIST(i, _data))
     return Qnil;
 }
 
+static void
+sort_by_reentered(VALUE ary)
+{
+    if (RBASIC(ary)->klass) {
+        rb_raise(rb_eRuntimeError, "sort_by reentered");
+    }
+}
+
+static int
+sort_by_cmpint(VALUE ary, VALUE cmp, VALUE a, VALUE b)
+{
+    int ret = rb_cmpint(cmp, a, b);
+    sort_by_reentered(ary);
+    return ret;
+}
+
 static int
 sort_by_cmp(const void *ap, const void *bp, void *data)
 {
@@ -1463,14 +1479,14 @@ sort_by_cmp(const void *ap, const void *bp, void *data)
     VALUE b;
     VALUE ary = (VALUE)data;
 
-    if (RBASIC(ary)->klass) {
-        rb_raise(rb_eRuntimeError, "sort_by reentered");
-    }
+    sort_by_reentered(ary);
 
     a = *(VALUE *)ap;
     b = *(VALUE *)bp;
 
+#define rb_cmpint(cmp, a, b) sort_by_cmpint(ary, cmp, a, b)
     return OPTIMIZED_CMP(a, b);
+#undef rb_cmpint
 }
 
 
@@ -1769,9 +1785,7 @@ enum_sort_by(VALUE obj)
                                                    (struct rb_uniform_sort_data*)(ptr + RARRAY_LEN(ary))));
         }
         else {
-            RARRAY_PTR_USE(ary, ptr,
-                           rb_qsort_in_place(ptr, RARRAY_LEN(ary)/2, 2*sizeof(VALUE),
-                                             sort_by_cmp, (void *)ary));
+            rb_ary_merge_sort(ary, RARRAY_LEN(ary)/2, 2, sort_by_cmp, (void *)ary);
         }
     }
     if (RBASIC(ary)->klass) {
@@ -2193,11 +2207,8 @@ rb_nmin_run(VALUE obj, VALUE num, int by, int rev, int ary)
     nmin_filter(m);
     if (by) {
         rb_len_t i;
+        rb_ary_merge_sort(result, RARRAY_LEN(result)/2, 2, m->cmpfunc, (void *)m);
         RARRAY_PTR_USE(result, ptr, {
-            rb_qsort_in_place(ptr,
-                              RARRAY_LEN(result)/2,
-                              sizeof(VALUE)*2,
-                              m->cmpfunc, (void *)m);
             for (i=1; i<RARRAY_LEN(result); i+=2) {
                 ptr[i/2] = ptr[i];
             }
@@ -2205,10 +2216,7 @@ rb_nmin_run(VALUE obj, VALUE num, int by, int rev, int ary)
         rb_ary_resize(result, RARRAY_LEN(result)/2);
     }
     else {
-        RARRAY_PTR_USE(result, ptr, {
-            rb_qsort_in_place(ptr, RARRAY_LEN(result), sizeof(VALUE),
-                              m->cmpfunc, (void *)m);
-        });
+        rb_ary_merge_sort(result, RARRAY_LEN(result), 1, m->cmpfunc, (void *)m);
     }
     if (rev) {
         rb_ary_reverse(result);
