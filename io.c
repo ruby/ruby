@@ -8697,6 +8697,7 @@ io_reopen(VALUE io, VALUE nfile)
         }
     }
     flush_before_seek(fptr, true);
+    fptr->rbuf.off = fptr->rbuf.len = 0;
     /* in flush_before_seek, clear_codeconv called only if rbuf is filled */
     clear_codeconv(fptr);
     if (orig->mode & FMODE_READABLE) {
