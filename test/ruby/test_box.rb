@@ -1757,4 +1757,28 @@ class TestBox < Test::Unit::TestCase
       assert_equal ["true"], output
     end
   end
+
+  def test_load_iseq_hook_of_the_loading_box
+    assert_separately([ENV_ENABLE_BOX], __FILE__, __LINE__, "#{<<~"begin;"}\n#{<<~'end;'}", ignore_stderr: true)
+    begin;
+      require "tmpdir"
+      HOOKED = []
+      class << RubyVM::InstructionSequence
+        def load_iseq(path) = (HOOKED << [:main, File.basename(path)]; nil)
+      end
+      box = Ruby::Box.new
+      box.const_set(:HOOKED, HOOKED)
+      box.eval("class << RubyVM::InstructionSequence; def load_iseq(path) = (HOOKED << [:box, File.basename(path)]; nil); end")
+
+      Dir.mktmpdir do |dir|
+        file = ->(name) { File.join(dir, name).tap { File.write(_1, "") } }
+        box.require(file["box_require.rb"])
+        box.load(file["box_load.rb"])
+        box.eval("require #{file["eval_require.rb"].dump}")
+        require file["main_require.rb"]
+      end
+      assert_equal [[:box, "box_require.rb"], [:box, "box_load.rb"], [:box, "eval_require.rb"],
+                    [:main, "main_require.rb"]], HOOKED
+    end;
+  end
 end
