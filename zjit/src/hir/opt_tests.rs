@@ -4787,7 +4787,6 @@ mod hir_opt_tests {
           PatchPoint NoSingletonClass(Module@0x1010)
           PatchPoint MethodRedefined(Module@0x1010, name@0x1018, cme:0x1020)
           v34:String|NilClass = CCall v14, :Module#name@0x1048
-          PatchPoint NoEPEscape(test)
           v24:Fixnum[1] = Const Value(1)
           CheckInterrupts
           Return v24
@@ -15829,6 +15828,87 @@ mod hir_opt_tests {
     }
 
     #[test]
+    fn test_keep_patch_points_across_array_reverse() {
+        eval(r#"
+            def test(a)
+              before = a.length
+              reversed = a.reverse
+              [before, reversed, a.length]
+            end
+            test([1, 2])
+        "#);
+        assert_snapshot!(hir_string("test"), @"
+        fn test@<compiled>:3:
+        bb1():
+          EntryPoint interpreter
+          v1:BasicObject = LoadSelf
+          v2:CPtr = LoadSP
+          v3:BasicObject = LoadField v2, :a@0x1000
+          Jump bb3(v1, v3)
+        bb2():
+          EntryPoint JIT(0)
+          v8:BasicObject = LoadArg :self@0
+          v9:BasicObject = LoadArg :a@1
+          Jump bb3(v8, v9)
+        bb3(v13:BasicObject, v14:BasicObject):
+          v63:NilClass = Const Value(nil)
+          v62:NilClass = Const Value(nil)
+          PatchPoint NoSingletonClass(Array@0x1008)
+          PatchPoint MethodRedefined(Array@0x1008, length@0x1010, cme:0x1018)
+          v48:ArrayExact = GuardType v14, ArrayExact recompile
+          v49:CInt64 = ArrayLength v48
+          v50:Fixnum = BoxFixnum v49
+          PatchPoint MethodRedefined(Array@0x1008, reverse@0x1040, cme:0x1048)
+          v55:ArrayExact = CCallWithFrame v48, :Array#reverse@0x1070
+          PatchPoint NoEPEscape(test)
+          PatchPoint NoSingletonClass(Array@0x1008)
+          PatchPoint MethodRedefined(Array@0x1008, length@0x1010, cme:0x1018)
+          v60:CInt64 = ArrayLength v48
+          v61:Fixnum = BoxFixnum v60
+          v39:ArrayExact = NewArray v50, v55, v61
+          CheckInterrupts
+          Return v39
+        ");
+    }
+
+    #[test]
+    fn test_remove_redundant_patch_points_across_string_eq() {
+        eval(r#"
+            def test(a, b, c) = [a == b, a == c]
+            test("a", "a", "b")
+        "#);
+        assert_snapshot!(hir_string("test"), @"
+        fn test@<compiled>:2:
+        bb1():
+          EntryPoint interpreter
+          v1:BasicObject = LoadSelf
+          v2:CPtr = LoadSP
+          v3:BasicObject = LoadField v2, :a@0x1000
+          v4:BasicObject = LoadField v2, :b@0x1001
+          v5:BasicObject = LoadField v2, :c@0x1002
+          Jump bb3(v1, v3, v4, v5)
+        bb2():
+          EntryPoint JIT(0)
+          v8:BasicObject = LoadArg :self@0
+          v9:BasicObject = LoadArg :a@1
+          v10:BasicObject = LoadArg :b@2
+          v11:BasicObject = LoadArg :c@3
+          Jump bb3(v8, v9, v10, v11)
+        bb3(v13:BasicObject, v14:BasicObject, v15:BasicObject, v16:BasicObject):
+          PatchPoint NoSingletonClass(String@0x1008)
+          PatchPoint MethodRedefined(String@0x1008, ==@0x1010, cme:0x1018)
+          v39:StringExact = GuardType v14, StringExact recompile
+          v40:String = GuardType v15, String recompile
+          v41:BoolExact = StringEqual v39, v40
+          v46:String = GuardType v16, String recompile
+          v47:BoolExact = StringEqual v39, v46
+          v30:ArrayExact = NewArray v41, v47
+          CheckInterrupts
+          Return v30
+        ");
+    }
+
+    #[test]
     fn test_array_reverse_is_elidable() {
         eval(r#"
             def test
@@ -17496,8 +17576,6 @@ mod hir_opt_tests {
           v43:CPtr = GuardNotNull v42
           v44:Fixnum = LoadFixnum v43, 1
           PatchPoint NoEPEscape(test)
-          PatchPoint NoSingletonClass(IO::Buffer::Storage@0x1010)
-          PatchPoint MethodRedefined(IO::Buffer::Storage@0x1010, get_value@0x1018, cme:0x1020)
           v49:CInt64 = UnboxFixnum v44
           v50:CInt64[0] = Const CInt64(0)
           v51:CInt64 = GuardGreaterEq v49, v50
@@ -17505,7 +17583,6 @@ mod hir_opt_tests {
           v53:CPtr = CCall v37, :rb_jit_io_buffer_readable_ptr@0x1048, v51, v52
           v54:CPtr = GuardNotNull v53
           v55:Fixnum = LoadFixnum v54, 1
-          PatchPoint NoEPEscape(test)
           CheckInterrupts
           Return v55
         ");
@@ -23102,7 +23179,6 @@ mod hir_opt_tests {
           PatchPoint NoEPEscape(test)
           PatchPoint MethodRedefined(#<Class:C>@0x1040, name@0x1048, cme:0x1050)
           v34:String|NilClass = CCall v30, :Module#name@0x1078
-          PatchPoint NoEPEscape(test)
           CheckInterrupts
           Return v34
         ");
