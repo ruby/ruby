@@ -3269,7 +3269,7 @@ strscan_named_captures(VALUE self)
  *
  * Pattern matching in `StringScanner` is the same as in Ruby's,
  * except for its fixed-anchor property,
- * which determines the meaning of `'\A'`:
+ * which determines the meaning of `'\A'` and `'^'`:
  *
  * * `false` (the default): matches the current byte position.
  *
@@ -3291,6 +3291,23 @@ strscan_named_captures(VALUE self)
  *     scanner.reset
  *     scanner.scan(/\A./) # => "f"
  *     ```
+ *
+ * The line anchor `^` also matches at the current position by default,
+ * even in the middle of a line. To match only at the start of a line
+ * in the target string, use `fixed_anchor: true`.
+ * You can also check the current position with #beginning_of_line?.
+ *
+ * ```rb
+ * scanner = StringScanner.new("foobar\nbar")
+ * scanner.scan(/foo/)   # => "foo"
+ * scanner.scan(/^bar/)  # => "bar"
+ *
+ * scanner = StringScanner.new("foobar\nbar", fixed_anchor: true)
+ * scanner.scan(/foo/)   # => "foo"
+ * scanner.scan(/^bar/)  # => nil
+ * scanner.scan(/bar\n/) # => "bar\n"
+ * scanner.scan(/^bar/)  # => "bar"
+ * ```
  *
  * The fixed-anchor property is set when the `StringScanner` object is created,
  * and may not be modified
