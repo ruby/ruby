@@ -2526,6 +2526,22 @@ class TestRactor < Test::Unit::TestCase
     RUBY
   end
 
+  # On the back edge of a cycle, make_shareable's lazy shareable check marks the whole
+  # cycle shareable. That used to create the object_id of objects whose ivars were
+  # still being iterated, changing their shape under the iteration.
+  def test_make_shareable_cycle_after_first_ractor
+    assert_ractor(<<~RUBY)
+      Ractor.new {}.join
+      a = Object.new
+      b = Object.new
+      a.instance_variable_set(:@b, b)
+      b.instance_variable_set(:@a, a)
+      Ractor.make_shareable(a)
+      assert Ractor.shareable?(a)
+      assert Ractor.shareable?(b)
+    RUBY
+  end
+
   def test_object_id_created_by_make_shareable_after_first_ractor
     assert_ractor(<<~RUBY, require: "objspace")
       #{SHAREABLE_OBJECT_ID_OBJECTS}

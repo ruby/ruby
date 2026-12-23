@@ -2309,6 +2309,7 @@ make_shareable_check_shareable_freeze(VALUE obj, enum obj_traverse_iterator_resu
 }
 
 static int obj_refer_only_shareables_p(VALUE obj);
+static void shareable_object_id_create(VALUE obj);
 
 static enum obj_traverse_iterator_result
 make_shareable_check_shareable(VALUE obj, struct obj_traverse_data *data)
@@ -2358,7 +2359,11 @@ make_shareable_check_shareable(VALUE obj, struct obj_traverse_data *data)
         return traverse_skip;
     }
 
-    return make_shareable_check_shareable_freeze(obj, traverse_cont, data);
+    enum obj_traverse_iterator_result result = make_shareable_check_shareable_freeze(obj, traverse_cont, data);
+    // On a cycle, the lazy shareable check above marks objects whose ivars are still
+    // being iterated here, so they must have their object_id before the iteration starts.
+    if (result == traverse_cont) shareable_object_id_create(obj);
+    return result;
 }
 
 // Storing the id must not allocate a fields object for a zombie's obj: it would be
@@ -2375,6 +2380,18 @@ zombie_object_id_fits_p(VALUE obj)
         RSHAPE_LEN(shape_id) < RSHAPE_CAPACITY(shape_id);
 }
 
+// Create the object_id while obj is still local, so a shareable T_OBJECT
+// never gains a field and object_id() can read the id without the VM lock.
+// With a single Ractor, cancel_single_ractor_mode creates it.
+static void
+shareable_object_id_create(VALUE obj)
+{
+    if (RB_BUILTIN_TYPE(obj) == T_OBJECT && rb_multi_ractor_p() &&
+        (!rb_objspace_foreign_object_p(obj) || zombie_object_id_fits_p(obj))) {
+        rb_obj_id(obj);
+    }
+}
+
 static enum obj_traverse_iterator_result
 mark_shareable(VALUE obj)
 {
@@ -2384,12 +2401,8 @@ mark_shareable(VALUE obj)
     else if (RB_BUILTIN_TYPE(obj) == T_ARRAY) {
         rb_ary_cancel_sharing(obj);
     }
-    else if (RB_BUILTIN_TYPE(obj) == T_OBJECT && rb_multi_ractor_p() &&
-             (!rb_objspace_foreign_object_p(obj) || zombie_object_id_fits_p(obj))) {
-        // Create the object_id while obj is still local, so a shareable T_OBJECT
-        // never gains a field and object_id() can read the id without the VM lock.
-        // With a single Ractor, cancel_single_ractor_mode creates it.
-        rb_obj_id(obj);
+    else {
+        shareable_object_id_create(obj);
     }
 
     rb_obj_set_shareable_no_assert(obj);
