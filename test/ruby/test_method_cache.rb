@@ -73,6 +73,32 @@ class TestMethodCache < Test::Unit::TestCase
     assert_equal :c0, c0.new.foo
   end
 
+  def test_removed_methods_are_collected
+    assert_separately([], "#{<<~"begin;"}\n#{<<~'end;'}")
+    begin;
+      captured = Class.new
+      parent = Class.new
+      child = Class.new(parent)
+      mod = Module.new
+      including = Class.new {include mod}
+
+      # A class with a subclass, or a module, takes the path which only marks
+      # the method as invalidated and leaves it in the method cache.
+      [[parent, parent.new], [parent, child.new], [mod, including.new]].each do |owner, receiver|
+        1000.times do |i|
+          name = :"generated_#{owner.object_id}_#{receiver.object_id}_#{i}"
+          value = captured.new
+          owner.define_method(name) {value}
+          receiver.__send__(name)
+          owner.remove_method(name)
+        end
+      end
+
+      GC.start
+      assert_operator(ObjectSpace.each_object(captured).count, :<, 300)
+    end;
+  end
+
   def test_redefinition_after_warmup
     assert_separately([], <<~'RUBY')
       c0 = Class.new { def foo = :old; def bar = :old }
