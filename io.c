@@ -9024,7 +9024,8 @@ deprecated_rs_setter(VALUE val, ID id, VALUE *var)
             val = rb_default_rs;
         }
         else {
-            val = rb_str_frozen_bare_string(val);
+            /* A non-main Ractor may assign: only a shareable value outlives its objspace */
+            val = rb_str_shareable_bare_string(val);
         }
     }
     *var = val;
@@ -15071,7 +15072,8 @@ argf_inplace_mode_set(VALUE argf, VALUE val)
         ARGF.inplace = Qnil;
     }
     else {
-        ARGF_SET(inplace, rb_str_new_frozen(val));
+        /* $-i is assignable from a non-main Ractor: only a shareable value outlives its objspace */
+        ARGF_SET(inplace, rb_str_shareable_bare_string(val));
     }
     return argf;
 }

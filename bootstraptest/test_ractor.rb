@@ -731,6 +731,45 @@ assert_equal 'can not access global variable $gv from non-main Ractor', %q{
   end
 }
 
+# $/ and $-i assigned in a non-main Ractor are process-wide: the value outlives that Ractor
+assert_equal '[["zz", true], "bak", "zz"]', %q{
+  $VERBOSE = nil
+  Ractor.new { $/ = 'zz'.dup; $-i = 'bak'.dup }.join
+  GC.start
+  a = Array.new(10_000) { 'x' * 40 }
+  [[$/, $/.frozen?], $-i, $-0]
+}
+
+# $/ assigned in a live non-main Ractor survives that Ractor's own GCs
+assert_equal '"zz"', %q{
+  $VERBOSE = nil
+  port = Ractor::Port.new
+  r = Ractor.new(port) do |pt|
+    $/ = 'zz'.dup
+    20.times { Array.new(50_000) { 'x' * 40 } }
+    pt << :ready
+    Ractor.receive
+  end
+  port.receive
+  rs = $/.inspect
+  r << :done
+  r.join
+  rs
+}
+
+# $/ assigned a frozen String sharing its buffer keeps the content after that Ractor's GCs
+assert_equal '[1100, 500, 600]', %q{
+  $VERBOSE = nil
+  Ractor.new do
+    big = ('r' * 600) + ('t' * 600)
+    $/ = big[100..].freeze
+    big = nil
+    20.times { Array.new(50_000) { 'z' * 40 } }
+  end.join
+  a = Array.new(100_000) { 'w' * 40 }
+  [$/.size, $/.count('r'), $/.count('t')]
+}
+
 # $stdin,out,err is Ractor local, but shared fds
 assert_equal 'ok', %q{
   r = Ractor.new do

@@ -1701,6 +1701,14 @@ rb_str_frozen_bare_string(VALUE orig)
     return str_new_frozen(rb_cString, orig);
 }
 
+/* Unlike RB_OBJ_SET_SHAREABLE, also unshares the buffer: a local GC does not traverse a
+ * shareable String, so an unshareable shared root would be freed under it. */
+VALUE
+rb_str_shareable_bare_string(VALUE orig)
+{
+    return rb_ractor_make_shareable(rb_str_frozen_bare_string(orig));
+}
+
 VALUE
 rb_str_tmp_frozen_acquire(VALUE orig)
 {
