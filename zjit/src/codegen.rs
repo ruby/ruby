@@ -172,17 +172,6 @@ define_split_jumps! {
     jz => Jz,
 }
 
-/// Record on the ISEQ payload whether `self` is guaranteed to be a heap object,
-/// derived from the owning class of the method entry on `cfp`. Called from compile
-/// triggers before the HIR is built so the `self`-producing instructions can be
-/// typed precisely. Must be called while holding the VM lock (it writes the payload).
-fn update_self_is_heap_object(iseq: IseqPtr, cfp: CfpPtr) {
-    let cme = unsafe { rb_vm_frame_method_entry(cfp) };
-    let self_is_heap_object = !cme.is_null()
-        && iseq_self_is_heap_object(iseq, unsafe { (*cme).owner });
-    get_or_create_iseq_payload(iseq).self_is_heap_object = self_is_heap_object;
-}
-
 /// Record the lexical scope (cref) of `iseq` if it's not known yet. Folded constant paths use it
 /// in [`crate::invariants::rb_zjit_constant_state_changed`]. `cref` is null if ZJIT doesn't record
 /// the scope: one that isn't shareable, one pushed by eval, a dynamic one, or one with a singleton
@@ -216,9 +205,6 @@ pub extern "C" fn rb_zjit_iseq_gen_entry_point(iseq: IseqPtr, ec: EcPtr, jit_exc
             return std::ptr::null();
         }
 
-        // The current frame is this ISEQ's method frame, so its method entry tells
-        // us the owning class and thus whether `self` is always a heap object.
-        update_self_is_heap_object(iseq, unsafe { get_ec_cfp(ec) });
         update_cref(iseq, unsafe { rb_zjit_frame_cref(get_ec_cfp(ec)) });
 
         let mut code_ptr = with_compile_time_stat(compile_time_ns, || gen_iseq_entry_point(lock, iseq, jit_exception));
@@ -263,6 +249,19 @@ fn gen_iseq_entry_point(lock: &mut VmLock, iseq: IseqPtr, jit_exception: bool) -
     Ok(start_ptr)
 }
 
+/// Unconditionally invalidate a compiled ISEQ version and re-stub its incoming JIT-to-JIT calls.
+pub fn invalidate_compiled_version(cb: &mut CodeBlock, iseq: IseqPtr, version: &mut IseqVersionRef) {
+    unsafe { version.as_mut() }.status = IseqStatus::Invalidated;
+    unsafe { rb_iseq_reset_jit_func(iseq) };
+
+    // Recompile JIT-to-JIT calls into the invalidated ISEQ
+    for incoming in unsafe { version.as_ref() }.incoming.iter() {
+        if let Err(err) = gen_iseq_call(cb, incoming) {
+            debug!("{err:?}: gen_iseq_call failed during invalidation: {}", iseq_get_location(incoming.iseq.get(), 0));
+        }
+    }
+}
+
 /// Invalidate an ISEQ version and allow it to be recompiled on the next call.
 /// Both PatchPoint invalidation and exit-profiling recompilation go through this
 /// function, serving as the central point for all invalidation/recompile decisions.
@@ -279,15 +278,7 @@ pub fn invalidate_iseq_version(cb: &mut CodeBlock, iseq: IseqPtr, version: &mut 
         && payload.versions.len() < max_iseq_versions()
         && !cb.has_dropped_bytes()
     {
-        unsafe { version.as_mut() }.status = IseqStatus::Invalidated;
-        unsafe { rb_iseq_reset_jit_func(iseq) };
-
-        // Recompile JIT-to-JIT calls into the invalidated ISEQ
-        for incoming in unsafe { version.as_ref() }.incoming.iter() {
-            if let Err(err) = gen_iseq_call(cb, incoming) {
-                debug!("{err:?}: gen_iseq_call failed during invalidation: {}", iseq_get_location(incoming.iseq.get(), 0));
-            }
-        }
+        invalidate_compiled_version(cb, iseq, version);
         true
     } else {
         false
@@ -4226,11 +4217,6 @@ c_callable! {
             update_cref(iseq, unsafe { rb_zjit_frame_cref(cfp) });
             let is_compiled = {
                 let payload = get_or_create_iseq_payload(iseq);
-                // cfp is the callee's (this ISEQ's) frame here, so its method entry gives
-                // the owning class and thus whether `self` is always a heap object.
-                let cme = unsafe { rb_vm_frame_method_entry(cfp) };
-                payload.self_is_heap_object = !cme.is_null()
-                    && iseq_self_is_heap_object(iseq, unsafe { (*cme).owner });
                 if let Some(compile_error) = stub_compile_error(payload, native_stack_full) {
                     prepare_for_exit(iseq, cfp, sp, argc, num_opts_filled, Some(compile_error));
                     return ZJITState::get_materialize_exit_trampoline_with_counter().raw_ptr(ZJITState::get_code_block());
