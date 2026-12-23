@@ -306,7 +306,7 @@ module GC
   #   The number of objects in this Ractor's heap marked in the last \GC of
   #   that heap.
   #
-  # === Process statistics
+  # **Process statistics**
   #
   # With <tt>process: true</tt>, the default collector reports cumulative
   # collection counts and measured CPU time across all Ractors, retaining
