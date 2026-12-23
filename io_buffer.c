@@ -3430,30 +3430,6 @@ io_buffer_extract_copy_arguments(size_t source_size, int argc, VALUE *argv, size
     }
 }
 
-// (offset, length, source_offset) -> length
-static VALUE
-io_buffer_copy_from(struct rb_io_buffer_view *buffer, const void *source_base, size_t source_size, int argc, VALUE *argv)
-{
-    size_t offset, length, source_offset;
-    io_buffer_extract_copy_arguments(source_size, argc, argv, &offset, &length, &source_offset);
-
-    void *base;
-    size_t size;
-    io_buffer_get_bytes_for_writing(buffer, &base, &size);
-
-    if (length >= IO_BUFFER_BLOCKING_SIZE) {
-        io_buffer_lock(buffer);
-    }
-
-    io_buffer_memmove(base, size, offset, source_base, source_offset, source_size, length);
-
-    if (length >= IO_BUFFER_BLOCKING_SIZE) {
-        io_buffer_unlock(buffer);
-    }
-
-    return SIZET2NUM(length);
-}
-
 struct io_buffer_copy_arguments {
     VALUE destination;
     const void *source_base;
@@ -3462,10 +3438,9 @@ struct io_buffer_copy_arguments {
     VALUE *argv;
 };
 
-// This is the innermost callback for IO::Buffer#copy. At this point the source
-// is locked for reading and the destination is locked for writing, so both
-// pointers and sizes remain valid while arguments are extracted, ranges are
-// validated, and memmove potentially releases the GVL.
+// This is the innermost callback for IO::Buffer#copy and #set_string. If memmove
+// may release the GVL, the destination must be locked for writing. IO::Buffer#copy
+// also locks the source for reading.
 static VALUE
 io_buffer_copy_to(void *base, size_t size, VALUE _arguments)
 {
@@ -3704,10 +3679,28 @@ io_buffer_set_string(int argc, VALUE *argv, VALUE self)
 
     VALUE string = rb_str_to_str(argv[0]);
 
-    const void *source_base = RSTRING_PTR(string);
-    size_t source_size = RSTRING_LEN(string);
+    struct io_buffer_copy_arguments arguments = {
+        .destination = self,
+        .source_base = RSTRING_PTR(string),
+        .source_size = RSTRING_LEN(string),
+        .argc = argc-1,
+        .argv = argv+1,
+    };
 
-    VALUE result = io_buffer_copy_from(buffer, source_base, source_size, argc-1, argv+1);
+    VALUE result;
+
+    if (arguments.source_size < IO_BUFFER_BLOCKING_SIZE) {
+        // The copy is too small to release the GVL, so avoid the cost of locking.
+        void *base;
+        size_t size;
+        io_buffer_get_bytes_for_writing(buffer, &base, &size);
+
+        result = io_buffer_copy_to(base, size, (VALUE)&arguments);
+    }
+    else {
+        result = rb_io_buffer_locked_for_writing(self, io_buffer_copy_to, (VALUE)&arguments);
+    }
+
     RB_GC_GUARD(string);
     return result;
 }

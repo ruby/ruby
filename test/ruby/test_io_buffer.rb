@@ -2319,6 +2319,27 @@ class TestIOBuffer < Test::Unit::TestCase
     end;
   end
 
+  def test_set_string_unlocks_after_large_bounds_error
+    buffer = IO::Buffer.new(16)
+
+    assert_raise(ArgumentError) {buffer.set_string("A" * (2 * 1024 * 1024))}
+    refute_predicate buffer, :locked?
+  end
+
+  def test_set_string_unlocks_after_interrupt
+    size = 64 * 1024 * 1024
+    buffer = IO::Buffer.new(size)
+    source = "A" * size
+
+    writer = Thread.new {buffer.set_string(source)}
+    # The buffer is locked while the copy is running without the GVL.
+    Thread.pass until buffer.locked? || !writer.alive?
+    writer.kill
+    writer.join
+
+    refute_predicate buffer, :locked?
+  end
+
   # https://bugs.ruby-lang.org/issues/21210
   def test_bug_21210
     omit "compaction is not supported on this platform" unless GC.respond_to?(:compact)
