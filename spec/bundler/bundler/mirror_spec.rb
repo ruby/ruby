@@ -174,6 +174,52 @@ RSpec.describe Bundler::Settings::Mirrors do
       expect(mirrors.for("https://rubygems.org/").uri).to eq(localhost_uri)
     end
 
+    context "with a value that is not a usable URL" do
+      def message_for(name)
+        "The value of the `mirror.#{name}` setting is not a valid URL. It must look like `https://host/`, and " \
+          "reserved characters such as `/` in a user name or password must be percent-encoded. " \
+          "Run `bundle config list` to see where it is set."
+      end
+
+      ["https://user:pa/ss@localhost:9292", "https://user:pa ss@localhost:9292", "//user:pass@localhost:9292"].each do |value|
+        it "rejects #{value} without printing it" do
+          expect { mirrors.parse("mirror.all", value) }.to raise_error(Bundler::InvalidOption) do |error|
+            expect(error.message).to eq(message_for("all"))
+            expect(error.cause).to be_nil
+          end
+        end
+      end
+
+      ["localhost:9292", "user:pass@localhost:9292", "https:/user:pass@localhost:9292", "https:///user:pass@localhost:9292"].each do |value|
+        it "rejects #{value} without printing it when the mirror is used" do
+          mirrors.parse("mirror.all", value)
+          expect { mirrors.for("http://rubygems.org/") }.to raise_error(Bundler::InvalidOption, message_for("all"))
+        end
+
+        it "ignores #{value} when the mirror is for another source" do
+          mirrors.parse("mirror.http://example.org/", value)
+          expect(mirrors.for("http://rubygems.org/").uri).to eq(Gem::URI("http://rubygems.org/"))
+          expect { mirrors.for("http://example.org/") }.to raise_error(Bundler::InvalidOption, message_for("http://example.org/"))
+        end
+      end
+
+      it "leaves the credentials in the name of the setting out of the error" do
+        {
+          "http://user:pass@rubygems.org/" => "http://rubygems.org/",
+          "http://user:12/ss@rubygems.org/" => "http://rubygems.org/",
+          "s3://id:secret@bucket/" => "s3://bucket/",
+          "user:pass@rubygems.org" => "rubygems.org",
+        }.each do |name, printed|
+          expect { mirrors.parse("mirror.#{name}", "localhost") }.to raise_error(Bundler::InvalidOption, %r{`mirror\.#{Regexp.escape(printed)}/?` setting})
+        end
+      end
+
+      it "accepts a file URL" do
+        mirrors.parse("mirror.all", "file:/foo")
+        expect(mirrors.for("http://rubygems.org/").uri).to eq(Gem::URI("file:/foo/"))
+      end
+    end
+
     context "with a uri parsed already" do
       before { mirrors.parse("mirror.http://rubygems.org/", localhost_uri) }
 
@@ -283,6 +329,11 @@ RSpec.describe Bundler::Settings::Mirrors do
 
         it "returns the uri that is not mirrored" do
           expect(mirrors.for("http://whatever.com").uri).to eq(Gem::URI("http://whatever.com/"))
+        end
+
+        it "returns rubygems.org for rubygems.org when the mirror has no host" do
+          mirrors.parse("mirror.http://rubygems.org/", "localhost:9292")
+          expect(mirrors.for("http://rubygems.org/").uri).to eq(Gem::URI("http://rubygems.org/"))
         end
 
         it "returns rubygems.org for rubygems.org" do
