@@ -8979,7 +8979,8 @@ pm_label(const char *prefix, size_t prefix_len, ID name)
     VALUE name_str = rb_id2str(name);
     rb_len_t name_len = RSTRING_LEN(name_str);
     size_t len = prefix_len + 1 + name_len;
-    char *str = alloca(len);
+    VALUE buf;
+    char *str = ALLOCV_N(char, buf, len);
     const char *start = str;
 
     memcpy(str, prefix, prefix_len);
@@ -8987,7 +8988,9 @@ pm_label(const char *prefix, size_t prefix_len, ID name)
     memcpy(str, RSTRING_PTR(name_str), name_len);
     str += name_len;
     *str = '>';
-    return rb_enc_interned_str(start, len, rb_str_enc_get(name_str));
+    VALUE label = rb_enc_interned_str(start, len, rb_str_enc_get(name_str));
+    ALLOCV_END(buf);
+    return label;
 }
 
 static VALUE
