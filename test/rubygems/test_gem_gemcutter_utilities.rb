@@ -296,6 +296,22 @@ class TestGemGemcutterUtilities < Gem::TestCase
     assert_equal "HOSTKEY", @cmd.api_key
   end
 
+  def test_api_key_for_host_with_repeated_trailing_slashes
+    spellings = ["", "/", "//", "///"].map {|slashes| "http://gems.example.com#{slashes}" }
+
+    spellings.each do |saved|
+      File.open Gem.configuration.credentials_path, "w" do |f|
+        f.write Gem::ConfigFile.dump_with_rubygems_yaml({ rubygems_api_key: "KEY" })
+      end
+      Gem.configuration.set_api_key saved, "HOSTKEY"
+
+      spellings.each do |host|
+        @cmd.host = host
+        assert_equal "HOSTKEY", @cmd.api_key, "#{host} with a key saved for #{saved}"
+      end
+    end
+  end
+
   def test_api_key_added_in_memory_for_host_with_trailing_slash
     host = "http://rubygems.engineyard.com/"
 
@@ -303,6 +319,15 @@ class TestGemGemcutterUtilities < Gem::TestCase
     Gem.configuration.api_keys[host] = "HOSTKEY"
 
     ENV["RUBYGEMS_HOST"] = host
+
+    assert_equal "HOSTKEY", @cmd.api_key
+  end
+
+  def test_api_key_added_in_memory_for_host_with_repeated_trailing_slashes
+    Gem.configuration.rubygems_api_key = "KEY"
+    Gem.configuration.api_keys["http://gems.example.com/"] = "HOSTKEY"
+
+    @cmd.host = "http://gems.example.com//"
 
     assert_equal "HOSTKEY", @cmd.api_key
   end

@@ -607,6 +607,25 @@ if you believe they were disclosed to a third party.
     end
   end
 
+  def test_credential_store_finds_and_removes_a_key_saved_with_the_extra_slashes
+    @cfg.credential_store = true
+
+    with_fake_credential_store do |store|
+      store.set("https://example.org/", "old-key")
+
+      assert_equal "old-key", @cfg.credential_store_api_key_for("https://example.org//")
+
+      store.set("https://example.org", "new-key")
+
+      assert_equal "new-key", @cfg.credential_store_api_key_for("https://example.org//")
+
+      @cfg.set_api_key("https://example.org//", nil)
+
+      assert_nil store.get("https://example.org")
+      assert_nil store.get("https://example.org/")
+    end
+  end
+
   def test_credential_store_api_key_for_returns_nil_without_a_host
     @cfg.credential_store = true
 
@@ -746,7 +765,7 @@ if you believe they were disclosed to a third party.
     # The two have to name the same host, or a key written under one spelling
     # cannot be found under another. Loading only this file also proves the
     # account derivation brings its own URI support along.
-    %w[https://gems.example.com/ https://gems.example.com gems__example__com].each do |spelling|
+    %w[https://gems.example.com// https://gems.example.com/ https://gems.example.com gems__example__com].each do |spelling|
       account = Gem::ConfigFile.credential_store_account(spelling)
       key = Gem::ConfigFile.normalize_credentials_key(spelling)
 

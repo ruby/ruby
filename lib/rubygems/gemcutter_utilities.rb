@@ -54,7 +54,7 @@ module Gem::GemcutterUtilities
     elsif Gem.configuration.api_keys.key?(host)
       # A plugin can add a key under a spelling that loading the file rewrites.
       Gem.configuration.api_keys[host]
-    elsif Gem.configuration.api_keys.key?(credentials_key = Gem::ConfigFile.normalize_credentials_key(host))
+    elsif credentials_key = credentials_key_for(host)
       Gem.configuration.api_keys[credentials_key]
     else
       key = Gem.configuration.rubygems_api_key
@@ -293,6 +293,12 @@ module Gem::GemcutterUtilities
   end
 
   private
+
+  # The name in the loaded credentials that refers to the same host as +host+.
+  def credentials_key_for(host)
+    name = Gem::ConfigFile.normalize_credentials_key(host)
+    Gem.configuration.api_keys.each_key.find {|key| Gem::ConfigFile.normalize_credentials_key(key) == name }
+  end
 
   def verify_allowed_push_host(host, allowed_push_host)
     unless same_host?(host, allowed_push_host)
