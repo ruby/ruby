@@ -339,7 +339,7 @@ proc_entry_ptr(VALUE proc_entry)
  * If a block is given, it will be used to calculate the size of
  * the enumerator without the need to iterate it (see Enumerator#size).
  *
- * === Examples
+ * Examples:
  *
  *   str = "xyz"
  *
@@ -593,7 +593,7 @@ enumerator_block_call(VALUE obj, rb_block_call_func *func, VALUE arg)
  * Iterates over the block according to how this Enumerator was constructed.
  * If no block and no arguments are given, returns self.
  *
- * === Examples
+ * Examples:
  *
  *   "Hello, world!".scan(/\w+/)                     #=> ["Hello", "world"]
  *   "Hello, world!".to_enum(:scan, /\w+/).to_a      #=> ["Hello", "world"]
@@ -730,7 +730,7 @@ enumerator_with_object_i(RB_BLOCK_CALL_FUNC_ARGLIST(val, memo))
  *
  * If no block is given, returns a new Enumerator.
  *
- * === Example
+ * Example:
  *
  *   to_three = Enumerator.new do |y|
  *     3.times do |x|
@@ -838,7 +838,7 @@ get_next_values(VALUE obj, struct enumerator *e)
  * This method can be used to distinguish <code>yield</code> and <code>yield
  * nil</code>.
  *
- * === Example
+ * Example:
  *
  *   o = Object.new
  *   def o.each
@@ -914,7 +914,7 @@ ary2sv(VALUE args, int dup)
  * Returns the next object in the enumerator, and move the internal position
  * forward.  When the position reached at the end, StopIteration is raised.
  *
- * === Example
+ * Example:
  *
  *   a = [1,2,3]
  *   e = a.to_enum
@@ -958,7 +958,7 @@ enumerator_peek_values(VALUE obj)
  *
  * See class-level notes about external iterators.
  *
- * === Example
+ * Example:
  *
  *   o = Object.new
  *   def o.each
@@ -997,7 +997,7 @@ enumerator_peek_values_m(VALUE obj)
  *
  * See class-level notes about external iterators.
  *
- * === Example
+ * Example:
  *
  *   a = [1,2,3]
  *   e = a.to_enum
@@ -1940,9 +1940,7 @@ lazy_add_method(VALUE obj, int argc, VALUE *argv, VALUE args, VALUE memo,
  * methods to postpone enumeration and enumerate values only on an
  * as-needed basis.
  *
- * === Example
- *
- * The following program finds pythagorean triples:
+ * The following program finds Pythagorean triples:
  *
  *   def pythagorean_triples
  *     (1..Float::INFINITY).lazy.flat_map {|z|
