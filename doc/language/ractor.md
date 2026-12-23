@@ -418,6 +418,8 @@ end
 
 Note that some special global variables, such as `$stdin`, `$stdout` and `$stderr` are local to each ractor. See [[Bug #17268]](https://bugs.ruby-lang.org/issues/17268) for more details.
 
+The flags of `Warning[]` and `Warning[]=` are also local to each ractor. A new ractor starts with the flags of the ractor that created it, like `$VERBOSE`.
+
 ### Instance variables of shareable objects
 
 Instance variables of classes/modules can be accessed from non-owner ractors only if their values are shareable objects.
