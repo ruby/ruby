@@ -12,6 +12,15 @@ class TestPsychRactor < Test::Unit::TestCase
     RUBY
   end
 
+  def test_ractor_merge_key
+    assert_ractor(<<~RUBY, require_relative: 'helper')
+      r = Ractor.new do
+        Psych.load("b: {<<: {x: 1}, y: 2}")
+      end.value
+      assert_equal({"b" => {"x" => 1, "y" => 2}}, r)
+    RUBY
+  end
+
   def test_not_shareable
     # There's no point in making these frozen / shareable
     # and the C-ext disregards begin frozen
