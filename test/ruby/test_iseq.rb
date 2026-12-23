@@ -522,6 +522,14 @@ class TestISeq < Test::Unit::TestCase
     iseq.eval
   end
 
+  def test_long_class_name_label
+    name = "C" + "a" * 2_000_000
+    iseq = Thread.new { compile("class #{name}; end; module #{name}; end") }.value
+    labels = []
+    iseq.each_child { |child| labels << child.label }
+    assert_equal(["<class:#{name}>", "<module:#{name}>"], labels)
+  end
+
   def test_label_fstring
     c = Class.new{ def foobar() end }
 
