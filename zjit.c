@@ -285,6 +285,16 @@ rb_zjit_iclass_for_refinement_p(VALUE iclass)
     return RICLASS_FOR_REFINEMENT_P(iclass);
 }
 
+// Return the cached CME for `mid_sym` on `recv`'s class, or NULL if absent or invalidated.
+// Never fills the cache, allocates, or takes the VM lock.
+const rb_callable_method_entry_t *
+rb_zjit_cached_cme(VALUE recv, VALUE mid_sym)
+{
+    const rb_callable_method_entry_t *cme =
+        rb_cached_callable_method_entry(CLASS_OF(recv), rb_sym2id(mid_sym));
+    return cme && !UNDEFINED_METHOD_ENTRY_P(cme) ? cme : NULL;
+}
+
 /* Sets all of the required shape flags for the object including the layout type,
  * the frozen status, and the slot size. Mimics `rb_newobj`.
  */
