@@ -146,6 +146,54 @@ mod snapshot_tests {
     }
 
     #[test]
+    fn test_keep_patch_point_after_allocation() {
+        eval("
+            def test(a) = [a.length, [a].length]
+            test([1])
+            test([1])
+        ");
+        assert_snapshot!(optimized_hir_string("test"), @"
+        fn test@<compiled>:2:
+        bb0():
+          Entries bb1, bb2
+        bb1():
+          EntryPoint interpreter
+          v1:BasicObject = LoadSelf
+          v2:CPtr = LoadSP
+          v3:BasicObject = LoadField v2, :a@0x1000
+          Jump bb3(v1, v3)
+        bb2():
+          EntryPoint JIT(0)
+          v6:BasicObject = LoadArg :self@0
+          v7:BasicObject = LoadArg :a@1
+          Jump bb3(v6, v7)
+        bb3(v9:BasicObject, v10:BasicObject):
+          v12:Any = Snapshot FrameState { pc: 0x1008, stack: [], locals: [a=v10] }
+          PatchPoint NoTracePoint, v12
+          v14:Any = Snapshot FrameState { pc: 0x1010, stack: [v10], locals: [a=v10] }
+          PatchPoint NoSingletonClass(Array@0x1018), v14
+          PatchPoint MethodRedefined(Array@0x1018, length@0x1020, cme:0x1028), v14
+          v33:ArrayExact = GuardType v10, ArrayExact recompile
+          v34:CInt64 = ArrayLength v33
+          v35:Fixnum = BoxFixnum v34
+          v18:Any = Snapshot FrameState { pc: 0x1050, stack: [v35, v33], locals: [a=v33] }
+          v19:ArrayExact = NewArray v33
+          v20:Any = Snapshot FrameState { pc: 0x1058, stack: [v35, v19], locals: [a=v33] }
+          PatchPoint NoTracePoint, v20
+          PatchPoint NoSingletonClass(Array@0x1018), v20
+          PatchPoint MethodRedefined(Array@0x1018, length@0x1020, cme:0x1028), v20
+          v40:CInt64 = ArrayLength v19
+          v41:Fixnum = BoxFixnum v40
+          v23:Any = Snapshot FrameState { pc: 0x1060, stack: [v35, v41], locals: [a=v33] }
+          v24:ArrayExact = NewArray v35, v41
+          v25:Any = Snapshot FrameState { pc: 0x1068, stack: [v24], locals: [a=v33] }
+          PatchPoint NoTracePoint, v25
+          CheckInterrupts
+          Return v24
+        ");
+    }
+
+    #[test]
     fn test_new_array_with_elements() {
         eval("def test(a, b) = [a, b]");
         assert_snapshot!(hir_string("test"), @"
@@ -214,8 +262,10 @@ mod snapshot_tests {
           PushInlineFrame :foo, v24 (0x1048), num_args=4
           v39:Any = Snapshot FrameState { pc: 0x1068, stack: [v13, v15, v11], locals: [a=v13, b=v15, c=v11, ID(0)=v25], caller: v28 }
           v40:ArrayExact = NewArray v13, v15, v11
+          v41:Any = Snapshot FrameState { pc: 0x1070, stack: [v40], locals: [a=v13, b=v15, c=v11, ID(0)=v25], caller: v28 }
+          PatchPoint NoTracePoint, v41
           PopInlineFrame
-          v18:Any = Snapshot FrameState { pc: 0x1070, stack: [v40], locals: [] }
+          v18:Any = Snapshot FrameState { pc: 0x1078, stack: [v40], locals: [] }
           CheckInterrupts
           Return v40
         ");
@@ -255,8 +305,10 @@ mod snapshot_tests {
           PushInlineFrame :foo, v22 (0x1048), num_args=3
           v35:Any = Snapshot FrameState { pc: 0x1068, stack: [v11, v13], locals: [a=v11, b=v13, ID(0)=v23], caller: v26 }
           v36:ArrayExact = NewArray v11, v13
+          v37:Any = Snapshot FrameState { pc: 0x1070, stack: [v36], locals: [a=v11, b=v13, ID(0)=v23], caller: v26 }
+          PatchPoint NoTracePoint, v37
           PopInlineFrame
-          v16:Any = Snapshot FrameState { pc: 0x1070, stack: [v36], locals: [] }
+          v16:Any = Snapshot FrameState { pc: 0x1078, stack: [v36], locals: [] }
           CheckInterrupts
           Return v36
         ");
@@ -302,8 +354,10 @@ mod snapshot_tests {
           PushInlineFrame :foo, v34 (0x1048), num_args=9
           v59:Any = Snapshot FrameState { pc: 0x1068, stack: [v19, v21, v17, v15, v11, v13, v23, v25], locals: [five=v11, six=v13, a=v19, b=v21, c=v17, d=v15, e=v23, f=v25, ID(0)=v35], caller: v38 }
           v60:ArrayExact = NewArray v19, v21, v17, v15, v11, v13, v23, v25
+          v61:Any = Snapshot FrameState { pc: 0x1070, stack: [v60], locals: [five=v11, six=v13, a=v19, b=v21, c=v17, d=v15, e=v23, f=v25, ID(0)=v35], caller: v38 }
+          PatchPoint NoTracePoint, v61
           PopInlineFrame
-          v28:Any = Snapshot FrameState { pc: 0x1070, stack: [v60], locals: [] }
+          v28:Any = Snapshot FrameState { pc: 0x1078, stack: [v60], locals: [] }
           CheckInterrupts
           Return v60
         ");
