@@ -55,6 +55,40 @@ class TestRipper::Ripper < Test::Unit::TestCase
     assert_equal "ripper", ripper.filename
   end
 
+  def test_mutable_source_string
+    src = +"#{"a" * 200}\n#{"b" * 200}\n"
+    ripper = Class.new(Ripper) do
+      attr_reader :tokens
+
+      def initialize(s)
+        @src = s
+        @tokens = []
+        super(s)
+      end
+
+      def on_ident(tok)
+        @tokens << tok
+        if @tokens.size == 1
+          @src.clear
+          @src << "x" * 10
+        end
+        tok
+      end
+    end.new(src)
+
+    ripper.parse
+    assert_equal(["a" * 200, "b" * 200], ripper.tokens)
+
+    src = +"foo\nbar\n"
+    tokens = []
+    ripper2 = Class.new(Ripper) do
+      define_method(:on_ident) { |tok| tokens << tok; tok }
+    end.new(src)
+    src.clear
+    ripper2.parse
+    assert_equal(["foo", "bar"], tokens)
+  end
+
   def test_lineno
     assert_nil @ripper.lineno
   end
