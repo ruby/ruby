@@ -800,6 +800,8 @@ class TestString < Test::Unit::TestCase
     assert_equal(4, S("abc\u{3042 3044 3046}").count("^\u3042", "^\u3044"))
     assert_equal(1, S("abc\u{3042 3044 3046}").count("^a", "\u3042"))
     assert_equal(1, S("abc\u{3042 3044 3046}").count("^\u3044", "\u3042"))
+    assert_equal(3, S("abc\u{3042 3044 3046}").count("^a", "\u3042-\u3046"))
+    assert_equal(1, S("abc\u{3042 3044 3046}").count("^\u3042-\u3044", "\u3042-\u3046"))
 
     assert_raise(ArgumentError) { S("foo").count }
   end
@@ -854,6 +856,7 @@ class TestString < Test::Unit::TestCase
     assert_equal("bc\u{3042 3044 3046}", S("abc\u{3042 3044 3046}").delete("a"))
     assert_equal("\u3042", S("abc\u{3042 3044 3046}").delete("^\u3042"))
     assert_equal("a\u{3044 3046}", S("abc\u{3042 3044 3046}").delete("^a", "bc\u3042"))
+    assert_equal("abc\u3046", S("abc\u{3042 3044 3046}").delete("^a", "\u3042-\u3044"))
 
     bug6160 = '[ruby-dev:45374]'
     assert_equal("", S('\\').delete('\\'), bug6160)
@@ -3244,6 +3247,7 @@ class TestString < Test::Unit::TestCase
     assert_equal(S("aa bb cc"), S("aa   bb      cc").squeeze(S(" ")))
     assert_equal(S("BxTyWz"), S("BxxxTyyyWzzzzz").squeeze(S("a-z")))
     assert_equal(S("\u3042"), S("\u3042\u3042").squeeze(S("^a"), S("\u3042")))
+    assert_equal(S("\u3042\u3044"), S("\u3042\u3042\u3044\u3044").squeeze(S("^a"), S("\u3042-\u3044")))
   end
 
   def test_squeeze!
@@ -3354,6 +3358,7 @@ class TestString < Test::Unit::TestCase
     # Test with multiple selectors
     assert_equal(S("4abc56"), S("01234abc56789").strip("0-9", "^4-6"))
     assert_equal(S("abc"), S("\u3042\u3042abc\u3042\u3042").strip("^a-z", "\u3042"))
+    assert_equal(S("abc"), S("\u3042\u3044abc\u3044\u3042").strip("^a-z", "\u3042-\u3044"))
   end
 
   def test_strip_bang_with_chars
