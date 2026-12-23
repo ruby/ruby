@@ -327,8 +327,7 @@ rb_mod_set_temporary_name(VALUE mod, VALUE name)
             rb_raise(rb_eArgError, "the temporary name must not be a constant path to avoid confusion");
         }
 
-        name = rb_str_new_frozen(name);
-        RB_OBJ_SET_SHAREABLE(name);
+        name = rb_str_shareable_bare_string(name);
 
         // Set the temporary classpath to the given name:
         RB_VM_LOCKING() {

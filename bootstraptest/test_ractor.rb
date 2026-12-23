@@ -80,6 +80,36 @@ assert_match /^#<Ractor:#([^ ]*?) Test Ractor .+:[0-9]+ terminated>$/, %q{
   r.inspect
 }
 
+# Ractor.new(name:) keeps a shareable bare copy, not the given String subclass with its ivars
+assert_equal '["String", false, []]', %q{
+  class S < String; end
+  s = S.new('nm')
+  s.instance_variable_set(:@a, [])
+  s.freeze
+  r = Ractor.new(name: s) do
+    n = Ractor.current.name
+    [n.class.name, n.instance_variable_defined?(:@a)]
+  end
+  r.value + [s.instance_variable_get(:@a)]
+}
+
+# Module#set_temporary_name in a non-main Ractor with a frozen String sharing its buffer
+assert_equal '[1100, 500, 600]', %q{
+  port = Ractor::Port.new
+  r = Ractor.new(port) do |pt|
+    big = ('p' * 600) + ('q' * 600)
+    m = Module.new
+    m.set_temporary_name(big[100..].freeze)
+    pt << m
+    big = m = nil
+    20.times { Array.new(50_000) { 'z' * 40 } }
+  end
+  m = port.receive
+  r.join
+  a = Array.new(100_000) { 'w' * 40 }
+  [m.name.size, m.name.count('p'), m.name.count('q')]
+}
+
 # A return value of a Ractor block will be a message from the Ractor.
 assert_equal 'ok', %q{
   # join
