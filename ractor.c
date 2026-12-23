@@ -3010,7 +3010,7 @@ courier_capture(struct courier_build *b, VALUE obj)
     st_insert(b->c->seen, (st_data_t)obj, (st_data_t)(uintptr_t)(id + 1));
 
     /* Reject an unmovable object before anything is mutated. */
-    if (BUILTIN_TYPE(obj) == T_FILE && RFILE(obj)->fptr == NULL) {
+    if (!b->copy && BUILTIN_TYPE(obj) == T_FILE && RFILE(obj)->fptr == NULL) {
         rb_raise(rb_eRactorError, "can not move an uninitialized IO");
     }
 
@@ -3131,8 +3131,9 @@ courier_capture(struct courier_build *b, VALUE obj)
       }
 
       case T_FILE:
+        /* A dump hook's payload is not preflighted, so a copy can get here. */
+        if (b->copy) goto dump_hook;
       {
-        VM_ASSERT(!b->copy);   /* copy_courier_supported_p rejects it */
         /* Carry the whole fptr (fd included) by pointer; the source shell does not
          * close it.  fptr's VALUE members lose their root once the source is T_MOVED,
          * so capture them as ordinary child nodes, detached; rebuild writes them back. */
@@ -3190,7 +3191,8 @@ courier_capture(struct courier_build *b, VALUE obj)
             break;
         }
         /* fall through */
-      default: {
+      default:
+      dump_hook: {
         /* Copy has one more option: the object's own dump hook, which the preflight
          * already found.  Move has not, since it would have to take the source apart. */
         enum courier_hook hook = b->copy ? courier_hook_of(obj) : COURIER_HOOK_NONE;
