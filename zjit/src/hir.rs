@@ -1973,7 +1973,7 @@ impl Insn {
             Insn::StringSetbyteFixnum { .. } => effects::Any,
             Insn::StringAppend { .. } => effects::Any,
             Insn::StringAppendCodepoint { .. } => effects::Any,
-            Insn::StringEqual { .. } => Effect::write(abstract_heaps::Allocator.union(abstract_heaps::PatchPoint)),
+            Insn::StringEqual { .. } => Effect::write(abstract_heaps::Empty),
             Insn::LoadFixnum { .. } => Effect::read_write(abstract_heaps::Other, abstract_heaps::Empty),
             Insn::ToRegexp { .. } => effects::Any,
             Insn::PutSpecialObject { .. } => effects::Any,
@@ -2064,8 +2064,10 @@ impl Insn {
                 ),
             Insn::CondBranchTest { .. } => Effect::read_write(abstract_heaps::Empty, abstract_heaps::Control),
             Insn::CCall { elidable, .. } => {
+                // We only use a CCall for C functions that don't allocate. An elidable one must not
+                // stop at a VM barrier at all, since we deduplicate PatchPoints across it.
                 if *elidable {
-                    Effect::write(abstract_heaps::Allocator.union(abstract_heaps::PatchPoint))
+                    Effect::write(abstract_heaps::Empty)
                 }
                 else {
                     effects::Any

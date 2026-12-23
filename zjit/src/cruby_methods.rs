@@ -38,7 +38,9 @@ pub struct FnProperties {
     pub leaf: bool,
     /// What Type the C function returns
     pub return_type: Type,
-    /// Whether it's legal to remove the call if the result is unused
+    /// Whether it's legal to remove the call if the result is unused. If the function is also `leaf`
+    /// and `no_gc`, it must not stop at a VM barrier (e.g., by taking the VM lock) because we
+    /// deduplicate PatchPoints across the call.
     pub elidable: bool,
     pub inline: fn(&mut hir::Function, hir::BlockId, hir::InsnId, &[hir::InsnId], hir::InsnId) -> Option<hir::InsnId>,
 }
