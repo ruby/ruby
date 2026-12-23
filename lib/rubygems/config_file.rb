@@ -784,11 +784,11 @@ if you believe they were disclosed to a third party.
       if k.match?(/\A:(.*)\z/)
         k[1..-1].to_sym
       elsif k.to_s.include?("__") || k.end_with?("/")
-        if k.is_a?(Symbol)
-          k.to_s.gsub(/__/,".").sub(%r{/+\z}, "").to_sym
-        else
-          k.dup.gsub(/__/,".").sub(%r{/+\z}, "")
-        end
+        name = k.to_s
+        # In a URL the pair is part of the host, and a dot there names another one.
+        name = name.gsub("__", ".") unless name.include?("://")
+        name = name.sub(%r{/+\z}, "")
+        k.is_a?(Symbol) ? name.to_sym : name
       else
         k
       end
