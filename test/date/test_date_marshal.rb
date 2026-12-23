@@ -88,6 +88,37 @@ class TestDateMarshal < Test::Unit::TestCase
     assert_equal(d, Marshal.load(Marshal.dump(d)))
   end
 
+  def test_marshal_load_old_format_invalid_types
+    d = DateTime.allocate
+    num = Class.new(Numeric).new
+    assert_raise(TypeError) { d.marshal_load(["0", 0, Date::ITALY]) }
+    assert_raise(TypeError) { d.marshal_load([nil, 0, Date::ITALY]) }
+    assert_raise(TypeError) { d.marshal_load([num, 0, Date::ITALY]) }
+    assert_raise(TypeError) { d.marshal_load([0, "0", Date::ITALY]) }
+    assert_raise(TypeError) { d.marshal_load([0, nil, Date::ITALY]) }
+    assert_raise(TypeError) { d.marshal_load([0, num, Date::ITALY]) }
+    assert_raise(TypeError) { d.marshal_load([0, 0, "0"]) }
+    assert_raise(TypeError) { d.marshal_load([0, 0, nil]) }
+    assert_raise(TypeError) { d.marshal_load(["0", Date::ITALY]) }
+    assert_raise(TypeError) { d.marshal_load([nil, Date::ITALY]) }
+    assert_raise(TypeError) { d.marshal_load([num, Date::ITALY]) }
+
+    d = DateTime.allocate.marshal_load([Rational(4903089, 2), Rational(3, 8), Date::ITALY])
+    assert_equal(DateTime.new(2000, 1, 1, 9, 0, 0, "+09:00"), d)
+    assert_equal(Rational(3, 8), d.offset)
+    d = DateTime.allocate.marshal_load([Rational(4903089, 2), 0.375, Date::ITALY])
+    assert_equal(Rational(3, 8), d.offset)
+    d = Date.allocate.marshal_load([Rational(4903089, 2), 0, -Date::Infinity.new])
+    assert_equal(Date.new(2000, 1, 1), d)
+    assert_equal(Date::GREGORIAN, d.start)
+    d = Date.allocate.marshal_load([2451545, Date::ITALY])
+    assert_equal(Date.new(2000, 1, 1), d)
+    assert_equal(Date::ITALY, d.start)
+    d = Date.allocate.marshal_load([2451545, true])
+    assert_equal(Date.new(2000, 1, 1), d)
+    assert_equal(Date::GREGORIAN, d.start)
+  end
+
   def test_memsize
     require 'objspace'
     t = DateTime.new(2018, 11, 13)

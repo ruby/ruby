@@ -7875,17 +7875,24 @@ d_lite_marshal_load(VALUE self, VALUE a)
 	{
 	    VALUE ajd, vof, vsg;
 
+	    ajd = RARRAY_AREF(a, 0);
+	    if (!RB_INTEGER_TYPE_P(ajd) && !RB_TYPE_P(ajd, T_RATIONAL) &&
+		!RB_TYPE_P(ajd, T_FLOAT))
+		rb_raise(rb_eTypeError, "invalid ajd (expected an Integer, Rational or Float)");
+
 	    if  (RARRAY_LEN(a) == 2) {
-		ajd = f_sub(RARRAY_AREF(a, 0), half_days_in_day);
+		ajd = f_sub(ajd, half_days_in_day);
 		vof = INT2FIX(0);
 		vsg = RARRAY_AREF(a, 1);
 		if (!k_numeric_p(vsg))
 		    vsg = DBL2NUM(RTEST(vsg) ? GREGORIAN : JULIAN);
 	    }
 	    else {
-		ajd = RARRAY_AREF(a, 0);
 		vof = RARRAY_AREF(a, 1);
 		vsg = RARRAY_AREF(a, 2);
+		if (!RB_INTEGER_TYPE_P(vof) && !RB_TYPE_P(vof, T_RATIONAL) &&
+		    !RB_TYPE_P(vof, T_FLOAT))
+		    rb_raise(rb_eTypeError, "invalid offset (expected an Integer, Rational or Float)");
 	    }
 
 	    old_to_new(ajd, vof, vsg,
