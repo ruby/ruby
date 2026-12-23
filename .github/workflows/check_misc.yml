@@ -22,6 +22,11 @@ jobs:
         with:
           token: ${{ (github.repository == 'ruby/ruby' && !startsWith(github.event_name, 'pull')) && secrets.MATZBOT_AUTO_UPDATE_TOKEN || secrets.GITHUB_TOKEN }}
 
+      - uses: ruby/setup-ruby@b3aaceaef7e0ee231b499e7b5f49c03fc1d32199 # v1.338.0
+        with:
+          ruby-version: '4.0'
+          bundler: none
+
       - uses: ./.github/actions/setup/directories
         with:
           makeup: true
@@ -79,6 +84,11 @@ jobs:
           bundle exec rake generate
         working-directory: .bundle/gems/rdoc-${{ steps.rdoc.outputs.version }}
         if: ${{ steps.rdoc.outputs.ref != '' }}
+
+      - name: Install bundled rbs and rdoc
+        run: |
+          gem install --no-document --local gems/rbs-*.gem gems/rdoc-*.gem
+        if: ${{ steps.rdoc.outputs.ref == '' }}
 
       - name: Core docs coverage
         run: |
