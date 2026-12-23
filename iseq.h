@@ -208,7 +208,8 @@ STATIC_ASSERT(iseq_trace_events_fit_in_iseq_events_t, (rb_iseq_events_t)ISEQ_TRA
  * lexical scope */
 #define ISEQ_CREF_BOUND       IMEMO_FL_USER5
 #define ISEQ_CREF_REBOUND     IMEMO_FL_USER6
-// set on first method binding when the owning class can only have heap instances
+// The first method binding sets this if the class can only have heap instances.
+// A second binding clears it, and nothing sets it again.
 #define ISEQ_SELF_IS_HEAP_OBJECT FL_USER14
 STATIC_ASSERT(iseq_self_is_heap_object_distinct,
     (ISEQ_SELF_IS_HEAP_OBJECT & (IMEMO_MASK | IMEMO_FL_HAS_GEN_FIELDS | ISEQ_JIT_EP_ESCAPE_RECORDED |
