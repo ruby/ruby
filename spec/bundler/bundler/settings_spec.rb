@@ -442,6 +442,15 @@ that would suck --ehhh=oh geez it looks like i might have broken bundler somehow
     end
 
     it "prints a non-mirror value that is not valid UTF-8" do
+    %w[gems.example.com my_gems.example.com https://gems.example.com/ http://localhost:9292/].each do |key|
+      it "redacts a token without a colon set for #{key}" do
+        settings.set_local(key, "api_token")
+        expect(settings.pretty_values_for(key)).to eq [
+          "Set for your local app (#{bundled_app("config")}): \"[REDACTED]\"",
+        ]
+      end
+    end
+
       ENV["BUNDLE_LOCAL__FOO"] = "/tmp/\xE9"
       expect(settings.pretty_values_for("local.foo")).to eq [
         "Set via BUNDLE_LOCAL__FOO: #{ENV["BUNDLE_LOCAL__FOO"].inspect}",
