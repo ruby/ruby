@@ -9,6 +9,15 @@ module Bundler
     # @param prober [Prober object, nil] by default a TCPSocketProbe, this object
     #   will be used to probe the mirror address to validate that the mirror replies.
     class Mirrors
+      # Leaves out the value, and any userinfo in the name, because this error
+      # may be pasted into an issue.
+      def self.invalid_url_error(name)
+        name = name.to_s.sub(%r{\A([a-z][a-z0-9+.-]*://)?\K.*[^/]@}i, "")
+        InvalidOption.new("The value of the `mirror.#{name}` setting is not a valid URL. It must look like `https://host/`, and " \
+          "reserved characters such as `/` in a user name or password must be percent-encoded. " \
+          "Run `bundle config list` to see where it is set.")
+      end
+
       def initialize(prober = nil)
         @all = Mirror.new
         @prober = prober || TCPSocketProbe.new
@@ -21,7 +30,7 @@ module Bundler
       #   mirror that points to the provided uri
       def for(uri)
         if @all.validate!(@prober).valid?
-          @all
+          usable(@all, "all")
         else
           fetch_valid_mirror_for(Settings.normalize_uri(uri))
         end
@@ -47,9 +56,16 @@ module Bundler
 
       def fetch_valid_mirror_for(uri)
         downcased = uri.to_s.downcase
-        mirror = @mirrors[downcased] || @mirrors[Gem::URI(downcased).host] || Mirror.new(uri)
-        mirror.validate!(@prober)
-        mirror = Mirror.new(uri) unless mirror.valid?
+        name = [downcased, Gem::URI(downcased).host].find {|key| @mirrors[key] }
+        mirror = @mirrors[name]
+        return Mirror.new(uri) unless mirror&.validate!(@prober)&.valid?
+        usable(mirror, name)
+      end
+
+      # Checked only for the mirror in use, so that an unused one cannot stop an
+      # install. A value such as `host:8080` parses, but has no host.
+      def usable(mirror, name)
+        raise self.class.invalid_url_error(name) if mirror.uri.host.to_s.empty? && mirror.uri.scheme != "file"
         mirror
       end
     end
@@ -139,8 +155,16 @@ module Bundler
         if @fallback
           mirror.fallback_timeout = @value
         else
-          mirror.uri = Settings.normalize_uri(@value)
+          mirror.uri = parsed_value
         end
+      end
+
+      private
+
+      def parsed_value
+        Settings.normalize_uri(@value)
+      rescue Gem::URI::Error, ArgumentError
+        raise Mirrors.invalid_url_error(all? ? "all" : @uri), cause: nil
       end
     end
 
