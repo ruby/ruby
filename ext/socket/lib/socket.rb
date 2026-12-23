@@ -350,7 +350,7 @@ class BasicSocket < IO
   # it may mean an empty packet was received, as the underlying API makes
   # it impossible to distinguish these two cases.
   #
-  # **arameters**
+  # **Parameters**
   #
   # * +maxlen+ - the number of bytes to receive from the socket
   # * +flags+ - zero or more of the +MSG_+ options
