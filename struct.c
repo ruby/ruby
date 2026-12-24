@@ -1194,14 +1194,18 @@ inspect_struct(VALUE s, VALUE prefix, int recur)
 }
 
 /*
+ *  :markup: markdown
+ *
  *  call-seq:
  *    inspect -> string
  *
- *  Returns a string representation of +self+:
+ *  Returns a string representation of `self`:
  *
- *    Customer = Struct.new(:name, :address, :zip) # => Customer
- *    joe = Customer.new("Joe Smith", "123 Maple, Anytown NC", 12345)
- *    joe.inspect # => "#<struct Customer name=\"Joe Smith\", address=\"123 Maple, Anytown NC\", zip=12345>"
+ *  ```
+ *  Point = Struct.new(:x, :y)
+ *  Point.new(3, 4).inspect # => "#<struct Point x=3, y=4>"
+ *  Point.new(0, 5).inspect # => "#<struct Point x=0, y=5>"
+ *  ```
  *
  */
 
