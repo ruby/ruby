@@ -908,6 +908,9 @@ rb_f_trace_var(int argc, const VALUE *argv)
     if (rb_scan_args(argc, argv, "11", &var, &cmd) == 1) {
         cmd = rb_block_proc();
     }
+    if (!rb_ractor_main_p()) {
+        rb_raise(rb_eRactorIsolationError, "can not trace global variables from non-main Ractors");
+    }
     if (NIL_P(cmd)) {
         return rb_f_untrace_var(argc, argv);
     }
@@ -953,6 +956,9 @@ rb_f_untrace_var(int argc, const VALUE *argv)
     struct trace_var *trace;
 
     rb_scan_args(argc, argv, "11", &var, &cmd);
+    if (!rb_ractor_main_p()) {
+        rb_raise(rb_eRactorIsolationError, "can not trace global variables from non-main Ractors");
+    }
     id = rb_check_id(&var);
     if (!id) {
         rb_name_error_str(var, "undefined global variable %"PRIsVALUE"", QUOTE(var));
@@ -1021,7 +1027,8 @@ gvar_trace(struct rb_global_variable *var, VALUE val)
 {
     struct trace_data trace;
 
-    if (var->trace && !var->block_trace) {
+    // trace procs belong to the main Ractor
+    if (rb_ractor_main_p() && var->trace && !var->block_trace) {
         var->block_trace = 1;
         trace.trace = var->trace;
         trace.val = val;
