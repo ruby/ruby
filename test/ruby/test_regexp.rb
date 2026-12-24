@@ -159,6 +159,18 @@ class TestRegexp < Test::Unit::TestCase
     end
   end
 
+  def test_to_s_parentheses_in_group_name
+    sources = ["(?<a" + "(" * 200 + ">)", "(?'a" + "(" * 200 + "')",
+               "(?<=i:abc)", "(?<!i:abc)"]
+    [Encoding::UTF_16LE, Encoding::UTF_16BE,
+     Encoding::UTF_32LE, Encoding::UTF_32BE].each do |enc|
+      sources.each do |src|
+        re = Regexp.new(src.encode(enc))
+        assert_equal("(?-mix:#{src})".encode(enc), re.to_s, enc.name)
+      end
+    end
+  end
+
   def test_to_s_under_gc_compact_stress
     EnvUtil.under_gc_compact_stress do
       str = "abcd\u3042"
