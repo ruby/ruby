@@ -469,6 +469,12 @@ DUMP_AST = dump_ast$(BUILD_EXEEXT)
 DUMP_AST_TARGET = $(DUMP_AST)
 endif
 
+ifneq ($(strip $(LDFLAGS)),)
+BUILD_LDFLAGS = -link $(LDFLAGS)
+else
+BUILD_LDFLAGS = $(empty)
+endif
+
 # Pull before update-src in common.mk regenerates revision.h.
 update-src::
 	@cd "$(call win,$(srcdir))" && set LC_TIME=C && $(VCSUP)
