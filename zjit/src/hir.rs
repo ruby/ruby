@@ -221,7 +221,7 @@ pub enum Invariant {
         const_path: rb_const_path_t,
         /// The lexical scope (`rb_cref_t`) of the path, if known. A constant defined in a class
         /// that this scope doesn't search can't change what the first segment resolves to.
-        /// `const_path` is interned, so this also keeps remove_redundant_patch_points() from
+        /// `const_path` is interned, so this also keeps optimize_patch_points() from
         /// merging the same path in different lexical scopes, e.g. `Base` in an inlined method.
         cref: Option<ptr::NonNull<rb_cref_t>>,
     },
@@ -2067,7 +2067,7 @@ impl Insn {
             Insn::CondBranchTest { .. } => Effect::read_write(abstract_heaps::Empty, abstract_heaps::Control),
             Insn::CCall { elidable, .. } => {
                 // We only use a CCall for C functions that don't allocate. An elidable one must not
-                // stop at a VM barrier at all, since we deduplicate PatchPoints across it.
+                // stop at a VM barrier at all, since we deduplicate and hoist PatchPoints across it.
                 if *elidable {
                     Effect::write(abstract_heaps::Empty)
                 }
@@ -4492,12 +4492,22 @@ impl Function {
     /// `send_frame_state` is the frame state the SendDirect uses, which strips a profiled-nil or Proc block arg from the stack.
     /// `exit_state` is the pre-send frame state (block arg still on the stack). Any guard that side-exits before the call
     /// re-executes the `send` in the interpreter, so it must reconstruct the stack with the block arg present.
+    ///
+    /// A PatchPoint hoisted to just before a PushInlineFrame exits with this `exit_state` after the argument preparation
+    /// emitted here has run. The interpreter then prepares the arguments again as part of the `send`, so the preparation
+    /// must not have observable Ruby side effects (e.g., calling `to_proc`).
     fn emit_send_direct_args(&mut self, block: BlockId, call: SendDirectCall, original_args: &[InsnId], send_frame_state: InsnId, exit_state: InsnId) -> SendDirectArgs {
+        let first_insn = self.blocks[block].insns.len();
         let args: Vec<_> = call
             .args
             .into_iter()
             .map(|arg| self.emit_send_direct_arg(block, arg, exit_state))
             .collect();
+
+        assert!(self.blocks[block].insns[first_insn..].iter().all(|&insn_id| matches!(
+            self.find_ref(insn_id),
+            Insn::Const { .. } | Insn::ArrayAref { .. } | Insn::NewHash { .. } | Insn::NewArray { .. }
+        )), "argument preparation must be safe to run twice");
 
         // If args were reordered or synthesized, create a new snapshot with the updated stack.
         let send_state = if args != original_args {
@@ -8268,27 +8278,77 @@ impl Function {
         }
     }
 
-    /// Remove duplicate PatchPoint instructions within each basic block.
-    /// Two PatchPoints are redundant if they assert the same Invariant and no
-    /// intervening instruction could invalidate it (i.e., writes to PatchPoint).
-    fn remove_redundant_patch_points(&mut self) {
+    /// Remove duplicate PatchPoint instructions within each basic block and
+    /// hoist the remaining ones to the start of their *span*.
+    ///
+    /// A PatchPoint is emitted right before the code that relies on its
+    /// Invariant, but it checks nothing at run time. So, it is just as correct
+    /// at any earlier point that has a valid FrameState, as long as nothing in
+    /// between may invalidate an Invariant.
+    ///
+    /// A span starts at a PatchPoint and ends at the next instruction that may
+    /// invalidate an Invariant. Within a span:
+    ///
+    /// * Two PatchPoints that assert the same Invariant are redundant, so only
+    ///   the first is kept.
+    /// * Every other PatchPoint moves next to the first one and adopts its
+    ///   FrameState, which describes the interpreter state at that point.
+    ///
+    /// A PushInlineFrame outside a span marks the start of a new span as well.
+    /// That span uses the inline frame's `exit_state`, so PatchPoints land just
+    /// before the inline frame push.
+    ///
+    /// Hoisting frees the values that only a PatchPoint's old FrameState kept
+    /// alive. For a PatchPoint in an inlined callee, it also lets
+    /// [`Function::eliminate_empty_inline_frames`] remove the frame.
+    fn optimize_patch_points(&mut self) {
+        // PatchPoints can't be deduplicated or hoisted across an instruction that may break the
+        // Invariants they assert (e.g., by calling arbitrary code).
+        fn may_invalidate_invariants(insn: &Insn) -> bool {
+            insn.effects_of().write_bits().overlaps(abstract_heaps::PatchPoint)
+        }
+
+        // The instructions that follow the current span's PatchPoints.
+        let mut non_patch_points: Vec<InsnId> = Vec::new();
+
         for block_id in self.reverse_post_order() {
             let mut seen = HashSet::new();
+            // The FrameState that the current span's PatchPoints exit with (None when outside a span).
+            let mut span_state: Option<InsnId> = None;
             let insns = std::mem::take(&mut self.blocks[block_id].insns);
             let mut new_insns = Vec::with_capacity(insns.len());
             for insn_id in insns {
-                // PatchPoint is never in union-find and it does not have operands, so fake a
-                // ResolvedInsnId.
-                let insn = ResolvedInsnId(insn_id).insn(self);
-                if let Insn::PatchPoint { invariant, .. } = insn {
-                    if !seen.insert(invariant) {
-                        continue;
+                // Nothing here depends on what an operand refers to, so only resolve the instruction.
+                let resolved_id = self.find_id(insn_id);
+                match &mut self.insns[resolved_id] {
+                    Insn::PatchPoint { invariant, state } => {
+                        if !seen.insert(*invariant) {
+                            continue;
+                        }
+                        *state = *span_state.get_or_insert(*state);
+                        new_insns.push(insn_id);
                     }
-                } else if insn.effects_of().write_bits().overlaps(abstract_heaps::PatchPoint) {
-                    seen.clear();
+                    Insn::PushInlineFrame { exit_state, .. } if span_state.is_none() => {
+                        // TODO (nirvdrum 2026-12-04) Exiting with `exit_state` makes the interpreter
+                        // redo the send, including any argument preparation that already ran. Once
+                        // a side exit inside an inlined callee no longer depends on this frame
+                        // push, start the span after the push with the callee's entry state.
+                        span_state = Some(*exit_state);
+                        non_patch_points.push(insn_id);
+                    }
+                    insn if may_invalidate_invariants(insn) => {
+                        // End the span and complete the hoist by moving its non-PatchPoint
+                        // instructions after the PatchPoint group.
+                        seen.clear();
+                        span_state = None;
+                        new_insns.append(&mut non_patch_points);
+                        new_insns.push(insn_id);
+                    }
+                    _ if span_state.is_some() => non_patch_points.push(insn_id),
+                    _ => new_insns.push(insn_id),
                 }
-                new_insns.push(insn_id);
             }
+            new_insns.append(&mut non_patch_points);
             self.blocks[block_id].insns = new_insns;
         }
     }
@@ -8734,7 +8794,7 @@ impl Function {
             (canonicalize) => { Counter::compile_hir_canonicalize_time_ns };
             (fold_constants) => { Counter::compile_hir_fold_constants_time_ns };
             (clean_cfg) => { Counter::compile_hir_clean_cfg_time_ns };
-            (remove_redundant_patch_points) => { Counter::compile_hir_remove_redundant_patch_points_time_ns };
+            (optimize_patch_points) => { Counter::compile_hir_optimize_patch_points_time_ns };
             (remove_duplicate_check_interrupts) => { Counter::compile_hir_remove_duplicate_check_interrupts_time_ns };
             (eliminate_empty_inline_frames) => { Counter::compile_hir_eliminate_empty_inline_frames_time_ns };
             (eliminate_dead_code) => { Counter::compile_hir_eliminate_dead_code_time_ns };
@@ -8788,7 +8848,7 @@ impl Function {
             run_pass!(canonicalize);
             run_pass!(fold_constants);
             run_pass!(clean_cfg);
-            run_pass!(remove_redundant_patch_points);
+            run_pass!(optimize_patch_points);
             run_pass!(remove_duplicate_check_interrupts);
             if has_ever_inlined {
                 run_pass!(eliminate_empty_inline_frames);
