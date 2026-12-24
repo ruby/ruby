@@ -128,4 +128,53 @@ class TestFiberBlockingOperation < Test::Unit::TestCase
     source&.free
     buffer&.free
   end
+
+  class QueueingScheduler < Scheduler
+    attr_reader :operation
+
+    def blocking_operation_wait(operation)
+      @operation = operation
+      @fiber.transfer
+    end
+  end
+
+  # The operation is queued before the fork, but executed after it.
+  def test_interrupt_waits_for_operation_after_fork
+    omit "fork is not supported" unless Process.respond_to?(:fork)
+
+    pid = fork do
+      # Don't run the parent's at_exit handlers:
+      status = 1
+      size = 256 * 1024 * 1024
+      source = IO::Buffer.new(size)
+      source.clear(1)
+      buffer = IO::Buffer.new(size)
+
+      Thread.new do
+        scheduler = QueueingScheduler.new
+        Fiber.set_scheduler(scheduler)
+
+        last = nil
+        fiber = Fiber.schedule do
+          buffer.copy(source)
+        rescue RuntimeError
+          last = buffer.get_value(:U8, size - 1)
+        end
+
+        child = Process.fork do
+          thread = Thread.new {scheduler.operation.call}
+          Thread.pass until thread.stop?
+          fiber.raise("interrupted")
+          exit!(last == 1 ? 0 : 2)
+        end
+        status = Process::Status.wait(child).exitstatus || 3
+        exit!(status)
+      end.join
+    ensure
+      exit!(status)
+    end
+
+    _, status = Process.wait2(pid)
+    assert_equal 0, status.exitstatus
+  end
 end

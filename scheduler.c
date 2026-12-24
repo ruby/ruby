@@ -193,6 +193,7 @@ struct rb_fiber_scheduler_blocking_operation {
     volatile rb_atomic_t status;
 
     // Used to detect if the thread executing the operation was lost due to fork.
+    // Assigned before the operation starts executing, which may be after a fork.
     rb_serial_t fork_generation;
 };
 
@@ -228,7 +229,7 @@ blocking_operation_alloc(VALUE klass)
     blocking_operation->flags = 0;
     blocking_operation->state = NULL;
     blocking_operation->status = RB_FIBER_SCHEDULER_BLOCKING_OPERATION_STATUS_QUEUED;
-    blocking_operation->fork_generation = GET_VM()->fork_gen;
+    blocking_operation->fork_generation = 0;
 
     return obj;
 }
@@ -337,6 +338,7 @@ blocking_operation_call(VALUE self)
     // original unblock function if required:
     blocking_operation->unblock_function = blocking_operation_interrupt_thread;
     blocking_operation->data2 = GET_THREAD();
+    blocking_operation->fork_generation = GET_VM()->fork_gen;
 
     // Mark as executing
     rb_atomic_t expected = RB_FIBER_SCHEDULER_BLOCKING_OPERATION_STATUS_QUEUED;
@@ -389,6 +391,7 @@ rb_fiber_scheduler_blocking_operation_execute(rb_fiber_scheduler_blocking_operat
 
     // Resolve sentinel values for unblock_function and data2:
     rb_thread_resolve_unblock_function(&blocking_operation->unblock_function, &blocking_operation->data2, GET_THREAD());
+    blocking_operation->fork_generation = GET_VM()->fork_gen;
 
     // Atomically check if we can transition from QUEUED to EXECUTING
     rb_atomic_t expected = RB_FIBER_SCHEDULER_BLOCKING_OPERATION_STATUS_QUEUED;
