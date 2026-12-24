@@ -1321,6 +1321,47 @@ class TestYJIT < Test::Unit::TestCase
     RUBY
   end
 
+  def test_int_zero_p
+    assert_compiles(<<~'RUBY', insns: %i[opt_send_without_block], result: [true, false, false, nil, 5])
+      def int_zero_p(x) = x.zero?
+      def int_nonzero_p(x) = x.nonzero?
+
+      [int_zero_p(0), int_zero_p(1), int_zero_p(-1), int_nonzero_p(0), int_nonzero_p(5)]
+    RUBY
+  end
+
+  def test_int_zero_p_inlined
+    assert_compiles(<<~'RUBY', exits: :any, result: true)
+      before = RubyVM::YJIT.runtime_stats[:num_send_iseq_inline]
+      return true if before.nil?
+
+      def int_zero_p(x) = x.zero?
+      int_zero_p(0)
+
+      RubyVM::YJIT.runtime_stats[:num_send_iseq_inline] > before
+    RUBY
+  end
+
+  def test_int_zero_p_bignum
+    assert_compiles(<<~'RUBY', exits: :any, result: [true, false, false, true])
+      def int_zero_p(x) = x.zero?
+
+      [int_zero_p(0), int_zero_p(2 ** 65), int_zero_p(-(2 ** 65)), int_zero_p(0)]
+    RUBY
+  end
+
+  def test_int_zero_p_redefined
+    assert_compiles(<<~'RUBY', exits: :any, result: [true, :redefined])
+      def int_zero_p(x) = x.zero?
+
+      first = int_zero_p(0)
+      class Integer
+        def zero? = :redefined
+      end
+      [first, int_zero_p(0)]
+    RUBY
+  end
+
   def test_opt_case_dispatch
     assert_compiles(<<~'RUBY', exits: :any, result: [:"1", "2", 3])
       def case_dispatch(val)

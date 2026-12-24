@@ -493,6 +493,8 @@ make_counters! {
     opt_succ_not_fixnum,
     opt_succ_overflow,
 
+    opt_zero_p_not_fixnum,
+
     opt_mod_zero,
     opt_div_zero,
 

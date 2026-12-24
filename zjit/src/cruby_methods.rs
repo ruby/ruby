@@ -206,14 +206,14 @@ pub fn init() -> Annotations {
         ($module:ident, $method_name:literal, $return_type:expr $(, $properties:ident)*) => {
             let mut props = FnProperties::default();
             props.return_type = $return_type;
-            $(props.$properties = true;)+
+            $(props.$properties = true;)*
             annotate_builtin_method(builtin_funcs, unsafe { $module }, $method_name, props);
         };
         ($module:ident, $method_name:literal, $inline:ident, $return_type:expr $(, $properties:ident)*) => {
             let mut props = FnProperties::default();
             props.return_type = $return_type;
             props.inline = $inline;
-            $(props.$properties = true;)+
+            $(props.$properties = true;)*
             annotate_builtin_method(builtin_funcs, unsafe { $module }, $method_name, props);
         };
         ($func:ident, $inline:ident) => {
@@ -316,7 +316,7 @@ pub fn init() -> Annotations {
     let thread_singleton = unsafe { rb_singleton_class(rb_cThread) };
     annotate!(thread_singleton, "current", inline_thread_current, types::BasicObject, no_gc, leaf);
 
-    annotate_builtin!(rb_cInteger, "zero?", types::BoolExact);
+    annotate_builtin!(rb_cInteger, "zero?", inline_integer_zero_p, types::BoolExact);
     annotate_builtin!(rb_cInteger, "even?", types::BoolExact);
     annotate_builtin!(rb_cInteger, "odd?", types::BoolExact);
     annotate_builtin!(rb_cFloat, "zero?", types::BoolExact);
@@ -719,6 +719,13 @@ fn string_coderange(fun: &mut hir::Function, block: hir::BlockId, args: &[hir::I
     let mask = fun.push_insn(block, hir::Insn::Const { val: hir::Const::CUInt64(RUBY_ENC_CODERANGE_MASK.into()) });
     let cr = fun.push_insn(block, hir::Insn::IntAnd { left: flags, right: mask });
     Some(fun.push_insn(block, hir::Insn::StringCoderange { string: recv, cached: cr }))
+}
+
+fn inline_integer_zero_p(fun: &mut hir::Function, block: hir::BlockId, _recv: hir::InsnId, args: &[hir::InsnId], _state: hir::InsnId) -> Option<hir::InsnId> {
+    let &[left] = args else { return None; };
+    let right = fun.push_insn(block, hir::Insn::Const { val: hir::Const::Value(VALUE::fixnum_from_usize(0)) });
+    let is_zero = fun.push_insn(block, hir::Insn::IsBitEqual { left, right });
+    Some(fun.push_insn(block, hir::Insn::BoxBool { val: is_zero }))
 }
 
 // Inlines String#ascii_only? (rb_str_is_ascii_only_p): coderange == 7BIT.
