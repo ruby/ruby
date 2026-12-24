@@ -5383,7 +5383,6 @@ reparse_symlink(const WCHAR *path, rb_w32_reparse_buffer_t *rp, size_t size)
 int
 rb_w32_reparse_symlink_p(const WCHAR *path)
 {
-    VALUE wtmp = 0;
     rb_w32_reparse_buffer_t rbuf, *rp = &rbuf;
     WCHAR *wbuf;
     DWORD len;
@@ -5392,9 +5391,10 @@ rb_w32_reparse_symlink_p(const WCHAR *path)
     e = rb_w32_read_reparse_point(path, rp, sizeof(rbuf), &wbuf, &len);
     if (e == ERROR_MORE_DATA) {
         size_t size = rb_w32_reparse_buffer_size(len + 1);
-        rp = ALLOCV(wtmp, size);
+        rp = malloc(size);
+        if (!rp) return TRUE;
         e = rb_w32_read_reparse_point(path, rp, size, &wbuf, &len);
-        ALLOCV_END(wtmp);
+        free(rp);
     }
     switch (e) {
       case 0:
@@ -5455,32 +5455,37 @@ rb_w32_read_reparse_point(const WCHAR *path, rb_w32_reparse_buffer_t *rp,
 static ssize_t
 w32_readlink(UINT cp, const char *path, char *buf, size_t bufsize)
 {
-    VALUE rp_buf, rp_buf_bigger = 0;
     DWORD len = MultiByteToWideChar(cp, 0, path, -1, NULL, 0);
     size_t size = rb_w32_reparse_buffer_size(bufsize);
     WCHAR *wname;
-    WCHAR *wpath = ALLOCV(rp_buf, sizeof(WCHAR) * len + size);
-    rb_w32_reparse_buffer_t *rp = (void *)(wpath + len);
+    WCHAR *wpath = malloc(sizeof(WCHAR) * len + size);
+    rb_w32_reparse_buffer_t *rp, *rp_bigger = NULL;
     ssize_t ret;
     int e;
 
+    if (!wpath) return -1;
+    rp = (void *)(wpath + len);
     MultiByteToWideChar(cp, 0, path, -1, wpath, len);
     e = rb_w32_read_reparse_point(wpath, rp, size, &wname, &len);
     if (e == ERROR_MORE_DATA) {
         size = rb_w32_reparse_buffer_size(len + 1);
-        rp = ALLOCV(rp_buf_bigger, size);
+        rp = rp_bigger = malloc(size);
+        if (!rp) {
+            free(wpath);
+            return -1;
+        }
         e = rb_w32_read_reparse_point(wpath, rp, size, &wname, &len);
     }
     if (e) {
-        ALLOCV_END(rp_buf);
-        ALLOCV_END(rp_buf_bigger);
+        free(wpath);
+        free(rp_bigger);
         errno = e == -1 ? EINVAL : map_errno(e);
         return -1;
     }
     len = lstrlenW(wname);
     ret = WideCharToMultiByte(cp, 0, wname, len, buf, bufsize, NULL, NULL);
-    ALLOCV_END(rp_buf);
-    ALLOCV_END(rp_buf_bigger);
+    free(wpath);
+    free(rp_bigger);
     if (!ret) {
         ret = bufsize;
     }
