@@ -1642,12 +1642,12 @@ convertible_p(const rb_transcoder *tr, const unsigned char *str, size_t len)
 {
     rb_transcoding *tc = rb_transcoding_open_by_transcoder(tr, 0);
     const unsigned char *end = str + len;
-    unsigned char buf[256], *out;
+    unsigned char buf[256], *out, *const buf_end = &buf[numberof(buf)];
     rb_econv_result_t res;
 
     do {
         out = buf;
-        res = rb_transcoding_convert(tc, &str, end, &out, buf+sizeof(buf), 0);
+        res = rb_transcoding_convert(tc, &str, end, &out, buf_end, 0);
     } while (res == econv_destination_buffer_full);
     rb_transcoding_close(tc);
     return res == econv_finished;
