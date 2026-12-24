@@ -25,6 +25,7 @@
 
 #include "id.h"
 #include "internal.h"
+#include "internal/array.h"
 #include "internal/bignum.h"
 #include "internal/complex.h"
 #include "internal/gc.h"
@@ -5319,6 +5320,11 @@ big2str_base_poweroftwo(VALUE x, int base)
     return result;
 }
 
+/* Integer#digits: chunks up to this many BDIGITs (also the size of the pieces of the divide and
+ * conquer), the simple loop below that many digits of the base. */
+#define BIG_DIGITS_CHUNKS_MAX_LEN 32
+#define BIG_DIGITS_SPLIT_DIGITS 12
+
 #if USE_GMP
 /* The room mpn_get_str() wants for xn limbs: the digits of the largest number of xn limbs and
  * one more.  A limb has at most m + 1 digits for base**m in a BDIGIT. */
@@ -5331,7 +5337,70 @@ mpn_get_str_room(size_t xn, int base)
         rb_raise(rb_eRangeError, "bignum too big to convert into digits");
     return xn * (m + 1) + 1;
 }
+
+static VALUE
+big_digits_gmp(VALUE num, int base)
+{
+    const BDIGIT *xds = BDIGITS(num);
+    size_t xn = BIGNUM_LEN(num), len, i;
+    VALUE tmpv = 0, bufv, digits;
+    BDIGIT *tmp;
+    unsigned char *buf;
+
+    RUBY_ASSERT(2 <= base && base <= GMP_STR_BASE_MAX);
+    BARY_TRUNC(xds, xn);
+    RUBY_ASSERT(0 < xn);
+    if (POW2_P(base)) {
+        tmp = (BDIGIT *)xds; /* mpn_get_str() keeps its input in a power of 2 base */
+    }
+    else {
+        tmp = ALLOCV_N(BDIGIT, tmpv, xn);
+        MEMCPY(tmp, xds, BDIGIT, xn); /* mpn_get_str() destroys its input */
+    }
+    buf = ALLOCV_N(unsigned char, bufv, mpn_get_str_room(xn, base));
+    len = mpn_get_str(buf, base, (mp_limb_t *)tmp, xn);
+    if (tmpv)
+        ALLOCV_END(tmpv);
+    digits = rb_ary_new_capa((long)len);
+    RARRAY_PTR_USE(digits, ptr, {
+        for (i = 0; i < len; i++)
+            ptr[i] = INT2FIX(buf[len - 1 - i]);
+    });
+    rb_ary_set_len(digits, (long)len);
+    ALLOCV_END(bufv);
+    RB_GC_GUARD(num);
+    return digits;
+}
 #endif
+
+/* Appends the digits of a positive Bignum in a base of one BDIGIT to the Array digits. */
+static void
+big_digits_by_chunks(VALUE digits, VALUE num, BDIGIT base)
+{
+    const BDIGIT *xds0 = BDIGITS(num);
+    size_t xn = BIGNUM_LEN(num);
+    BDIGIT chunk_pow, *xds, r;
+    int m, j;
+    VALUE tmpv;
+
+    RUBY_ASSERT(RB_BIGNUM_TYPE_P(num) && BIGNUM_POSITIVE_P(num) && 2 <= base);
+    chunk_pow = maxpow_in_bdigit(base, &m);
+    BARY_TRUNC(xds0, xn);
+    RUBY_ASSERT(0 < xn);
+    xds = ALLOCV_N(BDIGIT, tmpv, xn);
+    MEMCPY(xds, xds0, BDIGIT, xn);
+    for (;;) {
+        r = bigdivrem_single(xds, xds, xn, chunk_pow);
+        BARY_TRUNC(xds, xn);
+        if (xn == 0) break;
+        for (j = 0; j < m; j++, r /= base)
+            rb_ary_push(digits, ULL2NUM((unsigned LONG_LONG)(r % base)));
+    }
+    for (; r; r /= base)
+        rb_ary_push(digits, ULL2NUM((unsigned LONG_LONG)(r % base)));
+    ALLOCV_END(tmpv);
+    RB_GC_GUARD(num);
+}
 
 static bool
 bary_pow2_p(const BDIGIT *yds, size_t yn)
@@ -5343,6 +5412,361 @@ bary_pow2_p(const BDIGIT *yds, size_t yn)
         if (yds[i]) return false;
     }
     return true;
+}
+
+/* Whether base is a power of 2, 2**(w * BITSPERDIG + b) with b < BITSPERDIG; then *w and *b. */
+static bool
+base_pow2_p(VALUE base, size_t *w, int *b)
+{
+    if (FIXNUM_P(base)) {
+        unsigned long v = FIX2ULONG(base);
+        if (!POW2_P(v)) return false;
+        *w = (size_t)(bit_length(v) - 1) / BITSPERDIG;
+        *b = (bit_length(v) - 1) % BITSPERDIG;
+    }
+    else {
+        const BDIGIT *ds = BDIGITS(base);
+        size_t n = BIGNUM_LEN(base);
+        BARY_TRUNC(ds, n);
+        if (!bary_pow2_p(ds, n)) return false;
+        *w = n - 1;
+        *b = bit_length(ds[n - 1]) - 1;
+    }
+    return true;
+}
+
+static bool
+single_bdigit_p(VALUE n, BDIGIT *d)
+{
+    if (FIXNUM_P(n)) {
+        unsigned long v = FIX2ULONG(n);
+        if (BDIGMAX < v) return false;
+        *d = (BDIGIT)v;
+        return true;
+    }
+    else {
+        const BDIGIT *ds = BDIGITS(n);
+        size_t len = BIGNUM_LEN(n);
+        BARY_TRUNC(ds, len);
+        if (len != 1) return false;
+        *d = ds[0];
+        return true;
+    }
+}
+
+/* The Integer of the non-negative digits ds[0 .. n): a Fixnum, without a Bignum, when it fits. */
+static VALUE
+bary2num(const BDIGIT *ds, size_t n)
+{
+    VALUE z;
+
+    BARY_TRUNC(ds, n);
+    if (n <= SIZEOF_LONG / SIZEOF_BDIGIT) {
+        unsigned long v = 0;
+        size_t i;
+        for (i = 0; i < n; i++)
+            v |= (unsigned long)ds[i] << (i * BITSPERDIG);
+        if (v <= FIXNUM_MAX)
+            return LONG2FIX((long)v);
+    }
+    z = bignew(n, 1);
+    MEMCPY(BDIGITS(z), ds, BDIGIT, n);
+    return z;
+}
+
+/* The bit position *sw * BITSPERDIG + *so advanced by w * BITSPERDIG + b. */
+static inline void
+bit_position_add(size_t *sw, int *so, size_t w, int b)
+{
+    *sw += w;
+    *so += b;
+    if (BITSPERDIG <= *so) {
+        *so -= BITSPERDIG;
+        (*sw)++;
+    }
+}
+
+/* The digits in base 2**(w * BITSPERDIG + b): the bit fields of num. */
+static VALUE
+big_digits_pow2(VALUE num, size_t w, int b)
+{
+    const BDIGIT *ds = BDIGITS(num);
+    size_t n = BIGNUM_LEN(num), zn = w + (b != 0), count, sw, i, j;
+    int so;
+    VALUE tmpv, fdsv = 0, *words, digits;
+    BDIGIT *fds = NULL;
+
+    if (w <= (size_t)bit_length(FIXNUM_MAX) / BITSPERDIG &&
+        w * BITSPERDIG + b <= (size_t)bit_length(FIXNUM_MAX)) {
+        /* every digit is a Fixnum: packed into the Array itself */
+        const int flags = INTEGER_PACK_LSWORD_FIRST | INTEGER_PACK_NATIVE_BYTE_ORDER;
+        const size_t bits = w * BITSPERDIG + b, nails = sizeof(VALUE) * CHAR_BIT - bits;
+        size_t numwords = rb_absint_numwords(num, bits, NULL);
+        digits = rb_ary_new_capa((long)numwords);
+        RARRAY_PTR_USE(digits, ptr, {
+            rb_integer_pack(num, ptr, numwords, sizeof(VALUE), nails, flags);
+            for (i = 0; i < numwords; i++)
+                ptr[i] = LONG2FIX((long)ptr[i]);
+        });
+        rb_ary_set_len(digits, (long)numwords);
+        return digits;
+    }
+
+    BARY_TRUNC(ds, n);
+    /* digit i starts at bit sw * BITSPERDIG + so; the digits are those starting below the top */
+    if (w <= (SIZE_MAX - BITSPERDIG) / BITSPERDIG) {
+        count = rb_absint_numwords(num, w * BITSPERDIG + b, NULL);
+    }
+    else {
+        /* (the bits of num - 1) / (the bits of a digit) + 1 */
+        VALUE bits = rb_int_plus(rb_int_mul(SIZET2NUM(w), INT2FIX(BITSPERDIG)), INT2FIX(b));
+        VALUE q = rb_int_idiv(rb_int_minus(rb_big_bit_length(num), INT2FIX(1)), bits);
+        count = NUM2SIZET(rb_int_plus(q, INT2FIX(1)));
+    }
+    words = ALLOCV_N(VALUE, tmpv, count);
+    if (b == 0) {
+        /* base (2**BITSPERDIG)**w: digit i is the w BDIGITs from i * w */
+        for (i = 0, sw = 0; i < count; i++, sw += w) {
+            if (w == 1) {
+                words[i] = ULL2NUM((unsigned LONG_LONG)ds[sw]);
+            }
+            else {
+                size_t zl = w < n - sw ? w : n - sw; /* the BDIGITs of num from sw on, at most */
+                words[i] = bary2num(ds + sw, zl);
+            }
+        }
+    }
+    else {
+        if (zn > 1)
+            fds = ALLOCV_N(BDIGIT, fdsv, zn < n ? zn : n); /* a digit of more than one BDIGIT */
+        for (i = 0, sw = 0, so = 0; i < count; i++, bit_position_add(&sw, &so, w, b)) {
+            if (zn == 1) {
+                BDIGIT lo = ds[sw], hi = sw + 1 < n ? ds[sw + 1] : 0;
+                BDIGIT d = so ? bdigit_funnel_right(hi, lo, so) : lo;
+                d &= ((BDIGIT)1 << b) - 1;
+                words[i] = ULL2NUM((unsigned LONG_LONG)d);
+            }
+            else {
+                size_t zl = zn < n - sw ? zn : n - sw; /* the BDIGITs of num from sw on, at most */
+                for (j = 0; j < zl; j++) {
+                    BDIGIT lo = ds[sw + j], hi = sw + j + 1 < n ? ds[sw + j + 1] : 0;
+                    fds[j] = so ? bdigit_funnel_right(hi, lo, so) : lo;
+                }
+                if (zl == zn) fds[zn - 1] &= ((BDIGIT)1 << b) - 1;
+                words[i] = bary2num(fds, zl);
+            }
+        }
+        ALLOCV_END(fdsv);
+    }
+    digits = rb_ary_new_from_values(count, words);
+    ALLOCV_END(tmpv);
+    RB_GC_GUARD(num);
+    return digits;
+}
+
+static VALUE
+big_digits_simple(VALUE num, VALUE base)
+{
+    VALUE digits = rb_ary_new();
+
+    while (!FIXNUM_P(num) || FIX2LONG(num) > 0) {
+        VALUE qr = rb_int_divmod(num, base);
+        rb_ary_push(digits, RARRAY_AREF(qr, 1));
+        num = RARRAY_AREF(qr, 0);
+    }
+    return digits;
+}
+
+/* Appends the digits of piece, then zeros up to min_digits digits (0: no zeros);
+ * piece < base**min_digits if min_digits is not 0. */
+static void
+big_digits_leaf(VALUE digits, VALUE piece, BDIGIT base, size_t min_digits)
+{
+    long start = RARRAY_LEN(digits);
+
+    RUBY_ASSERT(FIXNUM_P(piece) ? 0 <= FIX2LONG(piece) : BIGNUM_POSITIVE_P(piece));
+    if (FIXNUM_P(piece)) {
+        unsigned long v = FIX2ULONG(piece);
+        for (; v; v /= base)
+            rb_ary_push(digits, ULL2NUM((unsigned LONG_LONG)(v % base)));
+    }
+    else {
+        big_digits_by_chunks(digits, piece, base);
+    }
+    while (RARRAY_LEN(digits) - start < (long)min_digits)
+        rb_ary_push(digits, INT2FIX(0));
+}
+
+static size_t
+int_numdigits(VALUE x)
+{
+    RUBY_ASSERT(FIXNUM_P(x) ? 0 < FIX2LONG(x) : BIGNUM_POSITIVE_P(x));
+    if (FIXNUM_P(x)) {
+        return (bit_length(FIX2ULONG(x)) - 1) / BITSPERDIG + 1;
+    }
+    else {
+        const BDIGIT *ds = BDIGITS(x);
+        size_t n = BIGNUM_LEN(x);
+        BARY_TRUNC(ds, n);
+        RUBY_ASSERT(0 < n);
+        return n;
+    }
+}
+
+/* The digits by divide and conquer; chunk_leaves: the parts of a base of one BDIGIT end with
+ * big_digits_by_chunks(). */
+static VALUE
+big_digits_dc(VALUE num, VALUE base, bool chunk_leaves)
+{
+    VALUE bases = rb_ary_new(), digits, leaves;
+    BDIGIT b = 0;
+    size_t leaf_digits_log2 = 0, leaf_digits, nparts, i;
+
+    if (chunk_leaves && single_bdigit_p(base, &b)) {
+        size_t max_digits = BIG_DIGITS_CHUNKS_MAX_LEN * BITSPERDIG / bit_length(b);
+        while (((size_t)2 << leaf_digits_log2) <= max_digits) leaf_digits_log2++;
+    }
+    /* base**(2**j) up to the first one whose square exceeds num */
+    if (RTEST(rb_int_ge(num, base))) {
+        size_t numlen = int_numdigits(num);
+        VALUE bb = base, sq;
+        for (;;) {
+            size_t bblen = int_numdigits(bb);
+            rb_ary_push(bases, bb);
+            /* bb**2 has 2*bblen-1 digits or more, more than num if numlen < 2*bblen-1 (written
+             * without the product): then it is not computed */
+            if (numlen - bblen < bblen - 1) break;
+            sq = rb_int_mul(bb, bb);
+            if (!RTEST(rb_int_ge(num, sq))) break;
+            bb = sq;
+        }
+    }
+    digits = rb_ary_new_from_args(1, num);
+    while ((size_t)RARRAY_LEN(bases) > leaf_digits_log2) {
+        VALUE bb = rb_ary_pop(bases);
+        rb_len_t j, last_idx = RARRAY_LEN(digits) - 1;
+        for (j = last_idx; j >= 0; j--) {
+            VALUE n = RARRAY_AREF(digits, j);
+            VALUE divmod = rb_int_divmod(n, bb);
+            VALUE div = RARRAY_AREF(divmod, 0);
+            VALUE mod = RARRAY_AREF(divmod, 1);
+            if (j != last_idx || div != INT2FIX(0)) rb_ary_store(digits, 2 * j + 1,  div);
+            rb_ary_store(digits, 2 * j, mod);
+        }
+    }
+    if (leaf_digits_log2 == 0) return digits;
+
+    nparts = RARRAY_LEN(digits);
+    leaf_digits = (size_t)1 << leaf_digits_log2;
+    leaves = rb_ary_new();
+    for (i = 0; i < nparts; i++) {
+        bool highest_p = i + 1 == nparts;
+        big_digits_leaf(leaves, RARRAY_AREF(digits, i), b, highest_p ? 0 : leaf_digits);
+    }
+    return leaves;
+}
+
+NOINLINE(static VALUE big_digits(VALUE num, VALUE base));
+static VALUE
+big_digits(VALUE num, VALUE base)
+{
+    VALUE ndigits;
+    BDIGIT b;
+    size_t pw;
+    int pb;
+
+    RUBY_ASSERT(RB_BIGNUM_TYPE_P(num) && BIGNUM_POSITIVE_P(num));
+    RUBY_ASSERT(RTEST(rb_int_ge(base, INT2FIX(2))));
+    RUBY_ASSERT(RTEST(rb_big_ge(num, base)));
+
+#if USE_GMP
+    if (FIXNUM_P(base) && FIX2LONG(base) <= GMP_STR_BASE_MAX)
+        return big_digits_gmp(num, (int)FIX2LONG(base));
+#endif
+
+    if (base_pow2_p(base, &pw, &pb))
+        return big_digits_pow2(num, pw, pb);
+
+    if (single_bdigit_p(base, &b) && BIGNUM_LEN(num) <= BIG_DIGITS_CHUNKS_MAX_LEN) {
+        VALUE digits = rb_ary_new();
+        big_digits_by_chunks(digits, num, b);
+        return digits;
+    }
+
+    ndigits = rb_int_div(rb_int_bit_length(num), rb_int_bit_length(base));
+    if (FIXNUM_P(ndigits) && FIX2LONG(ndigits) < BIG_DIGITS_SPLIT_DIGITS)
+        return big_digits_simple(num, base);
+
+    return big_digits_dc(num, base, true);
+}
+
+/* The digits of a non-negative num in base (2 or more), the least significant first;
+ * num or base is a Bignum. */
+VALUE
+rb_big_digits(VALUE num, VALUE base)
+{
+    RUBY_ASSERT(RB_BIGNUM_TYPE_P(num) || RB_BIGNUM_TYPE_P(base));
+    RUBY_ASSERT(RTEST(rb_int_ge(num, INT2FIX(0))) && RTEST(rb_int_ge(base, INT2FIX(2))));
+
+    if (FIXNUM_P(num) ||
+        (!FIXNUM_P(base) &&
+         bary_cmp(BDIGITS(num), BIGNUM_LEN(num), BDIGITS(base), BIGNUM_LEN(base)) < 0)) {
+        RUBY_ASSERT(RTEST(rb_int_gt(base, num)));
+        return rb_ary_new_from_args(1, num);
+    }
+
+    return big_digits(num, base);
+}
+
+/* For the tests (ext/-test-/bignum): each way to get the digits;
+ * Qnil if it does not apply to the base. */
+#if USE_GMP
+VALUE
+rb_big_digits_gmp(VALUE num, VALUE base)
+{
+    if (!FIXNUM_P(base) || GMP_STR_BASE_MAX < FIX2LONG(base)) return Qnil;
+    return big_digits_gmp(num, (int)FIX2LONG(base));
+}
+#endif
+
+VALUE
+rb_big_digits_pow2(VALUE num, VALUE base)
+{
+    size_t w;
+    int b;
+    if (!base_pow2_p(base, &w, &b)) return Qnil;
+    return big_digits_pow2(num, w, b);
+}
+
+VALUE
+rb_big_digits_chunks(VALUE num, VALUE base)
+{
+    BDIGIT b;
+    VALUE digits;
+    if (!single_bdigit_p(base, &b)) return Qnil;
+    digits = rb_ary_new();
+    big_digits_by_chunks(digits, num, b);
+    return digits;
+}
+
+VALUE
+rb_big_digits_simple(VALUE num, VALUE base)
+{
+    return big_digits_simple(num, base);
+}
+
+VALUE
+rb_big_digits_dc(VALUE num, VALUE base)
+{
+    return big_digits_dc(num, base, false);
+}
+
+VALUE
+rb_big_digits_dcc(VALUE num, VALUE base)
+{
+    BDIGIT b;
+    if (!single_bdigit_p(base, &b)) return Qnil;
+    return big_digits_dc(num, base, true);
 }
 
 VALUE

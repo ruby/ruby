@@ -265,6 +265,12 @@ VALUE rb_big_mul_toom3(VALUE x, VALUE y);
 VALUE rb_big_sq_fast(VALUE x);
 VALUE rb_big_divrem_normal(VALUE x, VALUE y);
 VALUE rb_big2str_poweroftwo(VALUE x, int base);
+VALUE rb_big_digits(VALUE num, VALUE base);
+VALUE rb_big_digits_pow2(VALUE num, VALUE base);
+VALUE rb_big_digits_chunks(VALUE num, VALUE base);
+VALUE rb_big_digits_simple(VALUE num, VALUE base);
+VALUE rb_big_digits_dc(VALUE num, VALUE base);
+VALUE rb_big_digits_dcc(VALUE num, VALUE base);
 VALUE rb_big2str_generic(VALUE x, int base);
 VALUE rb_str2big_poweroftwo(VALUE arg, int base, int badcheck);
 VALUE rb_str2big_normal(VALUE arg, int base, int badcheck);
@@ -273,6 +279,7 @@ VALUE rb_str2big_karatsuba(VALUE arg, int base, int badcheck);
 VALUE rb_big_mul_gmp(VALUE x, VALUE y);
 VALUE rb_big_divrem_gmp(VALUE x, VALUE y);
 VALUE rb_big2str_gmp(VALUE x, int base);
+VALUE rb_big_digits_gmp(VALUE num, VALUE base);
 VALUE rb_str2big_gmp(VALUE arg, int base, int badcheck);
 #endif
 RUBY_SYMBOL_EXPORT_END
