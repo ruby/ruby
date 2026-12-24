@@ -1548,6 +1548,7 @@ bsock_recvmsg_internal(VALUE sock,
         dat_str = rb_str_tmp_new(maxdatlen);
     else
         rb_str_resize(dat_str, maxdatlen);
+    rb_str_make_heap(dat_str);
     datbuf = RSTRING_PTR(dat_str);
 
 #if defined(HAVE_STRUCT_MSGHDR_MSG_CONTROL)
@@ -1555,6 +1556,7 @@ bsock_recvmsg_internal(VALUE sock,
         ctl_str = rb_str_tmp_new(maxctllen);
     else
         rb_str_resize(ctl_str, maxctllen);
+    rb_str_make_heap(ctl_str);
     ctlbuf = RSTRING_PTR(ctl_str);
 #endif
 
