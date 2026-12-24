@@ -721,13 +721,15 @@ module Bundler
 
     def to_array(value)
       return [] unless value
-      # These are group names, compared with the UTF-8 ones in the Gemfile.
-      # Without a UTF-8 locale, ENV and the config give BINARY.
-      if value.encoding == Encoding::BINARY
-        utf8 = value.dup.force_encoding(Encoding::UTF_8)
-        value = utf8 if utf8.valid_encoding?
+      value.tr(" ", ":").split(":").map do |name|
+        # These are group names, compared with the UTF-8 ones in the Gemfile.
+        # Without a UTF-8 locale, ENV and the config give BINARY.
+        if name.encoding == Encoding::BINARY
+          utf8 = name.dup.force_encoding(Encoding::UTF_8)
+          name = utf8 if utf8.valid_encoding?
+        end
+        name.to_sym
       end
-      value.tr(" ", ":").split(":").map(&:to_sym)
     end
 
     def array_to_s(array)
@@ -840,7 +842,7 @@ module Bundler
       SharedHelpers.filesystem_access(config_file, :read) do |file|
         valid_file = file.exist? && !file.size.zero?
         return {} unless valid_file
-        (serializer_class.load(SharedHelpers.read_in_env_encoding(file)) || {}).inject({}) do |config, (k, v)|
+        SharedHelpers.load_yaml(SharedHelpers.read_in_env_encoding(file)).inject({}) do |config, (k, v)|
           k = k.dup
           k << "/" if /https?:/i.match?(k) && !k.end_with?("/", "__#{FALLBACK_TIMEOUT_URI_OPTION.upcase}")
           k.gsub!(".", "__")
@@ -861,12 +863,6 @@ module Bundler
           config
         end
       end
-    end
-
-    def serializer_class
-      # See lib/rubygems/yaml_serializer/core.rb.
-      require_relative "../rubygems/yaml_serializer/core"
-      Gem::YAMLSerializer
     end
 
     FALLBACK_TIMEOUT_URI_OPTION = "fallback_timeout"

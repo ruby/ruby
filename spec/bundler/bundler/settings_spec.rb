@@ -33,6 +33,27 @@ RSpec.describe Bundler::Settings do
     expect(config.read).to include("BUNDLE_JOBS")
   end
 
+  it "round-trips values when RubyGems replaces the serializer" do
+    require "rubygems/yaml_serializer"
+    # What RubyGems < 4.1 does when it reads a gemrc.
+    allow(Gem::YAMLSerializer).to receive(:load).and_raise("replaced")
+    allow(Gem::YAMLSerializer).to receive(:dump).and_raise("replaced")
+
+    settings.set_local("build.foo", "--with-a\n--with-b")
+    settings.set_local("mirror.http://[::1]:8080/", "http://[::1]:9292/")
+    described_class.new(bundled_app).set_local("jobs", "2")
+
+    reloaded = described_class.new(bundled_app)
+    expect(reloaded["build.foo"]).to eq("--with-a\n--with-b")
+    expect(reloaded.mirror_for("http://[::1]:8080/").to_s).to eq("http://[::1]:9292/")
+  end
+
+  it "matches the valid group names in a list with an invalid one without a UTF-8 locale" do
+    settings.temporary(without: "テスト:caf\xE9".b) do
+      expect(settings[:without]).to eq([:テスト, "caf\xE9".b.to_sym])
+    end
+  end
+
   describe "load_config" do
     let(:hash) do
       {

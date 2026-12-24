@@ -137,13 +137,17 @@ module Bundler
       content
     end
 
-    # Calls the emitter directly, because a gemrc makes RubyGems < 4.1 load its
-    # own serializer over the one shipped with Bundler, and that one writes
-    # non-ASCII values as escapes that it does not decode.
+    # These use the parser and the emitter directly, because a gemrc makes
+    # RubyGems < 4.1 replace Gem::YAMLSerializer.load and .dump with its own
+    # minimal ones. Those write non-ASCII values as escapes that they do not
+    # decode, and cannot read all of what the emitter writes.
+    def load_yaml(content)
+      require_yaml_serializer
+      Gem::YAMLSerializer::Builder.new.build(Gem::YAMLSerializer::Parser.new(content).parse) || {}
+    end
+
     def dump_yaml(hash)
-      # See lib/rubygems/yaml_serializer/core.rb.
-      require_relative "../rubygems/yaml_serializer/core"
-      require_relative "../rubygems/yaml_serializer/emitter" unless defined?(Gem::YAMLSerializer::Emitter)
+      require_yaml_serializer
       Gem::YAMLSerializer::Emitter.new.emit(hash)
     end
 
@@ -268,6 +272,17 @@ module Bundler
     end
 
     private
+
+    def require_yaml_serializer
+      # See lib/rubygems/yaml_serializer/core.rb, which does nothing when
+      # RubyGems < 4.1 has already defined the module.
+      require_relative "../rubygems/yaml_serializer/core"
+      return if defined?(Gem::YAMLSerializer::Emitter)
+
+      %w[psych_errors nodes parser builder emitter].each do |file|
+        require_relative "../rubygems/yaml_serializer/#{file}"
+      end
+    end
 
     def validate_bundle_path
       path_separator = Bundler.rubygems.path_separator
