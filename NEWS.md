@@ -473,7 +473,7 @@ They are still available on rubygems.org and can be installed with
 * test-unit 3.8.0
   * 3.7.5 to [3.7.6][test-unit-3.7.6], [3.7.7][test-unit-3.7.7], [3.7.8][test-unit-3.7.8], [3.7.9][test-unit-3.7.9], [3.8.0][test-unit-3.8.0]
 * rexml 3.5.2
-  * 3.4.4 to [v3.4.5][rexml-v3.4.5], [v3.4.6][rexml-v3.4.6], [v3.4.7][rexml-v3.4.7], [v3.4.8][rexml-v3.4.8], [v3.4.9][rexml-v3.4.9], [v3.5.0][rexml-v3.5.0]
+  * 3.4.4 to [v3.4.5][rexml-v3.4.5], [v3.4.6][rexml-v3.4.6], [v3.4.7][rexml-v3.4.7], [v3.4.8][rexml-v3.4.8], [v3.4.9][rexml-v3.4.9], [v3.5.0][rexml-v3.5.0], [v3.5.1][rexml-v3.5.1], [v3.5.2][rexml-v3.5.2]
 * rss 0.3.4
   * 0.3.2 to [0.3.3][rss-0.3.3], [0.3.4][rss-0.3.4]
 * net-imap 0.7.0
@@ -481,7 +481,7 @@ They are still available on rubygems.org and can be installed with
 * net-smtp 0.5.2
   * 0.5.1 to [v0.5.2][net-smtp-v0.5.2]
 * rbs 4.4.0
-  * 3.10.0 to [v3.10.1][rbs-v3.10.1], [v3.10.2][rbs-v3.10.2], [v3.10.3][rbs-v3.10.3], [v3.10.4][rbs-v3.10.4], [v4.0.0.dev.1][rbs-v4.0.0.dev.1], [v4.0.0.dev.2][rbs-v4.0.0.dev.2], [v4.0.0.dev.3][rbs-v4.0.0.dev.3], [v4.0.0.dev.4][rbs-v4.0.0.dev.4], [v4.0.0.dev.5][rbs-v4.0.0.dev.5], [v4.0.0][rbs-v4.0.0], [v4.0.1.dev.1][rbs-v4.0.1.dev.1], [v4.0.1.dev.2][rbs-v4.0.1.dev.2], [v4.0.1][rbs-v4.0.1], [v4.0.2][rbs-v4.0.2], [v4.0.3][rbs-v4.0.3], [v4.1.0.pre.1][rbs-v4.1.0.pre.1], [v4.1.0.pre.2][rbs-v4.1.0.pre.2], [v4.1.0][rbs-v4.1.0], [v4.1.1.pre.1][rbs-v4.1.1.pre.1], [v4.1.1][rbs-v4.1.1], [v4.1.2][rbs-v4.1.2], [v4.1.3][rbs-v4.1.3], [v4.2.0.pre.1][rbs-v4.2.0.pre.1], [v4.2.0][rbs-v4.2.0], [v4.2.1.pre.1][rbs-v4.2.1.pre.1], [v4.3.0.pre.1][rbs-v4.3.0.pre.1], [v4.3.0.pre.2][rbs-v4.3.0.pre.2], [v4.3.0][rbs-v4.3.0]
+  * 3.10.0 to [v3.10.1][rbs-v3.10.1], [v3.10.2][rbs-v3.10.2], [v3.10.3][rbs-v3.10.3], [v3.10.4][rbs-v3.10.4], [v4.0.0.dev.1][rbs-v4.0.0.dev.1], [v4.0.0.dev.2][rbs-v4.0.0.dev.2], [v4.0.0.dev.3][rbs-v4.0.0.dev.3], [v4.0.0.dev.4][rbs-v4.0.0.dev.4], [v4.0.0.dev.5][rbs-v4.0.0.dev.5], [v4.0.0][rbs-v4.0.0], [v4.0.1.dev.1][rbs-v4.0.1.dev.1], [v4.0.1.dev.2][rbs-v4.0.1.dev.2], [v4.0.1][rbs-v4.0.1], [v4.0.2][rbs-v4.0.2], [v4.0.3][rbs-v4.0.3], [v4.1.0.pre.1][rbs-v4.1.0.pre.1], [v4.1.0.pre.2][rbs-v4.1.0.pre.2], [v4.1.0][rbs-v4.1.0], [v4.1.1.pre.1][rbs-v4.1.1.pre.1], [v4.1.1][rbs-v4.1.1], [v4.1.2][rbs-v4.1.2], [v4.1.3][rbs-v4.1.3], [v4.2.0.pre.1][rbs-v4.2.0.pre.1], [v4.2.0][rbs-v4.2.0], [v4.2.1.pre.1][rbs-v4.2.1.pre.1], [v4.3.0.pre.1][rbs-v4.3.0.pre.1], [v4.3.0.pre.2][rbs-v4.3.0.pre.2], [v4.3.0][rbs-v4.3.0], [v4.4.0.pre.1][rbs-v4.4.0.pre.1], [v4.4.0.pre.2][rbs-v4.4.0.pre.2], [v4.4.0.pre.3][rbs-v4.4.0.pre.3], [v4.4.0][rbs-v4.4.0]
 * typeprof 0.33.3
 * debug 1.13.3
   * 1.11.1 to [v1.11.2][debug-v1.11.2], [v1.12.0][debug-v1.12.0], [v1.13.0][debug-v1.13.0], [v1.13.1][debug-v1.13.1], [v1.13.2][debug-v1.13.2], [v1.13.3][debug-v1.13.3]
@@ -491,14 +491,15 @@ They are still available on rubygems.org and can be installed with
 * resolv-replace 0.2.0
   * 0.1.1 to [v0.2.0][resolv-replace-v0.2.0]
 * rinda 0.2.1
+  * 0.2.0 to [v0.2.1][rinda-v0.2.1]
 * drb 2.3.2
-  * 2.2.3 to [v2.3.0][drb-v2.3.0]
+  * 2.2.3 to [v2.3.0][drb-v2.3.0], [v2.3.1][drb-v2.3.1], [v2.3.2][drb-v2.3.2]
 * nkf 0.3.0
   * 0.2.0 to [v0.3.0][nkf-v0.3.0]
 * syslog 0.4.0
   * 0.3.0 to [v0.4.0][syslog-v0.4.0]
-* csv 3.3.8
-  * 3.3.5 to [v3.3.6][csv-v3.3.6], [v3.3.7][csv-v3.3.7]
+* csv 3.3.9
+  * 3.3.5 to [v3.3.6][csv-v3.3.6], [v3.3.7][csv-v3.3.7], [v3.3.8][csv-v3.3.8], [v3.3.9][csv-v3.3.9]
 * repl_type_completor 0.1.18
   * 0.1.12 to [v0.1.13][repl_type_completor-v0.1.13], [v0.1.14][repl_type_completor-v0.1.14], [v0.1.15][repl_type_completor-v0.1.15], [v0.1.16][repl_type_completor-v0.1.16], [v0.1.17][repl_type_completor-v0.1.17]
 * pstore 0.3.0
@@ -1452,6 +1453,8 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
 [rexml-v3.4.8]: https://github.com/ruby/rexml/releases/tag/v3.4.8
 [rexml-v3.4.9]: https://github.com/ruby/rexml/releases/tag/v3.4.9
 [rexml-v3.5.0]: https://github.com/ruby/rexml/releases/tag/v3.5.0
+[rexml-v3.5.1]: https://github.com/ruby/rexml/releases/tag/v3.5.1
+[rexml-v3.5.2]: https://github.com/ruby/rexml/releases/tag/v3.5.2
 [rss-0.3.3]: https://github.com/ruby/rss/releases/tag/0.3.3
 [rss-0.3.4]: https://github.com/ruby/rss/releases/tag/0.3.4
 [net-imap-v0.6.3]: https://github.com/ruby/net-imap/releases/tag/v0.6.3
@@ -1493,6 +1496,10 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
 [rbs-v4.3.0.pre.1]: https://github.com/ruby/rbs/releases/tag/v4.3.0.pre.1
 [rbs-v4.3.0.pre.2]: https://github.com/ruby/rbs/releases/tag/v4.3.0.pre.2
 [rbs-v4.3.0]: https://github.com/ruby/rbs/releases/tag/v4.3.0
+[rbs-v4.4.0.pre.1]: https://github.com/ruby/rbs/releases/tag/v4.4.0.pre.1
+[rbs-v4.4.0.pre.2]: https://github.com/ruby/rbs/releases/tag/v4.4.0.pre.2
+[rbs-v4.4.0.pre.3]: https://github.com/ruby/rbs/releases/tag/v4.4.0.pre.3
+[rbs-v4.4.0]: https://github.com/ruby/rbs/releases/tag/v4.4.0
 [debug-v1.11.2]: https://github.com/ruby/debug/releases/tag/v1.11.2
 [debug-v1.12.0]: https://github.com/ruby/debug/releases/tag/v1.12.0
 [debug-v1.13.0]: https://github.com/ruby/debug/releases/tag/v1.13.0
@@ -1505,11 +1512,16 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
 [bigdecimal-v4.1.3]: https://github.com/ruby/bigdecimal/releases/tag/v4.1.3
 [bigdecimal-v4.1.4]: https://github.com/ruby/bigdecimal/releases/tag/v4.1.4
 [resolv-replace-v0.2.0]: https://github.com/ruby/resolv-replace/releases/tag/v0.2.0
+[rinda-v0.2.1]: https://github.com/ruby/rinda/releases/tag/v0.2.1
 [drb-v2.3.0]: https://github.com/ruby/drb/releases/tag/v2.3.0
+[drb-v2.3.1]: https://github.com/ruby/drb/releases/tag/v2.3.1
+[drb-v2.3.2]: https://github.com/ruby/drb/releases/tag/v2.3.2
 [nkf-v0.3.0]: https://github.com/ruby/nkf/releases/tag/v0.3.0
 [syslog-v0.4.0]: https://github.com/ruby/syslog/releases/tag/v0.4.0
 [csv-v3.3.6]: https://github.com/ruby/csv/releases/tag/v3.3.6
 [csv-v3.3.7]: https://github.com/ruby/csv/releases/tag/v3.3.7
+[csv-v3.3.8]: https://github.com/ruby/csv/releases/tag/v3.3.8
+[csv-v3.3.9]: https://github.com/ruby/csv/releases/tag/v3.3.9
 [repl_type_completor-v0.1.13]: https://github.com/ruby/repl_type_completor/releases/tag/v0.1.13
 [repl_type_completor-v0.1.14]: https://github.com/ruby/repl_type_completor/releases/tag/v0.1.14
 [repl_type_completor-v0.1.15]: https://github.com/ruby/repl_type_completor/releases/tag/v0.1.15
