@@ -137,6 +137,15 @@ pub struct RepeatRange {
 #[derive(Clone, Debug)]
 pub struct Regex {
     pub program: Box<[u8]>,
+    pub(crate) cache_plan: std::sync::OnceLock<Box<crate::exec::CachePlan>>,
+    /// A bit per offset of `program`, set at the OP_PUSH of each loop that
+    /// `exec::is_char_loop` accepts. Not part of `regex_t`.
+    pub char_loops: Box<[u64]>,
+    /// Offset of X in a program matching just X+, or zero.
+    pub(crate) char_plus: usize,
+    /// For searches of long strings, made on first use.
+    pub(crate) table: std::sync::OnceLock<Option<Box<SearchTable>>>,
+    pub(crate) byte_steps: Option<Box<[crate::exec::ByteStep]>>,
     pub(crate) line_filter: Option<Box<LineFilter>>,
     pub(crate) reads_captures: bool,
     pub(crate) depends_on_start: bool,
@@ -163,6 +172,12 @@ pub struct Regex {
     pub(crate) skip: std::sync::OnceLock<Box<[u8; ONIG_CHAR_TABLE_SIZE]>>,
     pub dmin: usize,
     pub dmax: usize,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) enum SearchTable {
+    /// The class of a program that matches just X+.
+    Class(crate::exec::Bmp),
 }
 
 #[derive(Clone, Debug, Default)]
@@ -205,6 +220,11 @@ impl Regex {
                 Box::new(std::array::from_fn(|i| u8::from(self.map().at(i as u32))))
             }
         })
+    }
+
+    #[inline]
+    pub fn is_char_loop(&self, at: usize) -> bool {
+        self.char_loops.get(at / 64).is_some_and(|w| (w >> (at % 64)) & 1 != 0)
     }
 }
 
@@ -261,6 +281,7 @@ pub fn compile(
         uslist: Vec::new(),
         opt: OptResult::default(),
         opt_pool: spare.opts,
+        loop_pushes: spare.loop_pushes,
     };
     let r = match c.run(pr.root) {
         Ok(root) => Ok(c.finish(root)),
@@ -277,6 +298,7 @@ struct Spare {
     parse: ParseSpare,
     #[allow(clippy::vec_box)]
     opts: Vec<Box<NodeOptInfo>>,
+    loop_pushes: Vec<usize>,
     program: Vec<u8>,
     repeat_range: Vec<RepeatRange>,
 }
@@ -374,6 +396,8 @@ struct Compiler {
     /// small.
     #[allow(clippy::vec_box)]
     opt_pool: Vec<Box<NodeOptInfo>>,
+    /// Where the OP_PUSH of each greedy loop is, for `Regex::char_loops`.
+    loop_pushes: Vec<usize>,
 }
 
 impl Compiler {
@@ -442,6 +466,8 @@ impl Compiler {
         self.opt_pool.truncate(32);
         let mut mem_nodes = std::mem::take(&mut self.env.mem_nodes);
         mem_nodes.clear();
+        let mut loop_pushes = std::mem::take(&mut self.loop_pushes);
+        loop_pushes.clear();
         let mut program = std::mem::take(&mut self.p);
         if program.capacity() > MAX_SPARE_PROGRAM {
             program = Vec::new();
@@ -453,6 +479,7 @@ impl Compiler {
         SPARE.set(Some(Spare {
             parse: ParseSpare { nodes, mem_nodes },
             opts: std::mem::take(&mut self.opt_pool),
+            loop_pushes,
             program,
             repeat_range,
         }));
@@ -541,9 +568,29 @@ impl Compiler {
         } else {
             self.p.as_slice().into()
         };
-        Arc::new(Regex {
+        let mut char_loops = Vec::new();
+        let mut char_plus = 0;
+        for &at in self.loop_pushes.iter().rev() {
+            if crate::exec::is_char_loop(&program, at, is_find_condition(self.options), self.enc) {
+                if char_loops.is_empty() {
+                    char_loops = vec![0u64; at / 64 + 1];
+                }
+                char_loops[at / 64] |= 1 << (at % 64);
+                if matches!(self.opt.optimize, ONIG_OPTIMIZE_NONE | ONIG_OPTIMIZE_MAP)
+                    && crate::exec::is_char_plus(&program, at)
+                {
+                    char_plus = at + SIZE_OP_PUSH as usize;
+                }
+            }
+        }
+        let mut reg = Arc::new(Regex {
+            table: Default::default(),
+            byte_steps: None,
             line_filter,
             program,
+            cache_plan: std::sync::OnceLock::new(),
+            char_loops: char_loops.into_boxed_slice(),
+            char_plus,
             reads_captures: self.reads_captures,
             depends_on_start: self.depends_on_start,
             num_mem: self.num_mem,
@@ -569,7 +616,11 @@ impl Compiler {
             skip: self.opt.skip.take().map(Into::into).unwrap_or_default(),
             dmin: self.opt.dmin,
             dmax: self.opt.dmax,
-        })
+        });
+        if let Some(steps) = crate::exec::byte_steps(&reg) {
+            Arc::get_mut(&mut reg).unwrap().byte_steps = Some(steps);
+        }
+        reg
     }
 
 // ---- small accessors ----
@@ -2494,6 +2545,7 @@ impl Compiler {
                     self.compile_tree_empty_check(target, empty_info)?;
                     self.add_opcode_rel_addr(OP_JUMP, -(mod_tlen + SIZE_OP_JUMP + SIZE_OP_PUSH_IF_PEEK_NEXT))?;
                 } else {
+                    self.loop_pushes.push(self.p.len());
                     let body = self.p.len();
                     self.add_opcode_rel_addr(OP_PUSH, mod_tlen + SIZE_OP_JUMP)?;
                     if lower == 1 && tlen <= QUANTIFIER_EXPAND_LIMIT_SIZE && empty_info == 0

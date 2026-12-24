@@ -11,9 +11,11 @@
 
 pub mod ast;
 pub mod bytecode;
+mod cache_table;
 pub mod compile;
 pub mod enc;
 pub mod error;
+pub mod exec;
 pub mod names;
 pub mod parser;
 pub mod syntax;
