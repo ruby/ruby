@@ -7152,7 +7152,7 @@ rb_int_powm(int const argc, VALUE * const argv, VALUE const num)
             rb_raise(rb_eTypeError, "Integer#pow() 2nd argument not allowed unless all arguments are integers");
         }
 
-        if (rb_int_zero_p(a) && !rb_int_zero_p(b)) {
+        if (rb_int_zero_p(a) && !rb_int_zero_p(b) && !rb_int_zero_p(m)) {
             /* shortcut; 0**x => 0 except for x == 0 */
             return INT2FIX(0);
         }
