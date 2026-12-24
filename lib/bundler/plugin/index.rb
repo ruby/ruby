@@ -169,10 +169,7 @@ module Bundler
           valid_file = index_f&.exist? && !index_f.size.zero?
           break unless valid_file
 
-          data = SharedHelpers.read_in_env_encoding(index_f)
-
-          require_relative "../../rubygems/yaml_serializer/core"
-          loaded = Gem::YAMLSerializer.load(data) || {}
+          loaded = SharedHelpers.load_yaml(SharedHelpers.read_in_env_encoding(index_f))
           # Empty sections load as nil from index files written by older
           # Bundler versions, which dumped empty hashes as a bare key, and as
           # the string "{}" once a gemrc has made RubyGems < 4.1 load its
