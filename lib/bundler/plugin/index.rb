@@ -207,12 +207,11 @@ module Bundler
           "sources" => @sources,
         }
 
-        require_relative "../../rubygems/yaml_serializer/core"
         SharedHelpers.filesystem_access(index_file.dirname, :create) do |dir|
           FileUtils.mkdir_p(dir)
         end
         # Dump first, so that a failure does not leave the file truncated.
-        content = Gem::YAMLSerializer.dump(index)
+        content = SharedHelpers.dump_yaml(index)
         SharedHelpers.filesystem_access(index_file) do |index_f|
           File.open(index_f, "w") {|f| f.puts content }
         end

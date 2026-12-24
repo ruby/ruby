@@ -773,7 +773,7 @@ module Bundler
       end
 
       # Dump first, so that a failure does not leave the file truncated.
-      content = serializer_class.dump(hash)
+      content = SharedHelpers.dump_yaml(hash)
       SharedHelpers.filesystem_access(file) do |p|
         p.open("w") {|f| f.write(content) }
       end

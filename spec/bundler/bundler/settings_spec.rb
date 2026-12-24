@@ -24,6 +24,15 @@ RSpec.describe Bundler::Settings do
     end
   end
 
+  it "keeps the config file when the new settings cannot be dumped" do
+    settings.set_local("jobs", "2")
+    config = bundled_app("config")
+    allow(Bundler::SharedHelpers).to receive(:dump_yaml).and_raise(Encoding::CompatibilityError)
+
+    expect { settings.set_local("retry", "3") }.to raise_error(Encoding::CompatibilityError)
+    expect(config.read).to include("BUNDLE_JOBS")
+  end
+
   describe "load_config" do
     let(:hash) do
       {

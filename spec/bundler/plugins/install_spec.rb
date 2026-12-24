@@ -270,6 +270,20 @@ RSpec.describe "bundler plugin install" do
 
       plugin_should_be_installed("path_plugin", "other_plugin")
     end
+
+    it "keeps a non-ASCII plugin path when a gemrc is loaded without a UTF-8 locale" do
+      create_file home(".gemrc"), "gem: --no-document\n"
+      ENV["GEMRC"] = home(".gemrc").to_s
+      ENV["LC_ALL"] = "C"
+
+      build_lib "path_plugin", path: lib_path("♥/path_plugin") do |s|
+        s.write "plugins.rb"
+      end
+      bundle "plugin install path_plugin --path #{lib_path("♥/path_plugin")}"
+      bundle "plugin install foo --source https://gem.repo2"
+
+      plugin_should_be_installed("path_plugin", "foo")
+    end
   end
 
   context "Gemfile eval" do
