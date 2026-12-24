@@ -60,6 +60,11 @@ Note: We're only listing outstanding class updates.
     * `Array#pack` accepts new formats `x!` and `@!` to align the current
       offset to a byte boundary or to the ABI alignment of another
       directive. [[Feature #22185]]
+    * `Array#sort`, `Array#sort!`, `Array#sort_by!`, `Array#min`, and
+      `Array#max` now use a built-in mergesort instead of the system's
+      `qsort_r`, which is unsafe in certain cases. The order of equal
+      elements and the comparisons made, which are not guaranteed,
+      may change. [[GH-21038]] [[GH-21100]]
 
 * Dir
 
@@ -79,6 +84,15 @@ Note: We're only listing outstanding class updates.
     * `ENV.fetch_values` is added. It returns an array of values for the
       given names, raising `KeyError` for missing names unless a block is
       given. [[Feature #21781]]
+
+* Enumerable
+
+    * `Enumerable#sort`, `Enumerable#sort_by`, `Enumerable#min`,
+      `Enumerable#max`, `Enumerable#min_by`, and `Enumerable#max_by`
+      now use a built-in mergesort instead of the system's
+      `qsort_r`, which is unsafe in certain cases. The order of equal
+      elements and the comparisons made, which are not guaranteed, may
+      change. [[GH-21038]] [[GH-21100]]
 
 * Enumerator::Lazy
 
@@ -1204,6 +1218,8 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
 [GH-20137]: https://github.com/ruby/ruby/pull/20137
 [GH-20197]: https://github.com/ruby/ruby/pull/20197
 [GH-20687]: https://github.com/ruby/ruby/pull/20687
+[GH-21038]: https://github.com/ruby/ruby/pull/21038
+[GH-21100]: https://github.com/ruby/ruby/pull/21100
 [GH-net-http #355]: https://github.com/ruby/net-http/pull/355
 [GH-openssl #1061]: https://github.com/ruby/openssl/pull/1061
 [GH-openssl #1062]: https://github.com/ruby/openssl/pull/1062
