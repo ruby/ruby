@@ -4333,6 +4333,17 @@ rb_reg_preprocess(const char *p, const char *end, rb_encoding *enc,
     VALUE buf;
     int has_property = 0;
 
+    /* A plain ASCII span needs neither escape handling nor comment removal. */
+    if (end - p >= 32 && rb_enc_asciicompat(enc) &&
+        !memchr(p, '\\', end - p) && !memchr(p, '#', end - p)) {
+        int cr = ENC_CODERANGE_UNKNOWN;
+        rb_str_coderange_scan_restartable(p, end, enc, &cr);
+        if (cr == ENC_CODERANGE_7BIT) {
+            *fixed_enc = NULL;
+            return rb_str_new(p, end - p);
+        }
+    }
+
     buf = rb_str_buf_new(0);
 
     if (rb_enc_asciicompat(enc))
