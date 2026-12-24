@@ -267,6 +267,7 @@ fn main() {
         .allowlist_function("rb_int_to_s")
         .allowlist_function("rb_fix_to_s")
         .allowlist_function("rb_mod_to_s")
+        .allowlist_function("rb_f_public_send")
 
         // `ruby_value_type` is a C enum and this stops it from
         // prefixing all the members with the name of the type

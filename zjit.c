@@ -634,6 +634,7 @@ VALUE rb_false_to_s(VALUE obj);
 VALUE rb_int_to_s(int argc, VALUE *argv, VALUE x);
 VALUE rb_fix_to_s(VALUE x);
 VALUE rb_mod_to_s(VALUE klass);
+VALUE rb_f_public_send(int argc, VALUE *argv, VALUE recv);
 
 // Primitives used by zjit.rb. Don't put other functions below, which wouldn't use them.
 VALUE rb_zjit_enable(rb_execution_context_t *ec, VALUE self);

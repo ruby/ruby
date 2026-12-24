@@ -1421,7 +1421,7 @@ rb_f_send(int argc, VALUE *argv, VALUE recv)
  *     1.public_send(:puts, "hello")  # causes NoMethodError
  */
 
-static VALUE
+VALUE
 rb_f_public_send(int argc, VALUE *argv, VALUE recv)
 {
     return send_internal_kw(argc, argv, recv, CALL_PUBLIC);

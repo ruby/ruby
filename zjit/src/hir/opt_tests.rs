@@ -2951,6 +2951,535 @@ mod hir_opt_tests {
     }
 
     #[test]
+    fn test_optimize_public_send_to_iseq() {
+        eval("
+            class C
+              def foo = 1
+            end
+            def test(o) = o.public_send(:foo)
+            test(C.new); test(C.new)
+        ");
+        assert_snapshot!(hir_string("test"), @"
+        fn test@<compiled>:5:
+        bb1():
+          EntryPoint interpreter
+          v1:BasicObject = LoadSelf
+          v2:CPtr = LoadSP
+          v3:BasicObject = LoadField v2, :o@0x1000
+          Jump bb3(v1, v3)
+        bb2():
+          EntryPoint JIT(0)
+          v6:BasicObject = LoadArg :self@0
+          v7:BasicObject = LoadArg :o@1
+          Jump bb3(v6, v7)
+        bb3(v9:BasicObject, v10:BasicObject):
+          v15:StaticSymbol[:foo] = Const Value(VALUE(0x1008))
+          PatchPoint MethodRedefined(C@0x1010, public_send@0x1018, cme:0x1020)
+          PatchPoint NoSingletonClass(C@0x1010)
+          PatchPoint MethodRedefined(C@0x1010, foo@0x1048, cme:0x1050)
+          v29:ObjectSubclass[class_exact:C] = GuardType v10, ObjectSubclass[class_exact:C] recompile
+          v36:Fixnum[1] = Const Value(1)
+          PatchPoint NoEPEscape(test)
+          CheckInterrupts
+          Return v36
+        ");
+    }
+
+    #[test]
+    fn test_optimize_public_send_to_iseq_with_args() {
+        eval("
+            class C
+              def foo(a, b) = a + b
+            end
+            def test(o) = o.public_send(:foo, 1, 2)
+            test(C.new); test(C.new)
+        ");
+        assert_snapshot!(hir_string("test"), @"
+        fn test@<compiled>:5:
+        bb1():
+          EntryPoint interpreter
+          v1:BasicObject = LoadSelf
+          v2:CPtr = LoadSP
+          v3:BasicObject = LoadField v2, :o@0x1000
+          Jump bb3(v1, v3)
+        bb2():
+          EntryPoint JIT(0)
+          v6:BasicObject = LoadArg :self@0
+          v7:BasicObject = LoadArg :o@1
+          Jump bb3(v6, v7)
+        bb3(v9:BasicObject, v10:BasicObject):
+          v15:StaticSymbol[:foo] = Const Value(VALUE(0x1008))
+          v17:Fixnum[1] = Const Value(1)
+          v19:Fixnum[2] = Const Value(2)
+          PatchPoint MethodRedefined(C@0x1010, public_send@0x1018, cme:0x1020)
+          PatchPoint NoSingletonClass(C@0x1010)
+          PatchPoint MethodRedefined(C@0x1010, foo@0x1048, cme:0x1050)
+          v33:ObjectSubclass[class_exact:C] = GuardType v10, ObjectSubclass[class_exact:C] recompile
+          PushInlineFrame :foo, v33 (0x1078), num_args=2
+          PatchPoint MethodRedefined(Integer@0x1098, +@0x10a0, cme:0x10a8)
+          v57:Fixnum[3] = Const Value(3)
+          PopInlineFrame
+          PatchPoint NoEPEscape(test)
+          CheckInterrupts
+          Return v57
+        ");
+    }
+
+    #[test]
+    fn test_optimize_public_send_to_iseq_with_block() {
+        eval("
+            class C
+              def foo = yield
+            end
+            def test(o) = o.public_send(:foo) { 1 }
+            test(C.new); test(C.new)
+        ");
+        assert_snapshot!(hir_string("test"), @"
+        fn test@<compiled>:5:
+        bb1():
+          EntryPoint interpreter
+          v1:BasicObject = LoadSelf
+          v2:CPtr = LoadSP
+          v3:BasicObject = LoadField v2, :o@0x1000
+          Jump bb3(v1, v3)
+        bb2():
+          EntryPoint JIT(0)
+          v6:BasicObject = LoadArg :self@0
+          v7:BasicObject = LoadArg :o@1
+          Jump bb3(v6, v7)
+        bb3(v9:BasicObject, v10:BasicObject):
+          v15:StaticSymbol[:foo] = Const Value(VALUE(0x1008))
+          PatchPoint MethodRedefined(C@0x1010, public_send@0x1018, cme:0x1020)
+          PatchPoint NoSingletonClass(C@0x1010)
+          PatchPoint MethodRedefined(C@0x1010, foo@0x1048, cme:0x1050)
+          v29:ObjectSubclass[class_exact:C] = GuardType v10, ObjectSubclass[class_exact:C] recompile
+          PushInlineFrame :foo, v29 (0x1078), num_args=0, block=0x1098
+          PatchPoint NoEPEscape(foo)
+          v54:Fixnum[1] = Const Value(1)
+          PopInlineFrame
+          PatchPoint NoEPEscape(test)
+          CheckInterrupts
+          Return v54
+        ");
+    }
+
+    #[test]
+    fn test_optimize_public_send_to_inlined_cfunc() {
+        eval("
+            def test(a) = a.public_send(:+, 1)
+            test(1); test(2)
+        ");
+        assert_snapshot!(hir_string("test"), @"
+        fn test@<compiled>:2:
+        bb1():
+          EntryPoint interpreter
+          v1:BasicObject = LoadSelf
+          v2:CPtr = LoadSP
+          v3:BasicObject = LoadField v2, :a@0x1000
+          Jump bb3(v1, v3)
+        bb2():
+          EntryPoint JIT(0)
+          v6:BasicObject = LoadArg :self@0
+          v7:BasicObject = LoadArg :a@1
+          Jump bb3(v6, v7)
+        bb3(v9:BasicObject, v10:BasicObject):
+          v15:StaticSymbol[:+] = Const Value(VALUE(0x1008))
+          v17:Fixnum[1] = Const Value(1)
+          PatchPoint MethodRedefined(Integer@0x1010, public_send@0x1018, cme:0x1020)
+          PatchPoint MethodRedefined(Integer@0x1010, +@0x1048, cme:0x1050)
+          v31:Fixnum = GuardType v10, Fixnum recompile
+          v32:Fixnum = FixnumAdd v31, v17
+          PatchPoint NoEPEscape(test)
+          CheckInterrupts
+          Return v32
+        ");
+    }
+
+    #[test]
+    fn test_optimize_public_send_to_attr_reader() {
+        eval("
+            class C
+              attr_reader :foo
+              def initialize = @foo = 1
+            end
+            def test(o) = o.public_send(:foo)
+            test(C.new); test(C.new)
+        ");
+        assert_snapshot!(hir_string("test"), @"
+        fn test@<compiled>:6:
+        bb1():
+          EntryPoint interpreter
+          v1:BasicObject = LoadSelf
+          v2:CPtr = LoadSP
+          v3:BasicObject = LoadField v2, :o@0x1000
+          Jump bb3(v1, v3)
+        bb2():
+          EntryPoint JIT(0)
+          v6:BasicObject = LoadArg :self@0
+          v7:BasicObject = LoadArg :o@1
+          Jump bb3(v6, v7)
+        bb3(v9:BasicObject, v10:BasicObject):
+          v15:StaticSymbol[:foo] = Const Value(VALUE(0x1008))
+          PatchPoint MethodRedefined(C@0x1010, public_send@0x1018, cme:0x1020)
+          PatchPoint NoSingletonClass(C@0x1010)
+          PatchPoint MethodRedefined(C@0x1010, foo@0x1048, cme:0x1050)
+          v29:ObjectSubclass[class_exact:C] = GuardType v10, ObjectSubclass[class_exact:C] recompile
+          v31:CShape = LoadField v29, :shape_id@0x1078
+          v32:CShape[0x1079] = GuardBitEquals v31, CShape(0x1079) recompile
+          v33:BasicObject = LoadField v29, :@foo@0x107a
+          PatchPoint NoEPEscape(test)
+          CheckInterrupts
+          Return v33
+        ");
+    }
+
+    #[test]
+    fn test_optimize_public_send_on_self() {
+        eval("
+            class C
+              def foo = 1
+              def test = public_send(:foo)
+            end
+            C.new.test; C.new.test
+        ");
+        assert_snapshot!(hir_string_proc("C.instance_method(:test)"), @"
+        fn test@<compiled>:4:
+        bb1():
+          EntryPoint interpreter
+          v1:HeapBasicObject = LoadSelf
+          Jump bb3(v1)
+        bb2():
+          EntryPoint JIT(0)
+          v4:HeapBasicObject = LoadArg :self@0
+          Jump bb3(v4)
+        bb3(v6:HeapBasicObject):
+          v11:StaticSymbol[:foo] = Const Value(VALUE(0x1000))
+          PatchPoint MethodRedefined(C@0x1008, public_send@0x1010, cme:0x1018)
+          PatchPoint NoSingletonClass(C@0x1008)
+          PatchPoint MethodRedefined(C@0x1008, foo@0x1040, cme:0x1048)
+          v23:ObjectSubclass[class_exact:C] = GuardType v6, ObjectSubclass[class_exact:C] recompile
+          v30:Fixnum[1] = Const Value(1)
+          CheckInterrupts
+          Return v30
+        ");
+    }
+
+    #[test]
+    fn test_dont_optimize_public_send_to_private_method() {
+        eval("
+            class C
+              private def foo = 1
+            end
+            def test(o) = o.public_send(:foo) rescue 2
+            test(C.new); test(C.new)
+        ");
+        assert_snapshot!(hir_string("test"), @"
+        fn test@<compiled>:5:
+        bb1():
+          EntryPoint interpreter
+          v1:BasicObject = LoadSelf
+          v2:CPtr = LoadSP
+          v3:BasicObject = LoadField v2, :o@0x1000
+          Jump bb3(v1, v3)
+        bb2():
+          EntryPoint JIT(0)
+          v6:BasicObject = LoadArg :self@0
+          v7:BasicObject = LoadArg :o@1
+          Jump bb3(v6, v7)
+        bb3(v9:BasicObject, v10:BasicObject):
+          v15:StaticSymbol[:foo] = Const Value(VALUE(0x1008))
+          v17:BasicObject = Send v10, :public_send, v15 # SendFallbackReason: Send: method private or protected and no FCALL
+          PatchPoint NoEPEscape(test)
+          CheckInterrupts
+          Return v17
+        ");
+    }
+
+    #[test]
+    fn test_dont_optimize_public_send_to_private_method_on_self() {
+        eval("
+            class C
+              private def foo = 1
+              def test = public_send(:foo) rescue 2
+            end
+            C.new.test; C.new.test
+        ");
+        assert_snapshot!(hir_string_proc("C.instance_method(:test)"), @"
+        fn test@<compiled>:4:
+        bb1():
+          EntryPoint interpreter
+          v1:HeapBasicObject = LoadSelf
+          Jump bb3(v1)
+        bb2():
+          EntryPoint JIT(0)
+          v4:HeapBasicObject = LoadArg :self@0
+          Jump bb3(v4)
+        bb3(v6:HeapBasicObject):
+          v11:StaticSymbol[:foo] = Const Value(VALUE(0x1000))
+          v13:BasicObject = Send v6, :public_send, v11 # SendFallbackReason: Send: method private or protected and no FCALL
+          CheckInterrupts
+          Return v13
+        ");
+    }
+
+    #[test]
+    fn test_dont_optimize_public_send_to_protected_method() {
+        eval("
+            class C
+              protected def foo = 1
+              def test(o) = o.public_send(:foo) rescue 2
+            end
+            C.new.test(C.new); C.new.test(C.new)
+        ");
+        assert_snapshot!(hir_string_proc("C.instance_method(:test)"), @"
+        fn test@<compiled>:4:
+        bb1():
+          EntryPoint interpreter
+          v1:HeapBasicObject = LoadSelf
+          v2:CPtr = LoadSP
+          v3:BasicObject = LoadField v2, :o@0x1000
+          Jump bb3(v1, v3)
+        bb2():
+          EntryPoint JIT(0)
+          v6:HeapBasicObject = LoadArg :self@0
+          v7:BasicObject = LoadArg :o@1
+          Jump bb3(v6, v7)
+        bb3(v9:HeapBasicObject, v10:BasicObject):
+          v15:StaticSymbol[:foo] = Const Value(VALUE(0x1008))
+          v17:BasicObject = Send v10, :public_send, v15 # SendFallbackReason: Send: method private or protected and no FCALL
+          PatchPoint NoEPEscape(test)
+          CheckInterrupts
+          Return v17
+        ");
+    }
+
+    #[test]
+    fn test_dont_optimize_public_send_with_non_constant_name() {
+        eval("
+            class C
+              def foo = 1
+            end
+            def test(o, m) = o.public_send(m)
+            test(C.new, :foo); test(C.new, :foo)
+        ");
+        assert_snapshot!(hir_string("test"), @"
+        fn test@<compiled>:5:
+        bb1():
+          EntryPoint interpreter
+          v1:BasicObject = LoadSelf
+          v2:CPtr = LoadSP
+          v3:BasicObject = LoadField v2, :o@0x1000
+          v4:BasicObject = LoadField v2, :m@0x1001
+          Jump bb3(v1, v3, v4)
+        bb2():
+          EntryPoint JIT(0)
+          v7:BasicObject = LoadArg :self@0
+          v8:BasicObject = LoadArg :o@1
+          v9:BasicObject = LoadArg :m@2
+          Jump bb3(v7, v8, v9)
+        bb3(v11:BasicObject, v12:BasicObject, v13:BasicObject):
+          v19:BasicObject = Send v12, :public_send, v13 # SendFallbackReason: Send: method name is not a compile-time constant symbol
+          PatchPoint NoEPEscape(test)
+          CheckInterrupts
+          Return v19
+        ");
+    }
+
+    #[test]
+    fn test_dont_optimize_public_send_to_missing_method() {
+        eval("
+            class C
+              def method_missing(*) = 1
+            end
+            def test(o) = o.public_send(:foo)
+            test(C.new); test(C.new)
+        ");
+        assert_snapshot!(hir_string("test"), @"
+        fn test@<compiled>:5:
+        bb1():
+          EntryPoint interpreter
+          v1:BasicObject = LoadSelf
+          v2:CPtr = LoadSP
+          v3:BasicObject = LoadField v2, :o@0x1000
+          Jump bb3(v1, v3)
+        bb2():
+          EntryPoint JIT(0)
+          v6:BasicObject = LoadArg :self@0
+          v7:BasicObject = LoadArg :o@1
+          Jump bb3(v6, v7)
+        bb3(v9:BasicObject, v10:BasicObject):
+          v15:StaticSymbol[:foo] = Const Value(VALUE(0x1008))
+          v17:BasicObject = Send v10, :public_send, v15 # SendFallbackReason: Send: unsupported method type Null
+          PatchPoint NoEPEscape(test)
+          CheckInterrupts
+          Return v17
+        ");
+    }
+
+    #[test]
+    fn test_dont_optimize_public_send_nested() {
+        eval("
+            class C
+              def foo = 1
+            end
+            def test(o) = o.public_send(:public_send, :foo)
+            test(C.new); test(C.new)
+        ");
+        assert_snapshot!(hir_string("test"), @"
+        fn test@<compiled>:5:
+        bb1():
+          EntryPoint interpreter
+          v1:BasicObject = LoadSelf
+          v2:CPtr = LoadSP
+          v3:BasicObject = LoadField v2, :o@0x1000
+          Jump bb3(v1, v3)
+        bb2():
+          EntryPoint JIT(0)
+          v6:BasicObject = LoadArg :self@0
+          v7:BasicObject = LoadArg :o@1
+          Jump bb3(v6, v7)
+        bb3(v9:BasicObject, v10:BasicObject):
+          v15:StaticSymbol[:public_send] = Const Value(VALUE(0x1008))
+          v17:StaticSymbol[:foo] = Const Value(VALUE(0x1010))
+          v19:BasicObject = Send v10, :public_send, v15, v17 # SendFallbackReason: Send: unsupported method type Cfunc
+          PatchPoint NoEPEscape(test)
+          CheckInterrupts
+          Return v19
+        ");
+    }
+
+    #[test]
+    fn test_dont_optimize_kernel_send_to_public_send() {
+        eval("
+            class C
+              def foo = 1
+            end
+            def test(o) = o.send(:public_send, :foo)
+            test(C.new); test(C.new)
+        ");
+        assert_snapshot!(hir_string("test"), @"
+        fn test@<compiled>:5:
+        bb1():
+          EntryPoint interpreter
+          v1:BasicObject = LoadSelf
+          v2:CPtr = LoadSP
+          v3:BasicObject = LoadField v2, :o@0x1000
+          Jump bb3(v1, v3)
+        bb2():
+          EntryPoint JIT(0)
+          v6:BasicObject = LoadArg :self@0
+          v7:BasicObject = LoadArg :o@1
+          Jump bb3(v6, v7)
+        bb3(v9:BasicObject, v10:BasicObject):
+          v15:StaticSymbol[:public_send] = Const Value(VALUE(0x1008))
+          v17:StaticSymbol[:foo] = Const Value(VALUE(0x1010))
+          v19:BasicObject = Send v10, :send, v15, v17 # SendFallbackReason: Send: unsupported method type Cfunc
+          PatchPoint NoEPEscape(test)
+          CheckInterrupts
+          Return v19
+        ");
+    }
+
+    #[test]
+    fn test_dont_optimize_public_send_to_kernel_send() {
+        eval("
+            class C
+              def foo = 1
+            end
+            def test(o) = o.public_send(:send, :foo)
+            test(C.new); test(C.new)
+        ");
+        assert_snapshot!(hir_string("test"), @"
+        fn test@<compiled>:5:
+        bb1():
+          EntryPoint interpreter
+          v1:BasicObject = LoadSelf
+          v2:CPtr = LoadSP
+          v3:BasicObject = LoadField v2, :o@0x1000
+          Jump bb3(v1, v3)
+        bb2():
+          EntryPoint JIT(0)
+          v6:BasicObject = LoadArg :self@0
+          v7:BasicObject = LoadArg :o@1
+          Jump bb3(v6, v7)
+        bb3(v9:BasicObject, v10:BasicObject):
+          v15:StaticSymbol[:send] = Const Value(VALUE(0x1008))
+          v17:StaticSymbol[:foo] = Const Value(VALUE(0x1010))
+          v19:BasicObject = Send v10, :public_send, v15, v17 # SendFallbackReason: Send: unsupported optimized method type Send
+          PatchPoint NoEPEscape(test)
+          CheckInterrupts
+          Return v19
+        ");
+    }
+
+    #[test]
+    fn test_dont_optimize_public_send_with_kwargs() {
+        eval("
+            class C
+              def foo(a:) = a
+            end
+            def test(o) = o.public_send(:foo, a: 1)
+            test(C.new); test(C.new)
+        ");
+        assert_snapshot!(hir_string("test"), @"
+        fn test@<compiled>:5:
+        bb1():
+          EntryPoint interpreter
+          v1:BasicObject = LoadSelf
+          v2:CPtr = LoadSP
+          v3:BasicObject = LoadField v2, :o@0x1000
+          Jump bb3(v1, v3)
+        bb2():
+          EntryPoint JIT(0)
+          v6:BasicObject = LoadArg :self@0
+          v7:BasicObject = LoadArg :o@1
+          Jump bb3(v6, v7)
+        bb3(v9:BasicObject, v10:BasicObject):
+          v15:StaticSymbol[:foo] = Const Value(VALUE(0x1008))
+          v17:Fixnum[1] = Const Value(1)
+          v19:BasicObject = Send v10, :public_send, v15, v17 # SendFallbackReason: Complex argument passing
+          PatchPoint NoEPEscape(test)
+          CheckInterrupts
+          Return v19
+        ");
+    }
+
+    #[test]
+    fn test_dont_optimize_redefined_public_send() {
+        eval("
+            class C
+              def foo = 1
+              def public_send(name) = 2
+            end
+            def test(o) = o.public_send(:foo)
+            test(C.new); test(C.new)
+        ");
+        assert_snapshot!(hir_string("test"), @"
+        fn test@<compiled>:6:
+        bb1():
+          EntryPoint interpreter
+          v1:BasicObject = LoadSelf
+          v2:CPtr = LoadSP
+          v3:BasicObject = LoadField v2, :o@0x1000
+          Jump bb3(v1, v3)
+        bb2():
+          EntryPoint JIT(0)
+          v6:BasicObject = LoadArg :self@0
+          v7:BasicObject = LoadArg :o@1
+          Jump bb3(v6, v7)
+        bb3(v9:BasicObject, v10:BasicObject):
+          v15:StaticSymbol[:foo] = Const Value(VALUE(0x1008))
+          PatchPoint NoSingletonClass(C@0x1010)
+          PatchPoint MethodRedefined(C@0x1010, public_send@0x1018, cme:0x1020)
+          v27:ObjectSubclass[class_exact:C] = GuardType v10, ObjectSubclass[class_exact:C] recompile
+          v28:Fixnum[2] = Const Value(2)
+          PatchPoint NoEPEscape(test)
+          CheckInterrupts
+          Return v28
+        ");
+    }
+
+    #[test]
     fn test_inline_nonparam_local_return() {
         eval("
             def foo(a)

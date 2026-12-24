@@ -5340,8 +5340,14 @@ impl Function {
         }
     }
 
-    /// Rewrite `recv.send(:name, args...)` (`Kernel#send`/`BasicObject#__send__`) into
-    /// `recv.name(args...)` when `name` is a compile-time constant symbol.
+    /// Rewrite `recv.send(:name, args...)` (`Kernel#send`/`BasicObject#__send__`) or
+    /// `recv.public_send(:name, args...)` into `recv.name(args...)` when `name` is a compile-time
+    /// constant symbol.
+    ///
+    /// `callee_must_be_public` says whether the named method has to be public for the call to
+    /// succeed. It is false for `send`, which can call methods of any visibility, so the
+    /// rewritten call is an FCALL. It is true for `public_send`, which can only call public
+    /// methods, even on self, so the rewritten call is not an FCALL.
     ///
     /// On success, emits a PatchPoint on `send` itself and a Snapshot with the method name removed
     /// from the stack, and returns the callinfo, arguments, and FrameState of the rewritten
@@ -5355,6 +5361,7 @@ impl Function {
         klass: VALUE,
         send_mid: ID,
         send_cme: *const rb_callable_method_entry_struct,
+        callee_must_be_public: bool,
         flags: u32,
         args: &[InsnId],
         send_frame_state: InsnId,
@@ -5382,19 +5389,27 @@ impl Function {
         if cme.is_null() {
             return Err(SendNotOptimizedMethodType(MethodType::Null));
         }
+        // `public_send` can't call private or protected methods, not even on self. Check before
+        // emitting the PatchPoint so that the fallback doesn't leave one behind.
+        if callee_must_be_public && unsafe { METHOD_ENTRY_VISI(cme) } != METHOD_VISI_PUBLIC {
+            return Err(SendNotOptimizedNeedPermission);
+        }
         // Reject nested cases such as `send(:send, :name)`, like YJIT does.
-        if unsafe { get_cme_def_type(cme) } == VM_METHOD_TYPE_OPTIMIZED
-            && OptimizedMethodType::from(unsafe { get_cme_def_body_optimized_type(cme) }) == OptimizedMethodType::Send {
+        if cme_is_opt_send(cme) {
             return Err(SendNotOptimizedMethodTypeOptimized(OptimizedMethodType::Send));
+        }
+        if cme_is_public_send(cme) {
+            return Err(SendNotOptimizedMethodType(MethodType::Cfunc));
         }
         let Ok(argc) = u32::try_from(rest.len()) else {
             return Err(OperandTooLarge);
         };
-        let ci = unsafe { rb_zjit_new_packed_callinfo(mid, flags | VM_CALL_FCALL | VM_CALL_OPT_SEND, argc) };
+        let flags = if callee_must_be_public { flags & !VM_CALL_FCALL } else { flags | VM_CALL_FCALL };
+        let ci = unsafe { rb_zjit_new_packed_callinfo(mid, flags | VM_CALL_OPT_SEND, argc) };
         if ci.is_null() {
             return Err(OperandTooLarge);
         }
-        // Redefining `send` on the receiver's class must undo the rewrite.
+        // Redefining `send`/`public_send` on the receiver's class must undo the rewrite.
         self.push_insn(block, Insn::PatchPoint { invariant: Invariant::MethodRedefined { klass, method: send_mid, cme: send_cme }, state });
         let new_state = self.frame_state(send_frame_state).with_replaced_args(rest, args.len());
         let send_frame_state = self.push_insn(block, Insn::Snapshot { state: Box::new(new_state) });
@@ -5418,8 +5433,9 @@ impl Function {
             insn => panic!("Expected Send instruction, got {insn:?}"),
         };
         // `ci` (and `flags`, `mid` derived from it) and `args` describe the call being
-        // specialized. When the call is `recv.send(:name, args...)` with a constant name, the
-        // loop below rewrites it into `recv.name(args...)` and looks up `name` instead.
+        // specialized. When the call is `recv.send(:name, args...)` or
+        // `recv.public_send(:name, args...)` with a constant name, the loop below rewrites it
+        // into `recv.name(args...)` and looks up `name` instead.
         //
         // `state` keeps referring to the pre-send frame state as the interpreter sees it (method
         // name still on the stack). Any guard that side-exits before the call re-executes the
@@ -5455,9 +5471,11 @@ impl Function {
                 cme = unsafe { rb_aliased_callable_method_entry(cme) };
                 def_type = unsafe { get_cme_def_type(cme) };
             }
-            if def_type == VM_METHOD_TYPE_OPTIMIZED
-                && OptimizedMethodType::from(unsafe { get_cme_def_body_optimized_type(cme) }) == OptimizedMethodType::Send {
-                let rewrite = self.rewrite_opt_send(block, insn_id, klass, mid, lookup_cme, flags, &args, send_frame_state, state)?;
+            // `public_send` is a C method, so the rewrite elides its frame and its c_call/c_return
+            // events. Leave it alone when those events are being traced, like other C methods.
+            let public_send = cme_is_public_send(cme) && !unsafe { rb_zjit_method_tracing_currently_enabled() };
+            if public_send || cme_is_opt_send(cme) {
+                let rewrite = self.rewrite_opt_send(block, insn_id, klass, mid, lookup_cme, public_send, flags, &args, send_frame_state, state)?;
                 ci = rewrite.ci;
                 args = rewrite.args;
                 send_frame_state = rewrite.send_frame_state;
@@ -10133,6 +10151,19 @@ fn unhandled_call_type(flags: u32) -> Result<(), CallType> {
 fn unspecializable_c_call_type(flags: u32) -> bool {
     ((flags & VM_CALL_KWARG) != 0) ||
     unspecializable_call_type(flags)
+}
+
+/// Is `cme` the optimized `send` method (`Kernel#send`/`BasicObject#__send__`)?
+fn cme_is_opt_send(cme: *const rb_callable_method_entry_t) -> bool {
+    let def_type = unsafe { get_cme_def_type(cme) };
+    def_type == VM_METHOD_TYPE_OPTIMIZED
+        && OptimizedMethodType::from(unsafe { get_cme_def_body_optimized_type(cme) }) == OptimizedMethodType::Send
+}
+
+/// Is `cme` the built-in `Kernel#public_send`?
+fn cme_is_public_send(cme: *const rb_callable_method_entry_t) -> bool {
+    let def_type = unsafe { get_cme_def_type(cme) };
+    def_type == VM_METHOD_TYPE_CFUNC && unsafe { rb_zjit_cme_is_cfunc(cme, rb_f_public_send as *const c_void) }
 }
 
 /// Result of optimizing `recv.send(:name, args...)` to `recv.name(args...)`. See `Function::rewrite_opt_send`.
