@@ -12944,7 +12944,8 @@ maygvl_copy_stream_continue_p(int has_gvl, struct copy_stream_struct *stp)
 #if defined(ERESTART)
       case ERESTART:
 #endif
-        if (rb_thread_interrupted(stp->th)) {
+        /* Only the thread itself can execute its interrupts: */
+        if (rb_thread_executing_p(stp->th) && rb_thread_interrupted(stp->th)) {
             if (has_gvl)
                 rb_thread_execute_interrupts(stp->th);
             else
@@ -12981,7 +12982,9 @@ STATIC_ASSERT(pollout_expected, POLLOUT == RB_WAITFD_OUT);
 static int
 nogvl_wait_for(VALUE th, rb_io_t *fptr, short events, struct timeval *timeout)
 {
-    VALUE scheduler = rb_fiber_scheduler_current_for_thread(th);
+    // The scheduler can only be used by its own thread, but this may be executed by
+    // another thread using `Fiber::Scheduler#blocking_operation_wait`:
+    VALUE scheduler = rb_thread_executing_p(th) ? rb_fiber_scheduler_current_for_thread(th) : Qnil;
     if (scheduler != Qnil) {
         struct fiber_scheduler_wait_for_arguments args = {.scheduler = scheduler, .fptr = fptr, .events = events};
         rb_thread_call_with_gvl(fiber_scheduler_wait_for, &args);
@@ -13009,7 +13012,9 @@ nogvl_wait_for(VALUE th, rb_io_t *fptr, short events, struct timeval *timeout)
 static int
 nogvl_wait_for(VALUE th, rb_io_t *fptr, short events, struct timeval *timeout)
 {
-    VALUE scheduler = rb_fiber_scheduler_current_for_thread(th);
+    // The scheduler can only be used by its own thread, but this may be executed by
+    // another thread using `Fiber::Scheduler#blocking_operation_wait`:
+    VALUE scheduler = rb_thread_executing_p(th) ? rb_fiber_scheduler_current_for_thread(th) : Qnil;
     if (scheduler != Qnil) {
         struct fiber_scheduler_wait_for_arguments args = {.scheduler = scheduler, .fptr = fptr, .events = events};
         rb_thread_call_with_gvl(fiber_scheduler_wait_for, &args);
