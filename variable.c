@@ -1036,16 +1036,6 @@ gvar_trace(struct rb_global_variable *var, VALUE val)
     }
 }
 
-static VALUE
-rb_gvar_set_entry(struct rb_global_entry *entry, VALUE val)
-{
-    struct rb_global_variable *var = entry->var;
-
-    (*var->setter)(val, entry->id, var->data);
-    gvar_trace(var, val);
-    return val;
-}
-
 static inline bool
 gvar_use_box_tbl(const rb_box_t *box, const struct rb_global_entry *entry)
 {
@@ -1057,31 +1047,36 @@ gvar_use_box_tbl(const rb_box_t *box, const struct rb_global_entry *entry)
 VALUE
 rb_gvar_set(ID id, VALUE val)
 {
-    VALUE retval;
-    struct rb_global_entry *entry = NULL;
+    struct rb_global_variable *var = NULL;
+    rb_gvar_setter_t *setter = NULL;
+    VALUE *data = NULL;
     const rb_box_t *box = rb_current_box();
     bool use_box_tbl = false;
     bool isolation_error = false;
 
     RB_VM_LOCKING() {
-        entry = global_entry_lookup(id, true, &isolation_error);
+        const struct rb_global_entry *entry = global_entry_lookup(id, true, &isolation_error);
 
-        if (!isolation_error && gvar_use_box_tbl(box, entry)) {
-            use_box_tbl = true;
-            rb_hash_aset(box->gvar_tbl, rb_id2sym(entry->var->id), val);
-            retval = val;
+        if (!isolation_error) {
+            // alias in the main Ractor can replace entry->var and free var after unlock
+            var = entry->var;
+            setter = var->setter;
+            data = var->data;
+
+            if (gvar_use_box_tbl(box, entry)) {
+                use_box_tbl = true;
+                rb_hash_aset(box->gvar_tbl, rb_id2sym(var->id), val);
+            }
         }
     }
 
     if (isolation_error) global_entry_isolation_error(id);
 
-    if (use_box_tbl) {
-        gvar_trace(entry->var, val);
+    if (!use_box_tbl) {
+        (*setter)(val, id, data);
     }
-    else {
-        retval = rb_gvar_set_entry(entry, val);
-    }
-    return retval;
+    gvar_trace(var, val);
+    return val;
 }
 
 VALUE
@@ -1097,15 +1092,18 @@ rb_gvar_get(ID id)
     const rb_box_t *box = rb_current_box();
     bool use_box_tbl = false;
     bool isolation_error = false;
-    struct rb_global_entry *entry = NULL;
-    struct rb_global_variable *var = NULL;
+    rb_gvar_getter_t *getter = NULL;
+    VALUE *data = NULL;
 
     RB_VM_LOCKING() {
         // TODO: use lock-free rb_id_table when it's available for use (doesn't yet exist)
-        entry = global_entry_lookup(id, true, &isolation_error);
+        const struct rb_global_entry *entry = global_entry_lookup(id, true, &isolation_error);
 
         if (!isolation_error) {
-            var = entry->var;
+            // alias in the main Ractor can replace entry->var and free var after unlock
+            const struct rb_global_variable *var = entry->var;
+            getter = var->getter;
+            data = var->data;
 
             if (gvar_use_box_tbl(box, entry)) {
                 use_box_tbl = true;
@@ -1117,10 +1115,10 @@ rb_gvar_get(ID id)
                 else {
                     // An undefined gvar has no value to snapshot, and caching its nil
                     // would make rb_gvar_defined() report it as defined in this box.
-                    bool cache = var->getter != rb_gvar_undef_getter;
+                    bool cache = getter != rb_gvar_undef_getter;
                     RB_VM_UNLOCK();
                     {
-                        retval = (*var->getter)(entry->id, var->data);
+                        retval = (*getter)(id, data);
                         if (rb_obj_respond_to(retval, rb_intern("clone"), 1)) {
                             retval = rb_funcall(retval, rb_intern("clone"), 0);
                         }
@@ -1135,7 +1133,7 @@ rb_gvar_get(ID id)
     if (isolation_error) global_entry_isolation_error(id);
 
     if (!use_box_tbl) {
-        retval = (*var->getter)(entry->id, var->data);
+        retval = (*getter)(id, data);
     }
     return retval;
 }
