@@ -2322,6 +2322,21 @@ class TestTranscode < Test::Unit::TestCase
     end
   end
 
+  def test_modify_encoding_name
+    [:encode, :encode!].each do |meth|
+      ["NOT-AN-ENCODING".dup, String.new("NOT-AN-ENCODING", capacity: 1000)].each do |name|
+        sname = Object.new
+        sname.define_singleton_method(:to_str) do
+          name.replace("EUC-JP")
+          "UTF-8"
+        end
+        assert_raise_with_message(Encoding::ConverterNotFoundError, /NOT-AN-ENCODING/) do
+          "abc".dup.send(meth, name, sname)
+        end
+      end
+    end
+  end
+
   def test_fallback_method
     def (fallback = "U+%.4X").escape(x)
       self % x.unpack("U")
