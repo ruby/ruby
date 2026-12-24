@@ -1,5 +1,5 @@
 .\"Ruby is copyrighted by Yukihiro Matsumoto <matz@netlab.jp>.
-.Dd December 24, 2026
+.Dd December 25, 2026
 .Dt RUBY 1 "Ruby Programmer's Reference Guide"
 .Os UNIX
 .Sh NAME
@@ -618,7 +618,7 @@ Introduced in Ruby 4.1, default: 2560KB
 Initial allocation of each heap of a non-main Ractor in bytes.
 The default suits many short-lived Ractors.
 Raise it (e.g. 4M) for few long-lived ones.
-Introduced in Ruby 4.1, default: the smallest size that works
+Introduced in Ruby 4.1, default: 256KB
 .Pp
 .It Ev RUBY_GC_HEAP_FREE_SLOTS
 Prepare at least this amount of slots after GC.
