@@ -670,6 +670,61 @@ fn test_getlocal_after_eval() {
     "), @"2");
 }
 
+// Basic operator instructions fall back to a method call for receivers they aren't
+// specialized for, and that method can write to the caller's locals.
+#[test]
+fn test_getlocal_after_basic_op_calling_eval() {
+    assert_snapshot!(inspect("
+        class EvalOp
+          OPS = %i[+ - * == != < <= > >= & |]
+          OPS.each { |op| alias_method op, :eval; public op }
+        end
+
+        EvalOp::OPS.map do |op|
+          Object.class_eval <<~RUBY
+            def test(a, b)
+              y = 1
+              a #{op} b
+              y
+            end
+          RUBY
+          # Polymorphic receivers make the instruction use the generic send fallback
+          30.times do
+            test(1, 1)
+            test('', '') rescue nil
+          end
+          test(EvalOp.new, 'y = 2')
+        end
+    "), @"[2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2]");
+}
+
+// Same as above for the unary instructions, using a Binding since they can't pass a String to eval.
+#[test]
+fn test_getlocal_after_unary_basic_op_calling_binding() {
+    assert_snapshot!(inspect("
+        class BindingOp
+          OPS = %i[nil? length size empty? succ !]
+          OPS.each { |op| alias_method op, :binding; public op }
+        end
+
+        BindingOp::OPS.map do |op|
+          Object.class_eval <<~RUBY
+            def test(a)
+              y = 1
+              b = a.#{op}
+              y += 1
+              b.local_variable_get(:y) if Binding === b
+            end
+          RUBY
+          30.times do
+            test('a')
+            test([]) rescue nil
+          end
+          test(BindingOp.new)
+        end
+    "), @"[2, 2, 2, 2, 2, 2]");
+}
+
 #[test]
 fn test_getlocal_after_instance_eval() {
     assert_snapshot!(inspect("
