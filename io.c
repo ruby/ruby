@@ -4064,7 +4064,7 @@ static void
 unread_raw_character(rb_io_t *fptr, const char *buf, int len)
 {
     if (fptr->rbuf.capa - fptr->rbuf.len < len) {
-        if (fptr->rbuf.capa > INT_MAX - len)
+        if (fptr->rbuf.capa > INT_MAX - len || rb_thread_io_reading_p(fptr))
             rb_raise(rb_eIOError, "ungetbyte failed");
         fptr->rbuf.capa += len;
         REALLOC_N(fptr->rbuf.ptr, char, fptr->rbuf.capa);
