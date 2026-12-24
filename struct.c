@@ -1277,8 +1277,6 @@ rb_struct_to_h(VALUE s)
  *  call-seq:
  *    deconstruct_keys(array_or_nil) -> hash
  *
- *  Returns a hash.
- *
  *  With an array of names and indexes given,
  *  returns a hash whose keys are the given names and indexes,
  *  and whose values are the values in `self` for those names and indexes:
