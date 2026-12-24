@@ -2483,6 +2483,29 @@ class TestTranscode < Test::Unit::TestCase
     end;
   end
 
+  def test_long_replacement
+    assert_separately([], "#{<<~"begin;"}\n#{<<~'end;'}")
+    begin;
+      rep = "x" * 300
+      invalid = "\xFF".dup.force_encoding("UTF-8")
+      assert_equal(rep, invalid.encode("ISO-8859-1", invalid: :replace, replace: rep, universal_newline: true))
+      assert_equal(rep, "\u{1F600}".encode("ISO-8859-1", universal_newline: true, fallback: ->(_) { rep }))
+      assert_equal(rep.encode("UTF-16LE"), invalid.encode("UTF-16LE", invalid: :replace, replace: rep))
+      assert_equal(rep.encode("UTF-32BE"), invalid.encode("UTF-32BE", invalid: :replace, replace: rep))
+      jis = ("\e$B" + "$\"" * 200 + "\e(B").b
+      assert_equal(jis, "\u20ac".encode("ISO-2022-JP", undef: :replace, replace: "\u3042" * 200).b)
+      assert_equal(jis, "\u20ac".encode("CP50220", undef: :replace, replace: "\u3042" * 200).b)
+      assert_raise(Encoding::UndefinedConversionError) { "\u20ac".encode("CP50220", undef: :replace, replace: rep + "\e") }
+
+      ec = Encoding::Converter.new("ISO-8859-1", "UTF-8", universal_newline: true)
+      ec.insert_output(rep)
+      assert_equal(rep, ec.finish)
+      ec = Encoding::Converter.new("UTF-8", "UTF-32BE")
+      ec.insert_output(rep)
+      assert_equal(rep.encode("UTF-32BE"), ec.finish)
+    end;
+  end
+
   def test_ractor_lazy_load_encoding
     assert_ractor("#{<<~"begin;"}\n#{<<~'end;'}", timeout: 60)
     begin;
