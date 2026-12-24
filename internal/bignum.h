@@ -19,6 +19,22 @@
 #include "ruby/internal/stdbool.h"     /* for bool */
 #include "ruby/ruby.h"          /* for struct RBasic */
 
+/* The width of a general purpose register, in bytes. */
+#ifndef SIZEOF_REGISTER
+# define SIZEOF_REGISTER SIZEOF_SIZE_T
+#endif
+
+#if !defined(BDIGIT) && SIZEOF_REGISTER == 8 && SIZEOF_LONG == 8 && \
+    defined(HAVE_INT128_T) && defined(HAVE_UINT128_T)
+# define BDIGIT uint64_t
+# define SIZEOF_BDIGIT SIZEOF_REGISTER
+# define BDIGIT_DBL uint128_t
+# define BDIGIT_DBL_SIGNED int128_t
+# define SIZEOF_BDIGIT_DBL 16
+# define PRI_BDIGIT_PREFIX PRI_64_PREFIX
+/* No PRI_BDIGIT_DBL_PREFIX: printf() cannot print a 128 bit integer. */
+#endif
+
 #ifndef BDIGIT
 # if SIZEOF_INT*2 <= SIZEOF_LONG_LONG
 #  define BDIGIT unsigned int
