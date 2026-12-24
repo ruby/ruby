@@ -548,7 +548,6 @@ struct rb_global_variable {
 
 struct rb_global_entry {
     struct rb_global_variable *var;
-    ID id;
 };
 
 static void
@@ -625,7 +624,6 @@ global_entry_lookup(ID id, bool create_entry, bool *isolation_error)
         if (!entry && create_entry && !*isolation_error) {
             struct rb_global_variable *var = ALLOC(struct rb_global_variable);
             entry = ALLOC(struct rb_global_entry);
-            entry->id = id;
             entry->var = var;
             var->ractor_local = false;
             var->id = id;
@@ -905,11 +903,12 @@ rb_f_trace_var(int argc, const VALUE *argv)
     struct rb_global_entry *entry;
     struct trace_var *trace;
 
-    if (rb_scan_args(argc, argv, "11", &var, &cmd) == 1) {
-        cmd = rb_block_proc();
-    }
+    const int n = rb_scan_args(argc, argv, "11", &var, &cmd);
     if (!rb_ractor_main_p()) {
         rb_raise(rb_eRactorIsolationError, "can not trace global variables from non-main Ractors");
+    }
+    if (n == 1) {
+        cmd = rb_block_proc();
     }
     if (NIL_P(cmd)) {
         return rb_f_untrace_var(argc, argv);
@@ -1027,8 +1026,7 @@ gvar_trace(struct rb_global_variable *var, VALUE val)
 {
     struct trace_data trace;
 
-    // trace procs belong to the main Ractor
-    if (rb_ractor_main_p() && var->trace && !var->block_trace) {
+    if (var->trace && !var->block_trace) {
         var->block_trace = 1;
         trace.trace = var->trace;
         trace.val = val;
@@ -1075,7 +1073,8 @@ rb_gvar_set(ID id, VALUE val)
     if (!use_box_tbl) {
         (*setter)(val, id, data);
     }
-    gvar_trace(var, val);
+    // trace procs belong to the main Ractor, and var can be freed in non-main Ractors
+    if (rb_ractor_main_p()) gvar_trace(var, val);
     return val;
 }
 
@@ -1247,7 +1246,6 @@ rb_alias_variable(ID name1, ID name2)
 
         if (!rb_id_table_lookup(gtbl, name1, &data1)) {
             entry1 = ZALLOC(struct rb_global_entry);
-            entry1->id = name1;
             rb_id_table_insert(gtbl, name1, (VALUE)entry1);
         }
         else if ((entry1 = (struct rb_global_entry *)data1)->var != entry2->var) {

@@ -786,6 +786,19 @@ assert_equal 'can not trace global variables from non-main Ractors', %q{
   end
 }
 
+# trace_var without a block is not allowed in non-main Ractors
+assert_equal 'can not trace global variables from non-main Ractors', %q{
+  r = Ractor.new do
+    trace_var(:$_)
+  end
+
+  begin
+    r.join
+  rescue Ractor::RemoteError => e
+    e.cause.message
+  end
+}
+
 # untrace_var is not allowed in non-main Ractors
 assert_equal 'can not trace global variables from non-main Ractors', %q{
   r = Ractor.new do
