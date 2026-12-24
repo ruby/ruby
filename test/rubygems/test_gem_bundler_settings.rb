@@ -31,10 +31,10 @@ class TestGemBundlerSettings < Gem::TestCase
   end
 
   def test_reads_a_config_file_with_a_non_ascii_path_without_a_utf8_locale
-    write_app_config "BUNDLE_PATH: vendor/♥\nBUNDLE_COOLDOWN: \"7\"\n"
-
     verbose = $VERBOSE
     original = Encoding.default_external
+    write_app_config "BUNDLE_PATH: vendor/♥\nBUNDLE_COOLDOWN: \"7\"\n"
+
     $VERBOSE = nil
     Encoding.default_external = Encoding::US_ASCII
 

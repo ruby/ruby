@@ -137,6 +137,16 @@ module Bundler
       content
     end
 
+    # Calls the emitter directly, because a gemrc makes RubyGems < 4.1 load its
+    # own serializer over the one shipped with Bundler, and that one writes
+    # non-ASCII values as escapes that it does not decode.
+    def dump_yaml(hash)
+      # See lib/rubygems/yaml_serializer/core.rb.
+      require_relative "../rubygems/yaml_serializer/core"
+      require_relative "../rubygems/yaml_serializer/emitter" unless defined?(Gem::YAMLSerializer::Emitter)
+      Gem::YAMLSerializer::Emitter.new.emit(hash)
+    end
+
     def feature_deprecated!(message)
       return unless prints_major_deprecations?
 

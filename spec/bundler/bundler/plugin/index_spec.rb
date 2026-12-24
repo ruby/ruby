@@ -40,6 +40,16 @@ RSpec.describe Bundler::Plugin::Index do
       expect(index.hook_plugins("after-bar")).to be_empty
     end
 
+    it "keeps the index file when the new index cannot be dumped" do
+      allow(Bundler::SharedHelpers).to receive(:dump_yaml).and_raise(Encoding::CompatibilityError)
+
+      path = lib_path("unsaved-plugin")
+      expect do
+        index.register_plugin("unsaved-plugin", path.to_s, [path.join("lib").to_s], [], [], [])
+      end.to raise_error(Encoding::CompatibilityError)
+      expect(index.index_file.read).to include(plugin_name)
+    end
+
     it "is persistent" do
       new_index = Index.new
       expect(new_index.plugin_path(plugin_name)).to eq(lib_path(plugin_name))
