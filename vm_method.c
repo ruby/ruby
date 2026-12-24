@@ -3344,7 +3344,7 @@ rb_mod_public(int argc, VALUE *argv, VALUE module)
  *  to expose a method for comparison between objects of the same class without
  *  making the method public to objects of other classes.
  *
- *  <b>Performance considerations>/b>
+ *  <b>Performance considerations</b>
  *
  *  Protected methods are slower than others because they can't use inline
  *  cache.
