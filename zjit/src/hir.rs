@@ -5398,8 +5398,8 @@ impl Function {
         match def_type {
             VM_METHOD_TYPE_ISEQ => return self.type_specialize_iseq(block, send),
             VM_METHOD_TYPE_BMETHOD if !has_block => self.type_specialize_bmethod(block, send),
-            VM_METHOD_TYPE_IVAR if !has_block && send.args.is_empty() => self.type_specialize_ivar(block, send),
-            VM_METHOD_TYPE_ATTRSET if !has_block && send.args.len() == 1 => self.type_specialize_attrset(block, send),
+            VM_METHOD_TYPE_IVAR if !has_block && send.args.is_empty() => return self.type_specialize_ivar(block, send),
+            VM_METHOD_TYPE_ATTRSET if !has_block && send.args.len() == 1 => return self.type_specialize_attrset(block, send),
             VM_METHOD_TYPE_OPTIMIZED if !has_block => self.type_specialize_optimized(block, send),
             VM_METHOD_TYPE_CFUNC if !unsafe { rb_zjit_method_tracing_currently_enabled() } => self.type_specialize_cfunc(block, send),
             _ => Err(SendNotOptimizedMethodType(MethodType::from(def_type))),
@@ -5609,8 +5609,79 @@ impl Function {
         Ok(self.try_inline_send_direct(block, Insn::SendDirect(Box::new(SendDirectData { recv, cd, cme, iseq, args: send_args, jit_entry_idx, state: send_state, exit_state: state, block: None }))))
     }
 
+    /// The profiled receiver shapes that an ivar accessor branches on (with a generic fallback)
+    /// instead of guarding one shape: all of them when the receiver's class is known but several
+    /// shapes were profiled for it, as in an arm of polymorphic dispatch, and the only one when
+    /// we can't side-exit on a shape guard. Otherwise, there are none.
+    fn send_dispatch_shapes(&self, recv: InsnId, send: &SendSpecialization) -> Vec<ProfiledType> {
+        // The shape is only meaningful for (and loadable from) a heap object.
+        if !self.is_a(recv, types::HeapBasicObject) {
+            return vec![];
+        }
+        let buckets = match send.profiled_type {
+            Some(profiled_type) if self.policy.no_side_exits => vec![profiled_type],
+            Some(_) => vec![],
+            None => {
+                let Some(profiles) = self.profiles.as_ref() else { return vec![]; };
+                let summary = self.profile_summary(profiles, send.recv, send.state);
+                if !summary.is_polymorphic() {
+                    return vec![];
+                }
+                summary.buckets().to_vec()
+            }
+        };
+        // The shapes describe the ivar layout of `klass` objects only.
+        if buckets.iter().any(|profiled_type| profiled_type.flags().is_immediate() || profiled_type.class() != send.klass) {
+            return vec![];
+        }
+        let mut shapes: Vec<ProfiledType> = Vec::with_capacity(buckets.len());
+        for profiled_type in buckets {
+            if !shapes.iter().any(|seen| seen.shape() == profiled_type.shape()) {
+                shapes.push(profiled_type);
+            }
+        }
+        shapes
+    }
+
+    /// Branch on the shape of `recv`, running the code `emit_arm` emits for the first of `arms`
+    /// with that shape, or else the code `emit_fallback` emits. Both return the result value.
+    /// Returns the block where the branches join and the result.
+    fn emit_shape_dispatch<T: Copy>(
+        &mut self,
+        mut block: BlockId,
+        recv: InsnId,
+        arms: &[(ShapeId, T)],
+        state: InsnId,
+        result_type: Type,
+        emit_arm: impl Fn(&mut Self, BlockId, T) -> InsnId,
+        emit_fallback: impl FnOnce(&mut Self, BlockId) -> InsnId,
+    ) -> (BlockId, InsnId) {
+        let insn_idx = u32::try_from(self.frame_state_insn_idx(state)).unwrap();
+        let join_block = self.new_block(insn_idx);
+        let actual_shape = self.load_shape(block, recv);
+        for &(shape, arm) in arms {
+            let expected_shape = self.push_insn(block, Insn::Const { val: Const::CShape(shape) });
+            let has_shape = self.push_insn(block, Insn::IsBitEqual { left: actual_shape, right: expected_shape });
+            let arm_block = self.new_block(insn_idx);
+            let fall_through = self.new_block(insn_idx);
+            self.push_insn(block, Insn::CondBranch {
+                val: has_shape,
+                if_true: BranchEdge { target: arm_block, args: vec![] },
+                if_false: BranchEdge { target: fall_through, args: vec![] },
+            });
+            let result = emit_arm(self, arm_block, arm);
+            self.push_insn(arm_block, Insn::Jump(BranchEdge { target: join_block, args: vec![result] }));
+            block = fall_through;
+        }
+        let result = emit_fallback(self, block);
+        self.push_insn(block, Insn::Jump(BranchEdge { target: join_block, args: vec![result] }));
+        let join_param = self.push_insn(join_block, Insn::Param);
+        self.insn_types[join_param] = result_type;
+        (join_block, join_param)
+    }
+
     /// Specialize a Send to an `attr_reader` method into an ivar read.
-    fn type_specialize_ivar(&mut self, block: BlockId, send: SendSpecialization) -> Result<InsnId, SendFallbackReason> {
+    fn type_specialize_ivar(&mut self, block: BlockId, send: SendSpecialization) -> Result<(BlockId, InsnId), SendFallbackReason> {
         let SendSpecialization { mid, state, klass, lookup_cme, cme, .. } = send;
         // Check singleton class assumption first, before emitting other patchpoints
         if !self.assume_no_singleton_classes(block, klass, state) {
@@ -5621,22 +5692,40 @@ impl Function {
 
         let id = unsafe { get_cme_def_body_attr_id(cme) };
         let recv = self.guard_send_receiver(block, &send);
-        if let Some(profiled_type) = send.profiled_type {
-            Ok(self.try_emit_optimized_getivar(block, recv, id, profiled_type, state).unwrap_or_else(|counter| {
+        // With several profiled shapes, or when we can't side-exit on a shape guard, branch on
+        // the shapes we can load the ivar from and read it generically for any other shape.
+        let mut arms = vec![];
+        for profiled_type in self.send_dispatch_shapes(recv, &send) {
+            let shape = profiled_type.shape();
+            assert!(shape.is_valid());
+            // too-complex shapes can't use index access
+            if !shape.is_complex() && self.assume_ivar_read_ractor_independent(block, shape, state) {
+                arms.push((shape, profiled_type));
+            }
+        }
+        if !arms.is_empty() {
+            return Ok(self.emit_shape_dispatch(block, recv, &arms, state, types::BasicObject,
+                |fun, arm_block, profiled_type| fun.load_ivar(arm_block, recv, profiled_type, id),
+                |fun, fallback_block| fun.push_insn(fallback_block, Insn::GetIvar { self_val: recv, id, ic: std::ptr::null(), state }),
+            ));
+        }
+        let replacement = if let Some(profiled_type) = send.profiled_type {
+            self.try_emit_optimized_getivar(block, recv, id, profiled_type, state).unwrap_or_else(|counter| {
                 self.count(block, counter);
                 self.push_insn(block, Insn::GetIvar { self_val: recv, id, ic: std::ptr::null(), state })
-            }))
+            })
         } else {
             // No shape information, just static class information
             let resolution = self.resolve_receiver_type_from_profile(recv, state);
             let counter = Self::getivar_fallback_reason(resolution, std::ptr::null());
             self.count(block, counter);
-            Ok(self.push_insn(block, Insn::GetIvar { self_val: recv, id, ic: std::ptr::null(), state }))
-        }
+            self.push_insn(block, Insn::GetIvar { self_val: recv, id, ic: std::ptr::null(), state })
+        };
+        Ok((block, replacement))
     }
 
     /// Specialize a Send to an `attr_writer` method into an ivar write.
-    fn type_specialize_attrset(&mut self, block: BlockId, send: SendSpecialization) -> Result<InsnId, SendFallbackReason> {
+    fn type_specialize_attrset(&mut self, block: BlockId, send: SendSpecialization) -> Result<(BlockId, InsnId), SendFallbackReason> {
         let SendSpecialization { insn_id, flags, mid, state, klass, lookup_cme, cme, .. } = send;
         let val = send.args[0];
         // With a keyword argument, the operand is the keyword's value, but the
@@ -5647,17 +5736,32 @@ impl Function {
         }
         self.push_insn(block, Insn::PatchPoint { invariant: Invariant::MethodRedefined { klass, method: mid, cme: lookup_cme }, state });
         let id = unsafe { get_cme_def_body_attr_id(cme) };
+        let recv = self.guard_send_receiver(block, &send);
+        // With several profiled shapes, or when we can't side-exit on a shape guard, branch on
+        // the shapes we can store the ivar to and write it generically for any other shape.
+        let mut arms = vec![];
+        for profiled_type in self.send_dispatch_shapes(recv, &send) {
+            if let Ok(spec) = self.prepare_optimized_setivar(id, profiled_type) {
+                arms.push((profiled_type.shape(), spec));
+            }
+        }
+        if !arms.is_empty() {
+            let (join_block, _) = self.emit_shape_dispatch(block, recv, &arms, state, self.type_of(val),
+                |fun, arm_block, spec| { fun.emit_optimized_setivar(arm_block, recv, id, val, spec); val },
+                |fun, fallback_block| { fun.push_insn(fallback_block, Insn::SetIvar { self_val: recv, id, ic: std::ptr::null(), val, state }); val },
+            );
+            return Ok((join_block, val));
+        }
         if let Some(profiled_type) = send.profiled_type {
-            let recv = self.guard_send_receiver(block, &send);
             self.try_emit_optimized_setivar(block, recv, id, val, profiled_type, state, Some(Recompile)).unwrap_or_else(|counter| {
                 self.count(block, counter);
                 self.push_insn(block, Insn::SetIvar { self_val: recv, id, ic: std::ptr::null(), val, state });
             });
         } else {
             // No shape information, just static class information
-            self.push_insn(block, Insn::SetIvar { self_val: send.recv, id, ic: std::ptr::null(), val, state });
+            self.push_insn(block, Insn::SetIvar { self_val: recv, id, ic: std::ptr::null(), val, state });
         }
-        Ok(val)
+        Ok((block, val))
     }
 
     /// Specialize a Send to an optimized method (Proc#call, Struct accessors).
@@ -5947,11 +6051,19 @@ impl Function {
                     continue;
                 }
                 match resolved.insn(self) {
-                    &Insn::Send { recv, state, .. } => {
+                    &Insn::Send { recv, state, reason, .. } => {
                         let (klass, profiled_type) = match self.resolve_receiver_type(recv, self.type_of(recv), state) {
                             ReceiverTypeResolution::StaticallyKnown { class } => (class, None),
                             ReceiverTypeResolution::Monomorphic { profiled_type }
-                            | ReceiverTypeResolution::SkewedPolymorphic { profiled_type } => (profiled_type.class(), Some(profiled_type)),
+                            | ReceiverTypeResolution::SkewedPolymorphic { profiled_type } => {
+                                // A polymorphic fallback only sees receivers that its dispatch arms
+                                // don't take, so a guard for the profiled type there would always fail.
+                                if reason == SendPolymorphicFallback {
+                                    self.push_insn_id(block, insn_id);
+                                    continue;
+                                }
+                                (profiled_type.class(), Some(profiled_type))
+                            }
                             ReceiverTypeResolution::SkewedMegamorphic { .. }
                             | ReceiverTypeResolution::Megamorphic => {
                                 self.set_dynamic_send_reason(insn_id, SendMegamorphic);
@@ -10089,7 +10201,8 @@ impl ProfileOracle {
 /// for attr_reader, which is a method for reading ivars, we also need the shape. Even though
 /// overall the shape is polymorphic, it might be monomorphic per branch. That is, we might only
 /// see one C shape and one String shape. Therefore, we also return the `buckets` and use those to
-/// rewrite profile information.
+/// rewrite profile information. A branch that still sees several shapes dispatches on them in
+/// type_specialize.
 ///
 /// This lets us fully optimize even polymorphic attr_reader.
 fn polymorphic_arms(summary: &TypeDistributionSummary) -> Vec<(Type, Vec<ProfiledType>)> {
@@ -10102,6 +10215,15 @@ fn polymorphic_arms(summary: &TypeDistributionSummary) -> Vec<(Type, Vec<Profile
         }
     }
     arms
+}
+
+/// The receiver profile of one of the [`polymorphic_arms`]: only the profiled types that take the
+/// arm. They share a class, so they differ by shape (or by slot size).
+fn polymorphic_arm_summary(buckets: &[ProfiledType]) -> TypeDistributionSummary {
+    match buckets {
+        &[profiled_type] => TypeDistributionSummary::monomorphic(profiled_type),
+        _ => TypeDistributionSummary::polymorphic(buckets),
+    }
 }
 
 fn invalidates_locals(opcode: u32, operands: *const VALUE) -> bool {
@@ -11406,14 +11528,11 @@ fn add_iseq_to_hir(
                             // Keep the other operands' profile entries visible at the fresh
                             // Snapshot so the specialized send can still see argument profiles
                             // (e.g. Array#[] needs a Fixnum-profiled index to be inlined). The
-                            // receiver's polymorphic entry is dropped and, when this arm stands
-                            // for exactly one profiled type, replaced by a monomorphic entry for
-                            // it, so type_specialize sees the shape (e.g. for attr_reader).
-                            // TODO(max): Specialize for polymorphic shape within a type
+                            // receiver's polymorphic entry is dropped and replaced by an entry
+                            // for only the profiled types this arm stands for, so
+                            // type_specialize sees their shapes (e.g. for attr_reader).
                             profiles.copy_entries_except(exit_id, snapshot, recv, fun);
-                            if let [profiled_type] = buckets[..] {
-                                profiles.add_entry(snapshot, recv, TypeDistributionSummary::monomorphic(profiled_type));
-                            }
+                            profiles.add_entry(snapshot, recv, polymorphic_arm_summary(buckets));
                             let refined_recv = fun.push_insn(iftrue_block, Insn::RefineType { val: recv, new_type: expected });
                             // Set the refined type now; otherwise length selection sees Any and cannot
                             // identify the ISEQ callee needed for polymorphic splat dispatch.
@@ -11503,14 +11622,11 @@ fn add_iseq_to_hir(
                             // Keep the other operands' profile entries visible at the fresh
                             // Snapshot so the specialized send can still see argument profiles
                             // (e.g. Array#[] needs a Fixnum-profiled index to be inlined). The
-                            // receiver's polymorphic entry is dropped and, when this arm stands
-                            // for exactly one profiled type, replaced by a monomorphic entry for
-                            // it, so type_specialize sees the shape (e.g. for attr_reader).
-                            // TODO(max): Specialize for polymorphic shape within a type
+                            // receiver's polymorphic entry is dropped and replaced by an entry
+                            // for only the profiled types this arm stands for, so
+                            // type_specialize sees their shapes (e.g. for attr_reader).
                             profiles.copy_entries_except(exit_id, snapshot, recv, fun);
-                            if let [profiled_type] = buckets[..] {
-                                profiles.add_entry(snapshot, recv, TypeDistributionSummary::monomorphic(profiled_type));
-                            }
+                            profiles.add_entry(snapshot, recv, polymorphic_arm_summary(&buckets));
                             let refined_recv = fun.push_insn(iftrue_block, Insn::RefineType { val: recv, new_type: expected });
                             let send = fun.push_insn(iftrue_block, Insn::Send { recv: refined_recv, cd, block: block_handler, args: args.clone(), caller_splat_length, state: snapshot, reason: Uncategorized(opcode.into()) });
                             fun.push_insn(iftrue_block, Insn::Jump(BranchEdge { target: join_block, args: vec![send] }));
