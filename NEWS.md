@@ -503,7 +503,7 @@ They are still available on rubygems.org and can be installed with
   * 0.2.0 to [v0.3.0][nkf-v0.3.0]
 * syslog 0.4.0
   * 0.3.0 to [v0.4.0][syslog-v0.4.0]
-* csv 3.3.9
+* csv 3.4.0
   * 3.3.5 to [v3.3.6][csv-v3.3.6], [v3.3.7][csv-v3.3.7], [v3.3.8][csv-v3.3.8], [v3.3.9][csv-v3.3.9]
 * repl_type_completor 0.1.18
   * 0.1.12 to [v0.1.13][repl_type_completor-v0.1.13], [v0.1.14][repl_type_completor-v0.1.14], [v0.1.15][repl_type_completor-v0.1.15], [v0.1.16][repl_type_completor-v0.1.16], [v0.1.17][repl_type_completor-v0.1.17]
