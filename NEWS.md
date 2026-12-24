@@ -931,7 +931,7 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
   The value is also a floor for the life of the Ractor: a heap below it
   grows without running a GC, and the GC keeps that much free space for
   reuse instead of releasing it.
-  By default the floor is the smallest heap that works. This keeps Ractors
+  The default is 256KB, a tenth of the main Ractor's. This keeps Ractors
   cheap to create and suits programs that run many of them, but a Ractor
   that allocates a lot runs GCs more often throughout its life.
 

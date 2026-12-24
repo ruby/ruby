@@ -179,8 +179,9 @@ rb_hrtime_sub(rb_hrtime_t a, rb_hrtime_t b)
 #define GC_HEAP_FREE_SLOTS  4096
 #endif
 #ifndef GC_RACTOR_HEAP_INIT_BYTES
-/* 0 is resolved at boot to the smallest size that works. */
-#define GC_RACTOR_HEAP_INIT_BYTES 0
+/* Smaller sizes run a GC every few thousand allocations in a Ractor with little live data.
+ * 0 is resolved at boot to the smallest size that works. */
+#define GC_RACTOR_HEAP_INIT_BYTES (256 * 1024)
 #endif
 #ifndef GC_RACTOR_HEAP_GOAL_FREE_BYTES_MAX
 /* After a GC, a non-main Ractor's heap grows if less than heap_free_slots_goal_ratio of it is free.
