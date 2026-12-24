@@ -543,12 +543,12 @@ struct rb_global_variable {
     ID id;
     bool box_ready;
     bool box_dynamic;
+    bool ractor_local;
 };
 
 struct rb_global_entry {
     struct rb_global_variable *var;
     ID id;
-    bool ractor_local;
 };
 
 static void
@@ -620,14 +620,14 @@ global_entry_lookup(ID id, bool create_entry, bool *isolation_error)
             entry = NULL;
         }
 
-        *isolation_error = UNLIKELY(!rb_ractor_main_p()) && (!entry || !entry->ractor_local);
+        *isolation_error = UNLIKELY(!rb_ractor_main_p()) && (!entry || !entry->var->ractor_local);
 
         if (!entry && create_entry && !*isolation_error) {
             struct rb_global_variable *var = ALLOC(struct rb_global_variable);
             entry = ALLOC(struct rb_global_entry);
             entry->id = id;
             entry->var = var;
-            entry->ractor_local = false;
+            var->ractor_local = false;
             var->id = id;
             var->counter = 1;
             var->data = 0;
@@ -662,7 +662,7 @@ void
 rb_gvar_ractor_local(const char *name)
 {
     struct rb_global_entry *entry = rb_find_global_entry(rb_intern(name));
-    entry->ractor_local = true;
+    entry->var->ractor_local = true;
 }
 
 void

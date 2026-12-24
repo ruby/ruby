@@ -731,6 +731,35 @@ assert_equal 'can not access global variable $gv from non-main Ractor', %q{
   end
 }
 
+# An alias of a Ractor-local global variable is Ractor-local [Bug #22808]
+assert_equal '["x", "b"]', %q{
+  alias $err $!
+  alias $match $&
+  Ractor.new do
+    "abc" =~ /b/
+    begin
+      raise "x"
+    rescue
+      [$err.message, $match]
+    end
+  end.value
+}
+
+# A Ractor-local name aliased to a normal global variable is not Ractor-local
+assert_equal 'can not access global variable $_ from non-main Ractor', %q{
+  $gv = "str"
+  alias $_ $gv
+  r = Ractor.new do
+    $_
+  end
+
+  begin
+    r.join
+  rescue Ractor::RemoteError => e
+    e.cause.message
+  end
+}
+
 # $stdin,out,err is Ractor local, but shared fds
 assert_equal 'ok', %q{
   r = Ractor.new do
