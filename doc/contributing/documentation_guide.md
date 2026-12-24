@@ -335,9 +335,9 @@ may not render them properly.
 In particular, avoid building tables with HTML tags: <tt><table></tt>, etc.
 RDoc does not explicitly support them, and sometimes silently ignores them.
 
-## Tables
+### Tables
 
-### GFMD Tables
+#### GFMD Tables
 
 In markdown format, build a table using a
 {GitHub Flavored Markdown (GFM) table}[https://github.github.com/gfm/#tables-extension-],
@@ -380,7 +380,7 @@ These online tools may be helpful:
 - {Markdown Table Formatter}[https://www.docdeck.dev/tables/markdown-table-formatter]:
   Clean and align columns in existing Markdown table.
 
-### Text Tables
+#### Text Tables
 
 In RDoc format (not markdown), build a text table using spaces and punctuation
 to format the text in an indented text block:
