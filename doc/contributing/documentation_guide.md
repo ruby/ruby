@@ -76,6 +76,11 @@ a.shuffle!    # => [2, 3, 1]
 a             # => [2, 3, 1]
 ```
 
+**Pro Tip**:
+Exit and restart `irb` often;
+this avoids having residual state from earlier examples
+interfere with the current example.
+
 #### Languages in Examples
 
 For symbols and strings in documentation examples:
