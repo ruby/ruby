@@ -584,12 +584,11 @@ E
       bundle "config set --local bin #{tmp("♥/bin")}", env: env
       bundle "config set --local jobs 2", env: env
 
-      expect(bundled_app(".bundle/config").read(encoding: "UTF-8")).to eq <<~YAML
-        ---
-        BUNDLE_PATH: #{tmp("♥")}
-        BUNDLE_BIN: #{tmp("♥/bin")}
-        BUNDLE_JOBS: "2"
-      YAML
+      expect(bundle_config).to eq(
+        "BUNDLE_PATH" => tmp("♥").to_s,
+        "BUNDLE_BIN" => tmp("♥/bin").to_s,
+        "BUNDLE_JOBS" => "2"
+      )
     end
 
     it "set replaces existing values stored as a YAML array" do
