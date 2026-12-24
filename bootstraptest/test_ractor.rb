@@ -760,6 +760,19 @@ assert_equal 'can not access global variable $_ from non-main Ractor', %q{
   end
 }
 
+# alias of global variables is not allowed in non-main Ractors
+assert_equal 'can not access global variables from non-main Ractors', %q{
+  r = Ractor.new do
+    alias $err $!
+  end
+
+  begin
+    r.join
+  rescue Ractor::RemoteError => e
+    e.cause.message
+  end
+}
+
 # trace_var is not allowed in non-main Ractors
 assert_equal 'can not trace global variables from non-main Ractors', %q{
   r = Ractor.new do
