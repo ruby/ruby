@@ -14,4 +14,14 @@ rescue LoadError => e
   Spec::Rubygems.abort_with_setup_hint("turbo_tests")
 end
 
+TurboTests::Runner.prepend(Module.new do
+  def run
+    status = super
+    return status unless status == 0 && @reporter.instance_variable_get(:@all_examples).empty?
+
+    warn "No examples matched, so nothing was run."
+    1
+  end
+end)
+
 TurboTests::CLI.new(ARGV).run

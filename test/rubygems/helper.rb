@@ -36,6 +36,20 @@ end
 
 require "test/unit"
 
+# Without this, a filter that matches no test exits successfully. ruby/ruby runs
+# these tests with its own runner, which has no collectors.
+if Test::Unit::AutoRunner.respond_to?(:register_collector)
+  collector = Test::Unit::AutoRunner.collector(:descendant)
+  Test::Unit::AutoRunner.register_collector(:descendant) do |runner|
+    suite = collector[runner]
+    if suite.empty? && runner.filters.any?
+      warn "No tests matched the given filters, so nothing was run."
+      suite = nil
+    end
+    suite
+  end
+end
+
 require "digest"
 require "fileutils"
 require "pathname"

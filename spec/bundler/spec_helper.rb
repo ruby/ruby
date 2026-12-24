@@ -94,6 +94,10 @@ RSpec.configure do |config|
 
   config.silence_filter_announcements = !ENV["TEST_ENV_NUMBER"].nil?
 
+  # A parallel worker can get only files without a matching example, so
+  # bin/parallel_rspec checks the total instead.
+  config.fail_if_no_examples = ENV["TEST_ENV_NUMBER"].nil? && !config.only_failures?
+
   config.backtrace_exclusion_patterns <<
     %r{./spec/(spec_helper\.rb|support/.+)}
 
