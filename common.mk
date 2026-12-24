@@ -1924,6 +1924,13 @@ $(UNICODE_HDR_DIR)/$(ALWAYS_UPDATE_UNICODE:yes=name2ctype.h): \
 		$(UNICODE_UCD_EMOJI_FILES) \
 		$(UNICODE_EMOJI_FILES)
 
+.PHONY: onigawara-unicode
+onigawara-unicode: $(UNICODE_FILES) $(UNICODE_PROPERTY_FILES) \
+		$(UNICODE_AUXILIARY_FILES) $(UNICODE_UCD_EMOJI_FILES) $(UNICODE_EMOJI_FILES)
+	$(BASERUBY) $(tooldir)/enc-unicode.rb --rust \
+		$(UNICODE_SRC_DATA_DIR) $(UNICODE_SRC_EMOJI_DATA_DIR) > $(srcdir)/onigawara/src/tables.rs.new
+	$(MV) $(srcdir)/onigawara/src/tables.rs.new $(srcdir)/onigawara/src/tables.rs
+
 $(UNICODE_HDR_DIR)/name2ctype.h:
 	$(MAKEDIRS) $(@D)
 	$(BOOTSTRAPRUBY) $(tooldir)/enc-unicode.rb --header \
