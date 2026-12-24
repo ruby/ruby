@@ -27,6 +27,11 @@ module Spec
       require entrypoint
     end
 
+    def abort_with_setup_hint(gem_description)
+      setup_command = Path.ruby_core? ? "make test-bundler-prepare" : "bin/rake setup"
+      abort "We couldn't activate #{gem_description}. Run `#{setup_command}` to install the development dependencies."
+    end
+
     def test_setup
       # Install test dependencies unless parallel-rspec is being used, since in that case they should be setup already
       install_test_deps unless ENV["RSPEC_FORMATTER_OUTPUT_ID"]
@@ -131,7 +136,7 @@ module Spec
       gem_activate(gem_name)
       load Gem.bin_path(gem_name, bin_container)
     rescue Gem::LoadError => e
-      abort "We couldn't activate #{gem_name} (#{e.requirement}). Run `gem install #{gem_name}:'#{e.requirement}'`"
+      abort_with_setup_hint("#{gem_name} (#{e.requirement})")
     end
 
     def gem_load_activate_and_possibly_install(gem_name, bin_container)
