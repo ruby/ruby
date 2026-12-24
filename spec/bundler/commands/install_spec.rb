@@ -1509,7 +1509,7 @@ RSpec.describe "bundle install with gem sources" do
       G
     end
 
-    it "works without a UTF-8 locale" do
+    it "works without a UTF-8 locale", rubygems: ">= 4.2.0.dev" do
       ENV["LC_ALL"] = "C"
 
       bundle "config set --local path #{app_path}/vendor/bundle", dir: app_path
@@ -1524,7 +1524,7 @@ RSpec.describe "bundle install with gem sources" do
       expect(out).to eq("1.0")
     end
 
-    it "works with a relative path without a UTF-8 locale" do
+    it "works with a relative path without a UTF-8 locale", rubygems: ">= 4.2.0.dev" do
       ENV["LC_ALL"] = "C"
 
       bundle "config set --local path vendor/♥", dir: app_path
@@ -1536,7 +1536,7 @@ RSpec.describe "bundle install with gem sources" do
       expect(app_path.join("vendor/♥", Bundler.ruby_scope, "gems/mygem-1.0")).to be_directory
     end
 
-    it "keeps the installed gems when clean is set without a UTF-8 locale" do
+    it "keeps the installed gems when clean is set without a UTF-8 locale", rubygems: ">= 4.2.0.dev" do
       ENV["LC_ALL"] = "C"
 
       build_git "foo", "1.0"
