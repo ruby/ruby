@@ -332,25 +332,115 @@ In general, avoid using HTML tags (even in formats where it's allowed)
 because `ri` (the Ruby Interactive reference tool)
 may not render them properly.
 
-### Tables
+In particular, avoid building tables with HTML tags: <tt><table></tt>, etc.
+RDoc does not explicitly support them, and sometimes silently ignores them.
 
-In particular, avoid building tables with HTML tags
-(<tt><table></tt>, etc.).
+## Tables
 
-Alternatives:
+### GFMD Tables
 
-- A [verbatim text block][verbatim text blocks],
-  using spaces and punctuation to format the text;
-  note that [text markup][text markup] will not be honored:
+In markdown format, build a table using a
+{GitHub Flavored Markdown (GFM) table}[https://github.github.com/gfm/#tables-extension-],
+using special formatting for the text.
 
-    - Example {source}[https://github.com/ruby/ruby/blob/34d802f32f00df1ac0220b62f72605827c16bad8/file.c#L6570-L6596].
-    - Corresponding {output}[rdoc-ref:File@ReadWrite+Mode].
+Markdown input:
 
-- (Markdown format only): A {GitHub Flavored Markdown (GFM) table}[https://github.github.com/gfm/#tables-extension-],
-  using special formatting for the text:
+```ruby
+| Octal      | Permissions                              |
+|------------|------------------------------------------|
+| `0o000000` | No permissions.                          |
+| `0o000400` | Owner read-only.                         |
+| `0o000600` | Owner read-write.                        |
+| `0o000644` | Owner read-write; group/world read-only. |
+| `0o000664` | Owner/group read-write; world read-only. |
+| `0o000666` | Owner/group/world read-write.            |
+```
 
-    - Example {source}[https://github.com/ruby/ruby/blob/34d802f32f00df1ac0220b62f72605827c16bad8/doc/contributing/glossary.md?plain=1].
-    - Corresponding {output}[https://docs.ruby-lang.org/en/master/contributing/glossary_md.html].
+HTML output:
+
+| Octal      | Permissions                              |
+|------------|------------------------------------------|
+| `0o000000` | No permissions.                          |
+| `0o000400` | Owner read-only.                         |
+| `0o000600` | Owner read-write.                        |
+| `0o000644` | Owner read-write; group/world read-only. |
+| `0o000664` | Owner/group read-write; world read-only. |
+| `0o000666` | Owner/group/world read-write.            |
+
+It is courteous to future documentors to fully align the vertical bars in a GFMD table,
+for readability;
+doing so can be tedious, as can building the table source in the first place.
+
+These online tools may be helpful:
+
+- {TablesGenerator}[https://www.tablesgenerator.com/markdown_tables]:
+  Create, edit, and format Markdown table visually.
+- {TableConvert}[https://tableconvert.com/markdown-generator]:
+  Convert CSV, Excel, JSON, or pasted data into Markdown table.
+- {Markdown Table Formatter}[https://www.docdeck.dev/tables/markdown-table-formatter]:
+  Clean and align columns in existing Markdown table.
+
+### Text Tables
+
+In RDoc format (not markdown), build a text table using spaces and punctuation
+to format the text in an indented text block:
+
+RDoc input:
+
+```
+My table:
+
+  +--------------+------------+------------+
+  | Name         | Size       | Mode       |
+  +--------------+------------+------------+
+  | README.md    | 1,024 B    | -rw-r--r-- |
+  | ruby.c       | 32,768 B   | -rw-r--r-- |
+  | secret.key   | 256 B      | -rw------- |
+  +--------------+------------+------------+
+```
+
+**Pro Tip**:
+For a professional looking table, use Unicode Box Drawing Characters.
+
+As before, formatting such a table can be tedious.
+Try this {Ascii Table Generator}[https://nyankotools.com/en/tools/ascii-table-generator];
+For 'Border style', select 'Unicode single line'.
+
+Input to the generator:
+
+```
+Name, Size, Mode
+README.md, 1024 B, -rw-r--r--
+ruby.c, 32768 Bm, -rw-r--r--
+secret.key, 256 B, -rw-------
+```
+Output from the generator:
+
+```
+┌────────────┬───────────┬─────────────┐
+│ Name       │  Size     │  Mode       │
+├────────────┼───────────┼─────────────┤
+│ README.md  │  1024 B   │  -rw-r--r-- │
+│ ruby.c     │  32768 Bm │  -rw-r--r-- │
+│ secret.key │  256 B    │  -rw------- │
+└────────────┴───────────┴─────────────┘
+```
+
+These are the characters used above:
+
+| Character | Appearance           |
+|:---------:|----------------------|
+|    ─      | Horizontal divider.  |
+|     │     | Vertical divider.    |
+|     ┌     | Upper-left corner.   |
+|     ┐     | Upper-right corner.  |
+|     └     | Lower-left corner.   |
+|     ┘     | Lower-right corner   |
+|     ├     | Left tee junction.   |
+|     ┤     | Right tee junction.  |
+|     ┬     | Top tee junction.    |
+|     ┴     | Bottom tee junction. |
+|     ┼     | Cross junction.      |
 
 ## Documenting Classes and Modules
 
