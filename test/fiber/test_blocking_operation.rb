@@ -129,6 +129,83 @@ class TestFiberBlockingOperation < Test::Unit::TestCase
     buffer&.free
   end
 
+  # The operation waits for data which only another fiber on the same thread can
+  # provide, so waiting for it without interrupting it would never finish.
+  def assert_interrupt_copy_stream(nonblock)
+    omit "blocking pipes can't be interrupted" if /mswin|mingw/ =~ RUBY_PLATFORM
+
+    source, input = IO.pipe
+    output, destination = IO.pipe
+    source.nonblock = nonblock
+
+    error = nil
+    thread = Thread.new do
+      interrupt_operation do
+        IO.copy_stream(source, destination)
+      rescue RuntimeError => error
+      end
+    end
+
+    assert thread.join(EnvUtil.apply_timeout_scale(10)), "operation was not interrupted"
+    assert_equal "interrupted", error&.message
+  ensure
+    # Allow the operation to finish, even if it was not interrupted:
+    input&.close
+    thread&.join
+    [source, output, destination].each {|io| io&.close}
+  end
+
+  # Doesn't block, but never finishes:
+  def test_interrupt_endless_copy_stream
+    omit "/dev/zero is not available" unless File.chardev?("/dev/zero") && File.chardev?("/dev/null")
+
+    assert_separately(["-r#{File.join(__dir__, "test_blocking_operation")}"], <<~RUBY, timeout: 20)
+      # Open these first, so that copying is the only operation:
+      source = File.open("/dev/zero", "rb")
+      destination = File.open("/dev/null", "wb")
+      error = nil
+      TestFiberBlockingOperation.new(nil).interrupt_operation do
+        IO.copy_stream(source, destination)
+      rescue RuntimeError => error
+      end
+      assert_equal "interrupted", error&.message
+    RUBY
+  end
+
+  def test_interrupt_copy_stream
+    assert_interrupt_copy_stream(false)
+  end
+
+  def test_interrupt_copy_stream_nonblock
+    assert_interrupt_copy_stream(true)
+  end
+
+  # The operation must not use the scheduler, as it is executed by another thread.
+  def test_copy_stream_while_another_fiber_is_running
+    source, input = IO.pipe
+    output, destination = IO.pipe
+    result = nil
+
+    Thread.new do
+      scheduler = AbandoningScheduler.new
+      Fiber.set_scheduler(scheduler)
+
+      Fiber.schedule {result = IO.copy_stream(source, destination)}
+      Fiber.schedule do
+        # Let the operation find that the source is empty:
+        Thread.pass until scheduler.thread.stop?
+        20.times {Thread.pass; Fiber.blocking {sleep 0.001}}
+        input.write("hello")
+        input.close
+      end
+    end.join
+
+    assert_equal 5, result
+    assert_equal "hello", output.readpartial(10)
+  ensure
+    [source, input, output, destination].each {|io| io&.close}
+  end
+
   class QueueingScheduler < Scheduler
     attr_reader :operation
 

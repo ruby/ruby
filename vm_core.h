@@ -1627,6 +1627,9 @@ typedef struct rb_thread_struct {
     VALUE scheduler;
     unsigned int blocking;
 
+    // The data of the blocking operation this thread is waiting to stop, if any:
+    void *volatile stopping_operation_data;
+
     /* misc */
     VALUE name;
     void **specific_storage;

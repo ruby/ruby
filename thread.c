@@ -2213,6 +2213,27 @@ blocking_call_retryable_p(int r, int eno)
     }
 }
 
+/*
+ * Whether the given thread is the current thread. The GVL isn't required, and the
+ * current thread may not be a Ruby thread.
+ */
+bool
+rb_thread_executing_p(VALUE thval)
+{
+    rb_execution_context_t *ec = rb_current_execution_context(false);
+    return ec && rb_ec_thread_ptr(ec) == rb_thread_ptr(thval);
+}
+
+/*
+ * Whether the given thread is waiting for the blocking operation with the given data
+ * to stop. The GVL isn't required, as this is called by the operation itself.
+ */
+bool
+rb_thread_stopping_operation_p(VALUE thval, const void *data)
+{
+    return rb_thread_ptr(thval)->stopping_operation_data == data;
+}
+
 bool
 rb_thread_mn_schedulable(VALUE thval)
 {

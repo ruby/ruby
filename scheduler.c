@@ -1328,6 +1328,7 @@ blocking_operation_stop(rb_fiber_scheduler_blocking_operation_t *blocking_operat
     rb_execution_context_t *ec = GET_EC();
     rb_atomic_t saved_interrupt_mask = ec->interrupt_mask;
     ec->interrupt_mask = ~(rb_atomic_t)0;
+    rb_ec_thread_ptr(ec)->stopping_operation_data = blocking_operation->data;
 
     while (true) {
         status = RUBY_ATOMIC_CAS(blocking_operation->status, RB_FIBER_SCHEDULER_BLOCKING_OPERATION_STATUS_EXECUTING, RB_FIBER_SCHEDULER_BLOCKING_OPERATION_STATUS_CANCELLING);
@@ -1348,6 +1349,7 @@ blocking_operation_stop(rb_fiber_scheduler_blocking_operation_t *blocking_operat
         rb_nogvl(blocking_operation_pause, NULL, NULL, NULL, RB_NOGVL_INTR_FAIL);
     }
 
+    rb_ec_thread_ptr(ec)->stopping_operation_data = NULL;
     ec->interrupt_mask = saved_interrupt_mask;
 
     return true;

@@ -58,4 +58,21 @@ class TestSchedulerNativeBlockingOperation < Test::Unit::TestCase
       RUBY
     end
   end
+
+  # The operation must not use the scheduler of the thread waiting for it.
+  def test_interrupt_copy_stream
+    assert_scheduler(<<~RUBY, timeout: 30)
+      source, _input = IO.pipe
+      _output, destination = IO.pipe
+      error = nil
+      Thread.new do
+        Fiber.set_scheduler(AbandoningScheduler.new)
+        Fiber.schedule do
+          IO.copy_stream(source, destination)
+        rescue RuntimeError => error
+        end
+      end.join
+      assert_equal "abandoned", error&.message
+    RUBY
+  end
 end
