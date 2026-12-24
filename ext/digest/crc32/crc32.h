@@ -19,7 +19,7 @@ void	CRC32_Update _((CRC32_CTX *, const uint8_t *, size_t));
 int	CRC32_Finish _((CRC32_CTX *, uint8_t[4]));
 __END_DECLS
 
-#define CRC32_BLOCK_LENGTH             8
+#define CRC32_BLOCK_LENGTH             1
 #define CRC32_DIGEST_LENGTH            4
 #define CRC32_DIGEST_STRING_LENGTH     (CRC32_DIGEST_LENGTH * 2 + 1)
 
