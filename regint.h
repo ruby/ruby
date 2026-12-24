@@ -287,6 +287,16 @@
 
 #include "regenc.h"
 
+static inline int
+onig_enc_is_asciicompat(OnigEncoding enc)
+{
+#ifdef RUBY
+  return ONIGENC_MBC_MINLEN(enc) == 1 && !((enc)->ruby_encoding_index & (1<<24));
+#else
+  return ONIGENC_IS_SINGLEBYTE(enc);
+#endif
+}
+
 RUBY_SYMBOL_EXPORT_BEGIN
 
 #ifdef MIN

@@ -45,15 +45,9 @@
 #endif
 
 #ifdef RUBY
-# define ENC_DUMMY_FLAG (1<<24)
-static inline int
-rb_enc_asciicompat(OnigEncoding enc)
-{
-  return ONIGENC_MBC_MINLEN(enc)==1 && !((enc)->ruby_encoding_index & ENC_DUMMY_FLAG);
-}
 # undef ONIGENC_IS_MBC_ASCII_WORD
 # define ONIGENC_IS_MBC_ASCII_WORD(enc,s,end) \
-    (rb_enc_asciicompat(enc) ? (ISALNUM(*s) || *s=='_') : \
+    (onig_enc_is_asciicompat(enc) ? (ISALNUM(*s) || *s=='_') : \
    onigenc_ascii_is_code_ctype( \
         ONIGENC_MBC_TO_CODE(enc,s,end),ONIGENC_CTYPE_WORD,enc))
 #endif /* RUBY */
@@ -4802,37 +4796,108 @@ bm_search_ic(regex_t* reg, const UChar* target, const UChar* target_end,
   return (UChar* )NULL;
 }
 
-static UChar*
-map_search(OnigEncoding enc, UChar map[],
-           const UChar* text, const UChar* text_range, const UChar* text_end)
+static int
+map_search(regex_t* reg, OnigMatchArg* msa ARG_UNUSED,
+           const UChar* text, const UChar* text_range, const UChar* text_end,
+           UChar** found)
 {
+  OnigEncoding enc = reg->enc;
+  const UChar *map = reg->map;
   const UChar *s = text;
 
   while (s < text_range) {
-    if (map[*s]) return (UChar* )s;
+#ifdef RUBY
+    const UChar *chunk_start = s;
+#endif
+    const UChar *chunk_end = text_range;
+#ifdef RUBY
+    {
+      int rem = 128 - msa->counter;
+      ptrdiff_t budget = (rem > 0 ? (ptrdiff_t )rem : 1) << 9;
+      if (chunk_end - s > budget)
+        chunk_end = s + budget;
+    }
+#endif
 
-    s += enclen(enc, s, text_end);
+    if (onig_enc_is_asciicompat(enc)) {
+      if (ONIGENC_IS_SINGLEBYTE(enc)) {
+        for (; s < chunk_end; s++)
+          if (map[*s]) goto hit;
+      }
+      else {
+        while (s < chunk_end) {
+          if (map[*s]) goto hit;
+          s += (*s < 0x80) ? 1 : enclen(enc, s, text_end);
+        }
+      }
+    }
+    else {
+      while (s < chunk_end) {
+        if (map[*s]) goto hit;
+        s += enclen(enc, s, text_end);
+      }
+    }
+
+#ifdef RUBY
+    msa->counter += (int )((s - chunk_start) >> 9);
+    if (s < text_range || msa->counter >= 128) {
+      msa->counter = 128;
+      CHECK_INTERRUPT_IN_MATCH_AT;
+    }
+#endif
+    continue;
+
+  hit:
+#ifdef RUBY
+    msa->counter += (int )((s - chunk_start) >> 9);
+    if (msa->counter >= 128) {
+      CHECK_INTERRUPT_IN_MATCH_AT;
+    }
+#endif
+    *found = (UChar* )s;
+    return 1;
   }
-  return (UChar* )NULL;
+
+  *found = (UChar* )NULL;
+  return 0;
+#ifdef RUBY
+ interrupted:
+  return ONIGERR_INTERRUPTED;
+ timeout:
+  return ONIGERR_TIMEOUT;
+#endif
 }
 
-static UChar*
-map_search_backward(OnigEncoding enc, UChar map[],
+static int
+map_search_backward(regex_t* reg, OnigMatchArg* msa ARG_UNUSED,
                     const UChar* text, const UChar* adjust_text,
-                    const UChar* text_start, const UChar* text_end)
+                    const UChar* text_start, const UChar* text_end,
+                    UChar** found)
 {
+  OnigEncoding enc = reg->enc;
   const UChar *s = text_start;
 
   /* A backward search can start at the end, where there is no character. */
   if (s >= text_end)
     s = onigenc_get_prev_char_head(enc, adjust_text, text_end, text_end);
 
-  while (s >= text) {
-    if (map[*s]) return (UChar* )s;
+  while (IS_NOT_NULL(s) && s >= text) {
+    CHECK_INTERRUPT_IN_MATCH_AT;
+    if (reg->map[*s]) {
+      *found = (UChar* )s;
+      return 1;
+    }
 
     s = onigenc_get_prev_char_head(enc, adjust_text, s, text_end);
   }
-  return (UChar* )NULL;
+  *found = (UChar* )NULL;
+  return 0;
+#ifdef RUBY
+ interrupted:
+  return ONIGERR_INTERRUPTED;
+ timeout:
+  return ONIGERR_TIMEOUT;
+#endif
 }
 
 extern OnigPosition
@@ -4873,7 +4938,8 @@ onig_match(regex_t* reg, const UChar* str, const UChar* end, const UChar* at, On
 
 static int
 forward_search_range(regex_t* reg, const UChar* str, const UChar* end, UChar* s,
-                     UChar* range, UChar** low, UChar** high, UChar** low_prev)
+                     UChar* range, UChar** low, UChar** high, UChar** low_prev,
+                     OnigMatchArg* msa ARG_UNUSED)
 {
   UChar *p, *pprev = (UChar* )NULL;
   size_t input_len = end - str;
@@ -4927,13 +4993,17 @@ forward_search_range(regex_t* reg, const UChar* str, const UChar* end, UChar* s,
     break;
 
   case ONIG_OPTIMIZE_MAP:
-    p = map_search(reg->enc, reg->map, p, range, end);
+    {
+      int mr = map_search(reg, msa, p, range, end, &p);
+      if (mr < 0) return mr;
+    }
     break;
   }
 
   if (p && p < range) {
     if ((OnigDistance)(p - s) < reg->dmin) {
     retry_gate:
+      CHECK_INTERRUPT_IN_MATCH_AT;
       pprev = p;
       p += enclen(reg->enc, p, end);
       goto retry;
@@ -4973,8 +5043,7 @@ forward_search_range(regex_t* reg, const UChar* str, const UChar* end, UChar* s,
         if (*low > s)
           *low_prev = onigenc_get_prev_char_head(reg->enc, s, p, end);
         else
-          *low_prev = onigenc_get_prev_char_head(reg->enc,
-                                                 (pprev ? pprev : str), p, end);
+          *low_prev = (UChar* )NULL;
       }
       *high = p;
     }
@@ -4983,7 +5052,7 @@ forward_search_range(regex_t* reg, const UChar* str, const UChar* end, UChar* s,
         if ((OnigDistance)(p - str) < reg->dmax) {
           *low = (UChar* )str;
           if (low_prev)
-            *low_prev = onigenc_get_prev_char_head(reg->enc, str, *low, end);
+            *low_prev = (UChar* )NULL;
         }
         else {
           *low = p - reg->dmax;
@@ -4993,10 +5062,8 @@ forward_search_range(regex_t* reg, const UChar* str, const UChar* end, UChar* s,
             if (low_prev && IS_NULL(*low_prev))
               *low_prev = onigenc_get_prev_char_head(reg->enc, s, *low, end);
           }
-          else {
-            if (low_prev)
-              *low_prev = onigenc_get_prev_char_head(reg->enc,
-                                                 (pprev ? pprev : str), *low, end);
+          else if (low_prev) {
+            *low_prev = (UChar* )NULL;
           }
         }
       }
@@ -5016,6 +5083,12 @@ forward_search_range(regex_t* reg, const UChar* str, const UChar* end, UChar* s,
   }
 
   return 0; /* fail */
+#ifdef RUBY
+ interrupted:
+  return ONIGERR_INTERRUPTED;
+ timeout:
+  return ONIGERR_TIMEOUT;
+#endif
 }
 
 #define BM_BACKWARD_SEARCH_LENGTH_THRESHOLD   100
@@ -5023,7 +5096,7 @@ forward_search_range(regex_t* reg, const UChar* str, const UChar* end, UChar* s,
 static int
 backward_search_range(regex_t* reg, const UChar* str, const UChar* end,
                       UChar* s, const UChar* range, UChar* adjrange,
-                      UChar** low, UChar** high)
+                      UChar** low, UChar** high, OnigMatchArg* msa)
 {
   UChar *p;
   size_t input_len = end - str;
@@ -5056,7 +5129,10 @@ backward_search_range(regex_t* reg, const UChar* str, const UChar* end,
     break;
 
   case ONIG_OPTIMIZE_MAP:
-    p = map_search_backward(reg->enc, reg->map, range, adjrange, p, end);
+    {
+      int mr = map_search_backward(reg, msa, range, adjrange, p, end, &p);
+      if (mr < 0) return mr;
+    }
     break;
   }
 
@@ -5369,6 +5445,13 @@ onig_search_gpos(regex_t* reg, const UChar* str, const UChar* end,
   }
 #endif
 
+#define SEARCH_RANGE_CHECK(expr) do { \
+  r = (expr); \
+  if (r == ONIGERR_TIMEOUT) goto timeout; \
+  if (r < 0) goto finish; \
+  if (r == 0) goto mismatch; \
+} while (0)
+
   s = (UChar* )start;
   if (range > start) {   /* forward search */
     if (s > str)
@@ -5398,8 +5481,8 @@ onig_search_gpos(regex_t* reg, const UChar* str, const UChar* end,
 
       if (reg->dmax != ONIG_INFINITE_DISTANCE) {
         do {
-          if (! forward_search_range(reg, str, end, s, sch_range,
-                                     &low, &high, &low_prev)) goto mismatch;
+          SEARCH_RANGE_CHECK(forward_search_range(reg, str, end, s, sch_range,
+                                                  &low, &high, &low_prev, &msa));
           if (s < low) {
             s    = low;
             prev = low_prev;
@@ -5413,8 +5496,8 @@ onig_search_gpos(regex_t* reg, const UChar* str, const UChar* end,
         goto mismatch;
       }
       else { /* check only. */
-        if (! forward_search_range(reg, str, end, s, sch_range,
-                                   &low, &high, (UChar** )NULL)) goto mismatch;
+        SEARCH_RANGE_CHECK(forward_search_range(reg, str, end, s, sch_range,
+                                                &low, &high, (UChar** )NULL, &msa));
 
         if ((reg->anchor & ANCHOR_ANYCHAR_STAR) != 0) {
           do {
@@ -5468,9 +5551,9 @@ onig_search_gpos(regex_t* reg, const UChar* str, const UChar* end,
           else
             sch_start = (UChar* )end;
 
-          if (backward_search_range(reg, str, end, sch_start, min_range, adjrange,
-                                    &low, &high) <= 0)
-            goto mismatch;
+          SEARCH_RANGE_CHECK(backward_search_range(reg, str, end, sch_start,
+                                                   min_range, adjrange,
+                                                   &low, &high, &msa));
 
           if (s > high)
             s = high;
@@ -5501,8 +5584,9 @@ onig_search_gpos(regex_t* reg, const UChar* str, const UChar* end,
         else
           sch_start = (UChar* )s;
 
-        if (backward_search_range(reg, str, end, sch_start, min_range, adjrange,
-                                  &low, &high) <= 0) goto mismatch;
+        SEARCH_RANGE_CHECK(backward_search_range(reg, str, end, sch_start,
+                                                 min_range, adjrange,
+                                                 &low, &high, &msa));
       }
     }
 
@@ -5556,6 +5640,7 @@ onig_search_gpos(regex_t* reg, const UChar* str, const UChar* end,
 timeout:
   MATCH_ARG_FREE(msa);
   return ONIGERR_TIMEOUT;
+#undef SEARCH_RANGE_CHECK
 }
 
 extern OnigPosition
