@@ -149,6 +149,12 @@ pub struct Regex {
     pub(crate) line_filter: Option<Box<LineFilter>>,
     pub(crate) reads_captures: bool,
     pub(crate) depends_on_start: bool,
+    /// `simple::run` can match this program.
+    pub(crate) simple: bool,
+    /// `simple::lead_loop`.
+    pub(crate) lead_loop: u32,
+    /// The number of OP_PUSH but those of loops.
+    pub(crate) alternatives: u32,
     pub num_mem: i32,
     pub num_repeat: i32,
     pub num_null_check: i32,
@@ -178,6 +184,8 @@ pub struct Regex {
 pub(crate) enum SearchTable {
     /// The class of a program that matches just X+.
     Class(crate::exec::Bmp),
+    /// `simple::pairs` for other programs.
+    Pairs([u8; 256]),
 }
 
 #[derive(Clone, Debug, Default)]
@@ -263,6 +271,7 @@ pub fn compile(
         reads_captures: false,
         depends_on_start: false,
         ops: 0,
+        pushes: 0,
         num_mem: pr.env.num_mem,
         ast: pr.ast,
         env: pr.env,
@@ -371,6 +380,7 @@ struct Compiler {
     depends_on_start: bool,
     /// The set of opcodes in the program.
     ops: u128,
+    pushes: u32,
     reads_captures: bool,
     ast: Ast,
     env: ScanEnv,
@@ -583,7 +593,11 @@ impl Compiler {
                 }
             }
         }
+        let simple = crate::simple::supported(&program, self.ops, self.options, self.enc, &self.repeat_range);
         let mut reg = Arc::new(Regex {
+            simple,
+            lead_loop: if simple { crate::simple::lead_loop(&program) } else { crate::simple::NO_LOOP },
+            alternatives: self.pushes.saturating_sub(self.loop_pushes.len() as u32),
             table: Default::default(),
             byte_steps: None,
             line_filter,
@@ -2175,6 +2189,7 @@ impl Compiler {
         // The empty-loop check may compare captures from adjacent iterations.
         self.depends_on_start |= matches!(op, OP_BEGIN_POSITION | OP_KEEP);
         self.ops |= 1 << op;
+        self.pushes += u32::from(op == OP_PUSH);
         self.reads_captures |= matches!(op, OP_BACKREF1..=OP_BACKREF_WITH_LEVEL | OP_CONDITION | OP_CALL
             | OP_NULL_CHECK_END_MEMST | OP_NULL_CHECK_END_MEMST_PUSH);
         self.add_bytes(&[op])

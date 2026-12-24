@@ -18,6 +18,7 @@ pub mod error;
 pub mod exec;
 pub mod names;
 pub mod parser;
+mod simple;
 pub mod syntax;
 mod unicode;
 mod utf8;

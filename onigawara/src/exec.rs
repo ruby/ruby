@@ -17,6 +17,7 @@ use crate::compile::*;
 use crate::enc::*;
 use crate::error::*;
 use crate::parser::bit_status_at;
+use crate::simple::Outcome;
 use crate::syntax::*;
 
 pub type Pos = isize;
@@ -255,6 +256,7 @@ struct Spare {
     repeat_stk: Vec<isize>,
     mem_start_stk: Vec<isize>,
     mem_end_stk: Vec<isize>,
+    simple: crate::simple::Work,
 }
 
 thread_local! {
@@ -713,6 +715,7 @@ struct Vm<'a, 'm, 'c> {
     repeat_stk: &'m mut Vec<isize>,
     mem_start_stk: &'m mut Vec<isize>,
     mem_end_stk: &'m mut Vec<isize>,
+    simple: Option<&'m mut crate::simple::Work>,
     /// The calls of `match_at`.
     starts: i64,
 }
@@ -2948,7 +2951,8 @@ impl<'a, 'm, 'c> Vm<'a, 'm, 'c> {
     /// The VM for the `match_at` calls of one search. `str` is position 0
     /// and `end` is `sb.len()`.
     fn new(reg: &'a Regex, sb: &'a [u8], msa: &'m mut MatchArg<'c>, work: &'m mut Spare) -> Self {
-        let Spare { stack, repeat_stk, mem_start_stk, mem_end_stk } = work;
+        let Spare { stack, repeat_stk, mem_start_stk, mem_end_stk, simple } = work;
+        simple.start(msa.gpos);
         Vm {
             reg,
             prog: Reader { p: &reg.program },
@@ -2967,6 +2971,7 @@ impl<'a, 'm, 'c> Vm<'a, 'm, 'c> {
             mem_start_stk,
             mem_end_stk,
             msa,
+            simple: reg.simple.then_some(simple),
             starts: 0,
         }
     }
@@ -2974,6 +2979,24 @@ impl<'a, 'm, 'c> Vm<'a, 'm, 'c> {
     /// `match_at` for one start position: the length of the match, if any.
     fn match_at(&mut self, sstart: usize, sprev: Option<usize>, region: &mut Option<Region<'_>>) -> VmResult<Option<isize>> {
         self.starts += 1;
+        if let Some(work) = &mut self.simple {
+            if self.msa.options == 0 && self.msa.match_cache == MatchCache::Uninit
+                && work.spent <= (12 + 2 * self.reg.alternatives as usize) * sstart.abs_diff(work.origin) + 2048
+            {
+                (work.steps, work.fails) = (0, 0);
+                let r = crate::simple::run(self.reg, self.sb, sstart, region, work);
+                work.spent += work.steps;
+                self.msa.advance(work.steps)?;
+                self.msa.num_fails += work.fails as i64;
+                match r {
+                    Outcome::Match(end) => return Ok(Some(pos(end - sstart))),
+                    Outcome::Mismatch => return Ok(None),
+                    Outcome::GiveUp => {}
+                }
+            }
+            // The rest of this search would meet the same limit.
+            self.simple = None;
+        }
         let n_mem = self.reg.num_mem as usize + 1; /* ADD_NUMMEM: #0 is the whole pattern for \g<0> */
         refill(self.repeat_stk, self.reg.num_repeat as usize)?;
         if region.is_none() && !self.reg.reads_captures && !is_find_condition(self.option) {
@@ -3715,6 +3738,138 @@ fn filtered(reg: &Regex, sb: &[u8]) -> bool {
     })
 }
 
+// This path never calls back into Ruby. Only inspect a bounded prefix
+// and return None if the VM must finish the search.
+pub(crate) fn short_search(reg: &Regex, sb: &[u8], start: usize, mut region: Option<Region<'_>>) -> Option<Pos> {
+    use crate::simple::{Work, find_pair, run};
+    const MISMATCH: Option<Pos> = Some(ONIG_MISMATCH as Pos);
+    let steps = reg.byte_steps.as_deref().filter(|steps| sb.len() + steps.len() < 128);
+    let end = sb.len();
+    if start > end {
+        return None;
+    }
+    let any = reg.optimize == ONIG_OPTIMIZE_NONE;
+    let one = reg.optimize == ONIG_OPTIMIZE_EXACT && reg.exact().len() == 1 && reg.sub_anchor == 0;
+    // Every match has what the optimizer found, `dmax` from its start at most.
+    let find = |s: usize, range: usize| {
+        if one {
+            find_str::<false>(sb, reg.exact(), s, range)
+        } else if any {
+            Some(s)
+        } else if reg.dmax == 0 && reg.sub_anchor != 0 {
+            forward_search_range(reg, sb, s, range, false).map(|found| found.low)
+        } else {
+            forward_search(reg, sb, s, range)
+        }
+    };
+    // The VM starts over if this gives up, so a long string gets less.
+    let first = if reg.anchor & ANCHOR_END_BUF_MASK != 0 {
+        start.max(end.saturating_sub(reg.anchor_dmax.saturating_add(1)))
+    } else {
+        start
+    };
+    let long = end - first > 256;
+    let limit = if long { 32 } else { 1024 };
+    let work = || Work::new(pos(start), limit);
+    if reg.anchor & (ANCHOR_BEGIN_BUF | ANCHOR_BEGIN_POSITION) != 0 {
+        let r = if reg.anchor & ANCHOR_BEGIN_BUF != 0 && start > 0 {
+            Outcome::Mismatch
+        } else if let Some(steps) = steps {
+            match_bytes(reg, steps, sb, start, &mut region).map_or(Outcome::Mismatch, Outcome::Match)
+        } else if reg.simple {
+            run(reg, sb, start, &mut region, &mut work())
+        } else {
+            Outcome::GiveUp
+        };
+        return match r {
+            Outcome::Match(_) => Some(pos(start)),
+            Outcome::Mismatch => MISMATCH,
+            Outcome::GiveUp if (one || (!any && reg.dmax == INF)) && find(start, end).is_none() => MISMATCH,
+            Outcome::GiveUp => None,
+        };
+    }
+    let utf8 = reg.enc.is_utf8();
+    if !(utf8 || reg.enc.is_single_byte()) {
+        return None;
+    }
+    if (reg.line_filter.is_some() && !long && start == 0 && (!utf8 || sb.is_ascii()) && filtered(reg, sb))
+        || end - start < usize::try_from(reg.threshold_len).unwrap_or(0)
+    {
+        return MISMATCH;
+    }
+    let trailing = |s: usize| utf8 && sb.get(s).is_some_and(|c| c & 0xc0 == 0x80);
+    // A literal is found fast enough to look for it twice.
+    let mut range = if long && (any || reg.optimize == ONIG_OPTIMIZE_MAP) { first + 64 } else { end };
+    while trailing(range) {
+        range -= 1;
+    }
+    let miss = if range < end { None } else { MISMATCH };
+    let table = if any || (reg.optimize == ONIG_OPTIMIZE_MAP && reg.dmax == 0 && reg.sub_anchor == 0) {
+        pairs(reg, range - first)
+    } else {
+        None
+    };
+    let find = |s: usize| match table {
+        // An empty match may be at the end.
+        Some(table) => find_pair(table, sb, s, range).or((any && range == end).then_some(end)),
+        None => find(s, range),
+    };
+    let Some(mut at) = find(first) else { return miss };
+    if (steps.is_none() && !reg.simple) || reg.anchor & ANCHOR_ANYCHAR_STAR_MASK != 0 {
+        return None;
+    }
+    // The first start from `s` on for what is at `at`.
+    let begin = |s: usize, at: usize| {
+        let mut begin = at.saturating_sub(reg.dmax).max(s);
+        while begin > s && trailing(begin) {
+            begin -= 1;
+        }
+        begin
+    };
+    let mut s = begin(first, at);
+    while s > start && trailing(s) {
+        s -= 1;
+    }
+    let mut next = |mut s: usize| {
+        while trailing(s) {
+            s += 1;
+        }
+        if s > at && s < end {
+            if s >= range {
+                return None;
+            }
+            at = find(s)?;
+            s = begin(s, at);
+        }
+        (s <= end).then_some(s)
+    };
+    if let Some(steps) = steps {
+        for _ in 0..16 {
+            if match_bytes(reg, steps, sb, s, &mut region).is_ok() {
+                return Some(pos(s));
+            }
+            match next(s + 1) {
+                Some(at) => s = at,
+                None => return miss,
+            }
+        }
+        return None;
+    }
+    let mut work = work();
+    while work.steps < limit {
+        match run(reg, sb, s, &mut region, &mut work) {
+            Outcome::Match(_) => return Some(pos(s)),
+            Outcome::Mismatch => {}
+            Outcome::GiveUp => return None,
+        }
+        match next(work.lead.max(s + 1)) {
+            Some(at) => s = at,
+            None => return miss,
+        }
+    }
+    None
+}
+
 // Expand just the BMP on first use on a long subject. Supplementary characters
 // still use the compiled ranges, which also serve the VM.
 // Index the BMP by high byte. Most pages of a Unicode property are
@@ -4099,6 +4254,16 @@ pub fn search(
         }
     }
 
+    // Without the working memory of the VM when there is one place to try.
+    if reg.simple && option == 0 && reg.anchor & ANCHOR_BEGIN_BUF != 0 && start == 0 && range == 1 {
+        let mut work = crate::simple::Work::new(global_pos, crate::simple::MAX_STEPS);
+        match crate::simple::run(reg, sb, 0, &mut region, &mut work) {
+            Outcome::Match(_) => return 0,
+            Outcome::Mismatch => return mismatch(reg, &mut region),
+            Outcome::GiveUp => {}
+        }
+    }
+
     with_spare(|work| {
         let mut msa = MatchArg::new(option, global_pos, end, check);
         if let Some(bits) = bits.filter(|bits| {
@@ -4170,6 +4335,24 @@ fn mismatch(reg: &Regex, region: &mut Option<Region<'_>>) -> SearchResult {
     ONIG_MISMATCH as isize
 }
 
+/// `simple::pairs`, if there are any or a search over `n` bytes is worth
+/// making them.
+fn pairs(reg: &Regex, n: usize) -> Option<&[u8; 256]> {
+    // `utf8_runs` has its own table.
+    if reg.char_plus != 0 {
+        return None;
+    }
+    let table = if n.saturating_mul(reg.program.len()) < 1 << 15 {
+        reg.table.get()?
+    } else {
+        reg.table.get_or_init(|| crate::simple::pairs(reg))
+    };
+    match table.as_deref() {
+        Some(SearchTable::Pairs(table)) => Some(table),
+        _ => None,
+    }
+}
+
 /// The search loops of `onig_search_gpos`. Returns the start of the match,
 /// if any.
 fn search_body(
@@ -4186,14 +4369,23 @@ fn search_body(
     let threshold_len = usize::try_from(reg.threshold_len).unwrap_or(0);
     let mut s = start;
     let mut prev: Option<usize>;
+    work.simple.origin = start;
     let mut vm = Vm::new(reg, sb, msa, work);
 
     // MATCH_AND_RETURN_CHECK
     // The next start after a failure at `s`.
     macro_rules! step {
         () => {
-            prev = Some(s);
-            s += enc.enclen(sb, s, end);
+            match &vm.simple {
+                Some(work) if work.lead > s => {
+                    prev = enc.get_prev_char_head(sb, s, work.lead, end);
+                    s = work.lead;
+                }
+                _ => {
+                    prev = Some(s);
+                    s += enc.enclen(sb, s, end);
+                }
+            }
         };
     }
     macro_rules! try_match {
@@ -4225,7 +4417,11 @@ fn search_body(
             // With a fixed prefix the search result is the only possible
             // start. There is no window to expand or adjust.
             if reg.dmax == 0 && reg.sub_anchor == 0 {
-                while let Some(at) = forward_search(reg, sb, s, range) {
+                let pairs = if reg.optimize == ONIG_OPTIMIZE_MAP { pairs(reg, range - s) } else { None };
+                while let Some(at) = match pairs {
+                    Some(table) => crate::simple::find_pair(table, sb, s, range),
+                    None => forward_search(reg, sb, s, range),
+                } {
                     if at > s {
                         prev = enc.get_prev_char_head(sb, s, at, end);
                         s = at;
@@ -4282,11 +4478,22 @@ fn search_body(
             }
         }
 
+        let table = pairs(reg, range - s);
         while s < range {
+            if let Some(table) = table {
+                let at = crate::simple::find_pair(table, sb, s, range).unwrap_or(range);
+                if at > s {
+                    prev = enc.get_prev_char_head(sb, s, at, end);
+                    s = at;
+                    if s == range {
+                        break;
+                    }
+                }
+            }
             try_match!();
             step!();
         }
-        if s == range {
+        if s == range && (table.is_none() || range < end) {
             /* because empty match with /$/. */
             try_match!();
         }
