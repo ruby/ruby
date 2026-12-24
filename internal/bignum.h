@@ -134,7 +134,7 @@ extern const char ruby_decimal_digit_pairs[100][2];
 /* Stores the decimal string for num, backward from dest.  Returns the
  * stored size. */
 static inline size_t
-ruby_convert_to_decimals(char *dest, BDIGIT_DBL num)
+ruby_convert_to_decimals(char *dest, size_t num)
 {
     /* Emit two digits per iteration from a precomputed table.  The
      * compiler lowers `num % 100` and `num / 100` to a single
@@ -162,7 +162,7 @@ ruby_convert_to_decimals(char *dest, BDIGIT_DBL num)
 /* Stores the string for num using base as the radix, backward from
  * dest.  base must be 2..36.  Returns the stored size. */
 static inline size_t
-ruby_convert_to_digits(char *dest, BDIGIT_DBL num, unsigned int base)
+ruby_convert_to_digits(char *dest, size_t num, unsigned int base)
 {
     RBIMPL_ASSERT_OR_ASSUME(base >= 2);
     RBIMPL_ASSERT_OR_ASSUME(base <= 36);
