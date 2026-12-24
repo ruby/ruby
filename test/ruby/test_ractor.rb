@@ -4508,6 +4508,99 @@ class TestRactor < Test::Unit::TestCase
     RUBY
   end
 
+  # C code may hold RSTRING_PTR of a frozen string, so making it shareable
+  # must not give it a new buffer.  cstr_noembed and dup share the buffer
+  # whatever the slot sizes are.
+  def test_make_shareable_keeps_buffer_of_shared_string
+    assert_ractor(<<~'RUBY', require: ['objspace', '-test-/string'])
+      s = Bug::String.cstr_noembed("x" * 100).freeze
+      t = +s
+      assert_include ObjectSpace.dump(t), '"shared":true'
+      Ractor.make_shareable(t)
+      assert_include ObjectSpace.dump(t), '"shared":true'
+      assert_predicate s, :frozen?
+      assert Ractor.shareable?(s)
+      assert_equal 100, Ractor.new(t) { it.size }.value
+    RUBY
+  end
+
+  def test_shareable_p_keeps_buffer_of_shared_string
+    assert_ractor(<<~'RUBY', require: ['objspace', '-test-/string'])
+      t = (+Bug::String.cstr_noembed("x" * 100).freeze).freeze
+      assert Ractor.shareable?(t)
+      assert_include ObjectSpace.dump(t), '"shared":true'
+    RUBY
+  end
+
+  # A frozen string with ivars is not used as a shared root: making the root
+  # shareable would make the ivars reachable from other Ractors.
+  def test_make_shareable_shared_string_of_string_with_ivars
+    assert_ractor(<<~'RUBY', require: 'objspace')
+      # 300: embedded but too long for the embedded copy of rb_str_dup (String#+@)
+      [100, 300, 1000].each do |n|
+        s = "x" * n
+        s.instance_variable_set(:@a, [])
+        s.freeze
+        subs = [s[1..], s.dup, s.clone(freeze: false), +s]
+        subs[1..2].each { it.remove_instance_variable(:@a) }
+        subs.each do |t|
+          Ractor.make_shareable(t)
+          assert Ractor.shareable?(t)
+        end
+        GC.start
+        assert_equal false, s.instance_variable_get(:@a).frozen?
+        assert_equal false, Ractor.shareable?(s)
+        expected = ["x" * (n - 1), "x" * n, "x" * n, "x" * n]
+        assert_equal expected, subs
+        assert_equal expected, Ractor.new(subs) { it.map(&:itself) }.value
+      end
+    RUBY
+  end
+
+  # An encoding index >= ENCODING_INLINE_MAX is kept in an Integer ivar,
+  # which does not keep the string from being a shared root.
+  def test_make_shareable_shared_string_with_ivar_encoding_index
+    omit 'mmtk reads the encoding ivar on a GC thread when it moves the string' unless GC.config[:implementation] == 'default'
+    assert_ractor(<<~'RUBY', require: ['objspace', '-test-/string'])
+      enc = 130.times.map { Bug::String.rb_define_dummy_encoding("DUMMY-SHAREABLE-ROOT-#{it}") }.last
+      s = Bug::String.cstr_noembed(("x" * 100).force_encoding(enc)).freeze
+      t = +s
+      Ractor.make_shareable(t)
+      assert_include ObjectSpace.dump(t), '"shared":true'
+      assert_equal enc, t.encoding
+      assert Ractor.shareable?(s)
+
+      # with an unshareable ivar too: the buffer goes to a hidden root
+      [300, 1000].each do |n|
+        s = ("x" * n).force_encoding(enc)
+        s.instance_variable_set(:@a, [])
+        s.freeze
+        subs = [s.byteslice(1..), +s]
+        subs.each { Ractor.make_shareable(it) }
+        GC.start
+        assert_equal [enc, enc], subs.map(&:encoding)
+        assert_equal [n - 1, n], Ractor.new(subs) { it.map(&:bytesize) }.value
+        assert_equal false, Ractor.shareable?(s)
+      end
+    RUBY
+  end
+
+  # RB_OBJ_SET_SHAREABLE without make_shareable's traversal marks the root too.
+  def test_ractor_name_keeps_buffer_of_shared_string
+    assert_ractor(<<~'RUBY', require: ['objspace', '-test-/string'])
+      s = Bug::String.cstr_noembed("x" * 100).freeze
+      t = (+s).freeze
+      r = Ractor.new(name: t) { Ractor.current.name.size }
+      assert_equal 100, r.value
+      assert Ractor.shareable?(r.name)
+      assert_include ObjectSpace.dump(r.name), '"shared":true'
+      # "shareable" is object metadata of the default GC
+      if GC.config[:implementation] == 'default'
+        assert_include ObjectSpace.dump(s), '"shareable":true'
+      end
+    RUBY
+  end
+
   private
 
   def assert_make_shareable(obj)

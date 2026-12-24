@@ -1627,6 +1627,7 @@ rb_obj_set_shareable_no_assert(VALUE obj)
     if (RB_OBJ_SHAREABLE_P(obj)) return;
 
     if (RB_TYPE_P(obj, T_STRING)) {
+        rb_str_prepare_ractor_shareable(obj);
         rb_enc_str_coderange(obj);
         rb_str_mark_shared_root(obj);
     }
@@ -2395,10 +2396,7 @@ shareable_object_id_create(VALUE obj)
 static enum obj_traverse_iterator_result
 mark_shareable(VALUE obj)
 {
-    if (RB_BUILTIN_TYPE(obj) == T_STRING) {
-        rb_str_make_independent(obj);
-    }
-    else if (RB_BUILTIN_TYPE(obj) == T_ARRAY) {
+    if (RB_BUILTIN_TYPE(obj) == T_ARRAY) {
         rb_ary_cancel_sharing(obj);
     }
     else {
