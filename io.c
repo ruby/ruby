@@ -11563,6 +11563,29 @@ rb_f_select(int argc, VALUE *argv, VALUE obj)
 # define NUM2IOCTLREQ(num) ((int)NUM2LONG(num))
 #endif
 
+struct narg_region_arg {
+    struct rb_io *io;
+    rb_blocking_function_t *func;
+    void *data;
+};
+
+static VALUE
+narg_region_call(VALUE v)
+{
+    struct narg_region_arg *p = (struct narg_region_arg *)v;
+
+    return rb_io_blocking_region(p->io, p->func, p->data);
+}
+
+static VALUE
+narg_region(struct rb_io *io, rb_blocking_function_t *func, void *data, VALUE arg)
+{
+    struct narg_region_arg p = {io, func, data};
+
+    if (!RB_TYPE_P(arg, T_STRING)) return narg_region_call((VALUE)&p);
+    return rb_str_locktmp_ensure(arg, narg_region_call, (VALUE)&p);
+}
+
 #ifdef HAVE_IOCTL
 struct ioctl_arg {
     int		fd;
@@ -11579,7 +11602,7 @@ nogvl_ioctl(void *ptr)
 }
 
 static int
-do_ioctl(struct rb_io *io, ioctl_req_t cmd, long narg)
+do_ioctl(struct rb_io *io, ioctl_req_t cmd, long narg, VALUE str)
 {
     int retval;
     struct ioctl_arg arg;
@@ -11588,7 +11611,7 @@ do_ioctl(struct rb_io *io, ioctl_req_t cmd, long narg)
     arg.cmd = cmd;
     arg.narg = narg;
 
-    retval = (int)rb_io_blocking_region(io, nogvl_ioctl, &arg);
+    retval = (int)narg_region(io, nogvl_ioctl, &arg, str);
 
     return retval;
 }
@@ -11815,6 +11838,7 @@ setup_narg(ioctl_req_t cmd, VALUE *argp, long (*narg_len)(ioctl_req_t))
                 MEMZERO(RSTRING_PTR(arg)+slen, char, req_len-slen);
                 slen = req_len+1;
             }
+            rb_str_make_heap(arg);
             /* a little sanity check here */
             ptr = RSTRING_PTR(arg);
             ptr[slen - 1] = NARG_SENTINEL;
@@ -11852,7 +11876,7 @@ rb_ioctl(VALUE io, VALUE req, VALUE arg)
 
     narg = setup_narg(cmd, &arg, ioctl_narg_len);
     GetOpenFile(io, fptr);
-    retval = do_ioctl(fptr, cmd, narg);
+    retval = do_ioctl(fptr, cmd, narg, arg);
     return finish_narg(retval, arg, fptr);
 }
 
@@ -11907,7 +11931,7 @@ nogvl_fcntl(void *ptr)
 }
 
 static int
-do_fcntl(struct rb_io *io, int cmd, long narg)
+do_fcntl(struct rb_io *io, int cmd, long narg, VALUE str)
 {
     int retval;
     struct fcntl_arg arg;
@@ -11916,7 +11940,7 @@ do_fcntl(struct rb_io *io, int cmd, long narg)
     arg.cmd = cmd;
     arg.narg = narg;
 
-    retval = (int)rb_io_blocking_region(io, nogvl_fcntl, &arg);
+    retval = (int)narg_region(io, nogvl_fcntl, &arg, str);
     if (retval != -1) {
         switch (cmd) {
 #if defined(F_DUPFD)
@@ -11942,7 +11966,7 @@ rb_fcntl(VALUE io, VALUE req, VALUE arg)
 
     narg = setup_narg(cmd, &arg, fcntl_narg_len);
     GetOpenFile(io, fptr);
-    retval = do_fcntl(fptr, cmd, narg);
+    retval = do_fcntl(fptr, cmd, narg, arg);
     return finish_narg(retval, arg, fptr);
 }
 
