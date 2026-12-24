@@ -721,6 +721,9 @@ module Bundler
 
     def to_array(value)
       return [] unless value
+      # These are group names, compared with the UTF-8 ones in the Gemfile.
+      # Without a UTF-8 locale, ENV and the config give BINARY.
+      value = value.dup.force_encoding(Encoding::UTF_8) if value.encoding == Encoding::BINARY
       value.tr(" ", ":").split(":").map(&:to_sym)
     end
 
