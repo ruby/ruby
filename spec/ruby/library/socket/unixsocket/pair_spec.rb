@@ -24,7 +24,6 @@ describe "UNIXSocket.pair" do
     @s2.gets.should == "foo\n"
   end
 
-
   it "sets the socket addresses to the address family and the path" do
     @s1.addr.should == ["AF_UNIX", @s1.path]
     @s2.addr.should == ["AF_UNIX", @s2.path]
