@@ -333,6 +333,7 @@ STR_EMBEDDABLE_P(rb_len_t len, rb_len_t termlen)
 #define STR_COPY_MAX_EMBED_SIZE 256
 
 static VALUE str_replace_shared_without_enc(VALUE str2, VALUE str);
+static inline void str_duplicate_setup_embed(VALUE klass, VALUE str, VALUE dup);
 static VALUE str_new_frozen(VALUE klass, VALUE orig);
 static VALUE str_new_frozen_buffer(VALUE klass, VALUE orig, int copy_encoding);
 static VALUE str_ractor_shareable_root(VALUE str);
@@ -1687,6 +1688,13 @@ VALUE
 rb_str_new_frozen(VALUE orig)
 {
     if (RB_FL_TEST_RAW(orig, FL_FREEZE | STR_CHILLED) == FL_FREEZE) return orig;
+    if (STR_EMBED_P(orig) && RBASIC_CLASS(orig) == rb_cString && rb_str_enc_fastpath(orig)) {
+        RUBY_DTRACE_CREATE_HOOK(STRING, RSTRING_LEN(orig));
+        VALUE copy = str_alloc_embed(rb_cString, RSTRING_LEN(orig) + 1);
+        str_duplicate_setup_embed(rb_cString, orig, copy);
+        OBJ_FREEZE_RAW(copy);
+        return copy;
+    }
     return str_new_frozen(rb_obj_class(orig), orig);
 }
 
@@ -5688,7 +5696,16 @@ rb_str_match_m(int argc, VALUE *argv, VALUE str)
         rb_check_arity(argc, 1, 2);
     re = argv[0];
     argv[0] = str;
-    result = rb_funcallv(get_pat(re), rb_intern("match"), argc, argv);
+    re = get_pat(re);
+    ID mid = rb_intern("match");
+    if (argc == 1 && RBASIC_CLASS(re) == rb_cRegexp &&
+        !(ruby_vm_event_enabled_global_flags & (RUBY_EVENT_C_CALL | RUBY_EVENT_C_RETURN)) &&
+        rb_method_basic_definition_p(rb_cRegexp, mid)) {
+        result = rb_reg_match_data(re, str);
+    }
+    else {
+        result = rb_funcallv(re, mid, argc, argv);
+    }
     if (!NIL_P(result) && rb_block_given_p()) {
         return rb_yield(result);
     }
@@ -7398,7 +7415,7 @@ str_gsub(int argc, VALUE *argv, VALUE str, int bang)
         else {
             beg0 = RMATCH_BEG(match, 0);
             end0 = RMATCH_END(match, 0);
-            if (mode == ITER) match0 = rb_reg_nth_match(0, match);
+            if (mode == ITER) match0 = rb_str_subseq(RMATCH(match)->str, beg0, end0 - beg0);
         }
 
         if (mode != STR) {
@@ -7445,7 +7462,13 @@ str_gsub(int argc, VALUE *argv, VALUE str, int bang)
 
         len = beg0 - offset;	/* copy pre-match substr */
         if (len) {
-            rb_enc_str_buf_cat(dest, cp, len, str_enc);
+            if (ENC_CODERANGE(str) == ENC_CODERANGE_7BIT && rb_str_enc_fastpath(dest) &&
+                str_enc == STR_ENC_GET(str)) {
+                str_buf_cat4(dest, cp, len, true);
+            }
+            else {
+                rb_enc_str_buf_cat(dest, cp, len, str_enc);
+            }
         }
 
         rb_str_buf_append(dest, val);

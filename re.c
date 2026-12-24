@@ -2760,7 +2760,7 @@ rb_reg_search_set_match(VALUE re, VALUE str, rb_len_t pos, int reverse, int set_
 
     if (set_backref_str) {
         RB_OBJ_WRITE(match, &RMATCH(match)->str, rb_str_new4(str));
-        rb_obj_reveal(match, rb_cMatch);
+        if (!RBASIC_CLASS(match)) rb_obj_reveal(match, rb_cMatch);
     }
     else if (!RMATCH(match)->str) {
         /* Note that a MatchData object with RMATCH(match)->str == 0 is incomplete!
@@ -2770,7 +2770,7 @@ rb_reg_search_set_match(VALUE re, VALUE str, rb_len_t pos, int reverse, int set_
         rb_obj_hide(match);
     }
 
-    RB_OBJ_WRITE(match, &RMATCH(match)->regexp, re);
+    if (RMATCH(match)->regexp != re) RB_OBJ_WRITE(match, &RMATCH(match)->regexp, re);
     rb_backref_set(match);
     if (set_match) *set_match = match;
 
@@ -4940,7 +4940,17 @@ reg_match_pos(VALUE re, VALUE *strp, rb_len_t pos, VALUE* set_match)
         }
         pos = rb_str_offset(str, pos);
     }
-    return rb_reg_search_set_match(re, str, pos, 0, 1, set_match);
+    rb_len_t result = rb_reg_search_set_match(re, str, pos, 0, 1, set_match);
+    if (result >= 0 && set_match) rb_match_busy(*set_match);
+    return result;
+}
+
+VALUE
+rb_reg_match_data(VALUE re, VALUE str)
+{
+    VALUE match = Qnil;
+    reg_match_pos(re, &str, 0, &match);
+    return match;
 }
 
 /*
@@ -5003,7 +5013,7 @@ rb_reg_match(VALUE re, VALUE str)
 {
     rb_len_t pos = reg_match_pos(re, &str, 0, NULL);
     if (pos < 0) return Qnil;
-    pos = rb_str_sublen(str, pos);
+    if (pos != 0) pos = rb_str_sublen(str, pos);
     return LEN2NUM(pos);
 }
 
@@ -5131,7 +5141,6 @@ rb_reg_match_m(int argc, VALUE *argv, VALUE re)
     if (pos < 0) {
         return Qnil;
     }
-    rb_match_busy(result);
     if (!NIL_P(result) && rb_block_given_p()) {
         return rb_yield(result);
     }
