@@ -1,6 +1,6 @@
 #include "internal/rational.h"
 
-#if defined(HAVE_LIBGMP) && defined(HAVE_GMP_H)
+#if USE_GMP
 static VALUE
 big(VALUE x)
 {
@@ -19,7 +19,7 @@ gcd_normal(VALUE klass, VALUE x, VALUE y)
     return rb_big_norm(rb_gcd_normal(rb_to_int(x), rb_to_int(y)));
 }
 
-#if defined(HAVE_LIBGMP) && defined(HAVE_GMP_H)
+#if USE_GMP
 static VALUE
 gcd_gmp(VALUE klass, VALUE x, VALUE y)
 {

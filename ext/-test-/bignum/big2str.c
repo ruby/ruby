@@ -31,7 +31,7 @@ big2str_poweroftwo(VALUE klass, VALUE x, VALUE vbase)
     return rb_big2str_poweroftwo(big(x), base);
 }
 
-#if defined(HAVE_LIBGMP) && defined(HAVE_GMP_H)
+#if USE_GMP
 static VALUE
 big2str_gmp(VALUE klass, VALUE x, VALUE vbase)
 {

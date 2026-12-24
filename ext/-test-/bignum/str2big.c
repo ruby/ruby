@@ -18,7 +18,7 @@ str2big_karatsuba(VALUE klass, VALUE str, VALUE vbase, VALUE badcheck)
     return rb_str2big_karatsuba(str, NUM2INT(vbase), RTEST(badcheck));
 }
 
-#if defined(HAVE_LIBGMP) && defined(HAVE_GMP_H)
+#if USE_GMP
 static VALUE
 str2big_gmp(VALUE klass, VALUE str, VALUE vbase, VALUE badcheck)
 {

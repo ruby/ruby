@@ -17,7 +17,7 @@ divrem_normal(VALUE klass, VALUE x, VALUE y)
     return rb_big_norm(rb_big_divrem_normal(big(x), big(y)));
 }
 
-#if defined(HAVE_LIBGMP) && defined(HAVE_GMP_H)
+#if USE_GMP
 static VALUE
 divrem_gmp(VALUE klass, VALUE x, VALUE y)
 {

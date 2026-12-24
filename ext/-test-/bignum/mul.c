@@ -41,7 +41,7 @@ mul_toom3(VALUE klass, VALUE x, VALUE y)
     return rb_big_norm(rb_big_mul_toom3(big(x), big(y)));
 }
 
-#if defined(HAVE_LIBGMP) && defined(HAVE_GMP_H)
+#if USE_GMP
 static VALUE
 mul_gmp(VALUE klass, VALUE x, VALUE y)
 {
