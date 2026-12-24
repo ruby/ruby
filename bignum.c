@@ -2919,6 +2919,35 @@ bigdivrem_single(BDIGIT *qds, const BDIGIT *xds, size_t xn, BDIGIT y)
     return bigdivrem_single1(qds, xds, xn, 0, y);
 }
 
+/* The remainder of xds[0 .. xn) divided by y. */
+static BDIGIT
+bigmod_single(const BDIGIT *xds, size_t xn, BDIGIT y)
+{
+    RUBY_ASSERT(0 < xn);
+    if (POW2_P(y)) {
+        return xds[0] & (y-1);
+    }
+    else {
+        size_t i;
+        BDIGIT_DBL t2;
+#if USE_GMP
+        if (xn >= GMP_DIVREM_1_DIGITS) {
+            return (BDIGIT)mpn_mod_1(xds, xn, y);
+        }
+#endif
+        t2 = 0;
+        for (i = 0; i < xn; i++) {
+            if (t2 == 0) {
+                t2 = xds[xn - i - 1] % y;
+                continue;
+            }
+            t2 = BIGUP(t2) + xds[xn - i - 1];
+            t2 %= y;
+        }
+        return (BDIGIT)t2;
+    }
+}
+
 static void
 bigdivrem_restoring(BDIGIT *zds, size_t zn, BDIGIT *yds, size_t yn)
 {
@@ -6886,14 +6915,18 @@ bigdivrem(VALUE x, VALUE y, volatile VALUE *divp, volatile VALUE *modp)
     }
     if (yn == 1) {
         dd = yds[0];
-        z = bignew(xn, BIGNUM_SIGN(x)==BIGNUM_SIGN(y));
-        zds = BDIGITS(z);
-        dd = bigdivrem_single(zds, xds, xn, dd);
+        if (divp) {
+            z = bignew(xn, BIGNUM_SIGN(x)==BIGNUM_SIGN(y));
+            dd = bigdivrem_single(BDIGITS(z), xds, xn, dd);
+            *divp = z;
+        }
+        else {
+            dd = bigmod_single(xds, xn, dd);
+        }
         if (modp) {
             *modp = rb_uint2big((uintptr_t)dd);
             BIGNUM_SET_SIGN(*modp, BIGNUM_SIGN(x));
         }
-        if (divp) *divp = z;
         return Qnil;
     }
     if (xn == 2 && yn == 2) {
