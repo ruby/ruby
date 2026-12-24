@@ -1024,6 +1024,26 @@ class TestGemPackage < Gem::Package::TarTestCase
     assert_equal 0o40755.to_s(8), File.stat(dirpath).mode.to_s(8)
   end
 
+  def test_extract_tar_gz_non_ascii_name_into_binary_destination
+    pend "Windows paths are not BINARY" if Gem.win_platform?
+
+    package = Gem::Package.new @gem
+
+    tgz_io = util_tar_gz do |tar|
+      tar.add_file "错误.rb", 0o644 do |io|
+        io.write "hi"
+      end
+    end
+
+    # What a non-ASCII path from ENV or ARGV is without a UTF-8 locale.
+    destination = File.join(@destination, "♥")
+    FileUtils.mkdir_p destination
+
+    package.extract_tar_gz tgz_io, destination.b
+
+    assert_path_exist File.join(destination, "错误.rb")
+  end
+
   def test_extract_tar_gz_absolute
     package = Gem::Package.new @gem
 
