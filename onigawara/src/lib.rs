@@ -10,6 +10,8 @@
 #![allow(clippy::collapsible_match, clippy::needless_late_init)]
 
 pub mod ast;
+pub mod bytecode;
+pub mod compile;
 pub mod enc;
 pub mod error;
 pub mod names;
