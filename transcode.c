@@ -2833,6 +2833,7 @@ enc_arg(VALUE *arg, const char **name_p, rb_encoding **enc_p)
         !(enc = rb_enc_from_index(encidx))) {
         enc = NULL;
         encidx = 0;
+        *arg = rb_str_new_frozen(StringValue(*arg));
         n = StringValueCStr(*arg);
     }
     else {
@@ -3242,6 +3243,7 @@ econv_s_asciicompat_encoding(VALUE klass, VALUE arg)
 
     enc_arg(&arg, &arg_name, &arg_enc);
     result_name = rb_econv_asciicompat_encoding(arg_name);
+    RB_GC_GUARD(arg);
     if (result_name) {
         result_enc = make_encoding(result_name);
         enc = rb_enc_from_encoding(result_enc);
@@ -3286,7 +3288,7 @@ econv_args(int argc, VALUE *argv,
         senc = rb_enc_from_index(sidx);
     }
     else {
-        StringValue(*snamev_p);
+        *snamev_p = rb_str_new_frozen(StringValue(*snamev_p));
     }
 
     denc = NULL;
@@ -3295,7 +3297,7 @@ econv_args(int argc, VALUE *argv,
         denc = rb_enc_from_index(didx);
     }
     else {
-        StringValue(*dnamev_p);
+        *dnamev_p = rb_str_new_frozen(StringValue(*dnamev_p));
     }
 
     sname = senc ? rb_enc_name(senc) : StringValueCStr(*snamev_p);
