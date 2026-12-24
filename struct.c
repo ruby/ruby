@@ -243,15 +243,19 @@ rb_struct_s_members_m(VALUE klass)
 }
 
 /*
+ *  :markup: markdown
+ *
  *  call-seq:
- *    members -> array_of_symbols
+ *    members -> array_of_names
  *
- *  Returns the member names from +self+ as an array:
+ *  Returns an array containing the symbol names of the members in `self`:
  *
- *     Customer = Struct.new(:name, :address, :zip)
- *     Customer.new.members # => [:name, :address, :zip]
+ *  ```
+ *  Point3D = Struct.new(:x, :y, :z)
+ *  Point3D.members              # => [:x, :y, :z]  # Members of class.
+ *  Point3D.new(3, 4, 6).members # => [:x, :y, :z]  # Members of instance.
+ *  ```
  *
- *  Related: #to_a.
  */
 
 static VALUE
