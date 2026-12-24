@@ -769,8 +769,10 @@ module Bundler
         FileUtils.mkdir_p(p)
       end
 
+      # Dump first, so that a failure does not leave the file truncated.
+      content = serializer_class.dump(hash)
       SharedHelpers.filesystem_access(file) do |p|
-        p.open("w") {|f| f.write(serializer_class.dump(hash)) }
+        p.open("w") {|f| f.write(content) }
       end
     end
 
@@ -832,7 +834,7 @@ module Bundler
       SharedHelpers.filesystem_access(config_file, :read) do |file|
         valid_file = file.exist? && !file.size.zero?
         return {} unless valid_file
-        (serializer_class.load(file.read) || {}).inject({}) do |config, (k, v)|
+        (serializer_class.load(SharedHelpers.read_in_env_encoding(file)) || {}).inject({}) do |config, (k, v)|
           k = k.dup
           k << "/" if /https?:/i.match?(k) && !k.end_with?("/", "__#{FALLBACK_TIMEOUT_URI_OPTION.upcase}")
           k.gsub!(".", "__")

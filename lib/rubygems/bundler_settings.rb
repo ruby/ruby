@@ -126,7 +126,12 @@ module Gem::BundlerSettings
 
     require_relative "yaml_serializer"
 
-    config = Gem::YAMLSerializer.load File.read(file)
+    content = File.read(file)
+    # Without a UTF-8 locale, a non-ASCII path in the file makes it invalid
+    # US-ASCII, which the parser rejects.
+    content.force_encoding(Encoding::BINARY) if content.encoding == Encoding::US_ASCII && !content.valid_encoding?
+
+    config = Gem::YAMLSerializer.load content
     # A config file whose top level is not a mapping has no settings in it,
     # and indexing it would read a substring or raise instead of saying so.
     config[key] if config.is_a?(Hash)

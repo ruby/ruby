@@ -30,6 +30,20 @@ class TestGemBundlerSettings < Gem::TestCase
     assert_equal "7", Gem::BundlerSettings["cooldown"]
   end
 
+  def test_reads_a_config_file_with_a_non_ascii_path_without_a_utf8_locale
+    write_app_config "BUNDLE_PATH: vendor/♥\nBUNDLE_COOLDOWN: \"7\"\n"
+
+    verbose = $VERBOSE
+    original = Encoding.default_external
+    $VERBOSE = nil
+    Encoding.default_external = Encoding::US_ASCII
+
+    assert_equal "7", Gem::BundlerSettings["cooldown"]
+  ensure
+    Encoding.default_external = original
+    $VERBOSE = verbose
+  end
+
   def test_reads_the_application_config_file
     write_app_config "BUNDLE_COOLDOWN: \"7\"\n"
 
