@@ -1665,22 +1665,38 @@ recursive_eql(VALUE s, VALUE s2, int recur)
 }
 
 /*
- * call-seq:
- *   eql?(other) -> true or false
+ *  :markup: markdown
  *
- *  Returns +true+ if and only if the following are true; otherwise returns +false+:
+ *  call-seq:
+ *    self eql?(other) -> true or false
  *
- *  - <tt>other.class == self.class</tt>.
- *  - For each member name +name+, <tt>other.name.eql?(self.name)</tt>.
+ *  Returns whether each of the following is true:
  *
- *     Customer = Struct.new(:name, :address, :zip)
- *     joe    = Customer.new("Joe Smith", "123 Maple, Anytown NC", 12345)
- *     joe_jr = Customer.new("Joe Smith", "123 Maple, Anytown NC", 12345)
- *     joe_jr.eql?(joe) # => true
- *     joe_jr[:name] = 'Joe Smith, Jr.'
- *     joe_jr.eql?(joe) # => false
+ *  - `self.class == other.class`.
+ *  - For each member `name`, `self[name].eql?(other[name])`.
  *
- *  Related: Object#==.
+ *  Examples:
+ *
+ *  ```
+ *  Point_0 = Struct.new(:x, :y)
+ *  point_0 = Point_0.new(2, 3) # => #<struct Point_0 x=2, y=3>
+ *  point_1 = Point_0.new(2, 3) # => #<struct Point_0 x=2, y=3>
+ *  point_0.eql?(point_1)       # => true   # All good.
+ *
+ *  Point_1 = Struct.new(:x, :y)
+ *  point_2 = Point_1.new(2, 3) # => #<struct Point_1 x=2, y=3>
+ *  point_0.eql?(point_2)       # => false  # Different classes.
+ *
+ *  point_3 = Point_1.new(3, 2) # => #<struct Point_1 x=3, y=2>
+ *  point_2.eql?(point_3)       # => false  # Same class, different values.
+ *
+ *  i = Point_0.new(2, 3)       # => #<struct Point_0 x=2, y=3>
+ *  f = Point_0.new(2.0, 3.0)   # => #<struct Point_0 x=2.0, y=3.0>
+ *  i.eql? f                    # => false  # Because 2.eql? 2.0 is false.
+ *  i == f                      # => true   # Because 2 == 2.0 and 3 == 3.0.
+ *  ```
+ *
+ *  Related: #==.
  */
 
 static VALUE
