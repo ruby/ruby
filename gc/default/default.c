@@ -886,6 +886,10 @@ typedef struct rb_global_objspace {
      * GC.  Set at boot, re-pointed in a forked child. */
     rb_objspace_t *main_objspace;
 
+    /* gc_malloc_trim does nothing before this time.  Accessed with one objspace or in a
+     * global GC, except that Process.warmup sets it around its GC. */
+    rb_hrtime_t malloc_trim_after;
+
     /* GC.stress is process-global (upstream semantics).  Written by GC.stress= in any
      * Ractor (rare) and read on every Ractor's alloc and GC path; it is diagnostic, so
      * plain store/load with last-writer-wins is fine. */
@@ -3000,6 +3004,25 @@ page_pool_reclaim_major(rb_global_objspace_t *g)
     }
 
     rb_native_mutex_unlock(&g->page_pool.lock);
+#endif
+}
+
+/* Return free malloc pages to the OS.  malloc_trim takes time in proportion to the free
+ * memory in every arena, and the pages have to be faulted in again if they are reused, so
+ * after a trim that took t, don't trim again for t * GC_MALLOC_TRIM_INTERVAL_RATIO. */
+#define GC_MALLOC_TRIM_INTERVAL_RATIO 100
+
+static void
+gc_malloc_trim(rb_global_objspace_t *g)
+{
+#if defined(HAVE_MALLOC_TRIM) && !defined(RUBY_ALTERNATIVE_MALLOC_HEADER)
+    rb_hrtime_t start = rb_hrtime_now();
+    if (start < g->malloc_trim_after) return;
+
+    malloc_trim(0);
+
+    rb_hrtime_t end = rb_hrtime_now();
+    g->malloc_trim_after = end + rb_hrtime_sub(end, start) * GC_MALLOC_TRIM_INTERVAL_RATIO;
 #endif
 }
 
@@ -5896,11 +5919,13 @@ gc_sweep_finish(rb_objspace_t *objspace)
      * only the excess reaches the pool. */
     /* A retire GC (postmortem) frees its empty pages in one batch at its end. */
     if (!objspace->flags.during_postmortem) {
-        bool allow_minor_reclaim = rb_gc_single_objspace_p();
-        heap_pages_free_unused_pages(objspace, allow_minor_reclaim && !is_full_marking(objspace));
+        bool single_objspace = rb_gc_single_objspace_p();
+        heap_pages_free_unused_pages(objspace, single_objspace && !is_full_marking(objspace));
         /* A global GC reclaims once, after every objspace is swept. */
         if (is_full_marking(objspace) && !objspace->flags.during_global_gc) {
             page_pool_reclaim_major(global_objspace);
+            /* With several objspaces only a global GC trims: other Ractors are using malloc. */
+            if (single_objspace) gc_malloc_trim(global_objspace);
         }
     }
 
@@ -10098,6 +10123,7 @@ gc_start_global(rb_objspace_t *driver, unsigned int reason, bool compact, bool a
     global_objspace->global_gc.compacting = false;
 
     page_pool_reclaim_major(global_objspace);
+    gc_malloc_trim(global_objspace);
 
     /* A global GC never calls gc_marks_finish, which budgets heap growth
      * (allocatable_bytes).  An objspace still full after the global sweep (materializing
@@ -10556,7 +10582,10 @@ rb_gc_impl_prepare_heap(void *objspace_ptr)
     double orig_max_free_slots = gc_params.heap_free_slots_max_ratio;
     /* Ensure that all empty pages are moved onto empty_pages. */
     gc_params.heap_free_slots_max_ratio = 0.0;
+    /* Trim once at the end instead of in this GC. */
+    global_objspace->malloc_trim_after = UINT64_MAX;
     rb_gc_impl_start(objspace, true, true, true, true, true);
+    global_objspace->malloc_trim_after = 0;
     gc_params.heap_free_slots_max_ratio = orig_max_free_slots;
 
     objspace->heap_pages.allocatable_bytes = 0;
@@ -10578,9 +10607,7 @@ rb_gc_impl_prepare_heap(void *objspace_ptr)
         heap_allocatable_bytes_expand(objspace, heap, heap->empty_slots, heap->total_slots, heap->slot_size);
     }
 
-#if defined(HAVE_MALLOC_TRIM) && !defined(RUBY_ALTERNATIVE_MALLOC_HEADER)
-    malloc_trim(0);
-#endif
+    gc_malloc_trim(global_objspace);
 }
 
 static int
