@@ -15,7 +15,7 @@ runs:
       run: |
         brew uninstall bicep
         brew untap aws/tap azure/bicep
-        brew install --quiet jemalloc gmp libffi openssl@3 zlib autoconf automake libtool
+        brew install --quiet jemalloc gmp libffi openssl@3 autoconf automake libtool
 
     - name: Set ENV
       shell: bash
