@@ -3232,4 +3232,85 @@ class TestRegexp < Test::Unit::TestCase
     end
     assert_match(Regexp.new("(?<=(?:a{100}){100})b"), "a" * 10000 + "b")
   end
+
+  def test_cclass_and_ctype_map_optimization
+    [
+      [/[A-Z]/u, "abc\u3042def\u{1F600}ghiZ", 11, 11],
+      [/[A-Z]/u, "abc\u3042def\u{1F600}ghi", nil, nil],
+      [/[^a-z]/, "abc\u3042def", 3, 3],
+      [/[^a-z]/, "abcdef", nil, nil],
+      [/[^[:print:]]/, "abcd\nefg", 4, 4],
+      [/[^[:print:]]/, "abcdefg", nil, nil],
+      [/[^\x00-\x7f]/, "abc\u00e9def", 3, 3],
+      [/[^\x00-\xff]/n, (0..255).map(&:chr).join.b, nil, nil],
+      [/[a-z&&[^a-z]]/u, "abc", nil, nil],
+      [/[^\u00e9]/, "\u00e9a", 1, 1],
+      [/[^\u00e9]/, "\u00e9\u00e9", nil, nil],
+      [/[\u3042-\u3093]/, "abcd\u3044efg", 4, 4],
+      [/[\u3042-\u3093]/, "abcdefg", nil, nil],
+      [/[[:upper:]]/, "abcd\u00c9efg", 4, 4],
+      [/[kx]/iu, "abc\u212A", 3, 3],
+      [/[^kx]/iu, "kKx\u212A", nil, nil],
+      [/[^kx]/iu, "kKx\u212Ay", 4, 4],
+      [/[\u212Ax]/iu, "abcK", 3, 3],
+      [/[sx]/iu, "abc\u017F", 3, 3],
+      [/[\u00DFx]/iu, "abcSS", 3, 3],
+      [/(?u:\w)/, "...\u3042", 3, 3],
+      [/(?u:\w)/, "...\u3002", nil, nil],
+      [/(?a:\w)/, "...\u3042a", 4, 4],
+      [/(?u:\W)/, "abc\u3002", 3, 3],
+      [/(?u:\W)/, "abc\u3042", nil, nil],
+      [/(?a:\W)/, "abc\u3042", 3, 3],
+      [/^[^\s]/, "  \n   \nx\n", 7, 7],
+      [/^[^\s]/, "  \n   \n", nil, nil],
+      [/(?<a>[^a-z])\g<a>\g<a>\g<a>\g<a>\g<a>\g<a>/, "ab1234567", 2, 2],
+      [/(?<=(?i:(k)))\1(?a:\w)/u, "\u212A\u212Aa", 1, 1],
+      [/(?!x)(?=((?~x)))\1[^a]/, "ax", 0, 0],
+      [/(?i:f{2})|(?a:\w)/u, "\uFB00", 0, 0],
+      [/(?<=(?i:ss))[^a]./u, "\u00DFba", 2, 2],
+      [/[^a](?<=(?i:ss)).\z/u, "\u00DFb", 1, nil],
+      [/[^a](?<=(?i:ss)).\Z/u, "\u00DFb", 1, nil],
+    ].each do |re, str, fwd, bwd|
+      assert_equal(fwd, re =~ str, "#{re.inspect} =~ #{str.inspect}")
+      assert_equal(bwd, str.rindex(re), "#{str.inspect}.rindex(#{re.inspect})")
+    end
+
+    # Forward map search preserves cumulative polling budget across retries
+    [
+      ("a" * 65_535 + "b") * 127,
+      ("a" * 65_535 + "b") + ("a" * 65_023 + "b") + "a" * 65_536,
+      ("a" * 65_535 + "b") + ("a" * 65_023 + "b") + "a" * 512,
+    ].each do |s|
+      assert_raise(Regexp::TimeoutError) { Regexp.new('^[^a]', timeout: 0.000001).match?(s) }
+    end
+  end
+
+  def test_cclass_map_encodings
+    # Shift_JIS 2-byte char \x81\x40 (trail byte '@') and half-width katakana 0xA1
+    sjis = Encoding::Shift_JIS
+    sjis_str = "abc".encode(sjis) + "\x81\x40".force_encoding(sjis) + "def".encode(sjis)
+    sjis_kana = "\xA1".force_encoding(sjis)
+    assert_nil(Regexp.new("[@#]".encode(sjis)) =~ sjis_str)
+    assert_equal(3, Regexp.new("[^a-z]".encode(sjis)) =~ sjis_str)
+    assert_equal(3, sjis_str.rindex(Regexp.new("[^a-z]".encode(sjis))))
+    assert_nil(Regexp.new("[^\xA1]".force_encoding(sjis)) =~ (sjis_kana * 4))
+    assert_equal(2, Regexp.new("[^\xA1]".force_encoding(sjis)) =~ (sjis_kana * 2 + "a".encode(sjis)))
+
+    # EUC-JP linear forward scan and interruptible backward map search
+    euc = Encoding::EUC_JP
+    assert_equal(499, Regexp.new("[^a]$".encode(euc)) =~ ("\u3042".encode(euc) * 500))
+    euc_long = "\u3042".encode(euc) * 100_000
+    ['(?a:\w)', '^[^a]'].each do |pat|
+      assert_raise(Regexp::TimeoutError) { euc_long.rindex(Regexp.new(pat.encode(euc), timeout: 0.001)) }
+    end
+
+    [euc, Encoding::GB18030, Encoding::UTF_16BE, Encoding::UTF_16LE,
+     Encoding::UTF_32BE, Encoding::UTF_32LE].each do |enc|
+      s_enc = "abc\u3042def".encode(enc)
+      assert_equal(3, Regexp.new("[^a-z]".encode(enc)) =~ s_enc, enc.name)
+      assert_equal(3, s_enc.rindex(Regexp.new("[^a-z]".encode(enc))), enc.name)
+      assert_equal(3, Regexp.new("[\u3042-\u3093]".encode(enc)) =~ s_enc, enc.name)
+      assert_nil(Regexp.new("[\u3042-\u3093]".encode(enc)) =~ "abcdef".encode(enc), enc.name)
+    end
+  end
 end

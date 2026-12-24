@@ -5118,7 +5118,7 @@ optimize_node_left(Node* node, NodeOptInfo* opt, OptEnv* env)
       }
       else {
         for (i = 0; i < SINGLE_BYTE_SIZE; i++) {
-          z = BITSET_AT(cc->bs, i);
+          z = BITSET_AT(cc->bs, i) != 0;
           if ((z && !IS_NCCLASS_NOT(cc)) || (!z && IS_NCCLASS_NOT(cc))) {
             add_char_opt_map_info(&opt->map, (UChar )i, env->enc);
           }
@@ -5470,6 +5470,88 @@ static void print_optimize_info(FILE* f, regex_t* reg);
 #endif
 
 static int
+collect_head_opt_map(Node* node, OptMapInfo* map, OnigEncoding enc)
+{
+  int i, has_begin_line = 0;
+
+  while (IS_NOT_NULL(node)) {
+    switch (NTYPE(node)) {
+    case NT_LIST:
+      if (NTYPE(NCAR(node)) == NT_ANCHOR &&
+          NANCHOR(NCAR(node))->type == ANCHOR_BEGIN_LINE) {
+        has_begin_line = 1;
+        node = NCDR(node);
+      }
+      else {
+        node = NCAR(node);
+      }
+      break;
+
+    case NT_QTFR:
+      if (NQTFR(node)->lower == 0) return 0;
+      node = NQTFR(node)->target;
+      break;
+
+    case NT_ENCLOSE:
+      switch (NENCLOSE(node)->type) {
+      case ENCLOSE_MEMORY:
+      case ENCLOSE_OPTION:
+      case ENCLOSE_STOP_BACKTRACK:
+        node = NENCLOSE(node)->target;
+        break;
+      default:
+        return 0;
+      }
+      break;
+
+    case NT_CCLASS:
+      {
+        CClassNode* cc = NCCLASS(node);
+        int not = IS_NCCLASS_NOT(cc) != 0;
+        int limit = (IS_NULL(cc->mbuf) || ONIGENC_IS_SINGLEBYTE(enc))
+                  ? SINGLE_BYTE_SIZE : 0x80;
+        for (i = 0; i < limit; i++) {
+          if ((BITSET_AT(cc->bs, i) != 0) != not)
+            add_char_opt_map_info(map, (UChar )i, enc);
+        }
+        for (; i < SINGLE_BYTE_SIZE; i++)
+          add_char_opt_map_info(map, (UChar )i, enc);
+      }
+      goto found;
+
+    case NT_CTYPE:
+      if (NCTYPE(node)->ctype != ONIGENC_CTYPE_WORD) return 0;
+      {
+        int not = NCTYPE(node)->not != 0;
+        int limit = (ONIGENC_IS_SINGLEBYTE(enc) && !NCTYPE(node)->ascii_range)
+                  ? SINGLE_BYTE_SIZE : 0x80;
+        for (i = 0; i < limit; i++) {
+          if ((ONIGENC_IS_CODE_WORD(enc, i) != 0) != not)
+            add_char_opt_map_info(map, (UChar )i, enc);
+        }
+        if (not || (!ONIGENC_IS_SINGLEBYTE(enc) && !NCTYPE(node)->ascii_range)) {
+          for (; i < SINGLE_BYTE_SIZE; i++)
+            add_char_opt_map_info(map, (UChar )i, enc);
+        }
+      }
+      goto found;
+
+    default:
+      return 0;
+    }
+  }
+  return 0;
+
+ found:
+  if (has_begin_line)
+    map->anc.left_anchor |= ANCHOR_BEGIN_LINE;
+  for (i = 0; i < ONIG_CHAR_TABLE_SIZE; i++) {
+    if (map->map[i] == 0) return map->value > 0;
+  }
+  return 0;
+}
+
+static int
 set_optimize_info_from_tree(Node* node, regex_t* reg, ScanEnv* scan_env)
 {
 
@@ -5518,11 +5600,25 @@ set_optimize_info_from_tree(Node* node, regex_t* reg, ScanEnv* scan_env)
     set_sub_anchor(reg, &opt.map.anc);
   }
   else {
+    if (onig_enc_is_asciicompat(reg->enc) &&
+        (reg->anchor & (ANCHOR_BEGIN_BUF | ANCHOR_BEGIN_POSITION |
+                        ANCHOR_END_BUF | ANCHOR_SEMI_END_BUF)) == 0) {
+      OptMapInfo head_map;
+
+      clear_opt_map_info(&head_map);
+      if (collect_head_opt_map(node, &head_map, reg->enc)) {
+        set_optimize_map_info(reg, &head_map);
+        set_sub_anchor(reg, &head_map.anc);
+        goto done;
+      }
+    }
+
     reg->sub_anchor |= opt.anc.left_anchor & ANCHOR_BEGIN_LINE;
     if (opt.len.max == 0)
       reg->sub_anchor |= opt.anc.right_anchor & ANCHOR_END_LINE;
   }
 
+ done:
 #if defined(ONIG_DEBUG_COMPILE) || defined(ONIG_DEBUG_MATCH)
   print_optimize_info(stderr, reg);
 #endif
