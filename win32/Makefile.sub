@@ -652,6 +652,12 @@ DUMP_AST = dump_ast$(BUILD_EXEEXT)
 DUMP_AST_TARGET = $(DUMP_AST)
 !endif
 
+!if "$(LDFLAGS)" != ""
+BUILD_LDFLAGS = -link $(LDFLAGS)
+!else
+BUILD_LDFLAGS = $(empty)
+!endif
+
 !include $(srcdir)/common.mk
 
 !ifdef SCRIPTPROGRAMS
