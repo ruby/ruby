@@ -1026,6 +1026,7 @@ class TestGemPackage < Gem::Package::TarTestCase
 
   def test_extract_tar_gz_non_ascii_name_into_binary_destination
     pend "Windows paths are not BINARY" if Gem.win_platform?
+    pend "JRuby cannot open a non-ASCII path given as a BINARY string" if RUBY_ENGINE == "jruby"
 
     package = Gem::Package.new @gem
 
