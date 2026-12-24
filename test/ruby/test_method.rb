@@ -2017,6 +2017,7 @@ class TestMethod < Test::Unit::TestCase
     # chkbuild lists all methods.
     # The following code emulate this listing.
 
+    assert_separately([], <<~'RUBY')
     # use_symbol = Object.instance_methods[0].is_a?(Symbol)
     nummodule = nummethod = 0
     mods = []
@@ -2053,6 +2054,7 @@ class TestMethod < Test::Unit::TestCase
 
     assert_operator nummodule, :>, 0
     assert_operator nummethod, :>, 0
+    RUBY
   end
 
   def test_invalidating_CC_ASAN
