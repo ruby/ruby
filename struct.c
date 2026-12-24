@@ -1066,25 +1066,33 @@ struct_enum_size(VALUE s, VALUE args, VALUE eobj)
 }
 
 /*
+ *  :markup: markdown
+ *
  *  call-seq:
  *    each {|value| ... } -> self
  *    each -> enumerator
  *
- *  Calls the given block with the value of each member; returns +self+:
+ *  This method is suitable when only the members' values themselves matter
+ *  (and not their order or names);
+ *  when the order or names do matter, method #each_pair is the better choice.
  *
- *    Customer = Struct.new(:name, :address, :zip)
- *    joe = Customer.new("Joe Smith", "123 Maple, Anytown NC", 12345)
- *    joe.each {|value| p value }
+ *  With a block given, calls the block with the value of each member;
+ *  returns `self`.
  *
- *  Output:
+ *  ```
+ *  # Return the point's distance from the origin, using #each.
+ *  def distance(point)
+ *    point.each.sum { |coordinate| coordinate**2 }**0.5
+ *  end
+ *  Point2D = Struct.new(:x, :y)
+ *  distance(Point2D.new(3, 4))    # => 5.0
+ *  distance(Point2D.new(4, 3))    # => 5.0
+ *  Point3D = Struct.new(:x, :y, :z)
+ *  distance(Point3D.new(2, 3, 6)) # => 7.0
+ *  distance(Point3D.new(6, 3, 2)) # => 7.0
+ *  ```
  *
- *    "Joe Smith"
- *    "123 Maple, Anytown NC"
- *    12345
- *
- *  Returns an Enumerator if no block is given.
- *
- *  Related: #each_pair.
+ *  With no block given, returns an Enumerator.
  */
 
 static VALUE
