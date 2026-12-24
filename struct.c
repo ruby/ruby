@@ -1453,7 +1453,7 @@ rb_struct_aref(VALUE s, VALUE idx)
  *
  *  With non-negative integer argument `n` given,
  *  assigns the given `value`
- *  to the +n+-th member of `self`:
+ *  to the `n`-th member of `self`:
  *
  *  ```
  *  rect[0] = 4   # => 4
