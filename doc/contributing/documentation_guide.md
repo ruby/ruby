@@ -118,6 +118,11 @@ see the [RDoc Markup Reference].
 
 Organize a long discussion for a class or module with [headings].
 
+Headings should use title-style capitalization.
+
+**Pro Tip**: consult the
+{Title Capitalization Tool}[https://linguaholic.com/tools/title-capitalization-tool].
+
 Headings should not "jump" levels;
 for example, the next heading after a level-2 heading should not be level-4 or higher.
 
