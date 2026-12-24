@@ -1780,7 +1780,7 @@ vm_throw_start(const rb_execution_context_t *ec, rb_control_frame_t *const reg_c
                 if (escape_cfp->ep == ep) {
                     const rb_iseq_t *const iseq = CFP_ISEQ(escape_cfp);
                     const VALUE epc = CFP_PC(escape_cfp) - ISEQ_BODY(iseq)->iseq_encoded;
-                    const struct iseq_catch_table *const ct = ISEQ_BODY(iseq)->catch_table;
+                    const struct iseq_catch_table *const ct = iseq_catch_table(ISEQ_BODY(iseq));
                     unsigned int i;
 
                     if (!ct) break;
@@ -2369,7 +2369,8 @@ static bool
 vm_cd_owned_by_iseq_p(const struct rb_call_data *cd, const rb_iseq_t *iseq)
 {
     const struct rb_iseq_constant_body *body = ISEQ_BODY(iseq);
-    return cd >= body->call_data && cd < body->call_data + iseq_body_ci_size(body);
+    const struct rb_call_data *cds = iseq_call_data(body);
+    return cd >= cds && cd < cds + iseq_body_ci_size(body);
 }
 #endif
 

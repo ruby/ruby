@@ -609,7 +609,7 @@ verify_call_cache(rb_iseq_t *iseq)
     }
 
     for (unsigned int i=0; i<iseq_body_ci_size(ISEQ_BODY(iseq)); i++) {
-        struct rb_call_data *cd = &ISEQ_BODY(iseq)->call_data[i];
+        struct rb_call_data *cd = &iseq_call_data(ISEQ_BODY(iseq))[i];
         const struct rb_callinfo *ci = cd->ci;
         const struct rb_callcache *cc = cd->cc;
         if (cc != NULL && cc != vm_cc_empty()) {
@@ -964,7 +964,7 @@ rb_iseq_compile_node(rb_iseq_t *iseq, const NODE *node)
                 CHECK(COMPILE(ret, "block body", RNODE_SCOPE(node)->nd_body));
                 ADD_LABEL(ret, end);
                 ADD_TRACE(ret, RUBY_EVENT_B_RETURN);
-                ISEQ_COMPILE_DATA(iseq)->last_line = ISEQ_BODY(iseq)->location.code_location.end_pos.lineno;
+                ISEQ_COMPILE_DATA(iseq)->last_line = iseq_code_location(ISEQ_BODY(iseq)).end_pos.lineno;
 
                 /* wide range catch handler must put at last */
                 ADD_CATCH_ENTRY(CATCH_TYPE_REDO, start, end, NULL, start);
@@ -1669,7 +1669,7 @@ update_catch_except_flags(rb_iseq_t *iseq, struct rb_iseq_constant_body *body)
     unsigned int pos;
     size_t i;
     int insn;
-    const struct iseq_catch_table *ct = body->catch_table;
+    const struct iseq_catch_table *ct = ISEQ_COMPILE_DATA(iseq)->catch_table;
 
     /* This assumes that a block has parent_iseq which may catch an exception from the block, and that
        BREAK/NEXT/REDO catch table entries are used only when `throw` insn is used in the block. */
@@ -1796,9 +1796,15 @@ iseq_setup(rb_iseq_t *iseq, LINK_ANCHOR *const anchor)
 
     debugs("[compile step 6.1 (remove unused catch tables)] \n");
     RUBY_ASSERT(ISEQ_COMPILE_DATA(iseq));
-    if (!ISEQ_COMPILE_DATA(iseq)->catch_except_p && ISEQ_BODY(iseq)->catch_table) {
-        ruby_xfree_sized(ISEQ_BODY(iseq)->catch_table, iseq_catch_table_bytes(ISEQ_BODY(iseq)->catch_table->size));
-        ISEQ_BODY(iseq)->catch_table = NULL;
+    struct iseq_catch_table *catch_table = ISEQ_COMPILE_DATA(iseq)->catch_table;
+    if (catch_table) {
+        if (ISEQ_COMPILE_DATA(iseq)->catch_except_p) {
+            rb_iseq_catch_table_set(iseq, catch_table);
+        }
+        else {
+            ruby_xfree_sized(catch_table, iseq_catch_table_bytes(catch_table->size));
+        }
+        ISEQ_COMPILE_DATA(iseq)->catch_table = NULL;
     }
 
     if (compile_debug > 1) {
@@ -2524,16 +2530,8 @@ get_cvar_ic_value(rb_iseq_t *iseq,ID id)
     dump_disasm_list_with_cursor(FIRST_ELEMENT(anchor), list, dest)
 
 #define BADINSN_ERROR \
-    (iseq_set_sequence_free(iseq, generated_iseq, generated_iseq_size, need_mark_bits), \
-     BADINSN_DUMP(anchor, list, NULL), \
+    (BADINSN_DUMP(anchor, list, NULL), \
      COMPILE_ERROR)
-
-static void
-iseq_set_sequence_free(rb_iseq_t *iseq, VALUE *generated_iseq, unsigned int size, bool mark_bits)
-{
-    ISEQ_COMPILE_DATA(iseq)->iseq_encoded = NULL;
-    rb_iseq_encoded_free(ISEQ_BODY(iseq), generated_iseq, size, mark_bits);
-}
 
 /* Must match the operands iseq_set_sequence() sets a mark bit for. */
 static bool
@@ -2866,7 +2864,11 @@ iseq_set_sequence(rb_iseq_t *iseq, LINK_ANCHOR *const anchor)
 
     /* make instruction sequence */
     const int generated_iseq_size = code_index;
-    generated_iseq = rb_iseq_encoded_alloc(body, code_index, need_mark_bits);
+    rb_iseq_set_cache_sizes(iseq, ISEQ_COMPILE_DATA(iseq)->ic_size, ISEQ_COMPILE_DATA(iseq)->ivc_size,
+                            ISEQ_COMPILE_DATA(iseq)->icvarc_size, ISEQ_COMPILE_DATA(iseq)->ci_size);
+    rb_iseq_set_iseq_size(iseq, generated_iseq_size);
+    generated_iseq = rb_iseq_encoded_alloc(body, need_mark_bits);
+    struct rb_call_data *call_data = iseq_call_data(body);
 
     VALUE insns_info_buf;
     insns_info = ALLOCV_N(struct iseq_insn_info_entry, insns_info_buf, insn_num);
@@ -2877,28 +2879,9 @@ iseq_set_sequence(rb_iseq_t *iseq, LINK_ANCHOR *const anchor)
     uint8_t *node_ids = ALLOCV_N(uint8_t, node_ids_buf, (size_t)insn_num * 5);
     unsigned int node_ids_size = 0;
     int prev_node_id = 0;
-    rb_iseq_set_cache_sizes(iseq, ISEQ_COMPILE_DATA(iseq)->ic_size, ISEQ_COMPILE_DATA(iseq)->ivc_size,
-                            ISEQ_COMPILE_DATA(iseq)->icvarc_size, ISEQ_COMPILE_DATA(iseq)->ci_size);
-    if (ISEQ_IS_SIZE(body)) {
-        body->is_entries = ZALLOC_N(char, ISEQ_IS_BYTESIZE(body));
-    }
-    else {
-        body->is_entries = NULL;
-    }
-
-    if (iseq_body_ci_size(body)) {
-        body->call_data = ZALLOC_N(struct rb_call_data, iseq_body_ci_size(body));
-    }
-    else {
-        body->call_data = NULL;
-    }
     ISEQ_COMPILE_DATA(iseq)->ci_index = 0;
 
-    iseq_bits_t *mark_offset_bits = need_mark_bits ? (iseq_bits_t *)(generated_iseq + generated_iseq_size) : NULL;
-
-    /* Without mark bits there is nothing for the GC to see. */
-    ISEQ_COMPILE_DATA(iseq)->iseq_encoded = need_mark_bits ? generated_iseq : NULL;
-    ISEQ_COMPILE_DATA(iseq)->iseq_size = code_index;
+    iseq_bits_t *mark_offset_bits = ISEQ_MARK_BITS(body);
 
     list = FIRST_ELEMENT(anchor);
     insns_info_index = code_index = sp = 0;
@@ -3006,7 +2989,7 @@ iseq_set_sequence(rb_iseq_t *iseq, LINK_ANCHOR *const anchor)
                         {
                             const struct rb_callinfo *source_ci = (const struct rb_callinfo *)operands[j];
                             RUBY_ASSERT(ISEQ_COMPILE_DATA(iseq)->ci_index <= iseq_body_ci_size(body));
-                            struct rb_call_data *cd = &body->call_data[ISEQ_COMPILE_DATA(iseq)->ci_index++];
+                            struct rb_call_data *cd = &call_data[ISEQ_COMPILE_DATA(iseq)->ci_index++];
                             cd->ci = source_ci;
                             cd->cc = vm_cc_empty();
                             generated_iseq[code_index + 1 + j] = (VALUE)cd;
@@ -3075,7 +3058,6 @@ iseq_set_sequence(rb_iseq_t *iseq, LINK_ANCHOR *const anchor)
                     }
                     else if (diff < 0) {
                         int label_no = adjust->label ? adjust->label->label_no : -1;
-                        iseq_set_sequence_free(iseq, generated_iseq, generated_iseq_size, need_mark_bits);
                         debug_list(anchor, list);
                         COMPILE_ERROR(iseq, adjust->line_no,
                                       "iseq_set_sequence: adjust bug to %d %d < %d",
@@ -3093,10 +3075,6 @@ iseq_set_sequence(rb_iseq_t *iseq, LINK_ANCHOR *const anchor)
     }
 
     RUBY_ASSERT(code_index == generated_iseq_size);
-    ISEQ_COMPILE_DATA(iseq)->iseq_encoded = NULL;
-    body->iseq_encoded = (void *)generated_iseq;
-    rb_iseq_set_iseq_size(iseq, code_index);
-    body->has_mark_bits = need_mark_bits;
     body->stack_max = stack_max;
 
     rb_iseq_insn_info_setup(body, insns_info, positions, insns_info_index, node_ids, node_ids_size);
@@ -3126,8 +3104,6 @@ iseq_set_exception_table(rb_iseq_t *iseq)
     const VALUE *tptr, *ptr;
     unsigned int tlen, i, table_size = 0;
     struct iseq_catch_table_entry *entry;
-
-    ISEQ_BODY(iseq)->catch_table = NULL;
 
     VALUE catch_table_ary = ISEQ_COMPILE_DATA(iseq)->catch_table_ary;
     if (NIL_P(catch_table_ary)) return COMPILE_OK;
@@ -3192,7 +3168,7 @@ iseq_set_exception_table(rb_iseq_t *iseq)
         else if (table_size < tlen) {
             table = ruby_xrealloc(table, iseq_catch_table_bytes(table_size));
         }
-        ISEQ_BODY(iseq)->catch_table = table;
+        ISEQ_COMPILE_DATA(iseq)->catch_table = table;
         RB_OBJ_WRITE(iseq, &ISEQ_COMPILE_DATA(iseq)->catch_table_ary, 0); /* free */
     }
 
@@ -13615,25 +13591,20 @@ ibf_load_insns_info(const struct ibf_load *load, struct rb_iseq_constant_body *b
 static void
 ibf_load_set_mark_bit(struct rb_iseq_constant_body *body, VALUE **code, unsigned int code_index)
 {
-    if (!body->has_mark_bits) *code = rb_iseq_encoded_add_mark_bits(body);
+    if (!body->has_mark_bits) *code = rb_iseq_encoded_add_mark_bits(body, code_index);
     ISEQ_MBITS_SET(ISEQ_MARK_BITS(body), code_index);
 }
 
 static VALUE *
 ibf_load_code(const struct ibf_load *load, rb_iseq_t *iseq, ibf_offset_t bytecode_offset, ibf_offset_t bytecode_size, unsigned int iseq_size,
-              bool has_mark_bits, ibf_offset_t insns_info_body_offset)
+              ibf_offset_t insns_info_body_offset)
 {
     VALUE iseqv = (VALUE)iseq;
     unsigned int code_index;
     ibf_offset_t reading_pos = bytecode_offset;
     struct rb_iseq_constant_body *load_body = ISEQ_BODY(iseq);
-    VALUE *code = rb_iseq_encoded_alloc(load_body, iseq_size, has_mark_bits);
-
-    struct rb_call_data *cd_entries = load_body->call_data;
-
-    load_body->iseq_encoded = code;
-    rb_iseq_set_iseq_size(iseq, iseq_size);
-    load_body->has_mark_bits = has_mark_bits;
+    VALUE *code = load_body->iseq_encoded;
+    unsigned int ci_index = 0;
 
     VALUE entries_buf, positions_buf;
     struct ibf_insn_info_builder insns_info = {
@@ -13714,7 +13685,7 @@ ibf_load_code(const struct ibf_load *load, rb_iseq_t *iseq, ibf_offset_t bytecod
                 break;
               case TS_CALLDATA:
                 {
-                    code[code_index] = (VALUE)cd_entries++;
+                    code[code_index] = (VALUE)&iseq_call_data(load_body)[ci_index++];
                 }
                 break;
               case TS_ID:
@@ -13912,7 +13883,7 @@ ibf_load_lvar_states(const struct ibf_load *load, struct rb_iseq_constant_body *
 static ibf_offset_t
 ibf_dump_catch_table(struct ibf_dump *dump, const rb_iseq_t *iseq)
 {
-    const struct iseq_catch_table *table = ISEQ_BODY(iseq)->catch_table;
+    const struct iseq_catch_table *table = iseq_catch_table(ISEQ_BODY(iseq));
 
     if (table) {
         int *iseq_indices = ALLOCA_N(int, table->size);
@@ -13945,7 +13916,7 @@ ibf_load_catch_table(const struct ibf_load *load, ibf_offset_t catch_table_offse
     if (size) {
         struct iseq_catch_table *table = ruby_xcalloc(1, iseq_catch_table_bytes(size));
         table->size = size;
-        ISEQ_BODY(parent_iseq)->catch_table = table;
+        rb_iseq_catch_table_set(parent_iseq, table);
 
         ibf_offset_t reading_pos = catch_table_offset;
 
@@ -13962,9 +13933,6 @@ ibf_load_catch_table(const struct ibf_load *load, ibf_offset_t catch_table_offse
             RB_OBJ_WRITE(parent_iseq, UNALIGNED_MEMBER_PTR(&table->entries[i], iseq), catch_iseq);
         }
     }
-    else {
-        ISEQ_BODY(parent_iseq)->catch_table = NULL;
-    }
 }
 
 static ibf_offset_t
@@ -13972,7 +13940,7 @@ ibf_dump_ci_entries(struct ibf_dump *dump, const rb_iseq_t *iseq)
 {
     const struct rb_iseq_constant_body *const body = ISEQ_BODY(iseq);
     const unsigned int ci_size = iseq_body_ci_size(body);
-    const struct rb_call_data *cds = body->call_data;
+    const struct rb_call_data *cds = iseq_call_data(body);
 
     ibf_offset_t offset = ibf_dump_pos(dump);
 
@@ -14042,19 +14010,11 @@ static void
 ibf_load_ci_entries(const struct ibf_load *load,
                     ibf_offset_t ci_entries_offset,
                     unsigned int ci_size,
-                    struct rb_call_data **cd_ptr)
+                    struct rb_call_data *cds)
 {
-    if (!ci_size) {
-        *cd_ptr = NULL;
-        return;
-    }
-
     ibf_offset_t reading_pos = ci_entries_offset;
 
     unsigned int i;
-
-    struct rb_call_data *cds = ZALLOC_N(struct rb_call_data, ci_size);
-    *cd_ptr = cds;
 
     for (i = 0; i < ci_size; i++) {
         VALUE mid_index = ibf_load_small_value_nullable(load, &reading_pos);
@@ -14131,7 +14091,7 @@ ibf_dump_iseq_each(struct ibf_dump *dump, const rb_iseq_t *iseq)
 
     const ibf_offset_t local_table_offset = ibf_dump_local_table(dump, iseq);
     const ibf_offset_t lvar_states_offset = ibf_dump_lvar_states(dump, iseq);
-    const unsigned int catch_table_size =   body->catch_table ? body->catch_table->size : 0;
+    const unsigned int catch_table_size =   iseq_catch_table(body) ? iseq_catch_table(body)->size : 0;
     const ibf_offset_t catch_table_offset = ibf_dump_catch_table(dump, iseq);
     /* a NULL parent (persisted root) and references outside a Proc#refined subtree dump come out absent (-1) */
     const int parent_iseq_index =           ibf_table_lookup(dump->iseq_table, (st_data_t)ISEQ_PARENT(iseq));
@@ -14193,10 +14153,11 @@ ibf_dump_iseq_each(struct ibf_dump *dump, const rb_iseq_t *iseq)
     ibf_dump_header_field(&header, location_label_index);
     ibf_dump_header_field(&header, body->location.first_lineno);
     ibf_dump_header_field(&header, body->location.node_id);
-    ibf_dump_header_field(&header, body->location.code_location.beg_pos.lineno);
-    ibf_dump_header_optional(&header, body->location.code_location.beg_pos.column);
-    ibf_dump_header_field(&header, body->location.code_location.end_pos.lineno);
-    ibf_dump_header_field(&header, body->location.code_location.end_pos.column);
+    const rb_code_location_t code_location = iseq_code_location(body);
+    ibf_dump_header_field(&header, code_location.beg_pos.lineno);
+    ibf_dump_header_optional(&header, code_location.beg_pos.column);
+    ibf_dump_header_field(&header, code_location.end_pos.lineno);
+    ibf_dump_header_field(&header, code_location.end_pos.column);
     ibf_dump_header_field(&header, IBF_BODY_OFFSET(insns_info_body_offset));
     ibf_dump_header_field(&header, IBF_BODY_OFFSET(local_table_offset));
     ibf_dump_header_field(&header, IBF_BODY_OFFSET(lvar_states_offset));
@@ -14427,27 +14388,22 @@ ibf_load_iseq_each(struct ibf_load *load, rb_iseq_t *iseq, ibf_offset_t offset)
     load_body->location.first_lineno = location_first_lineno;
     load_body->location.node_id = location_node_id;
     load_body->source_hash = ((uint64_t)load->header->source_hash_hi << 32) | load->header->source_hash_lo;
-    load_body->location.code_location.beg_pos.lineno = location_code_location_beg_pos_lineno;
-    load_body->location.code_location.beg_pos.column = location_code_location_beg_pos_column;
-    load_body->location.code_location.end_pos.lineno = location_code_location_end_pos_lineno;
-    load_body->location.code_location.end_pos.column = location_code_location_end_pos_column;
+    rb_iseq_code_location_set(load_body, &(rb_code_location_t){
+        {location_code_location_beg_pos_lineno, location_code_location_beg_pos_column},
+        {location_code_location_end_pos_lineno, location_code_location_end_pos_column},
+    });
     load_body->builtin_attrs = builtin_attrs;
     load_body->prism = prism;
 
     rb_iseq_set_cache_sizes(iseq, ic_size, ivc_size, icvarc_size, ci_size);
-
-    if (ISEQ_IS_SIZE(load_body)) {
-        load_body->is_entries       = ZALLOC_N(char, ISEQ_IS_BYTESIZE(load_body));
-    }
-    else {
-        load_body->is_entries       = NULL;
-    }
-                                      ibf_load_ci_entries(load, ci_entries_offset, ci_size, &load_body->call_data);
+    rb_iseq_set_iseq_size(iseq, iseq_size);
     load_body->accesses_outer_variables = accesses_outer_variables;
-                                      ibf_load_ic_entries(load, ic_entries_offset, load_body);
     struct rb_iseq_param_keyword param_keyword = {0};
                                       ibf_load_param_keyword(load, param_keyword_offset, &param_keyword);
     rb_iseq_param_set(load_body, &param, &param_keyword);
+                                      rb_iseq_encoded_alloc(load_body, has_mark_bits);
+                                      ibf_load_ci_entries(load, ci_entries_offset, ci_size, iseq_call_data(load_body));
+                                      ibf_load_ic_entries(load, ic_entries_offset, load_body);
     load_body->local_table          = ibf_load_local_table(load, local_table_offset, local_table_size, iseq_kw_default_values_size(load_body));
     ibf_load_param_kw_default_values(load, iseq, param_keyword_offset);
     ibf_load_lvar_states(load, load_body, lvar_states_offset, local_table_size, load_body->local_table);
@@ -14468,7 +14424,7 @@ ibf_load_iseq_each(struct ibf_load *load, rb_iseq_t *iseq, ibf_offset_t offset)
     }
     rb_iseq_mandatory_only_iseq_set(iseq, mandatory_only_iseq);
 
-    ibf_load_code(load, iseq, bytecode_offset, bytecode_size, iseq_size, has_mark_bits, insns_info_body_offset);
+    ibf_load_code(load, iseq, bytecode_offset, bytecode_size, iseq_size, insns_info_body_offset);
     ibf_load_param_opt_table(load, load_body, param_opt_table_offset);
 
     rb_iseq_translate_threaded_code(iseq);

@@ -4058,7 +4058,7 @@ pm_compile_call(rb_iseq_t *iseq, const pm_call_node_t *call_node, LINK_ANCHOR *c
         PUSH_SEND_R(ret, location, method_id, INT2FIX(orig_argc), block_iseq, INT2FIX(flags), kw_arg);
     }
 
-    if (block_iseq && ISEQ_BODY(block_iseq)->catch_table) {
+    if (block_iseq && iseq_catch_table(ISEQ_BODY(block_iseq))) {
         pm_compile_retry_end_label(iseq, ret, retry_end_l);
         PUSH_CATCH_ENTRY(CATCH_TYPE_BREAK, start, retry_end_l, block_iseq, retry_end_l);
     }
@@ -7218,7 +7218,7 @@ pm_compile_scope_node(rb_iseq_t *iseq, pm_scope_node_t *scope_node, const pm_nod
 
         PUSH_LABEL(ret, end);
         PUSH_TRACE(ret, RUBY_EVENT_B_RETURN);
-        ISEQ_COMPILE_DATA(iseq)->last_line = body->location.code_location.end_pos.lineno;
+        ISEQ_COMPILE_DATA(iseq)->last_line = iseq_code_location(body).end_pos.lineno;
 
         /* wide range catch handler must put at last */
         PUSH_CATCH_ENTRY(CATCH_TYPE_REDO, start, end, NULL, start);
@@ -7252,7 +7252,7 @@ pm_compile_scope_node(rb_iseq_t *iseq, pm_scope_node_t *scope_node, const pm_nod
         ISEQ_COMPILE_DATA(iseq)->root_node = (const void *) scope_node->body;
         PUSH_TRACE(ret, RUBY_EVENT_RETURN);
 
-        ISEQ_COMPILE_DATA(iseq)->last_line = body->location.code_location.end_pos.lineno;
+        ISEQ_COMPILE_DATA(iseq)->last_line = iseq_code_location(body).end_pos.lineno;
         break;
       }
       case ISEQ_TYPE_RESCUE: {

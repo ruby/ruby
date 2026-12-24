@@ -112,7 +112,8 @@ source_range_new(const rb_iseq_t *iseq)
         return Qnil;
     }
 
-    return rb_source_range_new(path, absolute_path, &ISEQ_BODY(iseq)->location.code_location);
+    const rb_code_location_t loc = iseq_code_location(ISEQ_BODY(iseq));
+    return rb_source_range_new(path, absolute_path, &loc);
 }
 
 static struct source_range_data *
@@ -2268,11 +2269,11 @@ iseq_location_hash(st_index_t hash, const rb_iseq_t *iseq)
 {
     const struct rb_iseq_constant_body *body = ISEQ_BODY(iseq);
     if (body) {
-        const rb_iseq_location_t *loc = &body->location;
-        hash = rb_st_hash_uint(hash, (st_index_t)loc->code_location.beg_pos.lineno);
-        hash = rb_st_hash_uint(hash, (st_index_t)loc->code_location.beg_pos.column);
-        hash = rb_st_hash_uint(hash, (st_index_t)loc->code_location.end_pos.lineno);
-        hash = rb_st_hash_uint(hash, (st_index_t)loc->code_location.end_pos.column);
+        const rb_code_location_t loc = iseq_code_location(body);
+        hash = rb_st_hash_uint(hash, (st_index_t)loc.beg_pos.lineno);
+        hash = rb_st_hash_uint(hash, (st_index_t)loc.beg_pos.column);
+        hash = rb_st_hash_uint(hash, (st_index_t)loc.end_pos.lineno);
+        hash = rb_st_hash_uint(hash, (st_index_t)loc.end_pos.column);
     }
     return hash;
 }

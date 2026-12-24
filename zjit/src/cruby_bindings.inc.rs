@@ -567,20 +567,6 @@ pub const OPTIMIZED_METHOD_TYPE_STRUCT_AREF: method_optimized_type = 3;
 pub const OPTIMIZED_METHOD_TYPE_STRUCT_ASET: method_optimized_type = 4;
 pub const OPTIMIZED_METHOD_TYPE__MAX: method_optimized_type = 5;
 pub type method_optimized_type = u32;
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct rb_code_position_struct {
-    pub lineno: ::std::os::raw::c_int,
-    pub column: ::std::os::raw::c_int,
-}
-pub type rb_code_position_t = rb_code_position_struct;
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct rb_code_location_struct {
-    pub beg_pos: rb_code_position_t,
-    pub end_pos: rb_code_position_t,
-}
-pub type rb_code_location_t = rb_code_location_struct;
 pub type rb_const_path_t = usize;
 pub type rb_num_t = ::std::os::raw::c_ulong;
 pub type rb_snum_t = ::std::os::raw::c_long;
@@ -627,7 +613,7 @@ pub struct rb_iseq_location_struct {
     pub label: VALUE,
     pub first_lineno: ::std::os::raw::c_int,
     pub node_id: ::std::os::raw::c_int,
-    pub code_location: rb_code_location_t,
+    pub packed_code_location: u64,
 }
 pub type rb_iseq_location_t = rb_iseq_location_struct;
 pub const ISEQ_TYPE_TOP: rb_iseq_type = 0;
@@ -662,6 +648,7 @@ pub struct rb_iseq_variable {
     pub pc2branchindex: VALUE,
     pub original_iseq: *mut VALUE,
     pub mandatory_only_iseq: *const rb_iseq_struct,
+    pub catch_table: *mut iseq_catch_table,
 }
 pub type rb_iseq_events_t = u16;
 #[repr(C)]
@@ -2033,7 +2020,7 @@ pub type ruby_vminsn_type = u32;
 #[repr(align(8))]
 #[derive(Debug, Copy, Clone)]
 pub struct iseq_compile_data {
-    pub _bindgen_opaque_blob: [u64; 25usize],
+    pub _bindgen_opaque_blob: [u64; 24usize],
 }
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]

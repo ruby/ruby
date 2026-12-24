@@ -325,7 +325,7 @@ rb_yjit_iseq_inspect(const rb_iseq_t *iseq)
 {
     const char *label = RSTRING_PTR(ISEQ_BODY(iseq)->location.label);
     const char *path = RSTRING_PTR(rb_iseq_path(iseq));
-    int lineno = ISEQ_BODY(iseq)->location.code_location.beg_pos.lineno;
+    int lineno = iseq_code_location(ISEQ_BODY(iseq)).beg_pos.lineno;
 
     const size_t size = strlen(label) + strlen(path) + num_digits(lineno) + 3;
     char *buf = ZALLOC_N(char, size);

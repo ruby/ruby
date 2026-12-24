@@ -556,8 +556,8 @@ iseq_from_e_script_p(const rb_iseq_t *iseq, VALUE path, uint64_t source_hash)
         );
     }
 
-    return found && location_code_location_equal(
-        &source_location, &ISEQ_BODY(iseq)->location.code_location);
+    const rb_code_location_t code_location = iseq_code_location(ISEQ_BODY(iseq));
+    return found && location_code_location_equal(&source_location, &code_location);
 }
 
 static int
