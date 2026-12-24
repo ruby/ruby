@@ -3275,6 +3275,7 @@ local_var_name(const rb_iseq_t *diseq, VALUE level, VALUE op)
 }
 
 int rb_insn_unified_local_var_level(VALUE);
+int rb_insn_unified_local_var_index(VALUE);
 VALUE rb_dump_literal(VALUE lit);
 
 VALUE
@@ -3523,6 +3524,14 @@ rb_iseq_disasm_insn(VALUE ret, const VALUE *code, size_t pos,
 
         if (types[j + 1]) {
             rb_str_cat2(str, ", ");
+        }
+    }
+
+    if (iseq) {
+        int idx = rb_insn_unified_local_var_index(insn);
+        if (idx >= 0) {
+            VALUE level = (VALUE)rb_insn_unified_local_var_level(insn);
+            rb_str_concat(str, local_var_name(iseq, level, idx - VM_ENV_DATA_SIZE));
         }
     }
 

@@ -5358,6 +5358,7 @@ mod hir_opt_tests {
         // Captured self plus eight args don't fit in C argument registers (6 on x86_64,
         // 8 on arm64); the profiled invokeblock specialization still emits
         // InvokeBlockIseqDirect, passing the overflow arguments on the stack.
+        set_inline_threshold(25);
         let result = eval("
             def foo = yield(1, 2, 3, 4, 5, 6, 7, 8)
             def test = foo { |a, b, c, d, e, f, g, h| a + b + c + d + e + f + g + h }
@@ -5403,6 +5404,7 @@ mod hir_opt_tests {
     fn test_specialize_inlined_yield_with_more_args_than_abi_registers() {
         // Same as test_specialize_yield_with_more_args_than_abi_registers, but for the guard-free
         // yield dispatch inside an inlined callee whose caller passes a literal block.
+        set_inline_threshold(25);
         let result = eval("
             def foo = yield(1, 2, 3, 4, 5, 6, 7, 8)
             def test = foo { |a, b, c, d, e, f, g, h| a + b + c + d + e + f + g + h }

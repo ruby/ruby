@@ -1296,7 +1296,7 @@ pub(crate) mod hir_build_tests {
               a
             end
         ");
-        assert_contains_opcodes("test", &[YARVINSN_getlocal_WC_0, YARVINSN_setlocal_WC_0]);
+        assert_contains_opcodes("test", &[YARVINSN_getlocal_3_0, YARVINSN_setlocal_3_0]);
         assert_snapshot!(hir_string("test"), @"
         fn test@<compiled>:3:
         bb1():
@@ -1407,7 +1407,7 @@ pub(crate) mod hir_build_tests {
         eval("
             def test(a = (b = 1)) = [a, b]
         ");
-        assert_contains_opcode("test", YARVINSN_setlocal_WC_0);
+        assert_contains_opcode("test", YARVINSN_setlocal_3_0);
         assert_snapshot!(hir_string("test"), @"
         fn test@<compiled>:2:
         bb1():

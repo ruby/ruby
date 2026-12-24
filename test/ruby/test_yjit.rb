@@ -1762,7 +1762,7 @@ class TestYJIT < Test::Unit::TestCase
 
   def test_return_to_invalidated_block
     # [Bug #19463]
-    assert_compiles(<<~RUBY, result: [1, 1, :ugokanai], exits: { definesmethod: 1, getlocal_WC_0: 1 })
+    assert_compiles(<<~RUBY, result: [1, 1, :ugokanai], exits: { definesmethod: 1, getlocal_3_0: 1 })
       klass = Class.new do
         def self.lookup(hash, key) = hash[key]
 
@@ -1771,7 +1771,7 @@ class TestYJIT < Test::Unit::TestCase
         def self.test(hash, key)
           [lookup(hash, key), key, "".freeze]
           # 05 opt_send_without_block :lookup
-          # 07 getlocal_WC_0          :hash
+          # 07 getlocal_3_0           :hash
           # 09 opt_str_freeze         ""
           # 12 newarray               3
           # 14 leave

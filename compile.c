@@ -399,6 +399,11 @@ IS_INDEPENDENT_INSN(LINK_ELEMENT *link)
         type == BIN(duphash) ||
         type == BIN(getinstancevariable) ||
         type == BIN(getlocal) ||
+        type == BIN(getlocal_3_0) ||
+        type == BIN(getlocal_4_0) ||
+        type == BIN(getlocal_5_0) ||
+        type == BIN(getlocal_6_0) ||
+        type == BIN(getlocal_7_0) ||
         type == BIN(getlocal_WC_0) ||
         type == BIN(getlocal_WC_1) ||
         type == BIN(putobject_INT2FIX_0_) ||
@@ -12928,7 +12933,7 @@ typedef uint32_t ibf_offset_t;
 
 #define IBF_MAJOR_VERSION ISEQ_MAJOR_VERSION
 #ifdef RUBY_DEVEL
-#define IBF_DEVEL_VERSION 29
+#define IBF_DEVEL_VERSION 30
 #define IBF_MINOR_VERSION (ISEQ_MINOR_VERSION * 10000 + IBF_DEVEL_VERSION)
 #else
 #define IBF_MINOR_VERSION ISEQ_MINOR_VERSION
