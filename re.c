@@ -737,6 +737,34 @@ next_char(const char **pp, const char *e, rb_encoding *enc, bool fast)
     }
 }
 
+/*
+ * In a character class, `[:` is a literal `[` when `:]` follows before
+ * `]` but what is between them is not a POSIX bracket name.  As Onigmo
+ * has accepted the pattern, the name is valid if and only if it is short
+ * and has neither `:` nor an escape.
+ */
+static bool
+literal_posix_bracket_p(const char *p, const char *end, rb_encoding *enc, bool fast)
+{
+    bool name = true;
+    int c, len = 0;
+
+    if (next_char(&p, end, enc, fast) != ':') return false;
+    while (p < end && (c = next_char(&p, end, enc, fast)) != ']') {
+        if (c == '\\') {
+            next_char(&p, end, enc, fast);
+            name = false;
+        }
+        else if (c == ':') {
+            const char *q = p;
+            if (next_char(&q, end, enc, fast) == ']') return !name || len > 20;
+            name = false;
+        }
+        len++;
+    }
+    return false;
+}
+
 static rb_len_t
 rb_reg_trailing_comment_start(const UChar *ptr, rb_len_t len, rb_encoding *enc, int options)
 {
@@ -772,7 +800,7 @@ rb_reg_trailing_comment_start(const UChar *ptr, rb_len_t len, rb_encoding *enc, 
             if (class_depth) class_start = 0;
         }
         else if (class_depth) {
-            if (c == '[') {
+            if (c == '[' && !literal_posix_bracket_p(p, end, enc, fast)) {
                 class_depth++;
                 class_start = 1;
             }
