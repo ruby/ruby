@@ -7,8 +7,16 @@
 #  wildcard: *
 #
 
+getlocal 3, 0
+getlocal 4, 0
+getlocal 5, 0
+getlocal 6, 0
+getlocal 7, 0
 getlocal *, 0
 getlocal *, 1
+setlocal 3, 0
+setlocal 4, 0
+setlocal 5, 0
 setlocal *, 0
 setlocal *, 1
 

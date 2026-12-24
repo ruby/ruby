@@ -2581,11 +2581,22 @@ fn gen_getlocal(
     gen_getlocal_generic(jit, asm, idx, level)
 }
 
+fn unified_local_ep_offset(opcode: u32) -> Option<u32> {
+    match opcode {
+        YARVINSN_getlocal_3_0 | YARVINSN_setlocal_3_0 => Some(3),
+        YARVINSN_getlocal_4_0 | YARVINSN_setlocal_4_0 => Some(4),
+        YARVINSN_getlocal_5_0 | YARVINSN_setlocal_5_0 => Some(5),
+        YARVINSN_getlocal_6_0 => Some(6),
+        YARVINSN_getlocal_7_0 => Some(7),
+        _ => None,
+    }
+}
+
 fn gen_getlocal_wc0(
     jit: &mut JITState,
     asm: &mut Assembler,
 ) -> Option<CodegenStatus> {
-    let idx = jit.get_arg(0).as_u32();
+    let idx = unified_local_ep_offset(jit.get_opcode() as u32).unwrap_or_else(|| jit.get_arg(0).as_u32());
     gen_getlocal_generic(jit, asm, idx, 0)
 }
 
@@ -2710,7 +2721,7 @@ fn gen_setlocal_wc0(
     jit: &mut JITState,
     asm: &mut Assembler,
 ) -> Option<CodegenStatus> {
-    let idx = jit.get_arg(0).as_u32();
+    let idx = unified_local_ep_offset(jit.get_opcode() as u32).unwrap_or_else(|| jit.get_arg(0).as_u32());
     gen_setlocal_generic(jit, asm, idx, 0)
 }
 
@@ -7527,7 +7538,7 @@ fn iseq_get_return_value(iseq: IseqPtr, captured_opnd: Option<Opnd>, block: Opti
         return None;
     }
     match first_insn {
-        YARVINSN_getlocal_WC_0  => {
+        YARVINSN_getlocal_3_0 | YARVINSN_getlocal_4_0 | YARVINSN_getlocal_5_0 | YARVINSN_getlocal_6_0 | YARVINSN_getlocal_7_0 | YARVINSN_getlocal_WC_0 => {
             // Accept only cases where only positional arguments are used by both the callee and the caller.
             // Keyword arguments may be specified by the callee or the caller but not used.
             // Reject block ISEQs to avoid autosplat and other block parameter complications.
@@ -7545,7 +7556,8 @@ fn iseq_get_return_value(iseq: IseqPtr, captured_opnd: Option<Opnd>, block: Opti
                 return None;
             }
 
-            let ep_offset = unsafe { *rb_iseq_pc_at_idx(iseq, 1) }.as_u32();
+            let ep_offset = unified_local_ep_offset(first_insn as u32)
+                .unwrap_or_else(|| unsafe { *rb_iseq_pc_at_idx(iseq, 1) }.as_u32());
             let local_idx = ep_offset_to_local_idx(iseq, ep_offset);
 
             // Only inline getlocal on a parameter. DCE in the IESQ builder can
@@ -10948,10 +10960,10 @@ fn get_gen_fn(opcode: VALUE) -> Option<InsnGenFn> {
         YARVINSN_adjuststack => Some(gen_adjuststack),
 
         YARVINSN_getlocal => Some(gen_getlocal),
-        YARVINSN_getlocal_WC_0 => Some(gen_getlocal_wc0),
+        YARVINSN_getlocal_3_0 | YARVINSN_getlocal_4_0 | YARVINSN_getlocal_5_0 | YARVINSN_getlocal_6_0 | YARVINSN_getlocal_7_0 | YARVINSN_getlocal_WC_0 => Some(gen_getlocal_wc0),
         YARVINSN_getlocal_WC_1 => Some(gen_getlocal_wc1),
         YARVINSN_setlocal => Some(gen_setlocal),
-        YARVINSN_setlocal_WC_0 => Some(gen_setlocal_wc0),
+        YARVINSN_setlocal_3_0 | YARVINSN_setlocal_4_0 | YARVINSN_setlocal_5_0 | YARVINSN_setlocal_WC_0 => Some(gen_setlocal_wc0),
         YARVINSN_setlocal_WC_1 => Some(gen_setlocal_wc1),
         YARVINSN_opt_plus => Some(gen_opt_plus),
         YARVINSN_opt_minus => Some(gen_opt_minus),

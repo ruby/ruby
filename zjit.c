@@ -385,7 +385,7 @@ rb_zjit_local_id(const rb_iseq_t *iseq, unsigned idx)
 bool
 rb_zjit_iseq_ensure_covers_p(const rb_iseq_t *iseq, unsigned int epc)
 {
-    const struct iseq_catch_table *ct = ISEQ_BODY(iseq)->catch_table;
+    const struct iseq_catch_table *ct = iseq_catch_table(ISEQ_BODY(iseq));
     if (!ct) return false;
     for (unsigned int i = 0; i < ct->size; i++) {
         const struct iseq_catch_table_entry *entry = UNALIGNED_MEMBER_PTR(ct, entries[i]);
@@ -411,7 +411,7 @@ rb_zjit_iseq_return_traced_p(const rb_iseq_t *iseq)
 bool
 rb_zjit_iseq_break_lands_p(const rb_iseq_t *iseq, const rb_iseq_t *block_iseq, unsigned int epc)
 {
-    const struct iseq_catch_table *ct = ISEQ_BODY(iseq)->catch_table;
+    const struct iseq_catch_table *ct = iseq_catch_table(ISEQ_BODY(iseq));
     if (!ct) return false;
     for (unsigned int i = 0; i < ct->size; i++) {
         const struct iseq_catch_table_entry *entry = UNALIGNED_MEMBER_PTR(ct, entries[i]);

@@ -3291,6 +3291,17 @@ unsafe extern "C" {
     fn rb_simple_iseq_p(iseq: IseqPtr) -> bool;
 }
 
+fn unified_local_ep_offset(opcode: u32) -> Option<u32> {
+    match opcode {
+        YARVINSN_getlocal_3_0 | YARVINSN_setlocal_3_0 => Some(3),
+        YARVINSN_getlocal_4_0 | YARVINSN_setlocal_4_0 => Some(4),
+        YARVINSN_getlocal_5_0 | YARVINSN_setlocal_5_0 => Some(5),
+        YARVINSN_getlocal_6_0 => Some(6),
+        YARVINSN_getlocal_7_0 => Some(7),
+        _ => None,
+    }
+}
+
 /// Return the ISEQ's return value if it consists of one simple instruction and leave.
 fn iseq_get_return_value(iseq: IseqPtr, captured_opnd: Option<InsnId>, ci_flags: u32) -> Option<IseqReturn> {
     // Expect only two instructions and one possible operand
@@ -3312,7 +3323,7 @@ fn iseq_get_return_value(iseq: IseqPtr, captured_opnd: Option<InsnId>, ci_flags:
         return None;
     }
     match first_insn {
-        YARVINSN_getlocal_WC_0  => {
+        YARVINSN_getlocal_3_0 | YARVINSN_getlocal_4_0 | YARVINSN_getlocal_5_0 | YARVINSN_getlocal_6_0 | YARVINSN_getlocal_7_0 | YARVINSN_getlocal_WC_0 => {
             // Accept only cases where only positional arguments are used by both the callee and the caller.
             // Keyword arguments may be specified by the callee or the caller but not used.
             if captured_opnd.is_some()
@@ -3327,7 +3338,8 @@ fn iseq_get_return_value(iseq: IseqPtr, captured_opnd: Option<InsnId>, ci_flags:
                 return None;
             }
 
-            let ep_offset = unsafe { *rb_iseq_pc_at_idx(iseq, 1) }.as_u32();
+            let ep_offset = unified_local_ep_offset(first_insn)
+                .unwrap_or_else(|| unsafe { *rb_iseq_pc_at_idx(iseq, 1) }.as_u32());
             let local_idx = ep_offset_to_local_idx(iseq, ep_offset);
 
             // Only inline if the local is a parameter (not a method-defined local) as we are indexing args.
@@ -11055,11 +11067,11 @@ fn add_iseq_to_hir(
                     queue.push_back((state.locals.len(), state.stack_size(), target, target_idx));
                     break;  // Don't enqueue the next block as a successor
                 }
-                opcode @ (YARVINSN_getlocal | YARVINSN_getlocal_WC_0 | YARVINSN_getlocal_WC_1) => {
-                    let ep_offset = get_arg(pc, 0).as_u32();
+                opcode @ (YARVINSN_getlocal | YARVINSN_getlocal_3_0 | YARVINSN_getlocal_4_0 | YARVINSN_getlocal_5_0 | YARVINSN_getlocal_6_0 | YARVINSN_getlocal_7_0 | YARVINSN_getlocal_WC_0 | YARVINSN_getlocal_WC_1) => {
+                    let ep_offset = unified_local_ep_offset(opcode).unwrap_or_else(|| get_arg(pc, 0).as_u32());
                     let level = match opcode {
                         YARVINSN_getlocal => get_arg(pc, 1).as_u32(),
-                        YARVINSN_getlocal_WC_0 => 0,
+                        YARVINSN_getlocal_3_0 | YARVINSN_getlocal_4_0 | YARVINSN_getlocal_5_0 | YARVINSN_getlocal_6_0 | YARVINSN_getlocal_7_0 | YARVINSN_getlocal_WC_0 => 0,
                         YARVINSN_getlocal_WC_1 => 1,
                         _ => unreachable!()
                     };
@@ -11082,11 +11094,11 @@ fn add_iseq_to_hir(
                         state.stack_push(val);
                     }
                 }
-                opcode @ (YARVINSN_setlocal | YARVINSN_setlocal_WC_0 | YARVINSN_setlocal_WC_1) => {
-                    let ep_offset = get_arg(pc, 0).as_u32();
+                opcode @ (YARVINSN_setlocal | YARVINSN_setlocal_3_0 | YARVINSN_setlocal_4_0 | YARVINSN_setlocal_5_0 | YARVINSN_setlocal_WC_0 | YARVINSN_setlocal_WC_1) => {
+                    let ep_offset = unified_local_ep_offset(opcode).unwrap_or_else(|| get_arg(pc, 0).as_u32());
                     let level = match opcode {
                         YARVINSN_setlocal => get_arg(pc, 1).as_u32(),
-                        YARVINSN_setlocal_WC_0 => 0,
+                        YARVINSN_setlocal_3_0 | YARVINSN_setlocal_4_0 | YARVINSN_setlocal_5_0 | YARVINSN_setlocal_WC_0 => 0,
                         YARVINSN_setlocal_WC_1 => 1,
                         _ => unreachable!(),
                     };

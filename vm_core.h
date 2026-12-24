@@ -311,7 +311,7 @@ typedef struct rb_iseq_location_struct {
     VALUE label;        /* String */
     int first_lineno;
     int node_id;
-    rb_code_location_t code_location;
+    uint64_t packed_code_location;
 } rb_iseq_location_t;
 
 #define PATHOBJ_PATH     0
@@ -389,7 +389,7 @@ enum lvar_state {
 };
 
 /* Lazily-allocated per-iseq variable data. NULL when unused (the common case:
- * no coverage, no script_lines, no flip-flops, no disassembly). */
+ * no coverage, no script_lines, no flip-flops, no catch table, no disassembly). */
 struct rb_iseq_variable {
     rb_snum_t flip_count;
     VALUE script_lines;
@@ -397,6 +397,7 @@ struct rb_iseq_variable {
     VALUE pc2branchindex;
     VALUE *original_iseq;
     const struct rb_iseq_struct *mandatory_only_iseq;
+    struct iseq_catch_table *catch_table;
 };
 
 #define ISEQ_SIZE_BITS        13
@@ -575,7 +576,7 @@ struct rb_iseq_constant_body {
     // Function pointer for JIT code on jit_exec(), kept here to avoid a pointer chase into rb_iseq_jit_data.
     rb_jit_func_t jit_entry;
 #endif
-    VALUE *iseq_encoded; /* preceded by the `opt_table`, see iseq_param_opt_table(), and followed by the mark bits, see ISEQ_MARK_BITS() */
+    VALUE *iseq_encoded; /* preceded by the inline caches, the call data and the `opt_table`, see iseq_call_data(), and followed by the mark bits, see ISEQ_MARK_BITS() */
     unsigned int stack_max; /* for stack overflow check */
     unsigned int local_table_size;
 
@@ -621,12 +622,6 @@ struct rb_iseq_constant_body {
         uint8_t single[sizeof(uint8_t *)];
     } lvar_states;
 
-    /* catch table */
-    struct iseq_catch_table *catch_table;
-
-    void *is_entries; /* [ TS_IVC | TS_IC | TS_ICVARC ], see ISEQ_IS_IVC_ENTRIES() */
-    struct rb_call_data *call_data; //struct rb_call_data calls[ci_size];
-
     struct rb_iseq_variable *variable;
 
     BITFIELD(enum rb_iseq_type, type, 5);
@@ -657,10 +652,10 @@ struct rb_iseq_constant_body {
 };
 
 #if defined(__linux__) || defined(__APPLE__)
-// It's best if `rb_iseq_constant_body` remains 160B or smaller, because
-// Ruby is very commonly used with jemalloc, whose next size class is 192B,
-// so going just 1B over 160 would increase memory usage by 32B per iseq.
-STATIC_ASSERT(sizeof_iseq_constant_body, sizeof(struct rb_iseq_constant_body) <= 160);
+// It's best if `rb_iseq_constant_body` remains 112B or smaller, because
+// Ruby is very commonly used with jemalloc, whose next size class is 128B,
+// so going just 1B over 112 would increase memory usage by 16B per iseq.
+STATIC_ASSERT(sizeof_iseq_constant_body, sizeof(struct rb_iseq_constant_body) <= 112);
 // The flag bits and the ISEQ_*_BITS sizes must fit in the one word between variable and source_hash.
 // On 32-bit platforms where uint64_t is 8-byte aligned, padding may follow that word,
 // so the check there can't tell the word from a spill into the padding.
@@ -683,15 +678,51 @@ struct rb_iseq_body_and_parent_link {
 };
 
 #if defined(__linux__) || defined(__APPLE__)
-// Ruby is very commonly used with jemalloc, whose size classes go 192B then 224B:
-// bodies with a parent link are the larger allocation, keep them at 192B or less.
-STATIC_ASSERT(sizeof_iseq_body_and_parent_link, sizeof(struct rb_iseq_body_and_parent_link) <= 192);
+// Ruby is very commonly used with jemalloc, whose size classes go 128B then 160B:
+// bodies with a parent link are the larger allocation, keep them at 128B or less.
+STATIC_ASSERT(sizeof_iseq_body_and_parent_link, sizeof(struct rb_iseq_body_and_parent_link) <= 128);
 #endif
 
 static inline size_t
 rb_iseq_constant_body_size(bool has_parent)
 {
     return has_parent ? sizeof(struct rb_iseq_body_and_parent_link) : sizeof(struct rb_iseq_constant_body);
+}
+
+#define ISEQ_LOC_PACKED        1
+#define ISEQ_LOC_NONE          2
+#define ISEQ_LOC_LINENO_BITS   10
+#define ISEQ_LOC_LINES_BITS    20
+#define ISEQ_LOC_COLUMN_BITS   16
+
+static inline rb_code_location_t
+iseq_code_location(const struct rb_iseq_constant_body *body)
+{
+    uint64_t v = body->location.packed_code_location;
+    rb_code_location_t loc = {{0, 0}, {0, 0}};
+    if (v & ISEQ_LOC_PACKED) {
+        v >>= 2;
+        loc.beg_pos.lineno = body->location.first_lineno +
+            (int)(v & ((1 << ISEQ_LOC_LINENO_BITS) - 1)) - (1 << (ISEQ_LOC_LINENO_BITS - 1));
+        v >>= ISEQ_LOC_LINENO_BITS;
+        loc.end_pos.lineno = loc.beg_pos.lineno + (int)(v & ((1 << ISEQ_LOC_LINES_BITS) - 1));
+        v >>= ISEQ_LOC_LINES_BITS;
+        loc.beg_pos.column = (int)(v & ((1 << ISEQ_LOC_COLUMN_BITS) - 1));
+        loc.end_pos.column = (int)(v >> ISEQ_LOC_COLUMN_BITS);
+    }
+    else if (v & ISEQ_LOC_NONE) {
+        loc.end_pos.lineno = loc.end_pos.column = -1;
+    }
+    else if (v) {
+        loc = *(const rb_code_location_t *)(uintptr_t)v;
+    }
+    return loc;
+}
+
+static inline struct iseq_catch_table *
+iseq_catch_table(const struct rb_iseq_constant_body *body)
+{
+    return body->variable ? body->variable->catch_table : NULL;
 }
 
 static inline const struct rb_iseq_sizes *
@@ -735,7 +766,7 @@ iseq_body_ci_size(const struct rb_iseq_constant_body *body)
 /* [ TS_IVC | TS_IC | TS_ICVARC ], each kind packed at its own entry size.
  * IVC goes first as it is the only kind that may need 8B alignment on 32-bit.
  * ICVARC goes last as it is rare: no other kind's offset depends on its count. */
-#define ISEQ_IS_IVC_ENTRIES(body) ((struct iseq_inline_iv_cache_entry *)(body)->is_entries)
+#define ISEQ_IS_IVC_ENTRIES(body) ((struct iseq_inline_iv_cache_entry *)iseq_is_entries(body))
 #define ISEQ_IS_IC_ENTRIES(body) \
     ((struct iseq_inline_constant_cache *)(ISEQ_IS_IVC_ENTRIES(body) + iseq_body_ivc_size(body)))
 #define ISEQ_IS_ICVARC_ENTRIES(body) \
@@ -841,6 +872,21 @@ iseq_param_opt_table(const struct rb_iseq_constant_body *body)
 {
     unsigned int size = iseq_opt_table_size(body);
     return size ? body->iseq_encoded - size : NULL;
+}
+
+#define ISEQ_CALL_DATA_WORDS 2
+
+static inline struct rb_call_data *
+iseq_call_data(const struct rb_iseq_constant_body *body)
+{
+    return (struct rb_call_data *)(body->iseq_encoded - iseq_opt_table_size(body) -
+                                   (size_t)iseq_body_ci_size(body) * ISEQ_CALL_DATA_WORDS);
+}
+
+static inline void *
+iseq_is_entries(const struct rb_iseq_constant_body *body)
+{
+    return (char *)iseq_call_data(body) - ISEQ_IS_BYTESIZE(body);
 }
 
 /* NULL unless the keyword parameters are stored out of line. */

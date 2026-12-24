@@ -104,6 +104,9 @@ compile_data_free(struct iseq_compile_data *compile_data)
     if (compile_data) {
         free_arena(compile_data->node.storage_head);
         free_arena(compile_data->insn.storage_head);
+        if (compile_data->catch_table) {
+            ruby_xfree_sized(compile_data->catch_table, iseq_catch_table_bytes(compile_data->catch_table->size));
+        }
         if (compile_data->ivar_cache_table) {
             rb_id_table_free(compile_data->ivar_cache_table);
         }
@@ -145,10 +148,10 @@ static void
 iseq_clear_ic_references(const rb_iseq_t *iseq)
 {
     // In some cases (when there is a compilation error), we end up with
-    // ic_size greater than 0, but no allocated is_entries buffer.
-    // If there's no is_entries buffer to loop through, return early.
+    // ic_size greater than 0, but no allocated iseq_encoded buffer.
+    // If there's no iseq_encoded buffer to loop through, return early.
     // [Bug #19173]
-    if (!ISEQ_BODY(iseq)->is_entries) {
+    if (!ISEQ_BODY(iseq)->iseq_encoded) {
         return;
     }
 
@@ -205,47 +208,81 @@ iseq_param_ext_size(bool keyword)
 }
 
 STATIC_ASSERT(iseq_bits_fit_in_value, sizeof(iseq_bits_t) == sizeof(VALUE));
+STATIC_ASSERT(iseq_call_data_words, sizeof(struct rb_call_data) == ISEQ_CALL_DATA_WORDS * sizeof(VALUE));
 
 static size_t
-iseq_encoded_alloc_size(const struct rb_iseq_constant_body *body, unsigned int iseq_size, bool mark_bits)
+iseq_encoded_prefix_size(const struct rb_iseq_constant_body *body)
 {
-    return iseq_opt_table_size(body) + iseq_size + (mark_bits ? ISEQ_MBITS_BUFLEN(iseq_size) : 0);
+    return ISEQ_IS_BYTESIZE(body) + iseq_body_ci_size(body) * sizeof(struct rb_call_data) +
+        iseq_opt_table_size(body) * sizeof(VALUE);
 }
 
-/* Only the mark bits are zeroed: the GC reads an instruction slot only once
+static size_t
+iseq_encoded_alloc_size(const struct rb_iseq_constant_body *body, bool mark_bits)
+{
+    size_t iseq_size = iseq_body_iseq_size(body);
+    return iseq_encoded_prefix_size(body) +
+        (iseq_size + (mark_bits ? ISEQ_MBITS_BUFLEN(iseq_size) : 0)) * sizeof(VALUE);
+}
+
+/* The instructions are not zeroed: the GC reads an instruction slot only once
  * its bit is set, and nothing else reads them before the iseq is executable. */
 VALUE *
-rb_iseq_encoded_alloc(const struct rb_iseq_constant_body *body, unsigned int iseq_size, bool mark_bits)
+rb_iseq_encoded_alloc(struct rb_iseq_constant_body *body, bool mark_bits)
 {
-    unsigned int opt_table_size = iseq_opt_table_size(body);
-    VALUE *iseq_encoded = ALLOC_N(VALUE, iseq_encoded_alloc_size(body, iseq_size, mark_bits)) + opt_table_size;
+    size_t prefix_size = iseq_encoded_prefix_size(body);
+    unsigned int iseq_size = iseq_body_iseq_size(body);
+    char *buf = ruby_xmalloc(iseq_encoded_alloc_size(body, mark_bits));
+    VALUE *iseq_encoded = (VALUE *)(buf + prefix_size);
+    memset(buf, 0, prefix_size);
     if (mark_bits) MEMZERO(iseq_encoded + iseq_size, iseq_bits_t, ISEQ_MBITS_BUFLEN(iseq_size));
+    body->has_mark_bits = mark_bits;
+    body->iseq_encoded = iseq_encoded;
     return iseq_encoded;
 }
 
-void
-rb_iseq_encoded_free(const struct rb_iseq_constant_body *body, VALUE *iseq_encoded, unsigned int iseq_size, bool mark_bits)
+static void
+iseq_encoded_free(const struct rb_iseq_constant_body *body)
 {
-    if (!iseq_encoded) return;
+    if (!body->iseq_encoded) return;
 
-    SIZED_FREE_N(iseq_encoded - iseq_opt_table_size(body), iseq_encoded_alloc_size(body, iseq_size, mark_bits));
+    ruby_xfree_sized((char *)body->iseq_encoded - iseq_encoded_prefix_size(body),
+                     iseq_encoded_alloc_size(body, body->has_mark_bits));
 }
 
 /* For a loaded iseq dumped without mark bits: a symbol that was static when
  * dumped may already exist as a dynamic symbol in the loading process. */
 VALUE *
-rb_iseq_encoded_add_mark_bits(struct rb_iseq_constant_body *body)
+rb_iseq_encoded_add_mark_bits(struct rb_iseq_constant_body *body, unsigned int code_index)
 {
     RUBY_ASSERT(!body->has_mark_bits);
 
-    unsigned int opt_table_size = iseq_opt_table_size(body);
+    size_t prefix_size = iseq_encoded_prefix_size(body);
     unsigned int iseq_size = iseq_body_iseq_size(body);
-    VALUE *buf = body->iseq_encoded - opt_table_size;
-    SIZED_REALLOC_N(buf, VALUE, iseq_encoded_alloc_size(body, iseq_size, true), iseq_encoded_alloc_size(body, iseq_size, false));
-    MEMZERO(buf + opt_table_size + iseq_size, iseq_bits_t, ISEQ_MBITS_BUFLEN(iseq_size));
-    body->iseq_encoded = buf + opt_table_size;
+    uintptr_t old_code = (uintptr_t)body->iseq_encoded;
+    char *buf = ruby_xrealloc_sized((char *)body->iseq_encoded - prefix_size,
+                                    iseq_encoded_alloc_size(body, true), iseq_encoded_alloc_size(body, false));
+    VALUE *code = (VALUE *)(buf + prefix_size);
+    MEMZERO(code + iseq_size, iseq_bits_t, ISEQ_MBITS_BUFLEN(iseq_size));
+    body->iseq_encoded = code;
     body->has_mark_bits = true;
-    return body->iseq_encoded;
+
+    for (unsigned int pos = 0; pos < code_index; pos += insn_len(code[pos])) {
+        const char *types = insn_op_types(code[pos]);
+        for (unsigned int j = 0; types[j] && pos + 1 + j < code_index; j++) {
+            switch (types[j]) {
+              case TS_IC:
+              case TS_IVC:
+              case TS_ICVARC:
+              case TS_CALLDATA:
+                code[pos + 1 + j] += (uintptr_t)code - old_code;
+                break;
+              default:
+                break;
+            }
+        }
+    }
+    return code;
 }
 
 ID *
@@ -280,6 +317,41 @@ iseq_local_table_free(const struct rb_iseq_constant_body *body)
     }
 }
 
+static rb_code_location_t *
+iseq_code_location_ext(const struct rb_iseq_constant_body *body)
+{
+    uint64_t v = body->location.packed_code_location;
+    return v & (ISEQ_LOC_PACKED | ISEQ_LOC_NONE) ? NULL : (rb_code_location_t *)(uintptr_t)v;
+}
+
+void
+rb_iseq_code_location_set(struct rb_iseq_constant_body *body, const rb_code_location_t *loc)
+{
+    RUBY_ASSERT(!iseq_code_location_ext(body));
+
+    if (loc->beg_pos.lineno == 0 && loc->beg_pos.column == 0 && loc->end_pos.lineno == -1 && loc->end_pos.column == -1) {
+        body->location.packed_code_location = ISEQ_LOC_NONE;
+        return;
+    }
+
+    int64_t lineno = (int64_t)loc->beg_pos.lineno - body->location.first_lineno + (1 << (ISEQ_LOC_LINENO_BITS - 1));
+    int64_t lines = (int64_t)loc->end_pos.lineno - loc->beg_pos.lineno;
+    int64_t beg_column = loc->beg_pos.column, end_column = loc->end_pos.column;
+    if ((uint64_t)lineno >> ISEQ_LOC_LINENO_BITS || (uint64_t)lines >> ISEQ_LOC_LINES_BITS ||
+        (uint64_t)beg_column >> ISEQ_LOC_COLUMN_BITS || (uint64_t)end_column >> ISEQ_LOC_COLUMN_BITS) {
+        rb_code_location_t *ext = ALLOC(rb_code_location_t);
+        *ext = *loc;
+        body->location.packed_code_location = (uintptr_t)ext;
+        return;
+    }
+
+    uint64_t v = (uint64_t)end_column;
+    v = v << ISEQ_LOC_COLUMN_BITS | (uint64_t)beg_column;
+    v = v << ISEQ_LOC_LINES_BITS | (uint64_t)lines;
+    v = v << ISEQ_LOC_LINENO_BITS | (uint64_t)lineno;
+    body->location.packed_code_location = v << 2 | ISEQ_LOC_PACKED;
+}
+
 static void
 iseq_param_free(struct rb_iseq_constant_body *body)
 {
@@ -311,13 +383,10 @@ rb_iseq_free(const rb_iseq_t *iseq)
         struct rb_iseq_jit_data *jit_data = rb_iseq_jit_data(iseq);
         if (jit_data) ruby_mimfree(jit_data);
 #endif
-        rb_iseq_encoded_free(body, body->iseq_encoded, iseq_body_iseq_size(body), body->has_mark_bits);
+        iseq_encoded_free(body);
         iseq_insn_info_free(body);
-        ruby_xfree_sized(body->is_entries, ISEQ_IS_BYTESIZE(body));
-        SIZED_FREE_N(body->call_data, iseq_body_ci_size(body));
-        if (body->catch_table) {
-            ruby_xfree_sized(body->catch_table, iseq_catch_table_bytes(body->catch_table->size));
-        }
+        rb_iseq_catch_table_set(iseq, NULL);
+        SIZED_FREE(iseq_code_location_ext(body));
 
         ISEQ_ORIGINAL_ISEQ_CLEAR(iseq);
         if (body->sizes_overflowed) {
@@ -451,6 +520,15 @@ rb_iseq_coverage_set(rb_iseq_t *iseq, VALUE cov)
 }
 
 void
+rb_iseq_catch_table_set(const rb_iseq_t *iseq, struct iseq_catch_table *table)
+{
+    struct iseq_catch_table *old = iseq_catch_table(ISEQ_BODY(iseq));
+    if (old) ruby_xfree_sized(old, iseq_catch_table_bytes(old->size));
+    if (!table && !ISEQ_VARIABLE(iseq)) return;
+    rb_iseq_variable_ensure((rb_iseq_t *)iseq)->catch_table = table;
+}
+
+void
 rb_iseq_pc2branchindex_set(rb_iseq_t *iseq, VALUE h)
 {
     if (!RTEST(h) && !ISEQ_VARIABLE(iseq)) return;
@@ -501,24 +579,6 @@ iseq_scan_bits(const struct rb_gc_mark_ctx *ctx, unsigned int page, iseq_bits_t 
 }
 
 static void
-rb_iseq_mark_and_move_each_compile_data_value(const struct rb_gc_mark_ctx *ctx, const rb_iseq_t *iseq, VALUE *original_iseq)
-{
-    unsigned int size;
-    VALUE *code;
-    const struct iseq_compile_data *const compile_data = ISEQ_COMPILE_DATA(iseq);
-
-    size = compile_data->iseq_size;
-    code = compile_data->iseq_encoded;
-
-    // Embedded VALUEs, followed by their mark bits until iseq_set_sequence() hands them to the body
-    if (code) {
-        const iseq_bits_t *mark_bits = (iseq_bits_t *)(code + size);
-        for (unsigned int i = 0; i < ISEQ_MBITS_BUFLEN(size); i++) {
-            iseq_scan_bits(ctx, i, mark_bits[i], code, original_iseq);
-        }
-    }
-}
-static void
 rb_iseq_mark_and_move_each_body_value(const struct rb_gc_mark_ctx *ctx, const rb_iseq_t *iseq, VALUE *original_iseq)
 {
     unsigned int size;
@@ -528,7 +588,7 @@ rb_iseq_mark_and_move_each_body_value(const struct rb_gc_mark_ctx *ctx, const rb
     size = iseq_body_iseq_size(body);
     code = body->iseq_encoded;
 
-    if (body->is_entries) {
+    if (body->iseq_encoded) {
         // IVC entries hold no references
         IC ics = ISEQ_IS_IC_ENTRIES(body);
         const unsigned int ic_size = iseq_body_ic_size(body);
@@ -552,6 +612,20 @@ rb_iseq_mark_and_move_each_body_value(const struct rb_gc_mark_ctx *ctx, const rb
     if (mark_bits) {
         for (unsigned int i = 0; i < ISEQ_MBITS_BUFLEN(size); i++) {
             iseq_scan_bits(ctx, i, mark_bits[i], code, original_iseq);
+        }
+    }
+}
+
+static void
+iseq_catch_table_mark_and_move(const struct rb_gc_mark_ctx *ctx, struct iseq_catch_table *table)
+{
+    if (!table) return;
+
+    for (unsigned int i = 0; i < table->size; i++) {
+        struct iseq_catch_table_entry *entry;
+        entry = UNALIGNED_MEMBER_PTR(table, entries[i]);
+        if (entry->iseq) {
+            rb_gc_mark_and_move_ptr_ctx(ctx, &entry->iseq);
         }
     }
 }
@@ -704,8 +778,8 @@ rb_iseq_mark_and_move(const struct rb_gc_mark_ctx *ctx, rb_iseq_t *iseq, bool re
             }
         }
 
-        if (body->call_data) {
-            struct rb_call_data *cds = body->call_data;
+        if (body->iseq_encoded) {
+            struct rb_call_data *cds = iseq_call_data(body);
             const unsigned int ci_size = iseq_body_ci_size(body);
             for (unsigned int i = 0; i < ci_size; i++) {
 
@@ -744,17 +818,7 @@ rb_iseq_mark_and_move(const struct rb_gc_mark_ctx *ctx, rb_iseq_t *iseq, bool re
             }
         }
 
-        if (body->catch_table) {
-            struct iseq_catch_table *table = body->catch_table;
-
-            for (unsigned int i = 0; i < table->size; i++) {
-                struct iseq_catch_table_entry *entry;
-                entry = UNALIGNED_MEMBER_PTR(table, entries[i]);
-                if (entry->iseq) {
-                    rb_gc_mark_and_move_ptr_ctx(ctx, &entry->iseq);
-                }
-            }
-        }
+        iseq_catch_table_mark_and_move(ctx, iseq_catch_table(body));
 
 #if USE_YJIT || USE_ZJIT
         /* The JIT payload's critical section is the VM lock (racing other Ractors'
@@ -836,10 +900,10 @@ rb_iseq_mark_and_move(const struct rb_gc_mark_ctx *ctx, rb_iseq_t *iseq, bool re
             const struct iseq_compile_data *const compile_data = ISEQ_COMPILE_DATA(iseq);
 
             rb_iseq_mark_and_move_insn_storage(compile_data->insn.storage_head);
-            rb_iseq_mark_and_move_each_compile_data_value(ctx, iseq, reference_updating ? ISEQ_ORIGINAL_ISEQ(iseq) : NULL);
 
             rb_gc_mark_and_move_ctx(ctx, (VALUE *)&compile_data->err_info);
             rb_gc_mark_and_move_ctx(ctx, (VALUE *)&compile_data->catch_table_ary);
+            iseq_catch_table_mark_and_move(ctx, compile_data->catch_table);
         }
     }
     else {
@@ -871,24 +935,20 @@ rb_iseq_memsize(const rb_iseq_t *iseq)
         size += rb_iseq_constant_body_size(body->has_parent);
         if (body->sizes_overflowed) size += sizeof(struct rb_iseq_variable_with_sizes);
         else if (body->variable) size += sizeof(struct rb_iseq_variable);
-        size += iseq_encoded_alloc_size(body, iseq_body_iseq_size(body), body->has_mark_bits) * sizeof(VALUE);
+        size += iseq_encoded_alloc_size(body, body->has_mark_bits);
         size += iseq_insn_info_memsize(body);
         size += body->local_table_size * sizeof(ID); // body->local_table
         size += iseq_kw_default_values_size(body) * sizeof(VALUE);
         if (!ISEQ_LVAR_STATES_EMBED_P(body->local_table_size) && body->lvar_states.list) {
             size += ISEQ_LVAR_STATES_BUFLEN(body->local_table_size) * sizeof(uint8_t);
         }
-        if (body->catch_table) {
-            size += iseq_catch_table_bytes(body->catch_table->size);
+        if (iseq_catch_table(body)) {
+            size += iseq_catch_table_bytes(iseq_catch_table(body)->size);
         }
 
         size += iseq_param_memsize(body);
+        if (iseq_code_location_ext(body)) size += sizeof(rb_code_location_t);
 
-        /* body->is_entries */
-        size += ISEQ_IS_BYTESIZE(body);
-
-        /* body->call_data */
-        size += iseq_body_ci_size(body) * sizeof(struct rb_call_data);
         // TODO: should we count imemo_callinfo?
 
 #if USE_YJIT || USE_ZJIT
@@ -1151,13 +1211,10 @@ iseq_location_setup(rb_iseq_t *iseq, VALUE name, VALUE path, VALUE realpath, int
 
     if (code_location) {
         loc->node_id = node_id;
-        loc->code_location = *code_location;
+        rb_iseq_code_location_set(ISEQ_BODY(iseq), code_location);
     }
     else {
-        loc->code_location.beg_pos.lineno = 0;
-        loc->code_location.beg_pos.column = 0;
-        loc->code_location.end_pos.lineno = -1;
-        loc->code_location.end_pos.column = -1;
+        rb_iseq_code_location_set(ISEQ_BODY(iseq), &(rb_code_location_t){{0, 0}, {-1, -1}});
     }
 
     return loc;
@@ -2253,11 +2310,11 @@ rb_iseq_method_name(const rb_iseq_t *iseq)
 void
 rb_iseq_code_location(const rb_iseq_t *iseq, int *beg_pos_lineno, int *beg_pos_column, int *end_pos_lineno, int *end_pos_column)
 {
-    const rb_code_location_t *loc = &ISEQ_BODY(iseq)->location.code_location;
-    if (beg_pos_lineno) *beg_pos_lineno = loc->beg_pos.lineno;
-    if (beg_pos_column) *beg_pos_column = loc->beg_pos.column;
-    if (end_pos_lineno) *end_pos_lineno = loc->end_pos.lineno;
-    if (end_pos_column) *end_pos_column = loc->end_pos.column;
+    const rb_code_location_t loc = iseq_code_location(ISEQ_BODY(iseq));
+    if (beg_pos_lineno) *beg_pos_lineno = loc.beg_pos.lineno;
+    if (beg_pos_column) *beg_pos_column = loc.beg_pos.column;
+    if (end_pos_lineno) *end_pos_lineno = loc.end_pos.lineno;
+    if (end_pos_column) *end_pos_column = loc.end_pos.column;
 }
 
 static ID iseq_type_id(enum rb_iseq_type type);
@@ -3218,6 +3275,7 @@ local_var_name(const rb_iseq_t *diseq, VALUE level, VALUE op)
 }
 
 int rb_insn_unified_local_var_level(VALUE);
+int rb_insn_unified_local_var_index(VALUE);
 VALUE rb_dump_literal(VALUE lit);
 
 VALUE
@@ -3469,6 +3527,14 @@ rb_iseq_disasm_insn(VALUE ret, const VALUE *code, size_t pos,
         }
     }
 
+    if (iseq) {
+        int idx = rb_insn_unified_local_var_index(insn);
+        if (idx >= 0) {
+            VALUE level = (VALUE)rb_insn_unified_local_var_level(insn);
+            rb_str_concat(str, local_var_name(iseq, level, idx - VM_ENV_DATA_SIZE));
+        }
+    }
+
     {
         int line_no = iseq_insn_info_at(iseq, pos).line_no;
         int prev = pos == 0 ? 0 : rb_iseq_previous_lineno(iseq, pos);
@@ -3539,7 +3605,7 @@ iseq_inspect(const rb_iseq_t *iseq)
         return rb_sprintf("#<ISeq: uninitialized>");
     }
     else {
-        const rb_code_location_t *loc = &body->location.code_location;
+        const rb_code_location_t location = iseq_code_location(body), *loc = &location;
         return rb_sprintf("#<ISeq:%"PRIsVALUE"@%"PRIsVALUE":%d (%d,%d)-(%d,%d)>",
                           body->location.label, rb_iseq_path(iseq),
                           loc->beg_pos.lineno,
@@ -3602,16 +3668,16 @@ rb_iseq_disasm_recursive(const rb_iseq_t *iseq, VALUE indent)
     rb_str_cat2(str, "\n");
 
     /* show catch table information */
-    if (body->catch_table) {
+    if (iseq_catch_table(body)) {
         rb_str_cat(str, indent_str, indent_len);
         rb_str_cat2(str, "== catch table\n");
     }
-    if (body->catch_table) {
+    if (iseq_catch_table(body)) {
         rb_str_cat_cstr(indent, "| ");
         indent_str = RSTRING_PTR(indent);
-        for (i = 0; i < body->catch_table->size; i++) {
+        for (i = 0; i < iseq_catch_table(body)->size; i++) {
             const struct iseq_catch_table_entry *entry =
-                UNALIGNED_MEMBER_PTR(body->catch_table, entries[i]);
+                UNALIGNED_MEMBER_PTR(iseq_catch_table(body), entries[i]);
             rb_str_cat(str, indent_str, indent_len);
             rb_str_catf(str,
                         "| catch type: %-6s st: %04d ed: %04d sp: %04d cont: %04d\n",
@@ -3630,7 +3696,7 @@ rb_iseq_disasm_recursive(const rb_iseq_t *iseq, VALUE indent)
         rb_str_resize(indent, indent_len);
         indent_str = RSTRING_PTR(indent);
     }
-    if (body->catch_table) {
+    if (iseq_catch_table(body)) {
         rb_str_cat(str, indent_str, indent_len);
         rb_str_cat2(str, "|-------------------------------------"
                     "-----------------------------------\n");
@@ -3776,10 +3842,10 @@ collect_outer_variables(const rb_iseq_t *iseq, unsigned int depth, struct rb_id_
     const VALUE *code = body->iseq_encoded;
     bool translated = FL_TEST_RAW((VALUE)iseq, ISEQ_TRANSLATED);
 
-    if (body->catch_table) {
-        for (unsigned int i = 0; i < body->catch_table->size; i++) {
+    if (iseq_catch_table(body)) {
+        for (unsigned int i = 0; i < iseq_catch_table(body)->size; i++) {
             const struct iseq_catch_table_entry *entry =
-                UNALIGNED_MEMBER_PTR(body->catch_table, entries[i]);
+                UNALIGNED_MEMBER_PTR(iseq_catch_table(body), entries[i]);
             if (entry->iseq) collect_outer_variables(entry->iseq, depth + 1, tbl);
         }
     }
@@ -3878,10 +3944,10 @@ iseq_iterate_children(const rb_iseq_t *iseq, void (*iter_func)(const rb_iseq_t *
     const rb_iseq_t *child;
     VALUE all_children = rb_obj_hide(rb_ident_hash_new());
 
-    if (body->catch_table) {
-        for (i = 0; i < body->catch_table->size; i++) {
+    if (iseq_catch_table(body)) {
+        for (i = 0; i < iseq_catch_table(body)->size; i++) {
             const struct iseq_catch_table_entry *entry =
-                UNALIGNED_MEMBER_PTR(body->catch_table, entries[i]);
+                UNALIGNED_MEMBER_PTR(iseq_catch_table(body), entries[i]);
             child = entry->iseq;
             if (child) {
                 if (NIL_P(rb_hash_aref(all_children, (VALUE)child))) {
@@ -4389,10 +4455,10 @@ iseq_data_to_ary(const rb_iseq_t *iseq)
     nbody = body;
 
     /* exception */
-    if (iseq_body->catch_table) for (i=0; i<iseq_body->catch_table->size; i++) {
+    if (iseq_catch_table(iseq_body)) for (i=0; i<iseq_catch_table(iseq_body)->size; i++) {
         VALUE ary = rb_ary_new();
         const struct iseq_catch_table_entry *entry =
-            UNALIGNED_MEMBER_PTR(iseq_body->catch_table, entries[i]);
+            UNALIGNED_MEMBER_PTR(iseq_catch_table(iseq_body), entries[i]);
         rb_ary_push(ary, exception_type2symbol(entry->type));
         if (entry->iseq) {
             rb_ary_push(ary, iseq_data_to_ary(rb_iseq_check(entry->iseq)));
@@ -4463,12 +4529,13 @@ iseq_data_to_ary(const rb_iseq_t *iseq)
     rb_hash_aset(misc, ID2SYM(rb_intern("stack_max")), INT2FIX(iseq_body->stack_max));
     rb_hash_aset(misc, ID2SYM(rb_intern("node_id")), INT2FIX(iseq_body->location.node_id));
     rb_hash_aset(misc, ID2SYM(rb_intern("source_hash")), iseq_body->source_hash ? ULL2NUM(iseq_body->source_hash) : Qnil);
+    const rb_code_location_t location = iseq_code_location(iseq_body);
     rb_hash_aset(misc, ID2SYM(rb_intern("code_location")),
             rb_ary_new_from_args(4,
-                INT2NUM(iseq_body->location.code_location.beg_pos.lineno),
-                INT2NUM(iseq_body->location.code_location.beg_pos.column),
-                INT2NUM(iseq_body->location.code_location.end_pos.lineno),
-                INT2NUM(iseq_body->location.code_location.end_pos.column)));
+                INT2NUM(location.beg_pos.lineno),
+                INT2NUM(location.beg_pos.column),
+                INT2NUM(location.end_pos.lineno),
+                INT2NUM(location.end_pos.column)));
     rb_hash_aset(misc, ID2SYM(rb_intern("node_ids")), node_ids);
     rb_hash_aset(misc, ID2SYM(rb_intern("parser")), iseq_body->prism ? ID2SYM(rb_intern("prism")) : ID2SYM(rb_intern("parse.y")));
 
