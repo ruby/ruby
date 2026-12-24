@@ -946,22 +946,21 @@ timer_thread_check_timeout(rb_vm_t *vm)
  * ------------------------------------------------------------------------- */
 
 int
-ruby_stack_overflowed_p(const rb_thread_t *th, const void *addr)
+ruby_stack_overflowed_p(const rb_execution_context_t *ec, const void *addr)
 {
-    return rb_ec_raised_p(th->ec, RAISED_STACKOVERFLOW);
+    return rb_ec_raised_p(ec, RAISED_STACKOVERFLOW);
 }
 
-#if defined(__MINGW32__)
 LONG WINAPI
 rb_w32_stack_overflow_handler(struct _EXCEPTION_POINTERS *exception)
 {
     if (exception->ExceptionRecord->ExceptionCode == EXCEPTION_STACK_OVERFLOW) {
-        rb_ec_raised_set(GET_EC(), RAISED_STACKOVERFLOW);
-        raise(SIGSEGV);
+        rb_execution_context_t *ec = GET_EC();
+        rb_ec_raised_set(ec, RAISED_STACKOVERFLOW);
+        rb_ec_stack_overflow(ec, 0);
     }
     return EXCEPTION_CONTINUE_SEARCH;
 }
-#endif
 
 #ifdef RUBY_ALLOCA_CHKSTK
 void

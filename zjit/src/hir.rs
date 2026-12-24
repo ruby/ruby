@@ -7,6 +7,7 @@
 #![allow(clippy::match_like_matches_macro)]
 use crate::{
     cast::IntoUsize, codegen::{max_iseq_versions, update_cref}, cruby::*, invariants::{self, iseq_seen_ep_escape}, json::Json, options::{DumpHIR, InlineDepth, debug, get_option}, payload::get_or_create_iseq_payload, profile::reset_profiles_remaining, state::{self, ZJITState},
+    vm_frame::{ArgumentLayout, ControlFrame, EnvField, LocalEPOffset},
 };
 use std::{
     cell::RefCell, collections::{HashMap, HashSet, VecDeque}, ffi::{c_void, c_uint, c_int, CStr}, fmt::Display, ptr, slice::Iter,
@@ -940,9 +941,7 @@ pub enum BlockHandler {
 #[allow(non_camel_case_types)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FieldName {
-    VM_ENV_DATA_INDEX_ME_CREF,
-    VM_ENV_DATA_INDEX_SPECVAL,
-    VM_ENV_DATA_INDEX_FLAGS,
+    Env(EnvField),
     RBASIC_FLAGS,
     code_iseq,
     captured_self,
@@ -959,6 +958,9 @@ impl std::fmt::Display for FieldName {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         use FieldName::*;
         match self {
+            Env(EnvField::MeCref) => f.write_str("VM_ENV_DATA_INDEX_ME_CREF"),
+            Env(EnvField::Specval) => f.write_str("VM_ENV_DATA_INDEX_SPECVAL"),
+            Env(EnvField::Flags) => f.write_str("VM_ENV_DATA_INDEX_FLAGS"),
             Id(id) if id_is_empty(*id) => f.write_str("<empty>"),
             Id(id) => f.write_str(&id.contents_lossy()),
             SelfParam => f.write_str("self"),
@@ -1260,11 +1262,11 @@ pub enum Insn {
     /// Returns CBool (0/1).
     IsBlockParamModified { flags: InsnId },
     /// Get the block parameter as a Proc.
-    GetBlockParam { level: u32, ep_offset: u32, state: InsnId },
+    GetBlockParam { level: u32, ep_offset: LocalEPOffset, state: InsnId },
     /// Get the block parameter, which is known to be a symbol, as a Proc.
-    SymToProc { level: u32, ep_offset: u32, state: InsnId },
+    SymToProc { level: u32, ep_offset: LocalEPOffset, state: InsnId },
     /// Set a local variable in a higher scope or the heap
-    SetLocal { level: u32, ep_offset: u32, val: InsnId, state: InsnId },
+    SetLocal { level: u32, ep_offset: LocalEPOffset, val: InsnId, state: InsnId },
     GetSpecialSymbol { symbol_type: SpecialBackrefSymbol, state: InsnId },
     GetSpecialNumber { nth: u64, state: InsnId },
 
@@ -2222,12 +2224,12 @@ impl<'a> InsnPrinter<'a> {
     }
 }
 
-fn get_local_var_id(iseq: IseqPtr, level: u32, ep_offset: u32) -> ID {
+fn get_local_var_id(iseq: IseqPtr, level: u32, ep_offset: LocalEPOffset) -> ID {
     let mut current_iseq = iseq;
     for _ in 0..level {
         current_iseq = unsafe { rb_get_iseq_body_parent_iseq(current_iseq) };
     }
-    let local_idx = ep_offset_to_local_idx(current_iseq, ep_offset);
+    let local_idx = ep_offset.to_local_idx(current_iseq);
     unsafe { rb_zjit_local_id(current_iseq, local_idx.try_into().unwrap()) }
 }
 
@@ -2239,7 +2241,7 @@ fn get_local_var_id(iseq: IseqPtr, level: u32, ep_offset: u32) -> ID {
 ///   (When `Insn` is printed in a panic/debug message the `Display::fmt` method is called, which can't access an iseq.)
 ///
 /// This mimics local_var_name() from iseq.c.
-fn get_local_var_name_for_printer(iseq: Option<IseqPtr>, level: u32, ep_offset: u32) -> Option<String> {
+fn get_local_var_name_for_printer(iseq: Option<IseqPtr>, level: u32, ep_offset: LocalEPOffset) -> Option<String> {
     let id = get_local_var_id(iseq?, level, ep_offset);
 
     if id_is_empty(id) {
@@ -2973,7 +2975,8 @@ fn can_direct_send(iseq: *const rb_iseq_t, caller_args: &CallerArguments, has_bl
     // A forwardable callee has a single `...` parameter that takes the caller's arguments, and its frame is
     // grown by exactly the call site's argument count, so none of the parameter matching below applies to it.
     if forwardable {
-        // `IseqCall` stores argc as u16, and the callee frame has to fit the copied arguments.
+        // The forwarded values are copied below the callee's locals, so hold them to the same
+        // u16 limit as the arguments of any other direct send.
         if u16::try_from(caller_args.original.len()).is_err() {
             return Err(SendDirectFailure::new(OperandTooLarge));
         }
@@ -3054,7 +3057,7 @@ fn can_direct_send(iseq: *const rb_iseq_t, caller_args: &CallerArguments, has_bl
     let send_positional_argc = if has_rest { min_positional as usize + passed_opt_num + 1 } else { effective_positional };
     let send_argc = send_positional_argc + kw_total_num as usize;
 
-    // IseqCall stores the JIT entry index and argc as u16.
+    // An inlined SendDirect records the packed argument count in PushInlineFrame's u16 operand.
     if u16::try_from(send_argc).is_err() {
         return Err(SendDirectFailure::new(OperandTooLarge));
     }
@@ -3327,14 +3330,8 @@ fn iseq_get_return_value(iseq: IseqPtr, captured_opnd: Option<InsnId>, ci_flags:
                 return None;
             }
 
-            let ep_offset = unsafe { *rb_iseq_pc_at_idx(iseq, 1) }.as_u32();
-            let local_idx = ep_offset_to_local_idx(iseq, ep_offset);
-
-            // Only inline if the local is a parameter (not a method-defined local) as we are indexing args.
-            let param_size = unsafe { rb_get_iseq_body_param_size(iseq) } as usize;
-            if local_idx >= param_size {
-                return None;
-            }
+            let ep_offset = LocalEPOffset::from_operand(unsafe { *rb_iseq_pc_at_idx(iseq, 1) });
+            let local_idx = ep_offset.to_local_idx(iseq);
 
             if unsafe { rb_simple_iseq_p(iseq) } {
                 return Some(IseqReturn::LocalVariable(local_idx.try_into().unwrap()));
@@ -3529,7 +3526,7 @@ impl Function {
     fn push_invoke_block_iseq_direct(&mut self, block: BlockId, iseq: IseqPtr, block_iseq: IseqPtr, level: u32, args: Vec<InsnId>, state: InsnId) -> InsnId {
         self.push_insn(block, Insn::PatchPoint { invariant: Invariant::NoEPEscape(iseq), state });
         let ep = self.get_ep(block, level);
-        let block_handler = self.load_ep_env_field(block, ep, FieldName::VM_ENV_DATA_INDEX_SPECVAL, VM_ENV_DATA_INDEX_SPECVAL, types::CInt64);
+        let block_handler = self.load_ep_env_field(block, ep, EnvField::Specval, types::CInt64);
         let captured = self.untag_block_handler(block, block_handler);
         self.push_insn(block, Insn::InvokeBlockIseqDirect { iseq: block_iseq, captured, args, state })
     }
@@ -3550,7 +3547,7 @@ impl Function {
     ) -> (BlockId, InsnId) {
         assert!(!iseqs.is_empty());
         let ep = self.get_ep(block, level);
-        let block_handler = self.load_ep_env_field(block, ep, FieldName::VM_ENV_DATA_INDEX_SPECVAL, VM_ENV_DATA_INDEX_SPECVAL, types::CInt64);
+        let block_handler = self.load_ep_env_field(block, ep, EnvField::Specval, types::CInt64);
 
         // The handler must be an ISEQ block: VM_BH_ISEQ_BLOCK_P is `& 0x3 == 0x1`.
         let tag_mask = self.push_insn(block, Insn::Const { val: Const::CInt64(0x3) });
@@ -3637,7 +3634,7 @@ impl Function {
         // Load the block handler from the current frame's LEP.
         let (block_handler, tag_bits) = loaded_block_handler.unwrap_or_else(|| {
             let lep = self.get_ep(block, level);
-            let block_handler = self.load_ep_env_field(block, lep, FieldName::VM_ENV_DATA_INDEX_SPECVAL, VM_ENV_DATA_INDEX_SPECVAL, types::CInt64);
+            let block_handler = self.load_ep_env_field(block, lep, EnvField::Specval, types::CInt64);
             let tag_mask = self.push_insn(block, Insn::Const { val: Const::CInt64(0x3) });
             let tag_bits = self.push_insn(block, Insn::IntAnd { left: block_handler, right: tag_mask });
             (block_handler, tag_bits)
@@ -4432,7 +4429,7 @@ impl Function {
 
         // Forward the method frame's specval when `block_arg` is rb_block_param_proxy.
         let lep = self.get_ep(proxy_block, get_lvar_level(self.frame_state_iseq(state)));
-        let specval = self.load_ep_env_field(proxy_block, lep, FieldName::VM_ENV_DATA_INDEX_SPECVAL, VM_ENV_DATA_INDEX_SPECVAL, types::CInt64);
+        let specval = self.load_ep_env_field(proxy_block, lep, EnvField::Specval, types::CInt64);
         self.push_insn(proxy_block, Insn::Jump(BranchEdge { target: join_block, args: vec![specval] }));
 
         // Otherwise, pass no block for nil and side-exit on other block args (Proc, Symbol, etc.).
@@ -5189,11 +5186,15 @@ impl Function {
     }
 
     fn load_ep_flags(&mut self, block: BlockId, ep: InsnId) -> InsnId {
-        self.load_ep_env_field(block, ep, FieldName::VM_ENV_DATA_INDEX_FLAGS, VM_ENV_DATA_INDEX_FLAGS as i32, types::CUInt64)
+        self.load_ep_env_field(block, ep, EnvField::Flags, types::CUInt64)
     }
 
-    fn load_ep_env_field(&mut self, block: BlockId, ep: InsnId, id: FieldName, index: i32, return_type: Type) -> InsnId {
-        self.load_field(block, ep, id, SIZEOF_VALUE_I32 * index, return_type)
+    pub fn load_ep_env_field(&mut self, block: BlockId, ep: InsnId, field: EnvField, return_type: Type) -> InsnId {
+        self.load_field(block, ep, FieldName::Env(field), field.disp(), return_type)
+    }
+
+    fn store_ep_env_field(&mut self, block: BlockId, ep: InsnId, field: EnvField, val: InsnId) {
+        self.push_insn(block, Insn::StoreField { recv: ep, id: FieldName::Env(field), offset: field.disp(), val, num_bits: VALUE_BITS });
     }
 
     pub fn guard_not_frozen(&mut self, block: BlockId, recv: InsnId, state: InsnId) {
@@ -5212,28 +5213,22 @@ impl Function {
         self.push_insn(block, Insn::GuardNoBitsSet { val: flags, mask: Const::CUInt64(RSTRING_DEPENDANT_MASK as u64), mask_name: Some(ID!(STR_DEPENDANT_MASK)), reason: Box::new(SideExitReason::GuardStrIndependent), state });
     }
 
-    /// `iseq` is the ISEQ that `ep_offset` is relative to, which is the ISEQ that
-    /// produced the bytecode being translated. When `add_iseq_to_hir` runs for the
-    /// top-level compile that is `self.iseq`, but when it runs as part of inlining
-    /// it is the callee being inlined, not `self.iseq` (which is the outer caller).
-    /// Decoding the offset against the wrong ISEQ trips `ep_offset_to_local_idx`'s
-    /// `local_idx < local_table_size` assertion whenever the two ISEQs disagree on
-    /// `local_table_size`, so callers thread the active ISEQ through explicitly.
+    /// `iseq` is the ISEQ whose bytecode we're translating. During inlining that's the
+    /// callee, not `self.iseq`. Looking up a local name starts at that ISEQ and walks
+    /// `level` parents to find the local table that owns the offset.
+    /// Using the caller's table can name a different local or fail the bounds check in
+    /// `LocalEPOffset::to_local_idx` if the offset falls outside that table.
     fn get_local_from_ep(
         &mut self,
         block: BlockId,
         iseq: IseqPtr,
         ep: InsnId,
-        ep_offset: u32,
+        ep_offset: LocalEPOffset,
         level: u32,
         return_type: Type,
     ) -> InsnId {
         let local_id = get_local_var_id(iseq, level, ep_offset);
-        let ep_offset = i32::try_from(ep_offset)
-            .unwrap_or_else(|_| panic!("Could not convert ep_offset {ep_offset} to i32"));
-        let offset = -(SIZEOF_VALUE_I32 * ep_offset);
-
-        self.load_field(block, ep, local_id.into(), offset, return_type)
+        self.load_field(block, ep, local_id.into(), ep_offset.ep_disp(), return_type)
     }
 
     /// See `get_local_from_ep` for why `iseq` is threaded through explicitly rather
@@ -5243,15 +5238,11 @@ impl Function {
         block: BlockId,
         iseq: IseqPtr,
         sp: InsnId,
-        ep_offset: u32,
+        ep_offset: LocalEPOffset,
         return_type: Type,
     ) -> InsnId {
         let local_id = get_local_var_id(iseq, 0, ep_offset);
-        let ep_offset = i32::try_from(ep_offset)
-            .unwrap_or_else(|_| panic!("Could not convert ep_offset {ep_offset} to i32"));
-        let offset = -(SIZEOF_VALUE_I32 * (ep_offset + 1));
-
-        self.load_field(block, sp, local_id.into(), offset, return_type)
+        self.load_field(block, sp, local_id.into(), ep_offset.bp_disp(), return_type)
     }
 
     /// Try to inline a builtin call into HIR. When inlining fails and we really do emit the
@@ -5316,8 +5307,13 @@ impl Function {
         };
         match value {
             IseqReturn::LocalVariable(idx) => {
+                // A local that isn't a parameter has no argument to return, so leave the call alone.
+                let callee_args = ArgumentLayout::new(iseq, data.jit_entry_idx.to_usize());
+                let Some(arg) = callee_args.packed_arg(idx.to_usize(), args) else {
+                    return self.push_insn(block, insn);
+                };
                 self.count(block, Counter::inline_iseq_optimized_send_count);
-                args[idx as usize]
+                arg
             }
             IseqReturn::Value(value) => {
                 self.count(block, Counter::inline_iseq_optimized_send_count);
@@ -5398,8 +5394,8 @@ impl Function {
         match def_type {
             VM_METHOD_TYPE_ISEQ => return self.type_specialize_iseq(block, send),
             VM_METHOD_TYPE_BMETHOD if !has_block => self.type_specialize_bmethod(block, send),
-            VM_METHOD_TYPE_IVAR if !has_block && send.args.is_empty() => self.type_specialize_ivar(block, send),
-            VM_METHOD_TYPE_ATTRSET if !has_block && send.args.len() == 1 => self.type_specialize_attrset(block, send),
+            VM_METHOD_TYPE_IVAR if !has_block && send.args.is_empty() => return self.type_specialize_ivar(block, send),
+            VM_METHOD_TYPE_ATTRSET if !has_block && send.args.len() == 1 => return self.type_specialize_attrset(block, send),
             VM_METHOD_TYPE_OPTIMIZED if !has_block => self.type_specialize_optimized(block, send),
             VM_METHOD_TYPE_CFUNC if !unsafe { rb_zjit_method_tracing_currently_enabled() } => self.type_specialize_cfunc(block, send),
             _ => Err(SendNotOptimizedMethodType(MethodType::from(def_type))),
@@ -5609,8 +5605,79 @@ impl Function {
         Ok(self.try_inline_send_direct(block, Insn::SendDirect(Box::new(SendDirectData { recv, cd, cme, iseq, args: send_args, jit_entry_idx, state: send_state, exit_state: state, block: None }))))
     }
 
+    /// The profiled receiver shapes that an ivar accessor branches on (with a generic fallback)
+    /// instead of guarding one shape: all of them when the receiver's class is known but several
+    /// shapes were profiled for it, as in an arm of polymorphic dispatch, and the only one when
+    /// we can't side-exit on a shape guard. Otherwise, there are none.
+    fn send_dispatch_shapes(&self, recv: InsnId, send: &SendSpecialization) -> Vec<ProfiledType> {
+        // The shape is only meaningful for (and loadable from) a heap object.
+        if !self.is_a(recv, types::HeapBasicObject) {
+            return vec![];
+        }
+        let buckets = match send.profiled_type {
+            Some(profiled_type) if self.policy.no_side_exits => vec![profiled_type],
+            Some(_) => vec![],
+            None => {
+                let Some(profiles) = self.profiles.as_ref() else { return vec![]; };
+                let summary = self.profile_summary(profiles, send.recv, send.state);
+                if !summary.is_polymorphic() {
+                    return vec![];
+                }
+                summary.buckets().to_vec()
+            }
+        };
+        // The shapes describe the ivar layout of `klass` objects only.
+        if buckets.iter().any(|profiled_type| profiled_type.flags().is_immediate() || profiled_type.class() != send.klass) {
+            return vec![];
+        }
+        let mut shapes: Vec<ProfiledType> = Vec::with_capacity(buckets.len());
+        for profiled_type in buckets {
+            if !shapes.iter().any(|seen| seen.shape() == profiled_type.shape()) {
+                shapes.push(profiled_type);
+            }
+        }
+        shapes
+    }
+
+    /// Branch on the shape of `recv`, running the code `emit_arm` emits for the first of `arms`
+    /// with that shape, or else the code `emit_fallback` emits. Both return the result value.
+    /// Returns the block where the branches join and the result.
+    fn emit_shape_dispatch<T: Copy>(
+        &mut self,
+        mut block: BlockId,
+        recv: InsnId,
+        arms: &[(ShapeId, T)],
+        state: InsnId,
+        result_type: Type,
+        emit_arm: impl Fn(&mut Self, BlockId, T) -> InsnId,
+        emit_fallback: impl FnOnce(&mut Self, BlockId) -> InsnId,
+    ) -> (BlockId, InsnId) {
+        let insn_idx = u32::try_from(self.frame_state_insn_idx(state)).unwrap();
+        let join_block = self.new_block(insn_idx);
+        let actual_shape = self.load_shape(block, recv);
+        for &(shape, arm) in arms {
+            let expected_shape = self.push_insn(block, Insn::Const { val: Const::CShape(shape) });
+            let has_shape = self.push_insn(block, Insn::IsBitEqual { left: actual_shape, right: expected_shape });
+            let arm_block = self.new_block(insn_idx);
+            let fall_through = self.new_block(insn_idx);
+            self.push_insn(block, Insn::CondBranch {
+                val: has_shape,
+                if_true: BranchEdge { target: arm_block, args: vec![] },
+                if_false: BranchEdge { target: fall_through, args: vec![] },
+            });
+            let result = emit_arm(self, arm_block, arm);
+            self.push_insn(arm_block, Insn::Jump(BranchEdge { target: join_block, args: vec![result] }));
+            block = fall_through;
+        }
+        let result = emit_fallback(self, block);
+        self.push_insn(block, Insn::Jump(BranchEdge { target: join_block, args: vec![result] }));
+        let join_param = self.push_insn(join_block, Insn::Param);
+        self.insn_types[join_param] = result_type;
+        (join_block, join_param)
+    }
+
     /// Specialize a Send to an `attr_reader` method into an ivar read.
-    fn type_specialize_ivar(&mut self, block: BlockId, send: SendSpecialization) -> Result<InsnId, SendFallbackReason> {
+    fn type_specialize_ivar(&mut self, block: BlockId, send: SendSpecialization) -> Result<(BlockId, InsnId), SendFallbackReason> {
         let SendSpecialization { mid, state, klass, lookup_cme, cme, .. } = send;
         // Check singleton class assumption first, before emitting other patchpoints
         if !self.assume_no_singleton_classes(block, klass, state) {
@@ -5621,22 +5688,40 @@ impl Function {
 
         let id = unsafe { get_cme_def_body_attr_id(cme) };
         let recv = self.guard_send_receiver(block, &send);
-        if let Some(profiled_type) = send.profiled_type {
-            Ok(self.try_emit_optimized_getivar(block, recv, id, profiled_type, state).unwrap_or_else(|counter| {
+        // With several profiled shapes, or when we can't side-exit on a shape guard, branch on
+        // the shapes we can load the ivar from and read it generically for any other shape.
+        let mut arms = vec![];
+        for profiled_type in self.send_dispatch_shapes(recv, &send) {
+            let shape = profiled_type.shape();
+            assert!(shape.is_valid());
+            // too-complex shapes can't use index access
+            if !shape.is_complex() && self.assume_ivar_read_ractor_independent(block, shape, state) {
+                arms.push((shape, profiled_type));
+            }
+        }
+        if !arms.is_empty() {
+            return Ok(self.emit_shape_dispatch(block, recv, &arms, state, types::BasicObject,
+                |fun, arm_block, profiled_type| fun.load_ivar(arm_block, recv, profiled_type, id),
+                |fun, fallback_block| fun.push_insn(fallback_block, Insn::GetIvar { self_val: recv, id, ic: std::ptr::null(), state }),
+            ));
+        }
+        let replacement = if let Some(profiled_type) = send.profiled_type {
+            self.try_emit_optimized_getivar(block, recv, id, profiled_type, state).unwrap_or_else(|counter| {
                 self.count(block, counter);
                 self.push_insn(block, Insn::GetIvar { self_val: recv, id, ic: std::ptr::null(), state })
-            }))
+            })
         } else {
             // No shape information, just static class information
             let resolution = self.resolve_receiver_type_from_profile(recv, state);
             let counter = Self::getivar_fallback_reason(resolution, std::ptr::null());
             self.count(block, counter);
-            Ok(self.push_insn(block, Insn::GetIvar { self_val: recv, id, ic: std::ptr::null(), state }))
-        }
+            self.push_insn(block, Insn::GetIvar { self_val: recv, id, ic: std::ptr::null(), state })
+        };
+        Ok((block, replacement))
     }
 
     /// Specialize a Send to an `attr_writer` method into an ivar write.
-    fn type_specialize_attrset(&mut self, block: BlockId, send: SendSpecialization) -> Result<InsnId, SendFallbackReason> {
+    fn type_specialize_attrset(&mut self, block: BlockId, send: SendSpecialization) -> Result<(BlockId, InsnId), SendFallbackReason> {
         let SendSpecialization { insn_id, flags, mid, state, klass, lookup_cme, cme, .. } = send;
         let val = send.args[0];
         // With a keyword argument, the operand is the keyword's value, but the
@@ -5647,17 +5732,32 @@ impl Function {
         }
         self.push_insn(block, Insn::PatchPoint { invariant: Invariant::MethodRedefined { klass, method: mid, cme: lookup_cme }, state });
         let id = unsafe { get_cme_def_body_attr_id(cme) };
+        let recv = self.guard_send_receiver(block, &send);
+        // With several profiled shapes, or when we can't side-exit on a shape guard, branch on
+        // the shapes we can store the ivar to and write it generically for any other shape.
+        let mut arms = vec![];
+        for profiled_type in self.send_dispatch_shapes(recv, &send) {
+            if let Ok(spec) = self.prepare_optimized_setivar(id, profiled_type) {
+                arms.push((profiled_type.shape(), spec));
+            }
+        }
+        if !arms.is_empty() {
+            let (join_block, _) = self.emit_shape_dispatch(block, recv, &arms, state, self.type_of(val),
+                |fun, arm_block, spec| { fun.emit_optimized_setivar(arm_block, recv, id, val, spec); val },
+                |fun, fallback_block| { fun.push_insn(fallback_block, Insn::SetIvar { self_val: recv, id, ic: std::ptr::null(), val, state }); val },
+            );
+            return Ok((join_block, val));
+        }
         if let Some(profiled_type) = send.profiled_type {
-            let recv = self.guard_send_receiver(block, &send);
             self.try_emit_optimized_setivar(block, recv, id, val, profiled_type, state, Some(Recompile)).unwrap_or_else(|counter| {
                 self.count(block, counter);
                 self.push_insn(block, Insn::SetIvar { self_val: recv, id, ic: std::ptr::null(), val, state });
             });
         } else {
             // No shape information, just static class information
-            self.push_insn(block, Insn::SetIvar { self_val: send.recv, id, ic: std::ptr::null(), val, state });
+            self.push_insn(block, Insn::SetIvar { self_val: recv, id, ic: std::ptr::null(), val, state });
         }
-        Ok(val)
+        Ok((block, val))
     }
 
     /// Specialize a Send to an optimized method (Proc#call, Struct accessors).
@@ -5947,11 +6047,19 @@ impl Function {
                     continue;
                 }
                 match resolved.insn(self) {
-                    &Insn::Send { recv, state, .. } => {
+                    &Insn::Send { recv, state, reason, .. } => {
                         let (klass, profiled_type) = match self.resolve_receiver_type(recv, self.type_of(recv), state) {
                             ReceiverTypeResolution::StaticallyKnown { class } => (class, None),
                             ReceiverTypeResolution::Monomorphic { profiled_type }
-                            | ReceiverTypeResolution::SkewedPolymorphic { profiled_type } => (profiled_type.class(), Some(profiled_type)),
+                            | ReceiverTypeResolution::SkewedPolymorphic { profiled_type } => {
+                                // A polymorphic fallback only sees receivers that its dispatch arms
+                                // don't take, so a guard for the profiled type there would always fail.
+                                if reason == SendPolymorphicFallback {
+                                    self.push_insn_id(block, insn_id);
+                                    continue;
+                                }
+                                (profiled_type.class(), Some(profiled_type))
+                            }
                             ReceiverTypeResolution::SkewedMegamorphic { .. }
                             | ReceiverTypeResolution::Megamorphic => {
                                 self.set_dynamic_send_reason(insn_id, SendMegamorphic);
@@ -6081,8 +6189,7 @@ impl Function {
                             // callee's CFP rather than the caller's.
                             let level = get_lvar_level(local_iseq);
                             let lep = fun.get_ep(block, level);
-                            // Load ep[VM_ENV_DATA_INDEX_ME_CREF]
-                            let method_entry = fun.load_field(block, lep, FieldName::VM_ENV_DATA_INDEX_ME_CREF, SIZEOF_VALUE_I32 * VM_ENV_DATA_INDEX_ME_CREF, types::RubyValue);
+                            let method_entry = fun.load_ep_env_field(block, lep, EnvField::MeCref, types::RubyValue);
                             // Guard that it matches the expected CME
                             fun.push_insn(block, Insn::GuardBitEquals { val: method_entry, expected: Const::Value(current_cme.into()), reason: Box::new(SideExitReason::GuardSuperMethodEntry), state, recompile: None });
 
@@ -6095,7 +6202,7 @@ impl Function {
                                 fun.push_insn(block, Insn::GuardType { val: is_a, guard_type: types::TrueClass, state, recompile: None });
                             }
 
-                            let block_handler = fun.load_field(block, lep, FieldName::VM_ENV_DATA_INDEX_SPECVAL, SIZEOF_VALUE_I32 * VM_ENV_DATA_INDEX_SPECVAL, types::RubyValue);
+                            let block_handler = fun.load_ep_env_field(block, lep, EnvField::Specval, types::RubyValue);
                             fun.push_insn(block, Insn::GuardBitEquals {
                                 val: block_handler,
                                 expected: Const::Value(VALUE(VM_BLOCK_HANDLER_NONE as usize)),
@@ -6618,13 +6725,8 @@ impl Function {
                 // post-default body. SendDirect argument planning records the matching
                 // `jit_entry_idx` before packing the caller args, so do not recover the optional
                 // positional count from args.len() here.
-                let callee_params = unsafe { iseq.params() };
-                let lead_num = callee_params.lead_num as usize;
-                let opt_num = callee_params.opt_num as usize;
-                let post_num = callee_params.post_num as usize;
-                let kw_num = callee_kw_num(iseq);
-                let rest_slots = usize::from(callee_params.flags.has_rest());
                 let passed_opt_num = jit_entry_idx as usize;
+                let callee_args = ArgumentLayout::new(iseq, passed_opt_num);
 
                 // Create the continuation block before translating the callee so it
                 // can serve as the return_block argument; the callee's leaves become
@@ -6721,36 +6823,17 @@ impl Function {
                 let tail = self.blocks[block].insns.split_off(send_pos);
                 debug_assert!(self.is_send_direct(tail[0]) || self.is_invoke_block_iseq_direct(tail[0]));
 
-                let omitted_opt_num = opt_num - passed_opt_num;
-                // SendDirect passes the hidden kw_bits local as the argument after the keywords.
-                let kw_bits_slots = usize::from(callee_kw_bits_local_idx(iseq).is_some());
-                let param_args_end = lead_num + opt_num + rest_slots + post_num + kw_num + kw_bits_slots;
                 let callee_entry_body_block = add_result.body_entry_block
                     .expect("inlined compilation always produces a body entry block");
 
-                // Map callee body entry params to caller values:
-                //
-                // The callee's body entry block has params: [self, local0, local1, ..., stack0, stack1, ...]
-                // The first param is self (recv); the rest follow the callee's local
-                // table order (lead, opt, post, kw, then any hidden kw_bits slot, then
-                // non-parameter locals). The caller pushes args without gaps, so we map
-                // locals to args by category:
-                //
-                //   * lead locals (indices 0..lead_num) and filled optional locals
-                //     (lead_num..lead_num + passed_opt_num) take args in order.
-                //   * unfilled optional locals (lead_num + passed_opt_num..lead_num + opt_num)
-                //     are nil-initialized; the body's default-init code overwrites them.
-                //   * post-required, keyword, and hidden kw_bits locals
-                //     (lead_num + opt_num..param_args_end) take the trailing args, but
-                //     their position in the local table leaves a gap of
-                //     (opt_num - passed_opt_num) above the args' compact layout, so we
-                //     shift the arg index down by that amount. Keyword args follow this
-                //     same arithmetic because SendDirect argument planning already
-                //     reordered them into callee table order with defaults filled in.
-                //     The kw_bits arg is a fixnum constant, so `checkkeyword` in the
-                //     inlined body lowers to a `FixnumBitCheck` against a constant.
-                //   * any remaining non-parameter locals are nil-initialized.
+                // The callee's body entry block takes self followed by its locals in local table
+                // order. The caller passes its arguments without gaps, so `ArgumentLayout` maps
+                // each local back to the argument that initializes it. The kw_bits argument is a
+                // fixnum constant, so `checkkeyword` in the inlined body lowers to a
+                // `FixnumBitCheck` against a constant.
                 let callee_body_params: Vec<InsnId> = self.blocks[callee_entry_body_block].params.clone();
+                assert_eq!(callee_args.num_locals(), callee_body_params.len() - 1, "inlined callee's body entry block disagrees with its local table");
+                assert_eq!(callee_args.native_arg_count(), 1 + args.len() + usize::from(callee_args.has_block_param()), "inlined call disagrees with callee entry");
 
                 // First param is self. A block's self is the self captured when the block was created.
                 let recv = match inline_call {
@@ -6765,23 +6848,12 @@ impl Function {
                 }
 
                 // Next params are locals.
-                let num_locals = callee_body_params.len() - 1; // -1 for self
-                for (i, &param_id) in callee_body_params[1..].iter().enumerate() {
-                    if i < lead_num + passed_opt_num {
-                        // Lead local or filled optional: arg index matches local index.
-                        self.make_equal_to(param_id, args[i]);
-                    } else if i < lead_num + opt_num {
-                        // Unfilled optional: nil-initialized; default-init code will overwrite.
-                        let nil = self.push_insn(block, Insn::Const { val: Const::Value(Qnil) });
-                        self.insn_types[nil] = self.infer_type(nil);
-                        self.make_equal_to(param_id, nil);
-                    } else if i < param_args_end {
-                        // Post-required, keyword, or kw_bits local: the arg sits compactly
-                        // after the filled optionals, so shift the arg index down by the gap
-                        // of unfilled optionals between the optional and post regions.
-                        self.make_equal_to(param_id, args[i - omitted_opt_num]);
-                    } else if i < num_locals {
-                        // Non-parameter local: nil-initialized.
+                for (local_idx, &param_id) in callee_body_params[1..].iter().enumerate() {
+                    if let Some(arg) = callee_args.packed_arg(local_idx, &args) {
+                        self.make_equal_to(param_id, arg);
+                    } else {
+                        // An optional parameter the caller omitted, the block parameter, or a
+                        // non-parameter local. They all start as nil.
                         let nil = self.push_insn(block, Insn::Const { val: Const::Value(Qnil) });
                         self.insn_types[nil] = self.infer_type(nil);
                         self.make_equal_to(param_id, nil);
@@ -7226,19 +7298,17 @@ impl Function {
 
         let mut base: Option<InsnId> = None;
         for local_idx in to_reload {
-            let ep_offset = local_idx_to_ep_offset(iseq, local_idx);
-            let ep_offset_u32 = u32::try_from(ep_offset)
-                .unwrap_or_else(|_| panic!("Could not convert ep_offset {ep_offset} to u32"));
+            let ep_offset = LocalEPOffset::from_local_idx(iseq, local_idx);
             let recv = *base.get_or_insert_with(|| {
                 let base_insn = if !ep_escaped { Insn::LoadSP } else { Insn::GetEP { level: 0 } };
                 self.push_insn(block, base_insn)
             });
             let val = if !ep_escaped {
-                self.get_local_from_sp(block, iseq, recv, ep_offset_u32, types::BasicObject)
+                self.get_local_from_sp(block, iseq, recv, ep_offset, types::BasicObject)
             } else {
-                self.get_local_from_ep(block, iseq, recv, ep_offset_u32, 0, types::BasicObject)
+                self.get_local_from_ep(block, iseq, recv, ep_offset, 0, types::BasicObject)
             };
-            state.setlocal(ep_offset_u32, val);
+            state.setlocal(ep_offset, val);
         }
     }
 
@@ -7259,13 +7329,13 @@ impl Function {
                     continue;
                 }
                 let val = state.locals[local_idx];
-                let ep_offset = local_idx_to_ep_offset(iseq, local_idx);
+                let ep_offset = LocalEPOffset::from_local_idx(iseq, local_idx);
                 let local_id = unsafe { rb_zjit_local_id(iseq, local_idx.try_into().unwrap()) };
                 let recv = *sp.get_or_insert_with(|| self.push_insn(block, Insn::LoadSP));
                 self.push_insn(block, Insn::StoreField {
                     recv,
                     id: local_id.into(),
-                    offset: -(SIZEOF_VALUE_I32 * (ep_offset + 1)),
+                    offset: ep_offset.bp_disp(),
                     val,
                     num_bits: types::BasicObject.num_bits(),
                 });
@@ -8446,7 +8516,7 @@ impl Function {
                 if let Some((slots, state)) = self.frame_push_stack_growth(self.find_ref(insn_id)) {
                     let (frames, total_slots) = self.total_stack_growth(slots, state);
                     // CHECK_VM_STACK_OVERFLOW0 adds one extra control frame margin with `&bounds[1]`.
-                    let bytes = (frames + 1) * RUBY_SIZEOF_CONTROL_FRAME + total_slots * SIZEOF_VALUE;
+                    let bytes = (frames + 1) * ControlFrame::SIZE + total_slots * SIZEOF_VALUE;
                     max_bytes = max_bytes.max(bytes);
                 }
             }
@@ -9794,13 +9864,13 @@ impl FrameState {
         self.stack.get(idx).ok_or_else(|| ParseError::StackUnderflow(self.insn_idx)).copied()
     }
 
-    fn setlocal(&mut self, ep_offset: u32, opnd: InsnId) {
-        let idx = ep_offset_to_local_idx(self.iseq, ep_offset);
+    fn setlocal(&mut self, ep_offset: LocalEPOffset, opnd: InsnId) {
+        let idx = ep_offset.to_local_idx(self.iseq);
         self.locals[idx] = opnd;
     }
 
-    fn getlocal(&mut self, ep_offset: u32) -> InsnId {
-        let idx = ep_offset_to_local_idx(self.iseq, ep_offset);
+    fn getlocal(&mut self, ep_offset: LocalEPOffset) -> InsnId {
+        let idx = ep_offset.to_local_idx(self.iseq);
         self.locals[idx]
     }
 
@@ -9871,7 +9941,7 @@ fn iseq_any_throw(iseq: IseqPtr, pred: impl Fn(u32, u32) -> bool) -> bool {
 }
 
 /// Get YARV instruction argument
-fn get_arg(pc: *const VALUE, arg_idx: isize) -> VALUE {
+pub(crate) fn get_arg(pc: *const VALUE, arg_idx: isize) -> VALUE {
     unsafe { *(pc.offset(arg_idx + 1)) }
 }
 
@@ -10089,7 +10159,8 @@ impl ProfileOracle {
 /// for attr_reader, which is a method for reading ivars, we also need the shape. Even though
 /// overall the shape is polymorphic, it might be monomorphic per branch. That is, we might only
 /// see one C shape and one String shape. Therefore, we also return the `buckets` and use those to
-/// rewrite profile information.
+/// rewrite profile information. A branch that still sees several shapes dispatches on them in
+/// type_specialize.
 ///
 /// This lets us fully optimize even polymorphic attr_reader.
 fn polymorphic_arms(summary: &TypeDistributionSummary) -> Vec<(Type, Vec<ProfiledType>)> {
@@ -10102,6 +10173,15 @@ fn polymorphic_arms(summary: &TypeDistributionSummary) -> Vec<(Type, Vec<Profile
         }
     }
     arms
+}
+
+/// The receiver profile of one of the [`polymorphic_arms`]: only the profiled types that take the
+/// arm. They share a class, so they differ by shape (or by slot size).
+fn polymorphic_arm_summary(buckets: &[ProfiledType]) -> TypeDistributionSummary {
+    match buckets {
+        &[profiled_type] => TypeDistributionSummary::monomorphic(profiled_type),
+        _ => TypeDistributionSummary::polymorphic(buckets),
+    }
 }
 
 fn invalidates_locals(opcode: u32, operands: *const VALUE) -> bool {
@@ -10727,7 +10807,7 @@ fn add_iseq_to_hir(
                         fun.push_insn(block, Insn::SideExit { state: exit_id, reason: Box::new(SideExitReason::TooManyKeywordParameters), recompile: None });
                         break;
                     }
-                    let ep_offset = get_arg(pc, 0).as_u32();
+                    let ep_offset = LocalEPOffset::from_insn_arg(pc, 0);
                     let index = get_arg(pc, 1).as_u64();
                     let index: u8 = index.try_into().map_err(|_| ParseError::MalformedIseq(insn_idx))?;
                     // Use FrameState to get kw_bits when possible, just like getlocal_WC_0.
@@ -10934,7 +11014,7 @@ fn add_iseq_to_hir(
                     break;  // Don't enqueue the next block as a successor
                 }
                 opcode @ (YARVINSN_getlocal | YARVINSN_getlocal_WC_0 | YARVINSN_getlocal_WC_1) => {
-                    let ep_offset = get_arg(pc, 0).as_u32();
+                    let ep_offset = LocalEPOffset::from_insn_arg(pc, 0);
                     let level = match opcode {
                         YARVINSN_getlocal => get_arg(pc, 1).as_u32(),
                         YARVINSN_getlocal_WC_0 => 0,
@@ -10961,7 +11041,7 @@ fn add_iseq_to_hir(
                     }
                 }
                 opcode @ (YARVINSN_setlocal | YARVINSN_setlocal_WC_0 | YARVINSN_setlocal_WC_1) => {
-                    let ep_offset = get_arg(pc, 0).as_u32();
+                    let ep_offset = LocalEPOffset::from_insn_arg(pc, 0);
                     let level = match opcode {
                         YARVINSN_setlocal => get_arg(pc, 1).as_u32(),
                         YARVINSN_setlocal_WC_0 => 0,
@@ -10984,7 +11064,7 @@ fn add_iseq_to_hir(
                     }
                 }
                 YARVINSN_setblockparam => {
-                    let ep_offset = get_arg(pc, 0).as_u32();
+                    let ep_offset = LocalEPOffset::from_insn_arg(pc, 0);
                     let level = get_arg(pc, 1).as_u32();
                     let val = state.stack_pop()?;
                     fun.push_insn(block, Insn::SetLocal { val, ep_offset, level, state: exit_id });
@@ -10992,21 +11072,15 @@ fn add_iseq_to_hir(
                         state.setlocal(ep_offset, val);
                     }
                     let ep = fun.get_ep(block, level);
-                    let flags = fun.load_field(block, ep, FieldName::VM_ENV_DATA_INDEX_FLAGS, SIZEOF_VALUE_I32 * (VM_ENV_DATA_INDEX_FLAGS as i32), types::CInt64);
+                    let flags = fun.load_ep_env_field(block, ep, EnvField::Flags, types::CInt64);
                     let modified_flag = fun.push_insn(block, Insn::Const {
                         val: Const::CInt64(VM_FRAME_FLAG_MODIFIED_BLOCK_PARAM.into()),
                     });
                     let modified = fun.push_insn(block, Insn::IntOr { left: flags, right: modified_flag });
-                    fun.push_insn(block, Insn::StoreField {
-                        recv: ep,
-                        id: FieldName::VM_ENV_DATA_INDEX_FLAGS,
-                        offset: SIZEOF_VALUE_I32 * (VM_ENV_DATA_INDEX_FLAGS as i32),
-                        val: modified,
-                        num_bits: types::CInt64.num_bits(),
-                    });
+                    fun.store_ep_env_field(block, ep, EnvField::Flags, modified);
                 }
                 YARVINSN_getblockparamproxy => {
-                    let ep_offset = get_arg(pc, 0).as_u32();
+                    let ep_offset = LocalEPOffset::from_insn_arg(pc, 0);
                     let level = get_arg(pc, 1).as_u32();
                     let branch_insn_idx = exit_state.insn_idx as u32;
 
@@ -11048,7 +11122,7 @@ fn add_iseq_to_hir(
                     };
 
                     // Load a block_handler, which can be proxy to ISEQ/ifunc, nil, Proc, or something else.
-                    let block_handler = fun.load_ep_env_field(unmodified_block, ep, FieldName::VM_ENV_DATA_INDEX_SPECVAL, VM_ENV_DATA_INDEX_SPECVAL, types::CInt64);
+                    let block_handler = fun.load_ep_env_field(unmodified_block, ep, EnvField::Specval, types::CInt64);
 
                     // Handle two cases that use a tagged pointer:
                     //   VM_BH_ISEQ_BLOCK_P(): block_handler & 0x03 == 0x01
@@ -11117,7 +11191,7 @@ fn add_iseq_to_hir(
                     fun.push_insn(sym_block, Insn::Jump(BranchEdge { target: join_block, args: sym_args }));
 
                     // block_handler_type_proc: VM_BH_TO_PROC() is an identity cast, so no C call is needed.
-                    let proc_val = fun.load_ep_env_field(proc_block, ep, FieldName::VM_ENV_DATA_INDEX_SPECVAL, VM_ENV_DATA_INDEX_SPECVAL, types::BasicObject);
+                    let proc_val = fun.load_ep_env_field(proc_block, ep, EnvField::Specval, types::BasicObject);
                     jump_to_join_block(fun, proc_block, proc_val);
 
                     if let Some(local_param) = join_local {
@@ -11127,7 +11201,7 @@ fn add_iseq_to_hir(
                     block = join_block;
                 }
                 YARVINSN_getblockparam => {
-                    let ep_offset = get_arg(pc, 0).as_u32();
+                    let ep_offset = LocalEPOffset::from_insn_arg(pc, 0);
                     let level = get_arg(pc, 1).as_u32();
                     let branch_insn_idx = exit_state.insn_idx as u32;
 
@@ -11406,14 +11480,11 @@ fn add_iseq_to_hir(
                             // Keep the other operands' profile entries visible at the fresh
                             // Snapshot so the specialized send can still see argument profiles
                             // (e.g. Array#[] needs a Fixnum-profiled index to be inlined). The
-                            // receiver's polymorphic entry is dropped and, when this arm stands
-                            // for exactly one profiled type, replaced by a monomorphic entry for
-                            // it, so type_specialize sees the shape (e.g. for attr_reader).
-                            // TODO(max): Specialize for polymorphic shape within a type
+                            // receiver's polymorphic entry is dropped and replaced by an entry
+                            // for only the profiled types this arm stands for, so
+                            // type_specialize sees their shapes (e.g. for attr_reader).
                             profiles.copy_entries_except(exit_id, snapshot, recv, fun);
-                            if let [profiled_type] = buckets[..] {
-                                profiles.add_entry(snapshot, recv, TypeDistributionSummary::monomorphic(profiled_type));
-                            }
+                            profiles.add_entry(snapshot, recv, polymorphic_arm_summary(buckets));
                             let refined_recv = fun.push_insn(iftrue_block, Insn::RefineType { val: recv, new_type: expected });
                             // Set the refined type now; otherwise length selection sees Any and cannot
                             // identify the ISEQ callee needed for polymorphic splat dispatch.
@@ -11503,14 +11574,11 @@ fn add_iseq_to_hir(
                             // Keep the other operands' profile entries visible at the fresh
                             // Snapshot so the specialized send can still see argument profiles
                             // (e.g. Array#[] needs a Fixnum-profiled index to be inlined). The
-                            // receiver's polymorphic entry is dropped and, when this arm stands
-                            // for exactly one profiled type, replaced by a monomorphic entry for
-                            // it, so type_specialize sees the shape (e.g. for attr_reader).
-                            // TODO(max): Specialize for polymorphic shape within a type
+                            // receiver's polymorphic entry is dropped and replaced by an entry
+                            // for only the profiled types this arm stands for, so
+                            // type_specialize sees their shapes (e.g. for attr_reader).
                             profiles.copy_entries_except(exit_id, snapshot, recv, fun);
-                            if let [profiled_type] = buckets[..] {
-                                profiles.add_entry(snapshot, recv, TypeDistributionSummary::monomorphic(profiled_type));
-                            }
+                            profiles.add_entry(snapshot, recv, polymorphic_arm_summary(&buckets));
                             let refined_recv = fun.push_insn(iftrue_block, Insn::RefineType { val: recv, new_type: expected });
                             let send = fun.push_insn(iftrue_block, Insn::Send { recv: refined_recv, cd, block: block_handler, args: args.clone(), caller_splat_length, state: snapshot, reason: Uncategorized(opcode.into()) });
                             fun.push_insn(iftrue_block, Insn::Jump(BranchEdge { target: join_block, args: vec![send] }));
@@ -12182,9 +12250,7 @@ fn compile_entry_state(fun: &mut Function) -> (InsnId, FrameState) {
     let mut base: Option<InsnId> = None;
     for local_idx in 0..num_locals(iseq) {
         if local_idx < param_size {
-            let ep_offset = local_idx_to_ep_offset(iseq, local_idx);
-            let ep_offset_u32 = u32::try_from(ep_offset)
-                .unwrap_or_else(|_| panic!("Could not convert ep_offset {ep_offset} to u32"));
+            let ep_offset = LocalEPOffset::from_local_idx(iseq, local_idx);
             let return_type = if Some(local_idx as i32) == rest_param_idx {
                 types::ArrayExact
             } else {
@@ -12194,9 +12260,9 @@ fn compile_entry_state(fun: &mut Function) -> (InsnId, FrameState) {
                 if use_sp { fun.load_sp(entry_block) } else { fun.get_ep(entry_block, 0) }
             });
             let val = if use_sp {
-                fun.get_local_from_sp(entry_block, iseq, recv, ep_offset_u32, return_type)
+                fun.get_local_from_sp(entry_block, iseq, recv, ep_offset, return_type)
             } else {
-                fun.get_local_from_ep(entry_block, iseq, recv, ep_offset_u32, 0, return_type)
+                fun.get_local_from_ep(entry_block, iseq, recv, ep_offset, 0, return_type)
             };
             entry_state.locals.push(val);
         } else {
@@ -12225,36 +12291,29 @@ fn compile_jit_entry_block(fun: &mut Function, jit_entry_idx: usize, target_bloc
 /// Compile params and initial locals for a jit_entry_block
 fn compile_jit_entry_state(fun: &mut Function, jit_entry_block: BlockId, jit_entry_idx: usize) -> (InsnId, FrameState) {
     let iseq = fun.iseq;
-    let params = unsafe { iseq.params() };
-    let param_size = params.size.to_usize();
-    let opt_num: usize = params.opt_num.try_into().expect("iseq param opt_num >= 0");
-    let lead_num: usize = params.lead_num.try_into().expect("iseq param lead_num >= 0");
-    let passed_opt_num = jit_entry_idx;
+    let args = ArgumentLayout::new(iseq, jit_entry_idx);
     // We don't need to check iseq_ep_starts_escaped() because we
     // don't compile JIT entries for ISEQ_TYPE_MAIN/ISEQ_TYPE_EVAL.
     let seen_ep_escape = iseq_seen_ep_escape(iseq);
 
-    let mut arg_idx: u32 = 0;
     // For `def` methods on classes that can only produce heap (non-immediate)
     // instances, `self` is a HeapBasicObject. See `rb_zjit_iseq_self_is_heap_object_p`.
     let self_type = if fun.self_is_heap_object { types::HeapBasicObject } else { types::BasicObject };
-    let self_param = fun.push_insn(jit_entry_block, Insn::LoadArg { idx: arg_idx, id: FieldName::SelfParam, val_type: self_type });
-    arg_idx += 1;
+    let self_param = fun.push_insn(jit_entry_block, Insn::LoadArg { idx: 0, id: FieldName::SelfParam, val_type: self_type });
     let mut entry_state = FrameState::new(iseq);
     let insn_idx = fun.blocks[jit_entry_block].insn_idx;
     entry_state.insn_idx = insn_idx.to_usize();
     entry_state.pc = unsafe { rb_iseq_pc_at_idx(iseq, insn_idx) };
     let mut ep: Option<InsnId> = None;
-    for local_idx in 0..num_locals(iseq) {
-        let local = if (lead_num + passed_opt_num..lead_num + opt_num).contains(&local_idx) {
-            // Omitted optionals are locals, so they start as nils before their code run
-            fun.push_insn(jit_entry_block, Insn::Const { val: Const::Value(Qnil) })
-        } else if local_idx < param_size {
+    // The C arguments are the receiver, the packed arguments, and then the block handler.
+    // Visit the locals in table order so the LoadArgs are emitted in that same order.
+    for local_idx in 0..args.num_locals() {
+        let local = if let Some(c_arg_idx) = args.native_arg_index(local_idx) {
             let id = unsafe { rb_zjit_local_id(iseq, local_idx.try_into().unwrap()) };
-            let local = fun.push_insn(jit_entry_block, Insn::LoadArg { idx: arg_idx, id: id.into(), val_type: types::BasicObject });
-            arg_idx += 1;
-            local
+            let idx = u32::try_from(c_arg_idx).expect("argument index does not fit in u32");
+            fun.push_insn(jit_entry_block, Insn::LoadArg { idx, id: id.into(), val_type: types::BasicObject })
         } else {
+            // An optional parameter the caller omitted or a non-parameter local. Both start as nil.
             fun.push_insn(jit_entry_block, Insn::Const { val: Const::Value(Qnil) })
         };
         entry_state.locals.push(local);
@@ -12263,13 +12322,13 @@ fn compile_jit_entry_state(fun: &mut Function, jit_entry_block: BlockId, jit_ent
         // VM frame instead of FrameState. Direct JIT-to-JIT entry passes locals
         // as C arguments, so initialize the frame slots here before such reads.
         if seen_ep_escape {
-            let ep_offset = local_idx_to_ep_offset(iseq, local_idx);
+            let ep_offset = LocalEPOffset::from_local_idx(iseq, local_idx);
             let local_id = unsafe { rb_zjit_local_id(iseq, local_idx.try_into().unwrap()) };
             let ep = *ep.get_or_insert_with(|| fun.get_ep(jit_entry_block, 0));
             fun.push_insn(jit_entry_block, Insn::StoreField {
                 recv: ep,
                 id: local_id.into(),
-                offset: -(SIZEOF_VALUE_I32 * ep_offset),
+                offset: ep_offset.ep_disp(),
                 val: local,
                 num_bits: types::BasicObject.num_bits(),
             });

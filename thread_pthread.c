@@ -1382,15 +1382,54 @@ native_reset_timer_thread(void)
 }
 
 #ifdef HAVE_SIGALTSTACK
+extern const char ruby_hexdigits[];
+
+static ssize_t
+writehex(int fd, uintmax_t v)
+{
+    char hex_buf[CHAR_BIT * sizeof(uintmax_t) / 4];
+    char *const end = &hex_buf[sizeof(hex_buf)];
+    char *p = end;
+    do {
+        *--p = ruby_hexdigits[(uint8_t)(v & 0xf)];
+    } while ((v >>= 4) > 0);
+    size_t n = end - p;
+    return write(fd, end - n, n);
+}
+
+#define EWRITE(str) do { \
+        if (write(2, str, rb_strlen_lit(str)) < 0) break; \
+    } while (0)
+#define EWRITEHEX(v) do { \
+        if (writehex(2, (uintmax_t)(v)) < 0) break; \
+    } while (0)
+
+#ifdef DEBUG_STACK_OVERFLOW
+# define DEBUG_PRINTING() \
+    for (int *errno_p = rb_orig_errno_ptr(), e = *errno_p, *first = &e; \
+         first; *errno_p = e, first = 0)
+#else
+# define DEBUG_PRINTING() if (false)
+#endif
+
 int
-ruby_stack_overflowed_p(const rb_thread_t *th, const void *addr)
+ruby_stack_overflowed_p(const rb_execution_context_t *ec, const void *addr)
 {
     STACK_GROW_DIR_DETECTION;
     /* Called from the SIGSEGV handler, so only use the stack bounds recorded
-     * in th: get_stack() is not async-signal-safe. */
-    size_t size = th->ec->machine.stack_maxsize;
-    void *base = (char *)th->ec->machine.stack_start - STACK_DIR_UPPER(0, size);
+     * in ec: get_stack() is not async-signal-safe. */
+    size_t size = ec->machine.stack_maxsize;
+    void *base = (char *)ec->machine.stack_start - STACK_DIR_UPPER(0, size);
     const size_t water_mark = RB_THREAD_PAGE_SIZE;
+    DEBUG_PRINTING() {
+        EWRITE("stack_overflowed_p: addr="); EWRITEHEX(addr);
+        EWRITE(" stack_start="); EWRITEHEX(ec->machine.stack_start);
+        EWRITE(" stack_size="); EWRITEHEX(ec->machine.stack_maxsize);
+        EWRITE(" base="); EWRITEHEX(base);
+        EWRITE(" size="); EWRITEHEX(size);
+        EWRITE(" water_mark="); EWRITEHEX(water_mark);
+        EWRITE("\n");
+    }
 
     if (size > water_mark) size = water_mark;
     if (IS_STACK_DIR_UPPER()) {
@@ -1399,7 +1438,7 @@ ruby_stack_overflowed_p(const rb_thread_t *th, const void *addr)
     }
     else {
         if (size > (size_t)base) size = (size_t)base;
-        if (addr > (void *)((char *)base - size) && addr <= base) return 1;
+        if (addr >= (void *)((char *)base - size) && addr <= base) return 1;
     }
     return 0;
 }

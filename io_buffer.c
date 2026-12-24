@@ -214,22 +214,6 @@ io_buffer_storage_map_file(struct rb_io_buffer_storage *storage, int descriptor,
 }
 
 static void
-io_buffer_experimental(void)
-{
-    static int warned = 0;
-
-    if (warned) return;
-
-    warned = 1;
-
-    if (rb_warning_category_enabled_p(RB_WARN_CATEGORY_EXPERIMENTAL)) {
-        rb_category_warn(RB_WARN_CATEGORY_EXPERIMENTAL,
-          "IO::Buffer is experimental and both the Ruby and C interface may change in the future!"
-        );
-    }
-}
-
-static void
 io_buffer_storage_zero(struct rb_io_buffer_storage *storage)
 {
     storage->view.base = NULL;
@@ -622,8 +606,6 @@ io_buffer_extract_offset_length(VALUE self, int argc, VALUE argv[], size_t *offs
 VALUE
 rb_io_buffer_type_allocate(VALUE self)
 {
-    io_buffer_experimental();
-
     struct rb_io_buffer_storage *buffer = NULL;
     VALUE instance = TypedData_Make_Struct(self, struct rb_io_buffer_storage, &rb_io_buffer_type, buffer);
 
@@ -2510,7 +2492,8 @@ io_buffer_storage_resize(VALUE self, struct rb_io_buffer_storage *storage, size_
     }
 
 #if defined(HAVE_MREMAP) && defined(MREMAP_MAYMOVE)
-    if (buffer->flags & RB_IO_BUFFER_MAPPED) {
+    // Growing a file mapping past EOF would fault (SIGBUS); copy it instead.
+    if ((buffer->flags & RB_IO_BUFFER_MAPPED) && !(buffer->flags & RB_IO_BUFFER_FILE)) {
         void *base = mremap(buffer->base, buffer->size, size, MREMAP_MAYMOVE);
 
         if (base == MAP_FAILED) {

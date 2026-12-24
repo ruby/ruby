@@ -425,6 +425,19 @@ class TestArithmeticSequence < Test::Unit::TestCase
     assert_equal('(1.step(by: 2))', 1.step(by: 2).inspect)
   end
 
+  def test_inspect_arguments_modified
+    assert_separately([], <<~'RUBY')
+      args = nil
+      obj = Object.new
+      obj.define_singleton_method(:inspect) { args.each(&:clear); "obj" }
+      x, y = 123456789, 987654321
+      seq = 1.step(x, y)
+      args = ObjectSpace.each_object(Array).select {|a| a.size == 2 && x.equal?(a[0]) && y.equal?(a[1]) }
+      args.each {|a| a.replace([obj]); 300.times {|i| a << i } }
+      assert_kind_of(String, seq.inspect)
+    RUBY
+  end
+
   def test_range_step_inspect
     assert_equal('((1..).step)', (1..).step.inspect)
     assert_equal('((1..10).step)', (1..10).step.inspect)

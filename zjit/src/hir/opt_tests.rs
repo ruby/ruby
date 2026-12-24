@@ -12651,7 +12651,24 @@ mod hir_opt_tests {
         bb6():
           v23:ObjectSubclass[class_exact:C] = RefineType v10, ObjectSubclass[class_exact:C]
           PatchPoint MethodRedefined(C@0x1008, foo=@0x1010, cme:0x1018)
+          v37:CShape = LoadField v23, :shape_id@0x1040
+          v38:CShape[0x1041] = Const CShape(0x1041)
+          v39:CBool = IsBitEqual v37, v38
+          CondBranch v39, bb8(), bb9()
+        bb8():
+          StoreField v23, :@foo@0x1042, v17
+          Jump bb7()
+        bb9():
+          v43:CShape[0x1043] = Const CShape(0x1043)
+          v44:CBool = IsBitEqual v37, v43
+          CondBranch v44, bb10(), bb11()
+        bb10():
+          StoreField v23, :@foo@0x1044, v17
+          Jump bb7()
+        bb11():
           SetIvar v23, :@foo, v17
+          Jump bb7()
+        bb7():
           Jump bb4(v17)
         bb5():
           v26:BasicObject = Send v10, :foo=, v17 # SendFallbackReason: Send: polymorphic fallback
@@ -13510,7 +13527,84 @@ mod hir_opt_tests {
     }
 
     #[test]
-    fn test_dont_optimize_attr_accessor_polymorphic() {
+    fn test_optimize_attr_accessor_on_final_version() {
+        set_max_versions(2);
+        set_inline_threshold(0);
+        eval("
+            class FinalAttr
+              attr_accessor :foo
+              def initialize = @foo = 1
+            end
+
+            class FinalAttrUser
+              def test(o, x)
+                o.foo = 5
+                o.foo + x
+              end
+            end
+
+            user = FinalAttrUser.new
+            obj = FinalAttr.new
+            30.times { user.test(obj, 1) }
+            30.times { user.test(obj, 1.5) }
+        ");
+
+        // The final version can't side-exit on a shape guard, so it branches on the shape.
+        assert_snapshot!(hir_string_proc("FinalAttrUser.new.method(:test)"), @"
+        fn test@<compiled>:9:
+        bb1():
+          EntryPoint interpreter
+          v1:HeapBasicObject = LoadSelf
+          v2:CPtr = LoadSP
+          v3:BasicObject = LoadField v2, :o@0x1000
+          v4:BasicObject = LoadField v2, :x@0x1001
+          Jump bb3(v1, v3, v4)
+        bb2():
+          EntryPoint JIT(0)
+          v7:HeapBasicObject = LoadArg :self@0
+          v8:BasicObject = LoadArg :o@1
+          v9:BasicObject = LoadArg :x@2
+          Jump bb3(v7, v8, v9)
+        bb3(v11:HeapBasicObject, v12:BasicObject, v13:BasicObject):
+          v18:Fixnum[5] = Const Value(5)
+          PatchPoint MethodRedefined(FinalAttr@0x1008, foo=@0x1010, cme:0x1018)
+          v40:ObjectSubclass[class_exact:FinalAttr] = GuardType v12, ObjectSubclass[class_exact:FinalAttr] recompile
+          v41:CShape = LoadField v40, :shape_id@0x1040
+          v42:CShape[0x1041] = Const CShape(0x1041)
+          v43:CBool = IsBitEqual v41, v42
+          CondBranch v43, bb5(), bb6()
+        bb5():
+          StoreField v40, :@foo@0x1042, v18
+          Jump bb4()
+        bb6():
+          SetIvar v40, :@foo, v18
+          Jump bb4()
+        bb4():
+          PatchPoint NoEPEscape(test)
+          PatchPoint NoSingletonClass(FinalAttr@0x1008)
+          PatchPoint MethodRedefined(FinalAttr@0x1008, foo@0x1043, cme:0x1048)
+          v53:CShape = LoadField v40, :shape_id@0x1040
+          v54:CShape[0x1041] = Const CShape(0x1041)
+          v55:CBool = IsBitEqual v53, v54
+          CondBranch v55, bb8(), bb9()
+        bb8():
+          v57:BasicObject = LoadField v40, :@foo@0x1042
+          Jump bb7(v57)
+        bb9():
+          v59:BasicObject = GetIvar v40, :@foo
+          Jump bb7(v59)
+        bb7(v61:BasicObject):
+          PatchPoint NoEPEscape(test)
+          PatchPoint MethodRedefined(Integer@0x1070, +@0x1078, cme:0x1080)
+          v64:Fixnum = GuardType v61, Fixnum recompile
+          v65:BasicObject = CCallWithFrame v64, :Integer#+@0x10a8, v13
+          CheckInterrupts
+          Return v65
+        ");
+    }
+
+    #[test]
+    fn test_optimize_attr_reader_polymorphic_shapes() {
         set_call_threshold(3);
         eval("
             class C
@@ -13554,8 +13648,25 @@ mod hir_opt_tests {
           v18:ObjectSubclass[class_exact:C] = RefineType v10, ObjectSubclass[class_exact:C]
           PatchPoint NoSingletonClass(C@0x1008)
           PatchPoint MethodRedefined(C@0x1008, foo@0x1010, cme:0x1018)
-          v32:BasicObject = GetIvar v18, :@foo
-          Jump bb4(v32)
+          v32:CShape = LoadField v18, :shape_id@0x1040
+          v33:CShape[0x1041] = Const CShape(0x1041)
+          v34:CBool = IsBitEqual v32, v33
+          CondBranch v34, bb8(), bb9()
+        bb8():
+          v36:BasicObject = LoadField v18, :@foo@0x1042
+          Jump bb7(v36)
+        bb9():
+          v38:CShape[0x1043] = Const CShape(0x1043)
+          v39:CBool = IsBitEqual v32, v38
+          CondBranch v39, bb10(), bb11()
+        bb10():
+          v41:BasicObject = LoadField v18, :@foo@0x1044
+          Jump bb7(v41)
+        bb11():
+          v43:BasicObject = GetIvar v18, :@foo
+          Jump bb7(v43)
+        bb7(v45:BasicObject):
+          Jump bb4(v45)
         bb5():
           v21:BasicObject = Send v10, :foo # SendFallbackReason: Send: polymorphic fallback
           Jump bb4(v21)
@@ -28343,7 +28454,7 @@ mod hir_opt_tests {
           v8:BasicObject = LoadArg :x@1
           Jump bb3(v7, v8)
         bb3(v11:HeapBasicObject, v12:BasicObject):
-          v94:NilClass = Const Value(nil)
+          v90:NilClass = Const Value(nil)
           v17:Fixnum[1] = Const Value(1)
           v20:CShape = LoadField v11, :shape_id@0x1001
           v21:CShape[0x1002] = Const CShape(0x1002)
@@ -28381,11 +28492,9 @@ mod hir_opt_tests {
           v89:Float = FloatAdd v54, v43
           Jump bb9(v89)
         bb10():
-          PatchPoint MethodRedefined(Integer@0x1008, +@0x1010, cme:0x1018)
-          v92:Fixnum = GuardType v12, Fixnum recompile
-          v93:Fixnum = FixnumAdd v92, v43
-          Jump bb9(v93)
-        bb9(v46:Float|Fixnum):
+          v57:BasicObject = Send v12, :+, v43 # SendFallbackReason: Send: polymorphic fallback
+          Jump bb9(v57)
+        bb9(v46:BasicObject):
           v65:CShape = LoadField v11, :shape_id@0x1001
           v66:CShape[0x1002] = Const CShape(0x1002)
           v67:CBool = IsBitEqual v65, v66

@@ -129,6 +129,42 @@ fn test_breakpoint_hir_codegen() {
     assert_eq!(cb.hexdump(), "00003ed4");
 }
 
+// The poison is only compiled in with runtime checks.
+#[cfg(feature = "runtime_checks")]
+#[test]
+fn test_push_c_frame_poisons_pc_of_pushed_frame() {
+    use super::{PC_POISON, PushFrameArgs, gen_push_frame};
+    use crate::backend::lir::{self, CFP, Opnd};
+    use crate::vm_frame::FrameLayout;
+
+    rb_zjit_prepare_options();
+
+    let mut asm = Assembler::new();
+    asm.new_block_without_id("test");
+    gen_push_frame(&mut asm, FrameLayout::for_cfunc(0), PushFrameArgs {
+        recv: Qnil.into(),
+        cme: std::ptr::null(),
+        frame_type: VM_FRAME_MAGIC_CFUNC | VM_FRAME_FLAG_CFRAME | VM_ENV_FLAG_LOCAL,
+        specval: VM_BLOCK_HANDLER_NONE.into(),
+        write_block_code: false,
+    });
+
+    let poison = Opnd::const_ptr(PC_POISON.unwrap());
+    let poisoned: Vec<Opnd> = asm.basic_blocks.iter()
+        .flat_map(|block| block.insns.iter())
+        .filter_map(|insn| match insn {
+            lir::Insn::Mov { dest, src } | lir::Insn::Store { dest, src } if *src == poison => Some(*dest),
+            _ => None,
+        })
+        .collect();
+
+    // gen_push_frame() runs while the CFP register points at the caller's frame, so the new frame
+    // is one control frame below the register. The caller's `cfp->pc` is at the register itself.
+    let frame_size = i32::try_from(std::mem::size_of::<rb_control_frame_t>()).unwrap();
+    let pc_offset = i32::try_from(std::mem::offset_of!(rb_control_frame_t, pc)).unwrap();
+    assert_eq!(vec![Opnd::mem(64, CFP, pc_offset - frame_size)], poisoned);
+}
+
 #[test]
 fn test_call_itself() {
     assert_snapshot!(inspect("
@@ -215,6 +251,64 @@ fn test_function_stub_profiles_before_compiling() {
     // The following hit observes a completed profiling window and compiles.
     assert_eq!(VALUE::fixnum_from_usize(2), eval("zjit_profile_stub_entry(true)"));
     assert_eq!(1, get_or_create_iseq_payload(target_iseq).versions.len());
+}
+
+#[test]
+fn test_function_stub_exit_with_optional_keyword_bits_and_block() {
+    rb_zjit_prepare_options();
+    set_inline_threshold(0);
+    let num_profiles = get_option!(num_profiles);
+    let call_threshold = CallThreshold::from(num_profiles) + 2;
+    set_call_threshold(call_threshold);
+
+    // With a known receiver, the caller can compile a direct call without profiling the callee
+    // first. So, the first time the stub is hit it has to resume in the interpreter.
+    eval(&format!(r#"
+        def zjit_stub_fallback_kw_default = 2
+
+        class Integer
+          def zjit_stub_fallback_target(req, a = 10, b = 20, p1, p2, p3, p4, tail:, k: zjit_stub_fallback_kw_default, &blk)
+            [req, a, b, p1, p2, p3, p4, tail, k, blk.call]
+          end
+        end
+
+        def zjit_stub_fallback_entry(run)
+          1.zjit_stub_fallback_target(1, 4, 5, 6, 7, tail: 9) {{ 3 }} if run
+        end
+
+        i = 0
+        while i < {call_threshold}
+          zjit_stub_fallback_entry(false)
+          i += 1
+        end
+    "#));
+
+    let entry_iseq = get_method_iseq("self", "zjit_stub_fallback_entry");
+    let entry_payload = get_or_create_iseq_payload(entry_iseq);
+    let entry_version = unsafe { entry_payload.versions.last().unwrap().as_ref() };
+    assert_eq!(1, entry_version.outgoing.len(), "expected a JIT-to-JIT function stub");
+
+    let target_iseq = get_method_iseq("1", "zjit_stub_fallback_target");
+    assert!(get_or_create_iseq_payload(target_iseq).versions.is_empty());
+
+    // The post-positionals and the required keyword have to be spilled past both omitted
+    // positionals. With four post-positionals, the keyword bits and the block are passed on the
+    // native stack on both x86_64 and arm64, so the stub has to read them from there.
+    let call = "zjit_stub_fallback_entry(true)";
+    let expected = "[1, 10, 20, 4, 5, 6, 7, 9, 2, 3]";
+    assert_eq!(expected, inspect(call));
+    assert!(get_or_create_iseq_payload(target_iseq).versions.is_empty());
+
+    for _ in 0..num_profiles {
+        assert_eq!(expected, inspect(call));
+    }
+
+    // A version is recorded for a failed compile too, so check that this one succeeded. Then
+    // make the call once more so that it runs the compiled callee.
+    let target_payload = get_or_create_iseq_payload(target_iseq);
+    let target_version = unsafe { target_payload.versions.last().unwrap().as_ref() };
+    assert!(matches!(target_version.status, IseqStatus::Compiled(_)));
+    assert_eq!(expected, inspect(call));
 }
 
 #[test]

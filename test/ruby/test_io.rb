@@ -3075,6 +3075,21 @@ class TestIO < Test::Unit::TestCase
     }
   end
 
+  def test_reopen_io_with_pending_byte_popen
+    IO.popen([EnvUtil.rubybin, "-e", "print 'abc'"], "rb") {|f|
+      pid = f.pid
+      f.getbyte
+      IO.pipe {|r, w|
+        w.binmode
+        w.write("ABC")
+        w.close
+        f.reopen(r)
+        Process.wait(pid)
+        assert_equal("ABC", f.read)
+      }
+    }
+  end
+
   def test_reopen_io_with_pending_char
     bug22239 = '[Bug #22239]'
     make_tempfile {|t|

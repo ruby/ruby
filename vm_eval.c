@@ -396,7 +396,7 @@ vm_call_super(rb_execution_context_t *ec, int argc, const VALUE *argv, int kw_sp
     klass = RCLASS_ORIGIN(me->defined_class);
     klass = RCLASS_SUPER(klass);
     id = me->def->original_id;
-    me = rb_callable_method_entry(klass, id);
+    me = klass ? rb_callable_method_entry(klass, id) : NULL;
 
     if (!me) {
         return method_missing(ec, recv, id, argc, argv, MISSING_SUPER, kw_splat);

@@ -7,14 +7,6 @@ require '-test-/io_buffer'
 require "-test-/memory_view"
 
 class TestIOBuffer < Test::Unit::TestCase
-  experimental = Warning[:experimental]
-  begin
-    Warning[:experimental] = false
-    IO::Buffer.new(0)
-  ensure
-    Warning[:experimental] = experimental
-  end
-
   def assert_negative(value)
     assert(value < 0, "Expected #{value} to be negative!")
   end
@@ -25,6 +17,10 @@ class TestIOBuffer < Test::Unit::TestCase
 
   def test_version
     assert_equal 4, IO::Buffer::VERSION
+  end
+
+  def test_no_experimental_warning
+    assert_in_out_err(["-W:experimental"], "IO::Buffer.new(1); IO::Buffer.for('test')", [], [])
   end
 
   def test_buffer_and_slice_share_view_interface
@@ -2312,6 +2308,28 @@ class TestIOBuffer < Test::Unit::TestCase
         assert_equal "Jello World", buffer.get_string
 
         # It was not changed because the mapping was private:
+        file.seek(0)
+        assert_equal "Hello World", file.read
+      ensure
+        buffer&.free
+      end
+    end
+  end
+
+  def test_resize_private_file_mapping_beyond_end_of_file
+    Tempfile.create(%w"buffer .txt") do |file|
+      file.write("Hello World")
+      file.flush
+
+      buffer = IO::Buffer.map(file, nil, 0, IO::Buffer::PRIVATE)
+      begin
+        buffer.set_string("J")
+        size = IO::Buffer::PAGE_SIZE * 3
+        buffer.resize(size)
+        assert_equal size, buffer.size
+        assert_equal "Jello World", buffer.get_string(0, 11)
+        assert_equal "\0" * (size - 11), buffer.get_string(11)
+
         file.seek(0)
         assert_equal "Hello World", file.read
       ensure
