@@ -100,6 +100,24 @@ RSpec.describe "bundle install with groups" do
         expect(out).to include("Set for the current user (#{home(".bundle/config")}): [:emo]")
       end
 
+      it "excludes a group with a non-ASCII name without a UTF-8 locale" do
+        gemfile <<-G
+          source "https://gem.repo1"
+          gem "myrack"
+          group "テスト" do
+            gem "activesupport", "2.3.5"
+          end
+        G
+        env = { "LC_ALL" => "C" }
+        bundle "config set --local path vendor", env: env
+        bundle :install, env: env.merge("BUNDLE_WITHOUT" => "テスト")
+        expect(out).to include("1 gem now installed")
+
+        bundle "config set --local without テスト", env: env
+        bundle "list --name-only", env: env
+        expect(out).to eq("myrack")
+      end
+
       it "allows running application where groups where configured by a different user" do
         bundle_config "without emo"
         bundle :install
