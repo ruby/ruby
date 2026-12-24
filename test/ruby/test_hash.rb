@@ -2221,6 +2221,30 @@ class TestHashOnly < Test::Unit::TestCase
     assert_operator ObjectSpace.memsize_of(h), :<, big/10
   end
 
+  def test_memory_size_after_bulk_delete
+    require 'objspace'
+    {
+      reject!: ->(h) {h.reject! {|k, _| k >= 10}},
+      select!: ->(h) {h.select! {|k, _| k < 10}},
+      keep_if: ->(h) {h.keep_if {|k, _| k < 10}},
+      compact!: ->(h) {h.each_key {|k| h[k] = nil if k >= 10}; h.compact!},
+      shift: ->(h) {990.times {h.shift}},
+    }.each do |name, delete|
+      h = {}
+      1000.times {|i| h[i] = true}
+      big = ObjectSpace.memsize_of(h)
+      delete.call(h)
+      assert_equal 10, h.size, name
+      assert_operator ObjectSpace.memsize_of(h), :<, big/10, name
+      # the table still works after it was replaced
+      expected = name == :shift ? (990...1000).to_a : (0...10).to_a
+      assert_equal expected, h.keys, name
+      1000.times {|i| h[i] = i}
+      assert_equal 1000, h.size, name
+      assert_equal 500, h[500], name
+    end
+  end
+
   def test_wrapper
     bug9381 = '[ruby-core:59638] [Bug #9381]'
 
