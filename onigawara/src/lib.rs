@@ -16,9 +16,12 @@ pub mod compile;
 pub mod enc;
 pub mod error;
 pub mod exec;
+mod ffi;
 pub mod names;
 pub mod parser;
 mod simple;
 pub mod syntax;
 mod unicode;
 mod utf8;
+
+pub use ffi::*;

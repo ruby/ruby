@@ -16,6 +16,7 @@ capstone = "*"
 insta = "1.47.2"
 libc = "0.2"
 rand = "0.10"
+onigawara = { path = "../onigawara" }
 yjit = { path = "../yjit" }
 
 # NOTE: Development builds select a set of these via configure.ac

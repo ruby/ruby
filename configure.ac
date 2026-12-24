@@ -4096,6 +4096,19 @@ AS_CASE(["${ONIGAWARA_SUPPORT}"],
 ],
 [AC_MSG_ERROR([unknown value for --enable-onigawara: $ONIGAWARA_SUPPORT])])
 
+m4_define(available_regexp_engines, [onigmo, onigawara])
+AC_ARG_WITH(regexp-engine,
+    AS_HELP_STRING([--with-regexp-engine=ENGINE],
+        [specify default regexp engine; ENGINE is one of ]m4_join([, ],available_regexp_engines)),
+    [], [with_regexp_engine=onigmo])
+AS_CASE(["$with_regexp_engine:$ONIGAWARA_SUPPORT"],
+    [onigawara:no], [AC_MSG_ERROR([--with-regexp-engine=onigawara requires --enable-onigawara])])
+AS_CASE([$with_regexp_engine],
+m4_foreach(engine, [available_regexp_engines],
+    engine[,][AC_DEFINE_UNQUOTED(RB_DEFAULT_REGEXP_ENGINE, RB_REGEXP_ENGINE_[]AS_TR_CPP(engine)),])
+    [AC_MSG_ERROR([Unknown regexp engine: $with_regexp_engine])]
+)
+
 RUSTC_FLAGS='-g -C lto=thin -C opt-level=3 -C overflow-checks=on'
 AS_IF([test -n "${rustc_flags}"], [
     RUSTC_FLAGS="${RUSTC_FLAGS} ${rustc_flags}"
@@ -4911,6 +4924,7 @@ config_summary "install doc"         "$DOCTARGETS"
 config_summary "YJIT support"        "$YJIT_SUPPORT"
 config_summary "ZJIT support"        "$ZJIT_SUPPORT"
 config_summary "Onigawara support" "$ONIGAWARA_SUPPORT"
+config_summary "regexp engine"       "$with_regexp_engine"
 config_summary "RUSTC_FLAGS"         "$RUSTC_FLAGS"
 config_summary "man page type"       "$MANTYPE"
 config_summary "search path"         "$search_path"

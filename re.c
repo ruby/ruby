@@ -1398,7 +1398,7 @@ make_regexp(Regexp *rp, const char *s, rb_len_t len, rb_encoding *enc, int flags
 VALUE rb_cMatch;
 
 static VALUE
-match_alloc_n(VALUE klass, int num_regs)
+match_alloc_flags(VALUE klass, int num_regs, VALUE flags)
 {
     int capa = num_regs * 2;
     size_t alloc_size = offsetof(struct RMatch, as) + sizeof(OnigPosition) * capa;
@@ -1406,7 +1406,6 @@ match_alloc_n(VALUE klass, int num_regs)
         alloc_size = sizeof(struct RMatch);
     }
 
-    VALUE flags = T_MATCH;
     if (!rb_gc_size_allocatable_p(alloc_size)) {
         alloc_size = sizeof(struct RMatch);
         flags |= RMATCH_ONIG;
@@ -1417,6 +1416,12 @@ match_alloc_n(VALUE klass, int num_regs)
     memset(((char *)match) + sizeof(struct RBasic), 0, alloc_size - sizeof(struct RBasic));
     match->capa = capa;
     return (VALUE)match;
+}
+
+static VALUE
+match_alloc_n(VALUE klass, int num_regs)
+{
+    return match_alloc_flags(klass, num_regs, T_MATCH);
 }
 
 static VALUE
@@ -2714,6 +2719,31 @@ reg_onig_search(regex_t *reg, VALUE str, struct re_registers *regs, void *args_p
         ONIG_OPTION_NONE);
 }
 
+#if USE_ONIGAWARA
+/* The regexp for rb_reg_onigawara_try, or NULL if reg_prepare_re has more
+ * to do than to choose it. */
+static inline regex_t *
+reg_to_try(VALUE re, VALUE str)
+{
+    if (!FL_TEST_RAW(re, RREGEXP_INITIALIZED) || RSTRING_LEN(str) > 4096) return NULL;
+    regex_t *reg = RREGEXP_PTR(re);
+    if (!RB_REG_ONIGAWARA_P(reg)) return NULL;
+    const int enc = rb_enc_to_index(reg->enc);
+    int cr = ENC_CODERANGE(str);
+    if (cr == ENC_CODERANGE_UNKNOWN) cr = rb_enc_str_coderange(str);
+    switch (cr) {
+      case ENC_CODERANGE_7BIT:
+        if (enc == rb_usascii_encindex() || enc == rb_utf8_encindex()) return reg;
+        break;
+      case ENC_CODERANGE_VALID:
+        if (ENCODING_GET(str) != rb_utf8_encindex() || (RBASIC(re)->flags & REG_ENCODING_NONE)) break;
+        if (enc == rb_utf8_encindex()) return reg;
+        return reg_find_encoding(RUBY_ATOMIC_PTR_LOAD(RREGEXP(re)->variants), rb_utf8_encoding());
+    }
+    return NULL;
+}
+#endif
+
 /* returns byte offset */
 static rb_len_t
 rb_reg_search_set_match(VALUE re, VALUE str, rb_len_t pos, int reverse, int set_backref_str, VALUE *set_match)
@@ -2744,7 +2774,18 @@ rb_reg_search_set_match(VALUE re, VALUE str, rb_len_t pos, int reverse, int set_
         .end = buf + cap,
     };
 
-    OnigPosition result = rb_reg_onig_match(re, str, reg_onig_search, &args, &regs);
+    OnigPosition result = ONIGERR_INVALID_ARGUMENT;
+#if USE_ONIGAWARA
+    regex_t *reg = reverse ? NULL : reg_to_try(re, str);
+    if (reg) {
+        regs.num_regs = n;
+        onig_region_clear(&regs);
+        result = rb_reg_onigawara_try(reg, str, pos, &regs);
+    }
+#endif
+    if (result == ONIGERR_INVALID_ARGUMENT) {
+        result = rb_reg_onig_match(re, str, reg_onig_search, &args, &regs);
+    }
 
     if (result == ONIG_MISMATCH) {
         ALLOCV_END(regs_buf);
@@ -4940,6 +4981,33 @@ reg_match_pos(VALUE re, VALUE *strp, rb_len_t pos, VALUE* set_match)
         }
         pos = rb_str_offset(str, pos);
     }
+#if USE_ONIGAWARA
+    regex_t *reg = pos == 0 && RREGEXP_PTR(re)->num_mem < ONIG_NREGION ? reg_to_try(re, str) : NULL;
+    if (reg) {
+        const int n = RREGEXP_PTR(re)->num_mem + 1;
+        OnigPosition offsets[2 * ONIG_NREGION];
+        memset(offsets, -1, sizeof(offsets));
+        OnigRegion regs = { .allocated = n, .num_regs = n, .beg = offsets, .end = offsets + n };
+        OnigPosition result = rb_reg_onigawara_try(reg, str, 0, &regs);
+        if (result == ONIG_MISMATCH) {
+            rb_backref_set(Qnil);
+            return result;
+        }
+        if (result >= 0) {
+            VALUE frozen = rb_str_new4(str);
+            VALUE existing = set_match ? Qnil : rb_backref_get();
+            VALUE match = set_match ? match_alloc_flags(rb_cMatch, n, T_MATCH | MATCH_BUSY)
+                                    : match_alloc_or_reuse(existing, n);
+            match_set_regs(match, n, regs.beg, regs.end);
+            RB_OBJ_WRITE(match, &RMATCH(match)->str, frozen);
+            if (RMATCH(match)->regexp != re) RB_OBJ_WRITE(match, &RMATCH(match)->regexp, re);
+            if (!RBASIC_CLASS(match)) rb_obj_reveal(match, rb_cMatch);
+            if (match != existing) rb_backref_set(match);
+            if (set_match) *set_match = match;
+            return result;
+        }
+    }
+#endif
     rb_len_t result = rb_reg_search_set_match(re, str, pos, 0, 1, set_match);
     if (result >= 0 && set_match) rb_match_busy(*set_match);
     return result;
@@ -5193,6 +5261,13 @@ rb_reg_match_p(VALUE re, VALUE str, rb_len_t pos)
         .range = RSTRING_LEN(str),
     };
 
+#if USE_ONIGAWARA
+    regex_t *reg = reg_to_try(re, str);
+    if (reg) {
+        OnigPosition result = rb_reg_onigawara_try(reg, str, pos, NULL);
+        if (result != ONIGERR_INVALID_ARGUMENT) return RBOOL(result != ONIG_MISMATCH);
+    }
+#endif
     return rb_reg_onig_match(re, str, reg_onig_search, &args, NULL) == ONIG_MISMATCH ? Qfalse : Qtrue;
 }
 
@@ -6022,6 +6097,11 @@ rb_reg_timeout_p(regex_t *reg, void *end_time_)
             // no per-object timeout.
             timelimit = rb_reg_match_time_limit;
         }
+#if USE_ONIGAWARA
+        if (!timelimit && RB_REG_ONIGAWARA_P(reg)) {
+            timelimit = rb_sec2hrtime(5);
+        }
+#endif
 
         if (timelimit) {
             *end_time = rb_hrtime_add(timelimit, rb_hrtime_now());
@@ -6130,6 +6210,8 @@ Init_Regexp(void)
     onigenc_set_default_encoding(ONIG_ENCODING_ASCII);
     onig_set_warn_func(re_warn);
     onig_set_verb_warn_func(re_warn);
+    /* Set up the configured default as --regexp-engine would. */
+    rb_reg_default_engine_set(rb_reg_default_engine());
 
     rb_define_virtual_variable("$~", get_LAST_MATCH_INFO, match_setter);
     rb_define_virtual_variable("$&", last_match_getter, 0);
