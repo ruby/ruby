@@ -10,6 +10,9 @@
 static const union {
     unsigned char binary[<%= bin.bytesize %>];
     uint32_t align_as_ibf_header;
+#if !UNALIGNED_WORD_ACCESS
+    VALUE align_as_value;
+#endif
 } <%= feature %>_builtin = {
     .binary = {
 %     bin                    \
