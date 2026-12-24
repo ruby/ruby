@@ -50,7 +50,7 @@ RSpec.describe Bundler::Settings do
 
   it "matches the valid group names in a list with an invalid one without a UTF-8 locale" do
     settings.temporary(without: "テスト:caf\xE9".b) do
-      expect(settings[:without]).to eq([:テスト, "caf\xE9".b.to_sym])
+      expect(settings[:without]).to eq([:テスト, :"caf\uFFFD"])
     end
   end
 

@@ -723,11 +723,9 @@ module Bundler
       return [] unless value
       value.tr(" ", ":").split(":").map do |name|
         # These are group names, compared with the UTF-8 ones in the Gemfile.
-        # Without a UTF-8 locale, ENV and the config give BINARY.
-        if name.encoding == Encoding::BINARY
-          utf8 = name.dup.force_encoding(Encoding::UTF_8)
-          name = utf8 if utf8.valid_encoding?
-        end
+        # Without a UTF-8 locale, ENV and the config give BINARY. A name that
+        # is not valid UTF-8 matches no group, but must not raise here.
+        name = name.dup.force_encoding(Encoding::UTF_8).scrub if name.encoding == Encoding::BINARY
         name.to_sym
       end
     end
