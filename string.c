@@ -173,16 +173,23 @@ VALUE rb_cSymbol;
     }\
 } while (0)
 
+/* A shareable root may be read by other Ractors: write its flags only if they change. */
+#define STR_SET_BORROWED(root) do { \
+    if (RBASIC_CLASS(root) == 0 && !FL_TEST_RAW((root), STR_BORROWED)) \
+        FL_SET_RAW((root), STR_BORROWED); \
+} while (0)
+
 #define STR_SET_SHARED(str, shared_str) do { \
     if (!FL_TEST(str, STR_FAKESTR)) { \
         RUBY_ASSERT(RSTRING_PTR(shared_str) <= RSTRING_PTR(str)); \
         RUBY_ASSERT(RSTRING_PTR(str) <= RSTRING_PTR(shared_str) + RSTRING_LEN(shared_str)); \
+        /* make_shareable marks the root shareable without traversing it */ \
+        RUBY_ASSERT(str_ractor_shareable_root_p(shared_str)); \
         RB_OBJ_WRITE((str), &RSTRING(str)->as.heap.aux.shared, (shared_str)); \
         FL_SET((str), STR_SHARED); \
         rb_gc_register_pinning_obj(str); \
         if (!FL_TEST_RAW((shared_str), STR_SHARED_ROOT)) FL_SET((shared_str), STR_SHARED_ROOT); \
-        if (RBASIC_CLASS((shared_str)) == 0) /* for CoW-friendliness */ \
-            FL_SET_RAW((shared_str), STR_BORROWED); \
+        STR_SET_BORROWED(shared_str); /* for CoW-friendliness */ \
     } \
 } while (0)
 
@@ -333,6 +340,8 @@ STR_EMBEDDABLE_P(rb_len_t len, rb_len_t termlen)
 static VALUE str_replace_shared_without_enc(VALUE str2, VALUE str);
 static VALUE str_new_frozen(VALUE klass, VALUE orig);
 static VALUE str_new_frozen_buffer(VALUE klass, VALUE orig, int copy_encoding);
+static VALUE str_ractor_shareable_root(VALUE str);
+static bool str_ractor_shareable_root_p(VALUE str);
 static VALUE str_new_static(VALUE klass, const char *ptr, rb_len_t len, int encindex);
 static VALUE str_new(VALUE klass, const char *ptr, rb_len_t len);
 static void str_make_independent_expand(VALUE str, rb_len_t len, rb_len_t expand, const int termlen);
@@ -1635,7 +1644,7 @@ str_replace_shared_without_enc(VALUE str2, VALUE str)
             RSTRING_GETMEM(str, ptr, len);
         }
         else {
-            root = rb_str_new_frozen(str);
+            root = str_ractor_shareable_root(rb_str_new_frozen(str));
             RSTRING_GETMEM(root, ptr, len);
         }
         RUBY_ASSERT(OBJ_FROZEN(root));
@@ -1859,6 +1868,92 @@ heap_str_make_shared(VALUE klass, VALUE orig, int termlen)
     return str;
 }
 
+static int
+str_ractor_unshareable_ivar_i(ID key, VALUE val, st_data_t arg)
+{
+    if (RB_SPECIAL_CONST_P(val) || RB_OBJ_SHAREABLE_P(val)) return ST_CONTINUE;
+    *(bool *)arg = true;
+    return ST_STOP;
+}
+
+/* make_shareable marks a shared root without traversing it, so it needs no unshareable ivars.
+ * (An encoding index >= ENCODING_INLINE_MAX is an Integer ivar.) */
+static bool
+str_ractor_shareable_root_p(VALUE str)
+{
+    if (RB_OBJ_SHAREABLE_P(str) || LIKELY(!rb_obj_shape_has_ivars(str))) {
+        return true;
+    }
+    else {
+        bool unshareable = false;
+        rb_ivar_foreach(str, str_ractor_unshareable_ivar_i, (st_data_t)&unshareable);
+        return !unshareable;
+    }
+}
+
+/* Returns a root for frozen str that satisfies str_ractor_shareable_root_p.  Otherwise str's ptr
+ * stays: its heap buffer goes to a new hidden root, or an embedded str is copied.
+ * The hidden root is ASCII-8BIT (termlen 1) like tmp_frozen ones: an encoding index
+ * >= ENCODING_INLINE_MAX would need an ivar on a klass-0 object. */
+static VALUE
+str_ractor_shareable_root(VALUE str)
+{
+    RUBY_ASSERT(OBJ_FROZEN_RAW(str));
+
+    VALUE root;
+    if (str_ractor_shareable_root_p(str)) {
+        root = str;
+    }
+    else {
+        RUBY_ASSERT(!STR_SHARED_P(str));
+        RUBY_ASSERT(!FL_TEST_RAW(str, STR_SHARED_ROOT));
+
+        if (STR_EMBED_P(str)) {
+            const rb_len_t len = RSTRING_LEN(str);
+            const int termlen = TERM_LEN(str);
+            root = str_alloc_heap(0);
+            RSTRING(root)->as.heap.ptr = str_heap_alloc_buffer(len, termlen);
+            memcpy(RSTRING(root)->as.heap.ptr, RSTRING_PTR(str), len + termlen);
+            RSTRING(root)->as.heap.aux.capa = len + termlen - 1;
+            STR_SET_LEN(root, len);
+        }
+        else {
+            root = heap_str_make_shared(0, str, 1);
+        }
+        OBJ_FREEZE(root);
+    }
+    return root;
+}
+
+/* Called before str is marked shareable.  Keeps str's buffer (C code may hold the
+ * RSTRING_PTR of a frozen string) by marking its shared root shareable too. */
+void
+rb_str_prepare_ractor_shareable(VALUE str)
+{
+    if (!str_dependent_p(str) || FL_TEST_RAW(str, STR_SHARED_ROOT)) {
+        /* owns its buffer, or is a shared root itself */
+    }
+    else if (!STR_SHARED_P(str)) {
+        /* STR_NOFREE: the buffer belongs to no object */
+    }
+    else {
+        const VALUE root = RSTRING(str)->as.heap.aux.shared;
+        RUBY_ASSERT(OBJ_FROZEN_RAW(root));
+
+        if (RB_OBJ_SHAREABLE_P(root)) {
+            /* already marked */
+        }
+        else if (UNLIKELY(!str_ractor_shareable_root_p(root))) {
+            rb_bug("rb_str_prepare_ractor_shareable: shared root has unshareable ivars: %s", rb_obj_info(root));
+        }
+        else {
+            /* other Ractors set it otherwise, racing with the owner's flag writes */
+            STR_SET_BORROWED(root);
+            RB_OBJ_SET_SHAREABLE(root);
+        }
+    }
+}
+
 static VALUE
 str_new_frozen_buffer(VALUE klass, VALUE orig, int copy_encoding)
 {
@@ -1891,8 +1986,7 @@ str_new_frozen_buffer(VALUE klass, VALUE orig, int copy_encoding)
                 STR_SET_LEN(str, RSTRING_LEN(str) - (ofs + rest));
             }
             else {
-                if (RBASIC_CLASS(shared) == 0)
-                    FL_SET_RAW(shared, STR_BORROWED);
+                STR_SET_BORROWED(shared);
                 return shared;
             }
         }
@@ -2174,10 +2268,14 @@ str_duplicate_setup_heap(VALUE klass, VALUE str, VALUE dup)
         root = str = str_new_frozen(klass, str);
         flags = FL_TEST_RAW(str, flag_mask);
     }
+    else {
+        root = str_ractor_shareable_root(str);
+    }
     RUBY_ASSERT(!STR_SHARED_P(root));
     RUBY_ASSERT(RB_OBJ_FROZEN_RAW(root));
 
-    RSTRING(dup)->as.heap.ptr = RSTRING_PTR(str);
+    /* RSTRING_PTR(root): str_ractor_shareable_root may have copied an embedded str */
+    RSTRING(dup)->as.heap.ptr = STR_SHARED_P(str) ? RSTRING_PTR(str) : RSTRING_PTR(root);
     FL_SET_RAW(dup, RSTRING_NOEMBED);
     STR_SET_SHARED(dup, root);
     flags |= RSTRING_NOEMBED | STR_SHARED;
@@ -3692,7 +3790,7 @@ str_keep_buffer(VALUE str)
     if (STR_EMBED_P(str) || FL_TEST_RAW(str, STR_NOFREE)) return Qfalse;
     if (STR_SHARED_P(str)) {
         const VALUE shared = RSTRING(str)->as.heap.aux.shared;
-        if (RBASIC_CLASS(shared) == 0) FL_SET_RAW(shared, STR_BORROWED);
+        STR_SET_BORROWED(shared);
         return shared;
     }
     const VALUE root = heap_str_make_shared(0, str, TERM_LEN(str));
