@@ -6228,20 +6228,22 @@ static int
 wstati128(const WCHAR *path, struct stati128 *st, BOOL lstat)
 {
     WCHAR *buf1;
-    int ret, size;
-    VALUE v;
+    int ret, size, e;
 
     if (!path || !st) {
         errno = EFAULT;
         return -1;
     }
     size = lstrlenW(path) + 2;
-    buf1 = ALLOCV_N(WCHAR, v, size);
+    buf1 = malloc(size * sizeof(WCHAR));
+    if (!buf1) return -1;
     if (!(path = name_for_stat(buf1, path)))
-        return -1;
-    ret = winnt_stat(path, st, lstat);
-    if (v)
-        ALLOCV_END(v);
+        ret = -1;
+    else
+        ret = winnt_stat(path, st, lstat);
+    e = errno;
+    free(buf1);
+    errno = e;
 
     return ret;
 }
