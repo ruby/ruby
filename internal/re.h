@@ -65,7 +65,20 @@ RMATCH_NREGS(VALUE match)
 VALUE rb_reg_s_alloc(VALUE klass);
 VALUE rb_reg_compile(VALUE str, int options, const char *sourcefile, int sourceline);
 VALUE rb_reg_check_preprocess(VALUE);
-rb_len_t rb_reg_search0(VALUE, VALUE, rb_len_t, int, int, VALUE *);
+#if USE_ONIGAWARA
+struct rb_reg_batch {
+    OnigPosition beg[16], end[16];
+};
+VALUE rb_reg_batch_match(VALUE re, VALUE subject, OnigPosition beg, OnigPosition end);
+int rb_reg_search_batch(VALUE re, VALUE str, rb_len_t start, struct rb_reg_batch *batch);
+#endif
+struct rb_reg_search_cache {
+    VALUE subject;
+    VALUE bits;
+    const void *reg;
+    size_t size;
+};
+rb_len_t rb_reg_search0(VALUE, VALUE, rb_len_t, int, int, VALUE *, struct rb_reg_search_cache *);
 VALUE rb_reg_match_data(VALUE re, VALUE str);
 VALUE rb_reg_match_p(VALUE re, VALUE str, rb_len_t pos);
 VALUE rb_reg_regsub_match(VALUE str, VALUE src, VALUE match);

@@ -5170,7 +5170,7 @@ onig_search_gpos(regex_t* reg, const UChar* str, const UChar* end,
 
 #if USE_ONIGAWARA
   if (RB_REG_ONIGAWARA_P(reg))
-    return rb_reg_onigawara_search(reg, str, end, global_pos, start, range, region, option);
+    return rb_reg_onigawara_search(reg, str, end, global_pos, start, range, region, option, NULL);
 #endif
 
   if (region) {
