@@ -803,6 +803,7 @@ rb_reg_trailing_comment_start(const UChar *ptr, rb_len_t len, rb_encoding *enc, 
         else if (c == '(') {
             const char *q = p;
             int next_extended = extended, negative = 0, has_option = 0;
+            bool option_allowed = true;
             if (q < end && NEXT(q) == '?' && q < end) {
                 c = NEXT(q);
                 if (c == '#') {
@@ -812,27 +813,42 @@ rb_reg_trailing_comment_start(const UChar *ptr, rb_len_t len, rb_encoding *enc, 
                     }
                     continue;
                 }
-                do {
-                    if (c == '-') {
-                        negative = 1;
+                if (c == '<' && q < end) {
+                    const char *r = q;
+                    switch (NEXT(r)) {
+                      case '=': case '!': option_allowed = false; break;
+                      default:
+                        while (r < end && NEXT(r) != '>');
+                        p = r;
                     }
-                    else if (c == 'x') {
-                        next_extended = !negative;
-                    }
-                    else if (!embeddable_option_p(c, negative)) {
-                        break;
-                    }
-                    has_option = 1;
-                } while (q < end && (c = NEXT(q), 1));
-                if (c == ':') {
+                }
+                else if (c == '\'') {
+                    while (q < end && NEXT(q) != '\'');
                     p = q;
                 }
-                else if (/*'(' '?'...*/ c == ')' && has_option) {
-                    p = q;
-                    extended = next_extended;
-                    continue;
+                if (option_allowed) {
+                    do {
+                        if (c == '-') {
+                            negative = 1;
+                        }
+                        else if (c == 'x') {
+                            next_extended = !negative;
+                        }
+                        else if (!embeddable_option_p(c, negative)) {
+                            break;
+                        }
+                        has_option = 1;
+                    } while (q < end && (c = NEXT(q), 1));
+                    if (c == ':') {
+                        p = q;
+                    }
+                    else if (/*'(' '?'...*/ c == ')' && has_option) {
+                        p = q;
+                        extended = next_extended;
+                        continue;
+                    }
+                    else next_extended = extended; /* (? ... ) */
                 }
-                else next_extended = extended; /* (? ... ) */
             }
             if (ngroups > max_groups)
                 rb_raise(rb_eRegexpError, "too many open parentheses");
