@@ -550,13 +550,6 @@ class TestGemSafeYAML < Gem::TestCase
     assert_equal({}, Gem::YAMLSerializer.load("\uFEFF"))
   end
 
-  def test_load_reads_non_ascii_us_ascii_source_as_utf8
-    result = Gem::YAMLSerializer.load("BUNDLE_PATH: /♥/vendor\n".dup.force_encoding(Encoding::US_ASCII))
-
-    assert_equal({ "BUNDLE_PATH" => "/♥/vendor" }, result)
-    assert_equal Encoding::UTF_8, result["BUNDLE_PATH"].encoding
-  end
-
   def test_load_returns_hash_for_flow_empty_hash
     # yaml_dump({}) produces "--- {}\n"
     result = yaml_load("--- {}\n")

@@ -51,11 +51,6 @@ module Gem
         raise TypeError, "no implicit conversion of nil into String" if source.nil?
 
         source = strip_bom(source)
-        # Without a UTF-8 locale, files are read as US-ASCII. YAML is UTF-8, as
-        # Psych assumes too.
-        if source.encoding == Encoding::US_ASCII && !source.valid_encoding?
-          source = source.dup.force_encoding(Encoding::UTF_8)
-        end
         # Keep trailing empty lines, which a block scalar with keep chomping
         # ("|+") preserves, but not the empty string after the final line
         # break.

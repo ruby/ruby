@@ -1523,6 +1523,38 @@ RSpec.describe "bundle install with gem sources" do
       bundle "exec ruby -e 'puts Gem.loaded_specs[%q(mygem)].version'", dir: app_path
       expect(out).to eq("1.0")
     end
+
+    it "works with a relative path without a UTF-8 locale" do
+      ENV["LC_ALL"] = "C"
+
+      bundle "config set --local path vendor/♥", dir: app_path
+
+      install_gemfile app_path.join("Gemfile"), <<~G, dir: app_path
+        source "https://gem.repo4"
+        gem "mygem", "1.0"
+      G
+      expect(app_path.join("vendor/♥", Bundler.ruby_scope, "gems/mygem-1.0")).to be_directory
+    end
+
+    it "keeps the installed gems when clean is set without a UTF-8 locale" do
+      ENV["LC_ALL"] = "C"
+
+      build_git "foo", "1.0"
+
+      bundle "config set --local path #{app_path}/vendor/bundle", dir: app_path
+      bundle "config set --local clean true", dir: app_path
+
+      install_gemfile app_path.join("Gemfile"), <<~G, dir: app_path
+        source "https://gem.repo4"
+        gem "mygem", "1.0"
+        gem "foo", :git => "#{lib_path("foo-1.0")}"
+      G
+      bundle "clean", dir: app_path
+
+      bundle_path = app_path.join("vendor/bundle", Bundler.ruby_scope)
+      expect(bundle_path.join("gems/mygem-1.0")).to be_directory
+      expect(bundle_path.join("bundler/gems").children.size).to eq(1)
+    end
   end
 
   context "after installing with --standalone" do

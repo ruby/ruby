@@ -257,6 +257,19 @@ RSpec.describe "bundler plugin install" do
       plugin_should_be_installed("ga-plugin")
       expect(local_plugin_gem("foo-1.0")).not_to be_directory
     end
+
+    it "installs a second plugin from a non-ASCII path without a UTF-8 locale" do
+      env = { "LC_ALL" => "C" }
+
+      %w[path_plugin other_plugin].each do |name|
+        build_lib name, path: lib_path("♥/#{name}") do |s|
+          s.write "plugins.rb"
+        end
+        bundle "plugin install #{name} --path #{lib_path("♥/#{name}")}", env: env
+      end
+
+      plugin_should_be_installed("path_plugin", "other_plugin")
+    end
   end
 
   context "Gemfile eval" do

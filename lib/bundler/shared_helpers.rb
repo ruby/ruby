@@ -127,6 +127,16 @@ module Bundler
       raise GenericSystemCallError.new(e, "There was an error #{[:create, :write].include?(action) ? "creating" : "accessing"} `#{path}`.")
     end
 
+    # Without a UTF-8 locale, Ruby tags non-ASCII strings from ENV, ARGV and
+    # Dir.pwd as BINARY, but leaves what it reads from a file as invalid
+    # US-ASCII. Tag the content like the others, so that a path in it can be
+    # parsed, compared and joined with them.
+    def read_in_env_encoding(path)
+      content = path.read
+      content.force_encoding(Encoding::BINARY) if content.encoding == Encoding::US_ASCII && !content.valid_encoding?
+      content
+    end
+
     def feature_deprecated!(message)
       return unless prints_major_deprecations?
 
@@ -355,12 +365,8 @@ module Bundler
 
     def set_path
       validate_bundle_path
-      path = ENV["PATH"] || ""
-      bin_path = "#{Bundler.bundle_path}/bin"
-      # Without a UTF-8 locale, a non-ASCII bundle path read from the config is
-      # UTF-8 while ENV is not
-      bin_path.force_encoding(path.encoding) unless Encoding.compatible?(path, bin_path)
-      paths = path.split(File::PATH_SEPARATOR).unshift(bin_path)
+      paths = (ENV["PATH"] || "").split(File::PATH_SEPARATOR)
+      paths.unshift "#{Bundler.bundle_path}/bin"
       Bundler::SharedHelpers.set_env "PATH", paths.uniq.join(File::PATH_SEPARATOR)
     end
 

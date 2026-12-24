@@ -169,7 +169,7 @@ module Bundler
           valid_file = index_f&.exist? && !index_f.size.zero?
           break unless valid_file
 
-          data = index_f.read
+          data = SharedHelpers.read_in_env_encoding(index_f)
 
           require_relative "../../rubygems/yaml_serializer/core"
           loaded = Gem::YAMLSerializer.load(data) || {}
@@ -211,8 +211,10 @@ module Bundler
         SharedHelpers.filesystem_access(index_file.dirname, :create) do |dir|
           FileUtils.mkdir_p(dir)
         end
+        # Dump first, so that a failure does not leave the file truncated.
+        content = Gem::YAMLSerializer.dump(index)
         SharedHelpers.filesystem_access(index_file) do |index_f|
-          File.open(index_f, "w") {|f| f.puts Gem::YAMLSerializer.dump(index) }
+          File.open(index_f, "w") {|f| f.puts content }
         end
       end
 
