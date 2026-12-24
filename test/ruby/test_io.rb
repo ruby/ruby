@@ -3789,6 +3789,39 @@ __END__
   end if /x86_64-linux/ =~ RUBY_PLATFORM and # A binary form of struct flock depend on platform
     [nil].pack("p").bytesize == 8 # unless x32 platform.
 
+  def test_fcntl_arg_modified_while_waiting
+    Tempfile.create(self.class.name) do |f|
+      r, w = IO.pipe
+      pid = fork do
+        r.close
+        lock = [Fcntl::F_WRLCK, IO::SEEK_SET, 0, 12, 34, 0].pack("s!s!i!L!L!i!")
+        f.fcntl Fcntl::F_SETLKW, lock
+        w.syswrite "."
+        sleep
+      end
+      w.close
+      assert_equal ".", r.read(1)
+      r.close
+
+      lock = [Fcntl::F_WRLCK, IO::SEEK_SET, 0, 12, 34, 0].pack("s!s!i!L!L!i!")
+      th = Thread.new { f.fcntl Fcntl::F_SETLKW, lock }
+      Thread.pass until th.stop?
+      assert_raise(RuntimeError) { lock.clear }
+
+      Process.kill :TERM, pid
+      Process.waitpid2(pid)
+      pid = nil
+      assert_equal(0, th.value)
+      assert_equal("", lock.clear)
+    ensure
+      th&.kill&.join
+      if pid
+        Process.kill :TERM, pid
+        Process.waitpid2(pid)
+      end
+    end
+  end if /x86_64-linux/ =~ RUBY_PLATFORM and [nil].pack("p").bytesize == 8
+
   def test_fcntl_lock_freebsd
     start = 12
     len = 34
