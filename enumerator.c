@@ -1227,10 +1227,8 @@ append_method_args(VALUE eargs, VALUE str, VALUE default_args)
                 if (all_key) kwds = argv[--argc];
             }
 
-            while (argc--) {
-                VALUE arg = *argv++;
-
-                rb_str_append(str, rb_inspect(arg));
+            for (rb_len_t i = 0; i < argc; i++) {
+                rb_str_append(str, rb_inspect(rb_ary_entry(eargs, i)));
                 rb_str_buf_cat2(str, ", ");
             }
             if (!NIL_P(kwds)) {
