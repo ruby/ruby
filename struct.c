@@ -1100,26 +1100,25 @@ rb_struct_each(VALUE s)
 }
 
 /*
+ *  :markup: markdown
+ *
  *  call-seq:
- *    each_pair {|(name, value)| ... } -> self
+ *    each_pair {|name, value| ... } -> self
  *    each_pair -> enumerator
  *
- *  Calls the given block with each member name/value pair; returns +self+:
+ *  With a block given, calls the block with each name/value pair:
  *
- *    Customer = Struct.new(:name, :address, :zip) # => Customer
- *    joe = Customer.new("Joe Smith", "123 Maple, Anytown NC", 12345)
- *    joe.each_pair {|(name, value)| p "#{name} => #{value}" }
+ *  ```
+ *  # Struct for URL query elements.
+ *  Query = Struct.new(:page, :per_page, :sort, :order)
+ *  query = Query.new(*%w[2, 20, date, desc])
+ *  # => #<struct Query page="2,", per_page="20,", sort="date,", order="desc">
+ *  # Form query string.
+ *  query.each_pair.map { |name, value| "#{name}=#{value}" }.join('&')
+ *  # => "page=2,&per_page=20,&sort=date,&order=desc"
+ *  ```
  *
- *  Output:
- *
- *    "name => Joe Smith"
- *    "address => 123 Maple, Anytown NC"
- *    "zip => 12345"
- *
- *  Returns an Enumerator if no block is given.
- *
- *  Related: #each.
- *
+ *  With no block given, returns an Enumerator.
  */
 
 static VALUE
