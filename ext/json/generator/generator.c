@@ -898,7 +898,7 @@ static inline bool valid_json_string_p(VALUE str)
 NOINLINE(static) VALUE convert_invalid_encoding(struct generate_json_data *data, VALUE str, bool as_json_called, bool is_key)
 {
     if (!as_json_called && data->state->strict && RTEST(data->state->as_json)) {
-        VALUE coerced_str = json_call_as_json(data->state, str, Qfalse);
+        VALUE coerced_str = json_call_as_json(data->state, str, is_key ? Qtrue : Qfalse);
         if (coerced_str != str) {
             if (RB_TYPE_P(coerced_str, T_STRING)) {
                 if (!valid_json_string_p(coerced_str)) {

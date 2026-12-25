@@ -251,6 +251,25 @@ class JSONCoderTest < Test::Unit::TestCase
     assert_equal 2, calls
   end
 
+  def test_json_coder_invalid_encoding_is_key
+    calls = []
+    coder = JSON::Coder.new do |object, is_key|
+      calls << is_key
+      is_key ? object.unpack1("H*") : object.bytes
+    end
+
+    assert_equal '{"ff":1}', coder.dump({ "\xFF" => 1 })
+    assert_equal [true], calls
+
+    calls.clear
+    assert_equal "[254]", coder.dump("\xFE")
+    assert_equal [false], calls
+
+    calls.clear
+    assert_equal '{"e9":1}', coder.dump({ "\xE9".dup.force_encoding(Encoding::ISO_8859_1) => 1 })
+    assert_equal [true], calls
+  end
+
   def test_json_coder_symbol_invalid_encoding
     symbol = "\xFF".b.to_sym
 
