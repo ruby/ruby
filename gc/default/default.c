@@ -13149,11 +13149,19 @@ gc_verify_internal_consistency_m(VALUE dummy)
  *  When enabled, the compactor will execute on every major collection.
  *
  *  Enabling compaction will degrade performance on major collections.
+ *
+ *  Automatic compaction is experimental and intended for debugging.
+ *  Enabling it emits a warning in the +:experimental+ category.
  */
 static VALUE
 gc_set_auto_compact(VALUE _, VALUE v)
 {
     GC_ASSERT(GC_COMPACTION_SUPPORTED);
+
+    if (RTEST(v)) {
+        rb_category_warn(RB_WARN_CATEGORY_EXPERIMENTAL,
+                         "GC.auto_compact is experimental, and may degrade performance and stability");
+    }
 
     ruby_enable_autocompact = RTEST(v);
 

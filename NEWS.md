@@ -151,6 +151,9 @@ Note: We're only listing outstanding class updates.
       as reported by `GC.stat_heap`.  [[GH-16282]]
     * `GC.latest_gc_info(:retained_weak_references_count)` was removed.
       [[Feature #21084]]
+    * `GC.auto_compact` is now experimental.  Enabling it with
+      `GC.auto_compact = true` emits a warning in the `:experimental`
+      category.  [[Feature #22782]]
 
 * GC::Profiler
 
@@ -1194,6 +1197,7 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
 [Feature #22726]: https://bugs.ruby-lang.org/issues/22726
 [Feature #22732]: https://bugs.ruby-lang.org/issues/22732
 [Feature #22744]: https://bugs.ruby-lang.org/issues/22744
+[Feature #22782]: https://bugs.ruby-lang.org/issues/22782
 [Misc #22180]: https://bugs.ruby-lang.org/issues/22180
 [GH-15738]: https://github.com/ruby/ruby/pull/15738
 [GH-15766]: https://github.com/ruby/ruby/pull/15766
