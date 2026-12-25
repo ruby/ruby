@@ -10047,6 +10047,72 @@ fn test_profiled_proc_block_handler_does_not_retain_proc() {
 }
 
 #[test]
+fn test_profiled_operands_do_not_retain_classes() {
+    // Profile more than one call so that the profile can hold several classes
+    rb_zjit_prepare_options();
+    let num_profiles = get_option!(num_profiles);
+    set_call_threshold(CallThreshold::from(num_profiles) + 2);
+
+    assert_snapshot!(inspect("
+        class ProfiledClassParent
+          def self.profiled_class_method = 1
+          def profiled_instance_method = 1
+        end
+        def profiled_class_arg(klass) = klass
+        def profiled_class_recv(klass) = klass.profiled_class_method
+        def profiled_class_instance(obj) = obj.profiled_instance_method
+
+        def profiled_class_make
+          klass = Class.new(ProfiledClassParent)
+          profiled_class_arg(klass)
+          profiled_class_recv(klass)
+          profiled_class_instance(klass.new)
+          nil
+        end
+
+        # GC between calls so that each class dies while only the profiles reference it
+        100.times do
+          profiled_class_make
+          GC.start(full_mark: true, immediate_sweep: true)
+        end
+        4.times { GC.start(full_mark: true, immediate_sweep: true) }
+        # Allow one class kept alive by conservative stack scanning
+        ProfiledClassParent.subclasses.size <= 1
+    "), @"true");
+}
+
+#[test]
+fn test_profiled_setinstancevariable_does_not_retain_classes() {
+    // Profile more than one call so that the profile can hold several classes
+    rb_zjit_prepare_options();
+    let num_profiles = get_option!(num_profiles);
+    set_call_threshold(CallThreshold::from(num_profiles) + 2);
+
+    assert_snapshot!(inspect("
+        class ProfiledSetivarParent
+          def profiled_setivar = @profiled_setivar = 1
+        end
+
+        def profiled_setivar_make
+          obj = Class.new(ProfiledSetivarParent).new
+          obj.profiled_setivar
+          # setinstancevariable profiles the real class of a receiver with a singleton class
+          obj.singleton_class
+          obj.profiled_setivar
+          nil
+        end
+
+        100.times do
+          profiled_setivar_make
+          GC.start(full_mark: true, immediate_sweep: true)
+        end
+        4.times { GC.start(full_mark: true, immediate_sweep: true) }
+        # Allow one class kept alive by conservative stack scanning
+        ProfiledSetivarParent.subclasses.size <= 1
+    "), @"true");
+}
+
+#[test]
 fn test_profiled_singleton_class_does_not_retain_young_object() {
     assert_snapshot!(inspect("
         def profiled_singleton_send(obj) = obj.profiled_singleton_method
