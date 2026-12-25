@@ -374,10 +374,10 @@ Note: We're only listing outstanding class updates.
 
 * Socket
 
-    * On mswin, hostname resolution runs in a dedicated thread as on the
+    * On Windows, hostname resolution runs in a dedicated thread as on the
       pthread platforms.  `Addrinfo.getaddrinfo` now honors `timeout:`, and
       `Timeout`, `Thread#kill` and `Thread#raise` can stop a thread waiting
-      for it. [[GH-19553]]
+      for it. [[GH-19553]] [[GH-19921]]
 
     * When Ruby is built with `--disable-ipv6`, hostname resolution now
       returns IPv4 addresses only, and `Socket.ip_address_list` no longer
