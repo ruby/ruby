@@ -4283,6 +4283,8 @@ escape_asis:
                                                              has_property, err,
                                                              local_options, 1);
                                 if (ret < 0) return ret;
+                                /* the nested scan consumed the group's ')' */
+                                if (recurse) parens--;
                                 goto begin_scan;
                             }
                             else {
