@@ -633,6 +633,17 @@ module Spec
       128 + signal_number
     end
 
+    # Runs the block with a RecordingUI as Bundler.ui and returns that UI.
+    def record_ui(**options)
+      old_ui = Bundler.ui
+      ui = Spec::RecordingUI.new(**options)
+      Bundler.ui = ui
+      yield
+      ui
+    ensure
+      Bundler.ui = old_ui
+    end
+
     def empty_repo4
       FileUtils.rm_r gem_repo4
 

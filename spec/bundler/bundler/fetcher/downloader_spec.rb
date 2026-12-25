@@ -32,8 +32,8 @@ RSpec.describe Bundler::Fetcher::Downloader do
       let(:http_response) { Gem::Net::HTTPSuccess.new("1.1", 200, "Success") }
 
       it "should log the HTTP response code and message to debug" do
-        expect(Bundler).to receive_message_chain(:ui, :debug).with("HTTP 200 Success #{uri}")
-        subject.fetch(uri, options, counter)
+        ui = record_ui { subject.fetch(uri, options, counter) }
+        expect(ui.calls(:debug)).to eq([["HTTP 200 Success #{uri}"]])
       end
     end
 
@@ -247,16 +247,16 @@ RSpec.describe Bundler::Fetcher::Downloader do
     end
 
     it "should log the HTTP GET request to debug" do
-      expect(Bundler).to receive_message_chain(:ui, :debug).with("HTTP GET http://www.uri-to-fetch.com/api/v2/endpoint")
-      subject.request(uri, options)
+      ui = record_ui { subject.request(uri, options) }
+      expect(ui.calls(:debug)).to eq([["HTTP GET http://www.uri-to-fetch.com/api/v2/endpoint"]])
     end
 
     context "when there are credentials provided in the request" do
       let(:uri) { Gem::URI("http://username:password@www.uri-to-fetch.com/api/v2/endpoint") }
 
       it "should log the HTTP GET request to debug, without the password" do
-        expect(Bundler).to receive_message_chain(:ui, :debug).with("HTTP GET http://username@www.uri-to-fetch.com/api/v2/endpoint")
-        subject.request(uri, options)
+        ui = record_ui { subject.request(uri, options) }
+        expect(ui.calls(:debug)).to eq([["HTTP GET http://username@www.uri-to-fetch.com/api/v2/endpoint"]])
       end
     end
 
@@ -323,9 +323,10 @@ RSpec.describe Bundler::Fetcher::Downloader do
         let(:error_class) { Gem::Timeout::Error }
 
         it "should trace log the error" do
-          allow(Bundler).to receive_message_chain(:ui, :debug)
-          expect(Bundler).to receive_message_chain(:ui, :trace).with(error)
-          expect { subject.request(uri, options) }.to raise_error(Bundler::HTTPError)
+          ui = record_ui do
+            expect { subject.request(uri, options) }.to raise_error(Bundler::HTTPError)
+          end
+          expect(ui.calls(:trace)).to eq([[error]])
         end
 
         it "should raise a Bundler::HTTPError" do
