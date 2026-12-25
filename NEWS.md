@@ -644,7 +644,9 @@ Ruby 4.1 bundles RubyGems and Bundler version 4.1. See the following links for d
       `Thread.handle_interrupt` state of the creating thread.
       [[GH-17639]] [[GH-17640]]
 
-    * `Ractor.new(&method(:foo))` raises `RuntimeError`.  [[GH-19358]]
+    * `Ractor.new(&method(:foo))` raises `Ractor::IsolationError` unless the
+      receiver of the Method is shareable. It used to run the method without
+      checking the receiver.  [[Feature #22444]] [[Bug #22507]]
 
     * `Ractor.select` raises `Ractor::ClosedError` if any of the ports is
       closed and has no more messages.  [[GH-19947]]
@@ -1115,6 +1117,7 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
 [Bug #22250]: https://bugs.ruby-lang.org/issues/22250
 [Bug #22273]: https://bugs.ruby-lang.org/issues/22273
 [Bug #22276]: https://bugs.ruby-lang.org/issues/22276
+[Bug #22507]: https://bugs.ruby-lang.org/issues/22507
 [Bug #22545]: https://bugs.ruby-lang.org/issues/22545
 [Bug #22562]: https://bugs.ruby-lang.org/issues/22562
 [Feature #8948]: https://bugs.ruby-lang.org/issues/8948
@@ -1253,7 +1256,6 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
 [GH-19147]: https://github.com/ruby/ruby/pull/19147
 [GH-19185]: https://github.com/ruby/ruby/pull/19185
 [GH-19333]: https://github.com/ruby/ruby/pull/19333
-[GH-19358]: https://github.com/ruby/ruby/pull/19358
 [GH-19383]: https://github.com/ruby/ruby/pull/19383
 [GH-19476]: https://github.com/ruby/ruby/pull/19476
 [GH-19491]: https://github.com/ruby/ruby/pull/19491
