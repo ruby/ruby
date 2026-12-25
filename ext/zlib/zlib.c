@@ -1459,11 +1459,14 @@ zstream_memsize(const void *p)
 }
 
 /*
- * zstream_new stores the wrapper's own VALUE in stream.opaque so the
- * Z_NEED_DICT branch can find its way back to the Ruby object.  Nothing
- * keeps that object in PLACE, so compaction has to be told about the copy;
- * buf, input and mutex need no entry here because zstream_mark pins them
- * with the non-movable rb_gc_mark.
+ * Updates stream.opaque, which holds the owning wrapper's VALUE, when
+ * compaction moves the wrapper.  The Z_NEED_DICT branch reads that VALUE to
+ * look up the wrapper's dictionaries.  Code that overwrites the z_stream
+ * wholesale, as deflateCopy does, must set opaque back to the owning wrapper,
+ * or this passes a stale VALUE to rb_gc_location.  rb_deflate_init_copy sets
+ * it after deflateCopy returns, so a copy whose deflateCopy raised
+ * NoMemoryError keeps the original's VALUE.  buf, input and mutex need no
+ * update here because zstream_mark pins them with rb_gc_mark.
  */
 static void
 zstream_compact(void *p)
@@ -1897,6 +1900,8 @@ rb_deflate_init_copy(VALUE self, VALUE orig)
     if (err != Z_OK) {
 	raise_zlib_error(err, 0);
     }
+    /* deflateCopy copied orig's self-reference; point it back at self */
+    z1->stream.opaque = (voidpf)self;
     z1->input = NIL_P(z2->input) ? Qnil : rb_str_dup(z2->input);
     z1->buf = Qnil;
     if (!NIL_P(z2->buf)) {
