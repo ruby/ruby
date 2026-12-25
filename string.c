@@ -12659,11 +12659,12 @@ rb_str_tr_s_bang(VALUE str, VALUE src, VALUE repl)
  *  call-seq:
  *    tr_s(selector, replacements) -> new_string
  *
- *  Like String#tr, except:
+ *  Like String#tr with string arguments +selector+ and +replacements+, except:
  *
  *  - Also squeezes the modified portions of the translated string;
  *    see String#squeeze.
  *  - Returns the translated and squeezed string.
+ *  - Does not accept a hash argument.
  *
  *  Examples:
  *
