@@ -3182,6 +3182,19 @@ class TestIO < Test::Unit::TestCase
     }
   end
 
+  def test_reopen_closed_duplex_io
+    mkcdtmpdir {
+      ruby("-e", "$stdin.read") do |io|
+        io.close
+        io.reopen("new.txt", "w+")
+        io.write("hello\n")
+        io.close
+      end
+
+      assert_equal("hello\n", File.read("new.txt"))
+    }
+  end
+
   def make_tempfile_for_encoding
     t = make_tempfile
     open(t.path, "rb+:utf-8") {|f| f.puts "\u7d05\u7389bar\n"}

@@ -8861,6 +8861,11 @@ rb_io_reopen(int argc, VALUE *argv, VALUE file)
     if (fptr->fd < 0) {
         fptr->fd = rb_sysopen(fptr->pathv, oflags, 0666);
         fptr->stdio_file = 0;
+        if (fptr->tied_io_for_writing) {
+            /* already closed together with this IO */
+            fptr->tied_io_for_writing = 0;
+            rb_ivar_set(file, id_tied_io_for_writing, Qnil);
+        }
         return file;
     }
 
