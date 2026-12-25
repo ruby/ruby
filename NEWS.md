@@ -60,6 +60,11 @@ Note: We're only listing outstanding class updates.
     * `Array#pack` accepts new formats `x!` and `@!` to align the current
       offset to a byte boundary or to the ABI alignment of another
       directive. [[Feature #22185]]
+    * `Array#sort`, `Array#sort!`, `Array#sort_by!`, `Array#min`, and
+      `Array#max` now use a built-in mergesort instead of the system's
+      `qsort_r`, which is unsafe in certain cases. The order of equal
+      elements and the comparisons made, which are not guaranteed,
+      may change. [[GH-21038]] [[GH-21100]]
 
 * Dir
 
@@ -79,6 +84,15 @@ Note: We're only listing outstanding class updates.
     * `ENV.fetch_values` is added. It returns an array of values for the
       given names, raising `KeyError` for missing names unless a block is
       given. [[Feature #21781]]
+
+* Enumerable
+
+    * `Enumerable#sort`, `Enumerable#sort_by`, `Enumerable#min`,
+      `Enumerable#max`, `Enumerable#min_by`, and `Enumerable#max_by`
+      now use a built-in mergesort instead of the system's
+      `qsort_r`, which is unsafe in certain cases. The order of equal
+      elements and the comparisons made, which are not guaranteed, may
+      change. [[GH-21038]] [[GH-21100]]
 
 * Enumerator::Lazy
 
@@ -130,10 +144,9 @@ Note: We're only listing outstanding class updates.
     * Global compaction no longer counts overlapping CPU intervals in scalar GC
       timing statistics. Profiler wall-time intervals are unchanged.
       [[GH-18976]]
-    * `GC.stat` reports new keys `:total_malloc_bytes`, `:total_free_bytes`
-      and `:collectible_wb_unprotected_objects`.  `:heap_allocatable_slots`
-      was replaced by `:heap_allocatable_bytes`.
-      [[GH-16919]] [[GH-19890]] [[GH-16508]]
+    * `GC.stat` reports the new key `:collectible_wb_unprotected_objects`.
+      `:heap_allocatable_slots` was replaced by `:heap_allocatable_bytes`.
+      [[GH-19890]] [[GH-16508]]
     * On 64-bit platforms, the default GC has 12 size pools instead of 5,
       as reported by `GC.stat_heap`.  [[GH-16282]]
     * `GC.latest_gc_info(:retained_weak_references_count)` was removed.
@@ -161,6 +174,9 @@ Note: We're only listing outstanding class updates.
       [[Feature #20163]]
 
 * IO::Buffer
+
+    * `IO::Buffer` no longer emits an experimental warning. It is still
+      experimental, and the interface may change. [[Feature #22274]]
 
     * `read`, `write`, `pread`, and `pwrite` now perform one IO operation using
       `(offset, length)`, where `length` is the maximum transfer size. Short
@@ -287,6 +303,11 @@ Note: We're only listing outstanding class updates.
       [[Feature #22010]] (also applies to Regexp)
     * `String#tr` now accept a Hash for multi-character replacement.
       [[Feature #22238]]
+    * `String#crypt` is deprecated and will be removed in Ruby 4.2.
+      You can use the string-crypt gem for a `String#crypt` that doesn't
+      warn, or preferably switch to the bcrypt or argon2 gem to use a
+      more secure password hash algorithm.
+      [[Feature #22611]]
 
 * Symbol
 
@@ -387,10 +408,10 @@ They are still available on rubygems.org and can be installed with
 
 ### The following default gems are updated.
 
-* RubyGems 4.1.2
-  * 4.0.3 to [v4.0.4][RubyGems-v4.0.4], [v4.0.5][RubyGems-v4.0.5], [v4.0.6][RubyGems-v4.0.6], [v4.0.7][RubyGems-v4.0.7], [v4.0.8][RubyGems-v4.0.8], [v4.0.9][RubyGems-v4.0.9], [v4.0.10][RubyGems-v4.0.10], [v4.0.11][RubyGems-v4.0.11], [v4.0.12][RubyGems-v4.0.12], [v4.0.13][RubyGems-v4.0.13], [v4.0.14][RubyGems-v4.0.14], [v4.0.15][RubyGems-v4.0.15], [v4.0.16][RubyGems-v4.0.16], [v4.0.17][RubyGems-v4.0.17], [v4.0.18][RubyGems-v4.0.18], [v4.0.19][RubyGems-v4.0.19], [v4.0.20][RubyGems-v4.0.20], [v4.0.21][RubyGems-v4.0.21], [v4.0.22][RubyGems-v4.0.22], [v4.0.23][RubyGems-v4.0.23], [v4.0.24][RubyGems-v4.0.24], [v4.0.25][RubyGems-v4.0.25], [v4.1.0.beta1][RubyGems-v4.1.0.beta1], [v4.1.0.beta2][RubyGems-v4.1.0.beta2], [v4.1.0.beta3][RubyGems-v4.1.0.beta3], [v4.1.0][RubyGems-v4.1.0], [v4.1.1][RubyGems-v4.1.1], [v4.1.2][RubyGems-v4.1.2]
-* bundler 4.1.2
-  * 4.0.3 to [v4.0.4][bundler-v4.0.4], [v4.0.5][bundler-v4.0.5], [v4.0.6][bundler-v4.0.6], [v4.0.7][bundler-v4.0.7], [v4.0.8][bundler-v4.0.8], [v4.0.9][bundler-v4.0.9], [v4.0.10][bundler-v4.0.10], [v4.0.11][bundler-v4.0.11], [v4.0.12][bundler-v4.0.12], [v4.0.13][bundler-v4.0.13], [v4.0.14][bundler-v4.0.14], [v4.0.15][bundler-v4.0.15], [v4.0.16][bundler-v4.0.16], [v4.0.17][bundler-v4.0.17], [v4.0.18][bundler-v4.0.18], [v4.0.19][bundler-v4.0.19], [v4.0.20][bundler-v4.0.20], [v4.0.21][bundler-v4.0.21], [v4.0.22][bundler-v4.0.22], [v4.0.23][bundler-v4.0.23], [v4.0.24][bundler-v4.0.24], [v4.0.25][bundler-v4.0.25], [v4.1.0.beta1][bundler-v4.1.0.beta1], [v4.1.0.beta2][bundler-v4.1.0.beta2], [v4.1.0.beta3][bundler-v4.1.0.beta3], [v4.1.0][bundler-v4.1.0], [v4.1.1][bundler-v4.1.1], [v4.1.2][bundler-v4.1.2]
+* RubyGems 4.1.4
+  * 4.0.3 to [v4.0.4][RubyGems-v4.0.4], [v4.0.5][RubyGems-v4.0.5], [v4.0.6][RubyGems-v4.0.6], [v4.0.7][RubyGems-v4.0.7], [v4.0.8][RubyGems-v4.0.8], [v4.0.9][RubyGems-v4.0.9], [v4.0.10][RubyGems-v4.0.10], [v4.0.11][RubyGems-v4.0.11], [v4.0.12][RubyGems-v4.0.12], [v4.0.13][RubyGems-v4.0.13], [v4.0.14][RubyGems-v4.0.14], [v4.0.15][RubyGems-v4.0.15], [v4.0.16][RubyGems-v4.0.16], [v4.0.17][RubyGems-v4.0.17], [v4.0.18][RubyGems-v4.0.18], [v4.0.19][RubyGems-v4.0.19], [v4.0.20][RubyGems-v4.0.20], [v4.0.21][RubyGems-v4.0.21], [v4.0.22][RubyGems-v4.0.22], [v4.0.23][RubyGems-v4.0.23], [v4.0.24][RubyGems-v4.0.24], [v4.0.25][RubyGems-v4.0.25], [v4.0.26][RubyGems-v4.0.26], [v4.1.0.beta1][RubyGems-v4.1.0.beta1], [v4.1.0.beta2][RubyGems-v4.1.0.beta2], [v4.1.0.beta3][RubyGems-v4.1.0.beta3], [v4.1.0][RubyGems-v4.1.0], [v4.1.1][RubyGems-v4.1.1], [v4.1.2][RubyGems-v4.1.2], [v4.1.3][RubyGems-v4.1.3], [v4.1.4][RubyGems-v4.1.4]
+* bundler 4.1.4
+  * 4.0.3 to [v4.0.4][bundler-v4.0.4], [v4.0.5][bundler-v4.0.5], [v4.0.6][bundler-v4.0.6], [v4.0.7][bundler-v4.0.7], [v4.0.8][bundler-v4.0.8], [v4.0.9][bundler-v4.0.9], [v4.0.10][bundler-v4.0.10], [v4.0.11][bundler-v4.0.11], [v4.0.12][bundler-v4.0.12], [v4.0.13][bundler-v4.0.13], [v4.0.14][bundler-v4.0.14], [v4.0.15][bundler-v4.0.15], [v4.0.16][bundler-v4.0.16], [v4.0.17][bundler-v4.0.17], [v4.0.18][bundler-v4.0.18], [v4.0.19][bundler-v4.0.19], [v4.0.20][bundler-v4.0.20], [v4.0.21][bundler-v4.0.21], [v4.0.22][bundler-v4.0.22], [v4.0.23][bundler-v4.0.23], [v4.0.24][bundler-v4.0.24], [v4.0.25][bundler-v4.0.25], [v4.0.26][bundler-v4.0.26], [v4.1.0.beta1][bundler-v4.1.0.beta1], [v4.1.0.beta2][bundler-v4.1.0.beta2], [v4.1.0.beta3][bundler-v4.1.0.beta3], [v4.1.0][bundler-v4.1.0], [v4.1.1][bundler-v4.1.1], [v4.1.2][bundler-v4.1.2], [v4.1.3][bundler-v4.1.3], [v4.1.4][bundler-v4.1.4]
 * date 3.7.1
   * 3.5.1 to [v3.6.0][date-v3.6.0], [v3.7.0][date-v3.7.0], [v3.7.1][date-v3.7.1]
 * delegate 0.7.0
@@ -399,7 +420,7 @@ They are still available on rubygems.org and can be installed with
   * 3.2.1 to [v3.3.0][digest-v3.3.0], [v3.3.1][digest-v3.3.1]
 * erb 6.1.0
   * 6.0.1 to [v6.0.1.1][erb-v6.0.1.1], [v6.0.2][erb-v6.0.2], [v6.0.3][erb-v6.0.3], [v6.0.4][erb-v6.0.4], [v6.0.5][erb-v6.0.5], [v6.0.6][erb-v6.0.6], [v6.0.7][erb-v6.0.7], [v6.1.0][erb-v6.1.0]
-* error_highlight 0.7.3
+* error_highlight 0.7.4
 * etc 1.5.1
   * 1.4.6 to [v1.5.0][etc-v1.5.0], [v1.5.1][etc-v1.5.1]
 * fileutils 1.8.2
@@ -409,8 +430,8 @@ They are still available on rubygems.org and can be installed with
 * io-wait 999.999.999
 * ipaddr 1.3.2
   * 1.2.8 to [v1.2.9][ipaddr-v1.2.9], [v1.3.0][ipaddr-v1.3.0], [v1.3.1][ipaddr-v1.3.1], [v1.3.2][ipaddr-v1.3.2]
-* json 3.3.1
-  * 2.18.0 to [v2.18.1][json-v2.18.1], [v2.18.2][json-v2.18.2], [v2.18.3][json-v2.18.3], [v2.18.4][json-v2.18.4], [v2.18.5][json-v2.18.5], [v2.19.0][json-v2.19.0], [v2.19.1][json-v2.19.1], [v2.19.2][json-v2.19.2], [v2.19.3][json-v2.19.3], [v2.19.4][json-v2.19.4], [v2.19.5][json-v2.19.5], [v2.19.6][json-v2.19.6], [v2.19.7][json-v2.19.7], [v2.19.8][json-v2.19.8], [v2.19.9][json-v2.19.9], [v2.20.0][json-v2.20.0], [v2.21.0][json-v2.21.0], [v2.21.2][json-v2.21.2], [v3.0.0.rc1][json-v3.0.0.rc1], [v3.0.0][json-v3.0.0], [v3.0.1][json-v3.0.1], [v3.0.2][json-v3.0.2], [v3.1.0][json-v3.1.0], [v3.2.0][json-v3.2.0], [v3.3.0][json-v3.3.0], [v3.3.1][json-v3.3.1]
+* json 3.3.2
+  * 2.18.0 to [v2.18.1][json-v2.18.1], [v2.18.2][json-v2.18.2], [v2.18.3][json-v2.18.3], [v2.18.4][json-v2.18.4], [v2.18.5][json-v2.18.5], [v2.19.0][json-v2.19.0], [v2.19.1][json-v2.19.1], [v2.19.2][json-v2.19.2], [v2.19.3][json-v2.19.3], [v2.19.4][json-v2.19.4], [v2.19.5][json-v2.19.5], [v2.19.6][json-v2.19.6], [v2.19.7][json-v2.19.7], [v2.19.8][json-v2.19.8], [v2.19.9][json-v2.19.9], [v2.20.0][json-v2.20.0], [v2.21.0][json-v2.21.0], [v2.21.2][json-v2.21.2], [v3.0.0.rc1][json-v3.0.0.rc1], [v3.0.0][json-v3.0.0], [v3.0.1][json-v3.0.1], [v3.0.2][json-v3.0.2], [v3.1.0][json-v3.1.0], [v3.2.0][json-v3.2.0], [v3.3.0][json-v3.3.0], [v3.3.1][json-v3.3.1], [v3.3.2][json-v3.3.2]
 * net-http 0.11.1
   * 0.9.1 to [v0.10.0][net-http-v0.10.0], [v0.11.0][net-http-v0.11.0], [v0.11.1][net-http-v0.11.1]
 * net-protocol 0.4.0
@@ -431,8 +452,8 @@ They are still available on rubygems.org and can be installed with
   * 0.2.2 to [v0.3.0][shellwords-v0.3.0]
 * stringio 3.2.3
   * 3.2.0 to [v3.2.1][stringio-v3.2.1], [v3.2.2][stringio-v3.2.2], [v3.2.3][stringio-v3.2.3]
-* strscan 3.2.0
-  * 3.1.6 to [v3.1.7][strscan-v3.1.7], [v3.1.8][strscan-v3.1.8], [v3.1.9][strscan-v3.1.9], [v3.2.0][strscan-v3.2.0]
+* strscan 3.2.1
+  * 3.1.6 to [v3.1.7][strscan-v3.1.7], [v3.1.8][strscan-v3.1.8], [v3.1.9][strscan-v3.1.9], [v3.2.0][strscan-v3.2.0], [v3.2.1][strscan-v3.2.1]
 * syntax_suggest 3.1.0
   * 2.0.2 to [v3.1.0][syntax_suggest-v3.1.0]
 * tempfile 0.3.2
@@ -446,9 +467,9 @@ They are still available on rubygems.org and can be installed with
 * un 0.4.0
   * 0.3.0 to [v0.4.0][un-v0.4.0]
 * uri 1.1.4
-  * 1.1.1 to [v1.1.2][uri-v1.1.2], [v1.1.3][uri-v1.1.3]
+  * 1.1.1 to [v1.1.2][uri-v1.1.2], [v1.1.3][uri-v1.1.3], [v1.1.4][uri-v1.1.4]
 * zlib 3.3.3
-  * 3.2.2 to [v3.2.3][zlib-v3.2.3], [v3.2.4][zlib-v3.2.4], [v3.3.0][zlib-v3.3.0], [v3.3.1][zlib-v3.3.1]
+  * 3.2.2 to [v3.2.3][zlib-v3.2.3], [v3.2.4][zlib-v3.2.4], [v3.3.0][zlib-v3.3.0], [v3.3.1][zlib-v3.3.1], [v3.3.2][zlib-v3.3.2], [v3.3.3][zlib-v3.3.3]
 
 ### The following bundled gems are updated.
 
@@ -459,45 +480,48 @@ They are still available on rubygems.org and can be installed with
   * 13.3.1 to [v13.4.0][rake-v13.4.0], [v13.4.1][rake-v13.4.1], [v13.4.2][rake-v13.4.2]
 * test-unit 3.8.0
   * 3.7.5 to [3.7.6][test-unit-3.7.6], [3.7.7][test-unit-3.7.7], [3.7.8][test-unit-3.7.8], [3.7.9][test-unit-3.7.9], [3.8.0][test-unit-3.8.0]
-* rexml 3.4.8
-  * 3.4.4 to [v3.4.5][rexml-v3.4.5], [v3.4.6][rexml-v3.4.6], [v3.4.7][rexml-v3.4.7], [v3.4.8][rexml-v3.4.8]
+* rexml 3.5.2
+  * 3.4.4 to [v3.4.5][rexml-v3.4.5], [v3.4.6][rexml-v3.4.6], [v3.4.7][rexml-v3.4.7], [v3.4.8][rexml-v3.4.8], [v3.4.9][rexml-v3.4.9], [v3.5.0][rexml-v3.5.0], [v3.5.1][rexml-v3.5.1], [v3.5.2][rexml-v3.5.2]
 * rss 0.3.4
   * 0.3.2 to [0.3.3][rss-0.3.3], [0.3.4][rss-0.3.4]
-* net-imap 0.6.9
-  * 0.6.2 to [v0.6.3][net-imap-v0.6.3], [v0.6.4][net-imap-v0.6.4], [v0.6.4.1][net-imap-v0.6.4.1], [v0.6.5][net-imap-v0.6.5], [v0.6.6][net-imap-v0.6.6], [v0.6.7][net-imap-v0.6.7], [v0.6.8][net-imap-v0.6.8], [v0.6.9][net-imap-v0.6.9]
+* net-imap 0.7.0
+  * 0.6.2 to [v0.6.3][net-imap-v0.6.3], [v0.6.4][net-imap-v0.6.4], [v0.6.4.1][net-imap-v0.6.4.1], [v0.6.5][net-imap-v0.6.5], [v0.6.6][net-imap-v0.6.6], [v0.6.7][net-imap-v0.6.7], [v0.6.8][net-imap-v0.6.8], [v0.6.9][net-imap-v0.6.9], [v0.6.10][net-imap-v0.6.10], [v0.7.0][net-imap-v0.7.0]
 * net-smtp 0.5.2
   * 0.5.1 to [v0.5.2][net-smtp-v0.5.2]
-* rbs 4.3.0
-  * 3.10.0 to [v3.10.1][rbs-v3.10.1], [v3.10.2][rbs-v3.10.2], [v3.10.3][rbs-v3.10.3], [v3.10.4][rbs-v3.10.4], [v4.0.0.dev.1][rbs-v4.0.0.dev.1], [v4.0.0.dev.2][rbs-v4.0.0.dev.2], [v4.0.0.dev.3][rbs-v4.0.0.dev.3], [v4.0.0.dev.4][rbs-v4.0.0.dev.4], [v4.0.0.dev.5][rbs-v4.0.0.dev.5], [v4.0.0][rbs-v4.0.0], [v4.0.1.dev.1][rbs-v4.0.1.dev.1], [v4.0.1.dev.2][rbs-v4.0.1.dev.2], [v4.0.1][rbs-v4.0.1], [v4.0.2][rbs-v4.0.2], [v4.0.3][rbs-v4.0.3], [v4.1.0.pre.1][rbs-v4.1.0.pre.1], [v4.1.0.pre.2][rbs-v4.1.0.pre.2], [v4.1.0][rbs-v4.1.0], [v4.1.1.pre.1][rbs-v4.1.1.pre.1], [v4.1.1][rbs-v4.1.1], [v4.1.2][rbs-v4.1.2], [v4.1.3][rbs-v4.1.3], [v4.2.0.pre.1][rbs-v4.2.0.pre.1], [v4.2.0][rbs-v4.2.0], [v4.2.1.pre.1][rbs-v4.2.1.pre.1], [v4.3.0.pre.1][rbs-v4.3.0.pre.1], [v4.3.0.pre.2][rbs-v4.3.0.pre.2], [v4.3.0][rbs-v4.3.0]
-* typeprof 0.33.2
-* debug 1.12.0
-  * 1.11.1 to [v1.11.2][debug-v1.11.2], [v1.12.0][debug-v1.12.0]
+* rbs 4.4.0
+  * 3.10.0 to [v3.10.1][rbs-v3.10.1], [v3.10.2][rbs-v3.10.2], [v3.10.3][rbs-v3.10.3], [v3.10.4][rbs-v3.10.4], [v4.0.0.dev.1][rbs-v4.0.0.dev.1], [v4.0.0.dev.2][rbs-v4.0.0.dev.2], [v4.0.0.dev.3][rbs-v4.0.0.dev.3], [v4.0.0.dev.4][rbs-v4.0.0.dev.4], [v4.0.0.dev.5][rbs-v4.0.0.dev.5], [v4.0.0][rbs-v4.0.0], [v4.0.1.dev.1][rbs-v4.0.1.dev.1], [v4.0.1.dev.2][rbs-v4.0.1.dev.2], [v4.0.1][rbs-v4.0.1], [v4.0.2][rbs-v4.0.2], [v4.0.3][rbs-v4.0.3], [v4.1.0.pre.1][rbs-v4.1.0.pre.1], [v4.1.0.pre.2][rbs-v4.1.0.pre.2], [v4.1.0][rbs-v4.1.0], [v4.1.1.pre.1][rbs-v4.1.1.pre.1], [v4.1.1][rbs-v4.1.1], [v4.1.2][rbs-v4.1.2], [v4.1.3][rbs-v4.1.3], [v4.2.0.pre.1][rbs-v4.2.0.pre.1], [v4.2.0][rbs-v4.2.0], [v4.2.1.pre.1][rbs-v4.2.1.pre.1], [v4.3.0.pre.1][rbs-v4.3.0.pre.1], [v4.3.0.pre.2][rbs-v4.3.0.pre.2], [v4.3.0][rbs-v4.3.0], [v4.4.0.pre.1][rbs-v4.4.0.pre.1], [v4.4.0.pre.2][rbs-v4.4.0.pre.2], [v4.4.0.pre.3][rbs-v4.4.0.pre.3], [v4.4.0][rbs-v4.4.0]
+* typeprof 0.33.3
+* debug 1.13.3
+  * 1.11.1 to [v1.11.2][debug-v1.11.2], [v1.12.0][debug-v1.12.0], [v1.13.0][debug-v1.13.0], [v1.13.1][debug-v1.13.1], [v1.13.2][debug-v1.13.2], [v1.13.3][debug-v1.13.3]
 * mutex_m 0.3.0
 * bigdecimal 4.1.4
   * 4.0.1 to [v4.1.0][bigdecimal-v4.1.0], [v4.1.1][bigdecimal-v4.1.1], [v4.1.2][bigdecimal-v4.1.2], [v4.1.3][bigdecimal-v4.1.3], [v4.1.4][bigdecimal-v4.1.4]
 * resolv-replace 0.2.0
   * 0.1.1 to [v0.2.0][resolv-replace-v0.2.0]
-* drb 2.3.0
-  * 2.2.3 to [v2.3.0][drb-v2.3.0]
+* rinda 0.2.1
+  * 0.2.0 to [v0.2.1][rinda-v0.2.1]
+* drb 2.3.2
+  * 2.2.3 to [v2.3.0][drb-v2.3.0], [v2.3.1][drb-v2.3.1], [v2.3.2][drb-v2.3.2]
 * nkf 0.3.0
   * 0.2.0 to [v0.3.0][nkf-v0.3.0]
 * syslog 0.4.0
   * 0.3.0 to [v0.4.0][syslog-v0.4.0]
-* csv 3.3.7
-  * 3.3.5 to [v3.3.6][csv-v3.3.6], [v3.3.7][csv-v3.3.7]
+* csv 3.4.0
+  * 3.3.5 to [v3.3.6][csv-v3.3.6], [v3.3.7][csv-v3.3.7], [v3.3.8][csv-v3.3.8], [v3.3.9][csv-v3.3.9]
 * repl_type_completor 0.1.18
   * 0.1.12 to [v0.1.13][repl_type_completor-v0.1.13], [v0.1.14][repl_type_completor-v0.1.14], [v0.1.15][repl_type_completor-v0.1.15], [v0.1.16][repl_type_completor-v0.1.16], [v0.1.17][repl_type_completor-v0.1.17]
 * pstore 0.3.0
   * 0.2.0 to [v0.2.1][pstore-v0.2.1], [v0.3.0][pstore-v0.3.0]
-* rdoc 8.1.0
-  * 7.0.3 to [v7.0.4][rdoc-v7.0.4], [v7.1.0][rdoc-v7.1.0], [v7.2.0][rdoc-v7.2.0], [v8.0.0][rdoc-v8.0.0], [v8.1.0][rdoc-v8.1.0]
+* rdoc 8.2.0
+  * 7.0.3 to [v7.0.4][rdoc-v7.0.4], [v7.1.0][rdoc-v7.1.0], [v7.2.0][rdoc-v7.2.0], [v8.0.0][rdoc-v8.0.0], [v8.1.0][rdoc-v8.1.0], [v8.2.0][rdoc-v8.2.0]
 * win32ole 1.9.3
   * 1.9.2 to [v1.9.3][win32ole-v1.9.3]
 * irb 1.19.0
   * 1.16.0 to [v1.17.0][irb-v1.17.0], [v1.18.0][irb-v1.18.0], [v1.19.0][irb-v1.19.0]
 * reline 0.8.0
-  * 0.6.3 to [v0.7.0][reline-v0.7.0]
+  * 0.6.3 to [v0.7.0][reline-v0.7.0], [v0.8.0][reline-v0.8.0]
 * fiddle 1.1.9
+  * 1.1.8 to [v1.1.9][fiddle-v1.1.9]
 
 ### RubyGems and Bundler
 
@@ -585,42 +609,46 @@ Ruby 4.1 bundles RubyGems and Bundler version 4.1. See the following links for d
   `x = begin; return; 1; end` and a `case` whose branches all `return`.
   [[Bug #21669]]
 
-* A class or module can now be modified only by the Ractor which created it,
-  its *owner*.  Defining, removing or undefining methods, `alias`, changing
-  visibility, `include`/`prepend`, `Module#refine`, defining or removing
-  constants, registering an `autoload`, writing the class's own instance
-  variables and class variables, `Module#freeze` and
-  `Module#set_temporary_name` raise `Ractor::IsolationError` in any other
-  Ractor.  Reading is unchanged.  Everything defined at boot or by the main
-  Ractor, `require`d libraries included, is owned by the main Ractor, so a
-  non-main Ractor can no longer monkey-patch it; and since defining a constant
-  in a foreign class is prohibited, it can not define a top-level class or
-  module name either.  In exchange a Ractor has full use of the classes it
-  creates itself, including unshareable constant, instance variable and class
-  variable values, which not even the main Ractor could do before.  See
-  doc/language/ractor.md. [[Feature #22226]]
-
-* `Kernel#at_exit` and `END {}` now raise `Ractor::IsolationError` when called
-  in a non-main Ractor.  Previously the registered handler ran in the main
-  Ractor at process exit, which was confusing. [[Feature #22139]]
-
-* `Ractor.make_shareable` now raises `Ractor::Error` for an `IO` object, and
-  `Ractor.shareable?` returns `false` for it.  A frozen `IO` used to be
-  shareable, but almost all of its methods raise `FrozenError` and it can
-  still refer to unshareable objects through the members of `rb_io_t`.
-  [[GH-18174]]
-
 * Ractor
 
-    * `Ractor.new` and `Ractor.shareable_proc` raise
-      `Ractor::IsolationError` instead of `ArgumentError` for an
-      unshareable outer variable.  [[Bug #21551]]
+    * A class or module can now be modified only by the Ractor which created
+      it, its *owner*.  Defining, removing or undefining methods, `alias`,
+      changing visibility, `include`/`prepend`, `Module#refine`, defining or
+      removing constants, registering an `autoload`, writing the class's own
+      instance variables and class variables, `Module#freeze` and
+      `Module#set_temporary_name` raise `Ractor::IsolationError` in any other
+      Ractor. Reading is unchanged. Everything defined at boot or by the main
+      Ractor, `require`d libraries included, is owned by the main Ractor, so a
+      non-main Ractor can no longer monkey-patch it. Since defining a constant
+      in a foreign class is prohibited, it can not define a top-level class or
+      module name either. In exchange, a Ractor has full use of the classes it
+      creates itself, including unshareable constants, instance variables and
+      class variable values, which not even the main Ractor could do before.
+      See doc/language/ractor.md. [[Feature #22226]]
+
+    * `Kernel#at_exit` and `END {}` now raise `Ractor::IsolationError` when
+      called in a non-main Ractor. Previously the registered handler ran in
+      the main Ractor at process exit, which was confusing. [[Feature #22139]]
+
+    * `Ractor.make_shareable` now raises `Ractor::Error` for an `IO` object,
+      and `Ractor.shareable?` returns `false` for it. A frozen `IO` used to be
+      shareable, but almost all of its methods raise `FrozenError` and it can
+      still refer to unshareable objects through the members of `rb_io_t`.
+      [[GH-18174]]
+
+    * `Ractor.new` and `Ractor.shareable_proc` raise `Ractor::IsolationError`
+      instead of `ArgumentError` for an unshareable outer variable.
+      [[Bug #21551]]
+
     * A new Ractor no longer inherits the fiber storage and the
       `Thread.handle_interrupt` state of the creating thread.
       [[GH-17639]] [[GH-17640]]
+
     * `Ractor.new(&method(:foo))` raises `RuntimeError`.  [[GH-19358]]
+
     * `Ractor.select` raises `Ractor::ClosedError` if any of the ports is
       closed and has no more messages.  [[GH-19947]]
+
     * Copying a class or module owned by another Ractor raises
       `Ractor::IsolationError`.  [[GH-19491]]
 
@@ -649,6 +677,8 @@ Ruby 4.1 bundles RubyGems and Bundler version 4.1. See the following links for d
 
 * `Class.allocate` now raises `TypeError`.  `Class#initialize` was removed,
   and `Class.new` is now a singleton method of `Class`.  [[Feature #22376]]
+
+* `String#crypt` now raises `NotImplementedError` if crypt(3) is not defined.
 
 ## Stdlib compatibility issues
 
@@ -744,6 +774,14 @@ Ruby 4.1 bundles RubyGems and Bundler version 4.1. See the following links for d
       `IO::Buffer` functions, and `RUBY_IO_BUFFER_MAP_ALIGNMENT`
       [[Feature #21700]] [[GH-18429]] [[GH-19122]]
 
+* `rb_io_buffer_read`, `rb_io_buffer_pread`, `rb_io_buffer_write`,
+  `rb_io_buffer_pwrite` and the corresponding `rb_fiber_scheduler_io_*`
+  functions now take `(offset, length)` instead of `(length, offset)`.
+  `length` is now the maximum number of bytes to transfer in a single
+  operation, rather than the minimum, so callers must handle short
+  transfers. Existing code still compiles, but must be updated. Use
+  `RUBY_IO_BUFFER_VERSION >= 3` to support both.  [[GH-18483]]
+
 * The following APIs are deprecated.
 
     * `RHASH_TBL` [[Feature #22232]]
@@ -770,6 +808,18 @@ Ruby 4.1 bundles RubyGems and Bundler version 4.1. See the following links for d
   - `ruby_xrealloc2_sized(void *ptr, size_t newelems, size_t newsiz, size_t oldelems)`
 
   [[Feature #21861]]
+
+### Float parsing and formatting
+
+* Functions to parse and format floats without going through Ruby objects
+  are added. [[Feature #22744]]
+
+  - `ruby_scan_float(const char *str, ssize_t len, size_t *retlen)` parses a
+    decimal number from a buffer that doesn't need to be NUL terminated,
+    like `ruby_scan_digits()` does for integers.
+  - `ruby_format_float(double value, char *buf, size_t size)` writes the
+    `Float#to_s` representation into a buffer of `RUBY_FLOAT_FORMAT_MAXLEN`
+    bytes, without a terminating NUL.
 
 ### Ractor-scoped GC address registration
 
@@ -848,6 +898,9 @@ The following APIs, which have been deprecated for many years, are removed.
 * `rb_mul_size_overflow` function,
 * and some functions and constants for internal use.
 
+Additionally, `ruby/missing.h` no longer declares `crypt` if crypt(3) is
+not defined.
+
 ## Implementation improvements
 
 - The default garbage collector has been switched from a freelist allocator to a bump pointer allocator. [[GH-17201]]
@@ -865,16 +918,31 @@ The following APIs, which have been deprecated for many years, are removed.
 
 ### Ractor
 
-A lot of work has gone into making Ractors more stable, performant, and usable. These improvements bring Ractor implementation closer to leaving experimental status.
+A lot of work has gone into making Ractors more stable, performant, and usable. These improvements bring the Ractor implementation closer to leaving experimental status.
 
 * The default GC now runs **per Ractor**: each Ractor collects its own heap
-  on its own thread without stopping the others, and a stop-the-world
+  on its own thread without stopping the others. A stop-the-world
   collection only runs when it is really needed (explicit full `GC.start`,
-  shareable-object growth, reclaiming dead Ractors' heaps).  Allocation-heavy
+  shareable-object growth, reclaiming dead Ractors' heaps). Allocation-heavy
   Ractor programs now scale like forked processes. [[Feature #22227]]
 
-* `RUBY_GC_RACTOR_HEAP_INIT_BYTES` is added to configure the initial heap
-  size of non-main Ractors.  [[GH-18806]]
+* `RUBY_GC_RACTOR_HEAP_INIT_BYTES` is added to configure the initial size
+  of each heap of a non-main Ractor. It is the counterpart of
+  `RUBY_GC_HEAP_INIT_BYTES`, which now applies to the main Ractor only, and
+  accepts the same `k`, `m` and `g` suffixes. [[GH-18806]]
+
+  The value is also a floor for the life of the Ractor: a heap below it
+  grows without running a GC, and the GC keeps that much free space for
+  reuse instead of releasing it.
+  The default is 256KB, a tenth of the main Ractor's. This keeps Ractors
+  cheap to create and suits programs that run many of them, but a Ractor
+  that allocates a lot runs GCs more often throughout its life.
+
+  Programs with few, long-lived Ractors should raise the value. For
+  example, a server that keeps a pool of Ractors and handles one request
+  per Ractor may want something like `RUBY_GC_RACTOR_HEAP_INIT_BYTES=4M`.
+  The cost is memory: the size applies to every heap of every non-main
+  Ractor.
 
 * `GC.start(global: false)` can be used when multiple Ractors are running to force
    a Ractor-local GC. By default, `GC.start` runs a global GC (all Ractors) like
@@ -884,11 +952,11 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
 
   Visible behavior changes:
 
-  * `Ractor#value` returns the value only once; a second call raises
+  * `Ractor#value` returns the value only once. A second call raises
     `Ractor::Error`.
-  * `GC.disable`/`GC.enable` act as per-Ractor holds on a process-wide
-    switch: one Ractor's `GC.enable` no longer overrides another Ractor's
-    `GC.disable`.
+  * `GC.disable` in any Ractor stops automatic GC in all Ractors until
+    every Ractor that called it has called `GC.enable`. One Ractor's
+    `GC.enable` no longer overrides another Ractor's `GC.disable`.
   * `ObjectSpace.each_object` enumerates the calling Ractor's own objects
     plus other Ractors' shareable objects (`ObjectSpace.dump_all` still
     covers everything).
@@ -898,7 +966,7 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
 * `Ractor#monitor` now sends an Array naming the Ractor and what happened to
   it, `[ractor, :exited]` or `[ractor, :aborted]`, where it used to send the
   bare Symbol `:exited` or `:aborted`.  Several Ractors can then report to one
-  port and the receiver still knows which one finished.  The Array is built for
+  port and the receiver still knows which one finished. The Array is built for
   the receiving Ractor, so watching many Ractors leaves no shareable objects
   behind. [[GH-18805]]
 
@@ -972,13 +1040,17 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
 ### ZJIT
 
 * Status
-    * ZJIT is now faster than YJIT on many benchmarks, but we expect that
-      ZJIT can be still slower than YJIT on larger benchmarks or applications
-      as of Ruby 4.1.0 preview releases. Stay tuned for the Ruby 4.1.0 release.
+    * ZJIT is now ready for production use, and it is faster than YJIT on many
+      benchmarks. YJIT can still be faster on some workloads, especially larger
+      applications. We encourage YJIT users to try ZJIT and keep whichever is
+      faster for their application.
 * Major optimizations
     * Method inlining: small Ruby methods, including methods that yield to
       a block, are inlined into their callers, so that the optimizer can see
       across method boundaries. [[GH-16966]]
+    * Block inlining: blocks are also inlined into the methods that yield to
+      them, e.g. `Array#each`, including blocks that use `break` or `return`.
+      [[GH-20137]] [[GH-20197]] [[GH-20687]]
     * Lightweight frames: method calls in JIT code no longer write a full
       VM control frame. Frame metadata used by backtraces and GC is
       materialized only when needed. [[GH-16262]]
@@ -1000,6 +1072,10 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
     * `--zjit-stats=FILE` writes stats as JSON when `FILE` ends with `.json`.
       [[GH-18228]]
 * Ruby API
+    * Add `RubyVM::ZJIT.max_compile_time_ns`,
+      `RubyVM::ZJIT.max_compile_time_ns=` and
+      `RubyVM::ZJIT.total_compile_time_ns` to give ZJIT a compilation time
+      budget, like the YJIT methods below. [[Feature #22236]]
     * `RubyVM::ZJIT.exit_locations` and `RubyVM::ZJIT.dump_exit_locations`
       are removed along with the Stackprof output of `--zjit-trace-exits`.
       [[GH-16470]]
@@ -1098,6 +1174,7 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
 [Feature #22236]: https://bugs.ruby-lang.org/issues/22236
 [Feature #22238]: https://bugs.ruby-lang.org/issues/22238
 [Feature #22255]: https://bugs.ruby-lang.org/issues/22255
+[Feature #22274]: https://bugs.ruby-lang.org/issues/22274
 [Feature #22277]: https://bugs.ruby-lang.org/issues/22277
 [Feature #22279]: https://bugs.ruby-lang.org/issues/22279
 [Feature #22297]: https://bugs.ruby-lang.org/issues/22297
@@ -1116,8 +1193,10 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
 [Feature #22483]: https://bugs.ruby-lang.org/issues/22483
 [Feature #22503]: https://bugs.ruby-lang.org/issues/22503
 [Feature #22549]: https://bugs.ruby-lang.org/issues/22549
+[Feature #22611]: https://bugs.ruby-lang.org/issues/22611
 [Feature #22726]: https://bugs.ruby-lang.org/issues/22726
 [Feature #22732]: https://bugs.ruby-lang.org/issues/22732
+[Feature #22744]: https://bugs.ruby-lang.org/issues/22744
 [Feature #22782]: https://bugs.ruby-lang.org/issues/22782
 [Misc #22180]: https://bugs.ruby-lang.org/issues/22180
 [GH-15738]: https://github.com/ruby/ruby/pull/15738
@@ -1129,7 +1208,6 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
 [GH-16322]: https://github.com/ruby/ruby/pull/16322
 [GH-16470]: https://github.com/ruby/ruby/pull/16470
 [GH-16508]: https://github.com/ruby/ruby/pull/16508
-[GH-16919]: https://github.com/ruby/ruby/pull/16919
 [GH-16966]: https://github.com/ruby/ruby/pull/16966
 [GH-17014]: https://github.com/ruby/ruby/pull/17014
 [GH-17100]: https://github.com/ruby/ruby/pull/17100
@@ -1184,6 +1262,11 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
 [GH-19890]: https://github.com/ruby/ruby/pull/19890
 [GH-19921]: https://github.com/ruby/ruby/pull/19921
 [GH-19947]: https://github.com/ruby/ruby/pull/19947
+[GH-20137]: https://github.com/ruby/ruby/pull/20137
+[GH-20197]: https://github.com/ruby/ruby/pull/20197
+[GH-20687]: https://github.com/ruby/ruby/pull/20687
+[GH-21038]: https://github.com/ruby/ruby/pull/21038
+[GH-21100]: https://github.com/ruby/ruby/pull/21100
 [GH-net-http #355]: https://github.com/ruby/net-http/pull/355
 [GH-openssl #1061]: https://github.com/ruby/openssl/pull/1061
 [GH-openssl #1062]: https://github.com/ruby/openssl/pull/1062
@@ -1225,12 +1308,15 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
 [RubyGems-v4.0.23]: https://github.com/ruby/rubygems/releases/tag/v4.0.23
 [RubyGems-v4.0.24]: https://github.com/ruby/rubygems/releases/tag/v4.0.24
 [RubyGems-v4.0.25]: https://github.com/ruby/rubygems/releases/tag/v4.0.25
+[RubyGems-v4.0.26]: https://github.com/ruby/rubygems/releases/tag/v4.0.26
 [RubyGems-v4.1.0.beta1]: https://github.com/ruby/rubygems/releases/tag/v4.1.0.beta1
 [RubyGems-v4.1.0.beta2]: https://github.com/ruby/rubygems/releases/tag/v4.1.0.beta2
 [RubyGems-v4.1.0.beta3]: https://github.com/ruby/rubygems/releases/tag/v4.1.0.beta3
 [RubyGems-v4.1.0]: https://github.com/ruby/rubygems/releases/tag/v4.1.0
 [RubyGems-v4.1.1]: https://github.com/ruby/rubygems/releases/tag/v4.1.1
 [RubyGems-v4.1.2]: https://github.com/ruby/rubygems/releases/tag/v4.1.2
+[RubyGems-v4.1.3]: https://github.com/ruby/rubygems/releases/tag/v4.1.3
+[RubyGems-v4.1.4]: https://github.com/ruby/rubygems/releases/tag/v4.1.4
 [bundler-v4.0.4]: https://github.com/ruby/rubygems/releases/tag/bundler-v4.0.4
 [bundler-v4.0.5]: https://github.com/ruby/rubygems/releases/tag/bundler-v4.0.5
 [bundler-v4.0.6]: https://github.com/ruby/rubygems/releases/tag/bundler-v4.0.6
@@ -1253,12 +1339,15 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
 [bundler-v4.0.23]: https://github.com/ruby/rubygems/releases/tag/v4.0.23
 [bundler-v4.0.24]: https://github.com/ruby/rubygems/releases/tag/v4.0.24
 [bundler-v4.0.25]: https://github.com/ruby/rubygems/releases/tag/v4.0.25
+[bundler-v4.0.26]: https://github.com/ruby/rubygems/releases/tag/v4.0.26
 [bundler-v4.1.0.beta1]: https://github.com/ruby/rubygems/releases/tag/v4.1.0.beta1
 [bundler-v4.1.0.beta2]: https://github.com/ruby/rubygems/releases/tag/v4.1.0.beta2
 [bundler-v4.1.0.beta3]: https://github.com/ruby/rubygems/releases/tag/v4.1.0.beta3
 [bundler-v4.1.0]: https://github.com/ruby/rubygems/releases/tag/v4.1.0
 [bundler-v4.1.1]: https://github.com/ruby/rubygems/releases/tag/v4.1.1
 [bundler-v4.1.2]: https://github.com/ruby/rubygems/releases/tag/v4.1.2
+[bundler-v4.1.3]: https://github.com/ruby/rubygems/releases/tag/v4.1.3
+[bundler-v4.1.4]: https://github.com/ruby/rubygems/releases/tag/v4.1.4
 [date-v3.6.0]: https://github.com/ruby/date/releases/tag/v3.6.0
 [date-v3.7.0]: https://github.com/ruby/date/releases/tag/v3.7.0
 [date-v3.7.1]: https://github.com/ruby/date/releases/tag/v3.7.1
@@ -1314,6 +1403,7 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
 [json-v3.2.0]: https://github.com/ruby/json/releases/tag/v3.2.0
 [json-v3.3.0]: https://github.com/ruby/json/releases/tag/v3.3.0
 [json-v3.3.1]: https://github.com/ruby/json/releases/tag/v3.3.1
+[json-v3.3.2]: https://github.com/ruby/json/releases/tag/v3.3.2
 [net-http-v0.10.0]: https://github.com/ruby/net-http/releases/tag/v0.10.0
 [net-http-v0.11.0]: https://github.com/ruby/net-http/releases/tag/v0.11.0
 [net-http-v0.11.1]: https://github.com/ruby/net-http/releases/tag/v0.11.1
@@ -1346,6 +1436,7 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
 [strscan-v3.1.8]: https://github.com/ruby/strscan/releases/tag/v3.1.8
 [strscan-v3.1.9]: https://github.com/ruby/strscan/releases/tag/v3.1.9
 [strscan-v3.2.0]: https://github.com/ruby/strscan/releases/tag/v3.2.0
+[strscan-v3.2.1]: https://github.com/ruby/strscan/releases/tag/v3.2.1
 [syntax_suggest-v3.1.0]: https://github.com/ruby/syntax_suggest/releases/tag/v3.1.0
 [tempfile-v0.3.2]: https://github.com/ruby/tempfile/releases/tag/v0.3.2
 [time-v0.5.0]: https://github.com/ruby/time/releases/tag/v0.5.0
@@ -1354,10 +1445,13 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
 [un-v0.4.0]: https://github.com/ruby/un/releases/tag/v0.4.0
 [uri-v1.1.2]: https://github.com/ruby/uri/releases/tag/v1.1.2
 [uri-v1.1.3]: https://github.com/ruby/uri/releases/tag/v1.1.3
+[uri-v1.1.4]: https://github.com/ruby/uri/releases/tag/v1.1.4
 [zlib-v3.2.3]: https://github.com/ruby/zlib/releases/tag/v3.2.3
 [zlib-v3.2.4]: https://github.com/ruby/zlib/releases/tag/v3.2.4
 [zlib-v3.3.0]: https://github.com/ruby/zlib/releases/tag/v3.3.0
 [zlib-v3.3.1]: https://github.com/ruby/zlib/releases/tag/v3.3.1
+[zlib-v3.3.2]: https://github.com/ruby/zlib/releases/tag/v3.3.2
+[zlib-v3.3.3]: https://github.com/ruby/zlib/releases/tag/v3.3.3
 [power_assert-v3.1.0]: https://github.com/ruby/power_assert/releases/tag/v3.1.0
 [power_assert-v3.1.1]: https://github.com/ruby/power_assert/releases/tag/v3.1.1
 [rake-v13.4.0]: https://github.com/ruby/rake/releases/tag/v13.4.0
@@ -1372,6 +1466,10 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
 [rexml-v3.4.6]: https://github.com/ruby/rexml/releases/tag/v3.4.6
 [rexml-v3.4.7]: https://github.com/ruby/rexml/releases/tag/v3.4.7
 [rexml-v3.4.8]: https://github.com/ruby/rexml/releases/tag/v3.4.8
+[rexml-v3.4.9]: https://github.com/ruby/rexml/releases/tag/v3.4.9
+[rexml-v3.5.0]: https://github.com/ruby/rexml/releases/tag/v3.5.0
+[rexml-v3.5.1]: https://github.com/ruby/rexml/releases/tag/v3.5.1
+[rexml-v3.5.2]: https://github.com/ruby/rexml/releases/tag/v3.5.2
 [rss-0.3.3]: https://github.com/ruby/rss/releases/tag/0.3.3
 [rss-0.3.4]: https://github.com/ruby/rss/releases/tag/0.3.4
 [net-imap-v0.6.3]: https://github.com/ruby/net-imap/releases/tag/v0.6.3
@@ -1382,6 +1480,8 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
 [net-imap-v0.6.7]: https://github.com/ruby/net-imap/releases/tag/v0.6.7
 [net-imap-v0.6.8]: https://github.com/ruby/net-imap/releases/tag/v0.6.8
 [net-imap-v0.6.9]: https://github.com/ruby/net-imap/releases/tag/v0.6.9
+[net-imap-v0.6.10]: https://github.com/ruby/net-imap/releases/tag/v0.6.10
+[net-imap-v0.7.0]: https://github.com/ruby/net-imap/releases/tag/v0.7.0
 [net-smtp-v0.5.2]: https://github.com/ruby/net-smtp/releases/tag/v0.5.2
 [rbs-v3.10.1]: https://github.com/ruby/rbs/releases/tag/v3.10.1
 [rbs-v3.10.2]: https://github.com/ruby/rbs/releases/tag/v3.10.2
@@ -1411,19 +1511,32 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
 [rbs-v4.3.0.pre.1]: https://github.com/ruby/rbs/releases/tag/v4.3.0.pre.1
 [rbs-v4.3.0.pre.2]: https://github.com/ruby/rbs/releases/tag/v4.3.0.pre.2
 [rbs-v4.3.0]: https://github.com/ruby/rbs/releases/tag/v4.3.0
+[rbs-v4.4.0.pre.1]: https://github.com/ruby/rbs/releases/tag/v4.4.0.pre.1
+[rbs-v4.4.0.pre.2]: https://github.com/ruby/rbs/releases/tag/v4.4.0.pre.2
+[rbs-v4.4.0.pre.3]: https://github.com/ruby/rbs/releases/tag/v4.4.0.pre.3
+[rbs-v4.4.0]: https://github.com/ruby/rbs/releases/tag/v4.4.0
 [debug-v1.11.2]: https://github.com/ruby/debug/releases/tag/v1.11.2
 [debug-v1.12.0]: https://github.com/ruby/debug/releases/tag/v1.12.0
+[debug-v1.13.0]: https://github.com/ruby/debug/releases/tag/v1.13.0
+[debug-v1.13.1]: https://github.com/ruby/debug/releases/tag/v1.13.1
+[debug-v1.13.2]: https://github.com/ruby/debug/releases/tag/v1.13.2
+[debug-v1.13.3]: https://github.com/ruby/debug/releases/tag/v1.13.3
 [bigdecimal-v4.1.0]: https://github.com/ruby/bigdecimal/releases/tag/v4.1.0
 [bigdecimal-v4.1.1]: https://github.com/ruby/bigdecimal/releases/tag/v4.1.1
 [bigdecimal-v4.1.2]: https://github.com/ruby/bigdecimal/releases/tag/v4.1.2
 [bigdecimal-v4.1.3]: https://github.com/ruby/bigdecimal/releases/tag/v4.1.3
 [bigdecimal-v4.1.4]: https://github.com/ruby/bigdecimal/releases/tag/v4.1.4
 [resolv-replace-v0.2.0]: https://github.com/ruby/resolv-replace/releases/tag/v0.2.0
+[rinda-v0.2.1]: https://github.com/ruby/rinda/releases/tag/v0.2.1
 [drb-v2.3.0]: https://github.com/ruby/drb/releases/tag/v2.3.0
+[drb-v2.3.1]: https://github.com/ruby/drb/releases/tag/v2.3.1
+[drb-v2.3.2]: https://github.com/ruby/drb/releases/tag/v2.3.2
 [nkf-v0.3.0]: https://github.com/ruby/nkf/releases/tag/v0.3.0
 [syslog-v0.4.0]: https://github.com/ruby/syslog/releases/tag/v0.4.0
 [csv-v3.3.6]: https://github.com/ruby/csv/releases/tag/v3.3.6
 [csv-v3.3.7]: https://github.com/ruby/csv/releases/tag/v3.3.7
+[csv-v3.3.8]: https://github.com/ruby/csv/releases/tag/v3.3.8
+[csv-v3.3.9]: https://github.com/ruby/csv/releases/tag/v3.3.9
 [repl_type_completor-v0.1.13]: https://github.com/ruby/repl_type_completor/releases/tag/v0.1.13
 [repl_type_completor-v0.1.14]: https://github.com/ruby/repl_type_completor/releases/tag/v0.1.14
 [repl_type_completor-v0.1.15]: https://github.com/ruby/repl_type_completor/releases/tag/v0.1.15
@@ -1436,8 +1549,11 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
 [rdoc-v7.2.0]: https://github.com/ruby/rdoc/releases/tag/v7.2.0
 [rdoc-v8.0.0]: https://github.com/ruby/rdoc/releases/tag/v8.0.0
 [rdoc-v8.1.0]: https://github.com/ruby/rdoc/releases/tag/v8.1.0
+[rdoc-v8.2.0]: https://github.com/ruby/rdoc/releases/tag/v8.2.0
 [win32ole-v1.9.3]: https://github.com/ruby/win32ole/releases/tag/v1.9.3
 [irb-v1.17.0]: https://github.com/ruby/irb/releases/tag/v1.17.0
 [irb-v1.18.0]: https://github.com/ruby/irb/releases/tag/v1.18.0
 [irb-v1.19.0]: https://github.com/ruby/irb/releases/tag/v1.19.0
 [reline-v0.7.0]: https://github.com/ruby/reline/releases/tag/v0.7.0
+[reline-v0.8.0]: https://github.com/ruby/reline/releases/tag/v0.8.0
+[fiddle-v1.1.9]: https://github.com/ruby/fiddle/releases/tag/v1.1.9

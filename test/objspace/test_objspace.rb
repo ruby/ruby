@@ -162,6 +162,34 @@ class TestObjSpace < Test::Unit::TestCase
   end
 
 
+  def test_internal_object_id_does_not_modify_internal_objects
+    def objspace_test_method = "hello"
+    method = method(:objspace_test_method)
+
+    ObjectSpace.reachable_objects_from(method).each do |obj|
+      obj.internal_object_id if ObjectSpace::InternalObjectWrapper === obj
+    end
+
+    assert_equal("hello", method.call)
+  end
+
+  def test_internal_object_id_of_fields_object
+    assert_separately(%w[-robjspace], <<~'RUBY')
+      klass = Class.new do
+        def initialize = 6.times { |i| instance_variable_set(:"@v#{i}", i) }
+      end
+      obj = klass.new
+      fields = ObjectSpace.reachable_objects_from(obj)
+        .grep(ObjectSpace::InternalObjectWrapper).first
+
+      id = fields.internal_object_id
+      assert_equal(id, fields.internal_object_id)
+      GC.start
+
+      assert_not_equal(id, obj.object_id)
+    RUBY
+  end
+
   def test_reachable_objects_from_root
     root_objects = ObjectSpace.reachable_objects_from_root
 
@@ -405,6 +433,23 @@ class TestObjSpace < Test::Unit::TestCase
 
       leaked = objs.count { |obj| ObjectSpace.allocation_sourcefile(obj) }
       assert_equal 0, leaked
+    RUBY
+  end
+
+  def test_internal_typed_data_not_plain_object
+    assert_separately(%w[-robjspace], <<~'RUBY')
+      ObjectSpace.trace_object_allocations_start
+      lazy = (1..10).lazy.map { _1 * 2 }.select(&:even?).take(3)
+      assert_equal([2, 4, 6], lazy.to_a)
+      packed = ["abc", "def"].pack("pP")
+      assert_equal(["abc"], packed.unpack("p"))
+
+      # ENV is the only TypedData object meant to be a plain Object.
+      leaked = ObjectSpace.each_object(Object).select do |o|
+        o.instance_of?(Object) && !o.equal?(ENV) && ObjectSpace.dump(o).include?('"type":"DATA"')
+      end
+      ObjectSpace.trace_object_allocations_stop
+      assert_empty(leaked.map { ObjectSpace.dump(_1) })
     RUBY
   end
 

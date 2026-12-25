@@ -471,6 +471,7 @@ ignored_char_p(const char *p, const char *e, rb_encoding *enc)
 struct apply_filename {
     const char *ptr;
     VALUE path;
+    VALUE tmp;
 };
 
 struct apply_arg {
@@ -520,11 +521,15 @@ apply2files(int (*func)(const char *, void *), int argc, VALUE *argv, void *arg,
         VALUE path = rb_get_path(argv[aa->i]);
 
         path = rb_str_encode_ospath(path);
-        aa->fn[aa->i].ptr = RSTRING_PTR(path);
         aa->fn[aa->i].path = path;
+        aa->fn[aa->i].tmp = rb_str_no_gvl_safe_acquire(path);
+        aa->fn[aa->i].ptr = RSTRING_PTR(aa->fn[aa->i].tmp);
     }
 
     int result = IO_WITHOUT_GVL_INT(no_gvl_apply2files, aa);
+    for (int i = 0; i < argc; i++) {
+        rb_str_no_gvl_safe_release(aa->fn[i].path, aa->fn[i].tmp);
+    }
     if (result < 0) {
         VALUE path = aa->fn[aa->i].path;
         result = aa->errnum;
@@ -863,7 +868,7 @@ rb_stat_mode(VALUE self)
  *  stat1.nlink # => 2             # Updated nlink count.
  *  File.unlink(linkpath)          # Remove one hard link.
  *  stat1.nlink # => 2             # Snapshot not updated.
- *  stat2 = File.stat(filepath)    # Take new shapshot.
+ *  stat2 = File.stat(filepath)    # Take new snapshot.
  *  stat2.nlink # => 1             # Updated nlink count.
  *  File.unlink(filepath)          # Clean up.
  *  ```
@@ -3901,7 +3906,7 @@ lchown_internal(const char *path, void *arg)
  *  File.lchown(1000, 1000, 'link') # => 1
  *  # Capture new statuses.
  *  fstat1 = File.stat('t.tmp')
- *  lstat1 = File.stat('link')
+ *  lstat1 = File.lstat('link')
  *  # User id and group id for file not changed..
  *  fstat1.uid # => 0
  *  fstat1.gid # => 0
@@ -5831,7 +5836,7 @@ rb_file_expand_path_generic(VALUE fname, VALUE dname, int abs_mode, int long_nam
     }
 
     if (s < fend && s[0] == '~' && abs_mode == 0) {      /* execute only if NOT absolute_path() */
-        BUFINIT(result, buf, p, pend); // TOOD: right size the buffer
+        BUFINIT(result, buf, p, pend); // TODO: right size the buffer
 
         rb_len_t userlen = 0;
         if (s + 1 == fend || isdirsep(s[1])) {
@@ -5869,7 +5874,7 @@ rb_file_expand_path_generic(VALUE fname, VALUE dname, int abs_mode, int long_nam
 #ifdef DOSISH_DRIVE_LETTER
     /* skip drive letter */
     else if (s + 1 < fend && has_drive_letter(s)) {
-        BUFINIT(result, buf, p, pend); // TOOD: right size the buffer
+        BUFINIT(result, buf, p, pend); // TODO: right size the buffer
 
         if (s + 2 < fend && isdirsep(s[2])) {
             /* specified drive letter, and full path */
@@ -7862,6 +7867,7 @@ rb_stat_init(VALUE obj, VALUE fname)
 {
     rb_io_stat_data st;
 
+    rb_check_frozen(obj);
     FilePathValue(fname);
     fname = rb_str_encode_ospath(fname);
     if (STATX(StringValueCStr(fname), &st, STATX_ALL) == -1) {
@@ -8797,6 +8803,25 @@ rb_is_absolute_path(const char *path)
     return 0;
 }
 
+#ifndef _WIN32
+static int
+is_stat_loadable(const struct stat *st)
+{
+    if (S_ISREG(st->st_mode))
+        return 1;
+
+    if (S_ISFIFO(st->st_mode) || S_ISCHR(st->st_mode))
+        return -1;
+
+    if (S_ISDIR(st->st_mode))
+        errno = EISDIR;
+    else
+        errno = ENXIO;
+
+    return 0;
+}
+#endif
+
 int
 ruby_is_fd_loadable(int fd)
 {
@@ -8808,22 +8833,38 @@ ruby_is_fd_loadable(int fd)
     if (fstat(fd, &st) < 0)
         return 0;
 
-    if (S_ISREG(st.st_mode))
-        return 1;
-
-    if (S_ISFIFO(st.st_mode) || S_ISCHR(st.st_mode))
-        return -1;
-
-    if (S_ISDIR(st.st_mode))
-        errno = EISDIR;
-    else
-        errno = ENXIO;
-
-    return 0;
+    return is_stat_loadable(&st);
 #endif
 }
 
-#ifndef _WIN32
+#if defined __APPLE__
+static bool
+mode_readable_p(const struct stat *st)
+{
+    rb_uid_t euid = geteuid();
+
+    if (euid == 0) return true;
+    if (st->st_uid == euid) return st->st_mode & S_IRUSR;
+    if (rb_group_member(st->st_gid)) return st->st_mode & S_IRGRP;
+    return st->st_mode & S_IROTH;
+}
+
+int
+rb_file_load_ok(const char *path)
+{
+    struct stat st;
+
+    if (stat(path, &st) < 0)
+        return 0;
+
+    int ret = is_stat_loadable(&st);
+    /* access(2) can be nearly as slow as open(2): only fall back to it
+     * when the mode bits deny reading, since an ACL may still allow it. */
+    if (ret && !mode_readable_p(&st) && eaccess(path, R_OK) < 0)
+        return 0;
+    return ret;
+}
+#elif !defined _WIN32
 int
 rb_file_load_ok(const char *path)
 {

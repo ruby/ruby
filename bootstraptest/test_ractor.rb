@@ -718,6 +718,19 @@ assert_equal 'can not access global variable $gv from non-main Ractor', %q{
   end
 }
 
+# Access to global-variables are prohibited (defined?)
+assert_equal 'can not access global variable $gv from non-main Ractor', %q{
+  r = Ractor.new do
+    defined?($gv)
+  end
+
+  begin
+    r.join
+  rescue Ractor::RemoteError => e
+    e.cause.message
+  end
+}
+
 # $stdin,out,err is Ractor local, but shared fds
 assert_equal 'ok', %q{
   r = Ractor.new do
@@ -749,6 +762,8 @@ assert_equal 'ok', %q{
 assert_equal 'true', %q{
   $DEBUG = true
   $VERBOSE = true
+
+  alias $DEBUG_ALIAS $DEBUG
 
   def ractor_local_globals
     /a(b)(c)d/ =~ 'abcd' # for $~
@@ -795,6 +810,9 @@ assert_equal 'true', %q{
      '$stdin'  => $stdin.inspect,
      '$stdout' => $stdout.inspect,
      '$stderr' => $stderr.inspect,
+
+     # alias
+     '$DEBUG_ALIAS' => $DEBUG_ALIAS,
     }
   end
 
@@ -2982,6 +3000,23 @@ assert_equal 'ok', %q{
   end
   long.send(:bye)
   long.join
+  'ok'
+}
+
+# A global GC while the monitored Ractor exits must not free the monitoring
+# Ractors before the exit tokens are sent to them
+assert_equal 'ok', %q{
+  10.times do
+    long = Ractor.new { Ractor.receive }
+    20.times { Ractor.new(long) { |t| t.monitor(Ractor::Port.new) }.value }
+    gc = Ractor.new do
+      t = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      GC.start while Process.clock_gettime(Process::CLOCK_MONOTONIC) - t < 0.05
+    end
+    long.send(:bye)
+    long.join
+    gc.join
+  end
   'ok'
 }
 

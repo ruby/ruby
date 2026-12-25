@@ -236,7 +236,8 @@ obj_any_hash(VALUE obj)
         const rb_callable_method_entry_t *cme = rb_callable_method_entry(klass, id_hash);
         if (cme && METHOD_ENTRY_BASIC(cme)) {
             // Optimize away the frame push overhead if it's the default Kernel#hash
-            if (cme->def->type == VM_METHOD_TYPE_CFUNC && cme->def->body.cfunc.func == (rb_cfunc_t)rb_obj_hash) {
+
+            if (METHOD_ENTRY_CFUNC_EQL_P(cme, (rb_cfunc_t)rb_obj_hash)) {
                 hval = rb_obj_hash(obj);
             }
             else if (RBASIC_CLASS(cme->defined_class) == rb_mKernel) {
@@ -7341,7 +7342,7 @@ static const rb_data_type_t env_data_type = {
  *  - An array index is always an integer.
  *  - A hash key can be (almost) any object.
  *
- *  === \Hash \Data Syntax
+ *  == \Hash \Data Syntax
  *
  *  The original syntax for a hash entry uses the "hash rocket," <tt>=></tt>:
  *
@@ -7379,7 +7380,7 @@ static const rb_data_type_t env_data_type = {
  *    h = {x:, y:}
  *    h # => {x: 0, y: 100}
  *
- *  === Common Uses
+ *  == Common Uses
  *
  *  You can use a hash to give names to objects:
  *
@@ -7410,7 +7411,7 @@ static const rb_data_type_t env_data_type = {
  *    matz = Dev.new(name: 'Matz', language: 'Ruby')
  *    matz # => #<Dev: @name="Matz", @language="Ruby">
  *
- *  === Creating a \Hash
+ *  == Creating a \Hash
  *
  *  You can create a \Hash object explicitly with:
  *
@@ -7445,7 +7446,7 @@ static const rb_data_type_t env_data_type = {
  *    h = {foo: 0, bar: 1, baz: 2}
  *    h # => {foo: 0, bar: 1, baz: 2}
  *
- *  === \Hash Value Basics
+ *  == \Hash Value Basics
  *
  *  The simplest way to retrieve a hash value (instance method #[]):
  *
@@ -7466,7 +7467,7 @@ static const rb_data_type_t env_data_type = {
  *    h.delete(:bar) # => 1
  *    h # => {foo: 0, baz: 2}
  *
- *  === Entry Order
+ *  == Entry Order
  *
  *  A \Hash object presents its entries in the order of their creation. This is seen in:
  *
@@ -7495,14 +7496,14 @@ static const rb_data_type_t env_data_type = {
  *    h[:foo] = 5
  *    h # => {bar: 1, baz: 3, foo: 5}
  *
- *  === +Hash+ Keys
+ *  == +Hash+ Keys
  *
- *  ==== +Hash+ Key Equivalence
+ *  === +Hash+ Key Equivalence
  *
  *  Two objects are treated as the same \hash key when their <code>hash</code> value
  *  is identical and the two objects are <code>eql?</code> to each other.
  *
- *  ==== Modifying an Active +Hash+ Key
+ *  === Modifying an Active +Hash+ Key
  *
  *  Modifying a +Hash+ key while it is in use damages the hash's index.
  *
@@ -7541,7 +7542,7 @@ static const rb_data_type_t env_data_type = {
  *    first_key = h.keys.first
  *    first_key.frozen? # => true
  *
- *  ==== User-Defined +Hash+ Keys
+ *  === User-Defined +Hash+ Keys
  *
  *  To be usable as a +Hash+ key, objects must implement the methods <code>hash</code> and <code>eql?</code>.
  *  Note: this requirement does not apply if the +Hash+ uses #compare_by_identity since comparison will then
@@ -7586,7 +7587,7 @@ static const rb_data_type_t env_data_type = {
  *
  *    reviews.length #=> 1
  *
- *  === Key Not Found?
+ *  == Key Not Found?
  *
  *  When a method tries to retrieve and return the value for a key and that key <i>is found</i>,
  *  the returned value is the value associated with the key.
@@ -7594,7 +7595,7 @@ static const rb_data_type_t env_data_type = {
  *  But what if the key <i>is not found</i>?
  *  In that case, certain methods will return a default value while other will raise a \KeyError.
  *
- *  ==== Nil Return Value
+ *  === Nil Return Value
  *
  *  If you want +nil+ returned for a not-found key, you can call:
  *
@@ -7606,14 +7607,14 @@ static const rb_data_type_t env_data_type = {
  *  You can override these behaviors for #[], #dig, and #values_at (but not #assoc);
  *  see {Hash Default}[rdoc-ref:Hash@Hash+Default].
  *
- *  ==== \KeyError
+ *  === \KeyError
  *
  *  If you want KeyError raised for a not-found key, you can call:
  *
  *  - #fetch(key).
  *  - #fetch_values(*keys).
  *
- *  ==== \Hash Default
+ *  === \Hash Default
  *
  *  For certain methods (#[], #dig, and #values_at),
  *  the return value for a not-found key is determined by two hash properties:
@@ -7631,7 +7632,7 @@ static const rb_data_type_t env_data_type = {
  *  - Does _not_ apply to methods #assoc, #fetch, or #fetch_values,
  *    which are not affected by the default value or default proc.
  *
- *  ===== Any-Key Default
+ *  ==== Any-Key Default
  *
  *  You can define an any-key default for a hash;
  *  that is, a value that will be returned for _any_ not-found key:
@@ -7646,7 +7647,7 @@ static const rb_data_type_t env_data_type = {
  *  Note: although the value of #default may be any object,
  *  it may not be a good idea to use a mutable object.
  *
- *  ===== Per-Key Defaults
+ *  ==== Per-Key Defaults
  *
  *  You can define a per-key default for a hash;
  *  that is, a Proc that will return a value based on the key itself.
@@ -7659,7 +7660,7 @@ static const rb_data_type_t env_data_type = {
  *  multiple threads can concurrently call into the default proc
  *  for the same key.
  *
- *  ==== \Method Default
+ *  === \Method Default
  *
  *  For two methods, you can specify a default value for a not-found key
  *  that has effect only for a single method call
@@ -7669,7 +7670,7 @@ static const rb_data_type_t env_data_type = {
  *  - For either method #fetch or method #fetch_values,
  *    you can specify a per-key default via a block.
  *
- *  === What's Here
+ *  == What's Here
  *
  *  First, what's elsewhere. Class +Hash+:
  *
@@ -7692,20 +7693,20 @@ static const rb_data_type_t env_data_type = {
  *
  *  Class +Hash+ also includes methods from module Enumerable.
  *
- *  ==== Methods for Creating a +Hash+
+ *  === Methods for Creating a +Hash+
  *
  *  - ::[]: Returns a new hash populated with given objects.
  *  - ::new: Returns a new empty hash.
  *  - ::try_convert: Returns a new hash created from a given object.
  *
- *  ==== Methods for Setting +Hash+ State
+ *  === Methods for Setting +Hash+ State
  *
  *  - #compare_by_identity: Sets +self+ to consider only identity in comparing keys.
  *  - #default=: Sets the default to a given value.
  *  - #default_proc=: Sets the default proc to a given proc.
  *  - #rehash: Rebuilds the hash table by recomputing the hash index for each key.
  *
- *  ==== Methods for Querying
+ *  === Methods for Querying
  *
  *  - #any?: Returns whether any element satisfies a given criterion.
  *  - #compare_by_identity?: Returns whether the hash considers only identity when comparing keys.
@@ -7718,7 +7719,7 @@ static const rb_data_type_t env_data_type = {
  *  - #include? (aliased as #has_key?, #member?, #key?): Returns whether a given object is a key in +self+.
  *  - #size (aliased as #length): Returns the count of entries.
  *
- *  ==== Methods for Comparing
+ *  === Methods for Comparing
  *
  *  - #<: Returns whether +self+ is a proper subset of a given object.
  *  - #<=: Returns whether +self+ is a subset of a given object.
@@ -7726,7 +7727,7 @@ static const rb_data_type_t env_data_type = {
  *  - #>: Returns whether +self+ is a proper superset of a given object
  *  - #>=: Returns whether +self+ is a superset of a given object.
  *
- *  ==== Methods for Fetching
+ *  === Methods for Fetching
  *
  *  - #[]: Returns the value associated with a given key.
  *  - #assoc: Returns a 2-element array containing a given key and its value.
@@ -7741,14 +7742,14 @@ static const rb_data_type_t env_data_type = {
  *  - #values: Returns an array containing all values in +self+.
  *  - #values_at: Returns an array containing values for given keys.
  *
- *  ==== Methods for Assigning
+ *  === Methods for Assigning
  *
  *  - #[]= (aliased as #store): Associates a given key with a given value.
  *  - #merge: Returns the hash formed by merging each given hash into a copy of +self+.
  *  - #update (aliased as #merge!): Merges each given hash into +self+.
  *  - #replace (aliased as #initialize_copy): Replaces the entire contents of +self+ with the contents of a given hash.
  *
- *  ==== Methods for Deleting
+ *  === Methods for Deleting
  *
  *  These methods remove entries from +self+:
  *
@@ -7769,12 +7770,12 @@ static const rb_data_type_t env_data_type = {
  *  - #reject: Returns a copy of +self+ with entries removed as specified by a given block.
  *  - #slice: Returns a hash containing the entries for given keys.
  *
- *  ==== Methods for Iterating
+ *  === Methods for Iterating
  *  - #each_pair (aliased as #each): Calls a given block with each key-value pair.
  *  - #each_key: Calls a given block with each key.
  *  - #each_value: Calls a given block with each value.
  *
- *  ==== Methods for Converting
+ *  === Methods for Converting
  *
  *  - #flatten: Returns an array that is a 1-dimensional flattening of +self+.
  *  - #inspect (aliased as #to_s): Returns a new String containing the hash entries.
@@ -7785,7 +7786,7 @@ static const rb_data_type_t env_data_type = {
  *  - #to_hash: Returns +self+.
  *  - #to_proc: Returns a proc that maps a given key to its value.
  *
- *  ==== Methods for Transforming Keys and Values
+ *  === Methods for Transforming Keys and Values
  *
  *  - #invert: Returns a hash with the each key-value pair inverted.
  *  - #transform_keys: Returns a copy of +self+ with modified keys.
@@ -7907,7 +7908,7 @@ Init_Hash(void)
      *
      * +ENV+ is a hash-like accessor for environment variables.
      *
-     * === Interaction with the Operating System
+     * == Interaction with the Operating System
      *
      * The +ENV+ object interacts with the operating system's environment variables:
      *
@@ -7915,18 +7916,18 @@ Init_Hash(void)
      * - When you create or set a name-value pair in +ENV+, the name and value are immediately set in the environment variables.
      * - When you delete a name-value pair in +ENV+, it is immediately deleted from the environment variables.
      *
-     * === Names and Values
+     * == Names and Values
      *
      * Generally, a name or value is a String.
      *
-     * ==== Valid Names and Values
+     * === Valid Names and Values
      *
      * Each name or value must be one of the following:
      *
      * - A String.
      * - An object that responds to \#to_str by returning a String, in which case that String will be used as the name or value.
      *
-     * ==== Invalid Names and Values
+     * === Invalid Names and Values
      *
      * A new name:
      *
@@ -7961,7 +7962,7 @@ Init_Hash(void)
      *     ENV["foo".force_encoding(Encoding::ISO_2022_JP)] = '0'
      *     # Raises ArgumentError (bad environment variable name: ASCII incompatible encoding: ISO-2022-JP)
      *
-     * === About Ordering
+     * == About Ordering
      *
      * +ENV+ enumerates its name/value pairs in the order found
      * in the operating system's environment variables.
@@ -7975,14 +7976,14 @@ Init_Hash(void)
      * - The Array returned by ENV.shift.
      * - The name returned by ENV.key.
      *
-     * === About the Examples
+     * == About the Examples
      * Some methods in +ENV+ return +ENV+ itself. Typically, there are many environment variables.
      * It's not useful to display a large +ENV+ in the examples here,
      * so most example snippets begin by resetting the contents of +ENV+:
      * - ENV.replace replaces +ENV+ with a new collection of entries.
      * - ENV.clear empties +ENV+.
      *
-     * === What's Here
+     * == What's Here
      *
      * First, what's elsewhere. Class +ENV+:
      *
@@ -7998,7 +7999,7 @@ Init_Hash(void)
      * - {Converting}[rdoc-ref:ENV@Methods+for+Converting]
      * - {And more ....}[rdoc-ref:ENV@More+Methods]
      *
-     * ==== Methods for Querying
+     * === Methods for Querying
      *
      * - ::[]: Returns the value for the given environment variable name if it exists:
      * - ::empty?: Returns whether +ENV+ is empty.
@@ -8009,7 +8010,7 @@ Init_Hash(void)
      * - ::size, ::length: Returns the number of entries.
      * - ::value?: Returns whether any entry has the given value.
      *
-     * ==== Methods for Assigning
+     * === Methods for Assigning
      *
      * - ::[]=, ::store: Creates, updates, or deletes the named environment variable.
      * - ::clear: Removes every environment variable; returns +ENV+:
@@ -8017,7 +8018,7 @@ Init_Hash(void)
      * - ::replace: Replaces the entire content of the +ENV+
      *   with the name/value pairs in the given hash.
      *
-     * ==== Methods for Deleting
+     * === Methods for Deleting
      *
      * - ::delete: Deletes the named environment variable name if it exists.
      * - ::delete_if: Deletes entries selected by the block.
@@ -8026,13 +8027,13 @@ Init_Hash(void)
      * - ::select!, ::filter!: Deletes entries not selected by the block.
      * - ::shift: Removes and returns the first entry.
      *
-     * ==== Methods for Iterating
+     * === Methods for Iterating
      *
      * - ::each, ::each_pair: Calls the block with each name/value pair.
      * - ::each_key: Calls the block with each name.
      * - ::each_value: Calls the block with each value.
      *
-     * ==== Methods for Converting
+     * === Methods for Converting
      *
      * - ::assoc: Returns a 2-element array containing the name and value
      *   of the named environment variable if it exists:
@@ -8056,7 +8057,7 @@ Init_Hash(void)
      * - ::values: Returns all values as an array.
      * - ::values_at: Returns an array of the values for the given name.
      *
-     * ==== More Methods
+     * === More Methods
      *
      * - ::dup: Raises an exception.
      * - ::freeze: Raises an exception.

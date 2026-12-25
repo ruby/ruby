@@ -66,6 +66,39 @@ jobs:
       - run: cargo test --doc
         working-directory: zjit
 
+  miri:
+    name: cargo miri nextest run
+
+    runs-on: ubuntu-22.04
+
+    if: >-
+      ${{!(false
+      || contains(github.event.head_commit.message, '[DOC]')
+      || contains(github.event.pull_request.title, '[DOC]')
+      || contains(github.event.pull_request.labels.*.name, 'Documentation')
+      || (github.event.pull_request.user.login == 'dependabot[bot]' && !startsWith(github.head_ref, 'dependabot/cargo'))
+      )}}
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
+        with:
+          tool: nextest@0.9
+
+      # Miri is only available on nightly and needs rust-src
+      - name: Install Miri
+        run: |
+          rustup toolchain install nightly-2026-12-23 --profile minimal --component miri,rust-src
+          rustup override set nightly-2026-12-23
+        working-directory: zjit
+
+      # See the config file for which tests run
+      - run: cargo miri nextest run --config-file .config/nextest.toml
+        working-directory: zjit
+
   make:
     strategy:
       fail-fast: false
@@ -243,7 +276,7 @@ jobs:
           RUBY_TESTOPTS: '-q --tty=no'
           TESTS: ${{ matrix.tests }}
           EXCLUDES: '../src/test/.excludes-zjit'
-          TEST_BUNDLED_GEMS_ALLOW_FAILURES: 'prism'
+          TEST_BUNDLED_GEMS_ALLOW_FAILURES: ''
           PRECHECK_BUNDLED_GEMS: 'no'
           SYNTAX_SUGGEST_TIMEOUT: '30'
           ZJIT_BINDGEN_DIFF_OPTS: '--exit-code'

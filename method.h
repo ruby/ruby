@@ -238,6 +238,17 @@ rb_method_alias_original_me(const rb_method_definition_t *def)
     ((def)->type == VM_METHOD_TYPE_REFINED && \
      UNDEFINED_METHOD_ENTRY_P((def)->body.refined.orig_me))
 
+#define METHOD_ENTRY_CFUNC_EQL_P(me, func) \
+    METHOD_DEF_CFUNC_EQL_P((me)->def, (rb_cfunc_t)(func))
+#define METHOD_DEF_CFUNC_EQL_P(def, func) \
+    RBIMPL_METHOD_DEF_CFUNC_EQL_P(def, (rb_cfunc_t)(func))
+static inline bool
+RBIMPL_METHOD_DEF_CFUNC_EQL_P(const rb_method_definition_t *def, rb_cfunc_t func)
+{
+    return (def->type == VM_METHOD_TYPE_CFUNC &&
+            def->body.cfunc.func == func);
+}
+
 void rb_add_method(VALUE klass, ID mid, rb_method_type_t type, void *option, rb_method_visibility_t visi);
 void rb_add_method_cfunc(VALUE klass, ID mid, VALUE (*func)(ANYARGS), int argc, rb_method_visibility_t visi);
 void rb_add_method_iseq(VALUE klass, ID mid, const rb_iseq_t *iseq, rb_cref_t *cref, rb_method_visibility_t visi);

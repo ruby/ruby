@@ -35,4 +35,25 @@ class Test_TypedData < Test::Unit::TestCase
       GC.start
     end;
   end
+
+  def test_dup_with_ivars_set_by_allocator
+    assert_separately([], "#{<<~"begin;"}\n#{<<~'end;'}")
+    require "-test-/typeddata"
+    begin;
+      obj = Bug::TypedDataWithAllocIvar.new
+      obj.instance_variable_set(:@alloc, 1)
+      obj.instance_variable_set(:@other, 2)
+
+      copy = obj.dup
+      assert_equal([:@alloc, :@other], copy.instance_variables)
+      assert_equal(1, copy.instance_variable_get(:@alloc))
+      assert_equal(2, copy.instance_variable_get(:@other))
+
+      obj.object_id
+      assert_equal([:@alloc, :@other], obj.dup.instance_variables)
+      assert_equal([:@alloc, :@other], obj.clone.instance_variables)
+      assert_equal(1, obj.clone.instance_variable_get(:@alloc))
+      GC.start
+    end;
+  end
 end

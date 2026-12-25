@@ -28,7 +28,7 @@ mod cast;
 mod virtualmem;
 mod asm;
 mod backend;
-#[cfg(feature = "disasm")]
+#[cfg(any(test, feature = "disasm"))]
 mod disasm;
 mod options;
 mod perf;
@@ -37,6 +37,7 @@ mod invariants;
 mod bitset;
 mod gc;
 mod jit_frame;
+mod vm_frame;
 mod payload;
 mod json;
 mod ttycolors;

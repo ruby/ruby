@@ -7,6 +7,7 @@ use crate::stats::{CompileError, trace_compile_phase};
 use crate::virtualmem::CodePtr;
 use crate::cruby::*;
 use crate::backend::lir::*;
+use crate::backend::parcopy;
 use crate::cast::*;
 use crate::options::asm_dump;
 
@@ -91,7 +92,7 @@ impl From<&Opnd> for X86Opnd {
 
 /// List of registers that can be used for register allocation.
 /// This has the same number of registers for x86_64 and arm64.
-/// SCRATCH0_OPND is excluded.
+/// SCRATCH0_OPND and SCRATCH1_OPND are excluded.
 pub const ALLOC_REGS: &[Reg] = &[
     RDI_REG,
     RSI_REG,
@@ -102,13 +103,13 @@ pub const ALLOC_REGS: &[Reg] = &[
     RAX_REG,
 ];
 
-/// Special scratch register for intermediate processing. It should be used only by
+/// Special scratch registers for intermediate processing. They should be used only by
 /// [`Assembler::x86_scratch_split`] or [`Assembler::new_with_scratch_reg`].
 const SCRATCH0_OPND: Opnd = Opnd::Reg(R11_REG);
 const SCRATCH1_OPND: Opnd = Opnd::Reg(R10_REG);
 
-/// A scratch register available for use by resolve_ssa to break register copy cycles.
-/// Must not overlap with ALLOC_REGS or other preserved registers.
+/// A scratch register for `handle_caller_saved_regs` to save a CCall return value
+/// across survivor pops. Must not overlap with ALLOC_REGS or other preserved registers.
 pub const SCRATCH_REG: Reg = R11_REG;
 
 impl Assembler {
@@ -124,6 +125,7 @@ impl Assembler {
     /// Return true if opnd contains a scratch reg
     pub fn has_scratch_reg(opnd: Opnd) -> bool {
         Self::has_reg(opnd, SCRATCH0_OPND.unwrap_reg())
+            || Self::has_reg(opnd, SCRATCH1_OPND.unwrap_reg())
     }
 
     /// Get the list of registers from which we can allocate on this platform
@@ -238,18 +240,7 @@ impl Assembler {
                 Insn::CSelG { truthy, falsy, .. } |
                 Insn::CSelGE { truthy, falsy, .. } => {
                     match *truthy {
-                        // If we have an instruction output whose live range
-                        // spans beyond this instruction, we have to load it.
-                        Opnd::VReg { idx: _, .. } => {
-                            if true /* conservatively assume vreg outlives insn */ {
-                                *truthy = asm.load(*truthy);
-                            }
-                        },
                         Opnd::UImm(_) | Opnd::Imm(_) => {
-                            *truthy = asm.load(*truthy);
-                        },
-                        // Opnd::Value could have already been split
-                        Opnd::Value(_) if !matches!(truthy, Opnd::VReg { .. }) => {
                             *truthy = asm.load(*truthy);
                         },
                         _ => {}
@@ -428,8 +419,9 @@ impl Assembler {
         fn asm_mov(asm: &mut Assembler, dst: Opnd, src: Opnd, scratch_opnd: Opnd) {
             if dst != src {
                 if let (Opnd::Mem(_), Opnd::Mem(_)) = (dst, src) {
-                    asm.mov(scratch_opnd, src);
-                    asm.mov(dst, scratch_opnd);
+                    let scratch = scratch_opnd.with_num_bits(src.rm_num_bits());
+                    asm.mov(scratch, src);
+                    asm.mov(dst, scratch);
                 } else if let (Opnd::Mem(_), Opnd::Value(value)) = (dst, src) {
                     if imm_num_bits(value.as_i64()) > 32 {
                         asm.mov(scratch_opnd, src);
@@ -519,20 +511,32 @@ impl Assembler {
                     Insn::Mul { left, right, out } => {
                         assert_out_is_phys_reg_or_stack_mem(*out);
 
+                        // imul modifies its first operand in place, so move left into out and modify out.
+                        // Modify SCRATCH0 for a memory out instead, since imul can't modify memory.
+                        // Swap left and right if the move would clobber right, as multiplication commutes.
+                        if let Opnd::Reg(out_reg) = *out {
+                            let out = *out;
+                            let clobbers = |src: Opnd, opnd: Opnd| src != out && Self::has_reg(opnd, out_reg);
+                            if clobbers(*left, *right) {
+                                if clobbers(*right, *left) {
+                                    asm.mov(SCRATCH1_OPND, *right);
+                                    *right = SCRATCH1_OPND;
+                                } else {
+                                    mem::swap(left, right);
+                                }
+                            }
+                        }
+                        *out = lower_stack_membase(asm, *out);
+                        let mem_out = split_memory_write(out, SCRATCH0_OPND);
                         *left = split_stack_membase(asm, *left, SCRATCH0_OPND);
-                        *left = split_if_both_memory(asm, *left, *right, SCRATCH0_OPND);
                         *right = split_stack_membase(asm, *right, SCRATCH1_OPND);
                         *right = split_64bit_immediate(asm, *right, SCRATCH1_OPND);
-                        *out = lower_stack_membase(asm, *out);
-
-                        // imul doesn't have (Mem, Reg) encoding. Swap left and right in that case.
-                        if let (Opnd::Mem(_), Opnd::Reg(_)) = (&left, &right) {
-                            mem::swap(left, right);
-                        }
-
-                        let (out, left) = (*out, *left);
+                        asm_mov(asm, *out, *left, SCRATCH0_OPND);
+                        *left = *out;
                         asm.push_insn(insn);
-                        asm_mov(asm, out, left, SCRATCH0_OPND);
+                        if let Some(mem_out) = mem_out {
+                            asm.store(mem_out, SCRATCH0_OPND);
+                        }
                     }
                     Insn::Not { opnd, out } |
                     Insn::ByteSwap { opnd, out } |
@@ -627,6 +631,33 @@ impl Assembler {
                         let src = split_stack_membase(asm, src, SCRATCH0_OPND);
                         asm_mov(asm, dest, src, SCRATCH0_OPND);
                     }
+                    Insn::ParallelMov { moves } => {
+                        // Use SCRATCH0_OPND to break cycles and SCRATCH1_OPND to legalize each move.
+                        for copy in parcopy::sequentialize_register(moves, Some(SCRATCH0_OPND)).unwrap() {
+                            let src = split_stack_membase(asm, copy.source, SCRATCH1_OPND);
+                            let dest = lower_stack_membase(asm, copy.destination);
+                            let dest = if dest == SCRATCH0_OPND { dest.with_num_bits(src.rm_num_bits()) } else { dest };
+                            let src = if src == SCRATCH0_OPND { src.with_num_bits(dest.rm_num_bits()) } else { src };
+                            match src {
+                                Opnd::Value(val) if val.heap_object_p() => {
+                                    let mut dest = dest;
+                                    let mem_out = split_memory_write(&mut dest, SCRATCH1_OPND);
+                                    asm.load_into(dest, src);
+                                    if let Some(mem_out) = mem_out {
+                                        asm.store(mem_out, SCRATCH1_OPND.with_num_bits(mem_out.rm_num_bits()));
+                                    }
+                                }
+                                _ => {
+                                    let src = if matches!(dest, Opnd::Mem(_)) && !is_narrow_op_imm(dest, src) {
+                                        split_64bit_immediate(asm, src, SCRATCH1_OPND)
+                                    } else {
+                                        src
+                                    };
+                                    asm_mov(asm, dest, src, SCRATCH1_OPND);
+                                }
+                            }
+                        }
+                    }
                     // Handle various operand combinations for spills on compile_exits.
                     &mut Insn::Store { dest, src } => {
                         let num_bits = dest.rm_num_bits();
@@ -709,19 +740,9 @@ impl Assembler {
                 }
             }
 
-            /// Check if an operand aliases the given register (either as a
-            /// register operand or as a memory base).
-            fn aliases_reg(opnd: &Opnd, reg: Reg) -> bool {
-                match opnd {
-                    Opnd::Reg(r) => r.reg_no == reg.reg_no,
-                    Opnd::Mem(Mem { base: MemBase::Reg(reg_no), .. }) => *reg_no == reg.reg_no,
-                    _ => false,
-                }
-            }
-
             // Moving truthy into out would clobber falsy if falsy aliases out. Moving falsy
             // first is safe then, since x86_scratch_split never leaves both operands in memory.
-            let (first, second, cmov) = if out != truthy && aliases_reg(&falsy, out_reg) {
+            let (first, second, cmov) = if out != truthy && Assembler::has_reg(falsy, out_reg) {
                 (falsy, truthy, cmov_fn)
             } else {
                 (truthy, falsy, cmov_neg)
@@ -1079,6 +1100,7 @@ impl Assembler {
 
                 Insn::Joz(..) | Insn::Jonz(..) => unreachable!("Joz/Jonz should be unused for now"),
 
+                Insn::ParallelMov { .. } => unreachable!("ParallelMov should have been lowered in x86_scratch_split"),
                 Insn::PatchPoint(..) => unreachable!("PatchPoint should have been lowered to PatchPointPad in x86_scratch_split"),
                 Insn::PatchPointPad(side_exit) => {
                     if !patch_point_shares_address(last_patch_point, cb.get_write_pos(), *side_exit) {
@@ -1316,6 +1338,7 @@ mod tests {
         And,
         Or,
         Xor,
+        Mul,
     }
 
     fn split_binop(kind: BinOpKind, left: Opnd, right: Opnd, out: Opnd) -> Assembler {
@@ -1326,6 +1349,7 @@ mod tests {
             BinOpKind::And => asm.push_insn(Insn::And { left, right, out }),
             BinOpKind::Or => asm.push_insn(Insn::Or { left, right, out }),
             BinOpKind::Xor => asm.push_insn(Insn::Xor { left, right, out }),
+            BinOpKind::Mul => asm.push_insn(Insn::Mul { left, right, out }),
         }
         let block_order = asm.block_order();
         asm.x86_scratch_split(&block_order);
@@ -1339,10 +1363,10 @@ mod tests {
             BinOpKind::And => "and",
             BinOpKind::Or => "or",
             BinOpKind::Xor => "xor",
+            BinOpKind::Mul => "imul",
         }
     }
 
-    #[cfg(feature = "disasm")]
     fn split_binop_disasm_lines(kind: BinOpKind, left: Opnd, right: Opnd, out: Opnd) -> Vec<String> {
         let mut asm = split_binop(kind, left, right, out);
         let mut cb = CodeBlock::new_dummy();
@@ -1363,7 +1387,6 @@ mod tests {
             .collect()
     }
 
-    #[cfg(feature = "disasm")]
     fn assert_split_binop_case(kind: BinOpKind, left: Opnd, right: Opnd, out: Opnd, case: &str) {
         fn reg_names(reg: Reg) -> (&'static str, &'static str) {
             const RAX_NO: u8 = RAX_REG.reg_no;
@@ -2869,7 +2892,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "disasm")]
     fn test_add_split_direct_mem() {
         // RAX is safe to be clobbered because it's an output
         // c_ret <- add stack[0], stack[1]
@@ -2885,7 +2907,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "disasm")]
     fn test_add_split_stack_indirect_left_uses_scratch0_for_base_and_result() {
         // stack[1] <- add stack[mem[0]], cfp
         let lines = split_binop_disasm_lines(BinOpKind::Add, stack_indirect_mem(0), CFP, stack_mem(1));
@@ -2902,7 +2923,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "disasm")]
     fn test_add_split_stack_indirect_right_uses_separate_base_scratch() {
         // mem[1] <- add cfp, mem[stack[0]]
         let lines = split_binop_disasm_lines(BinOpKind::Add, CFP, stack_indirect_mem(0), stack_mem(1));
@@ -2919,7 +2939,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "disasm")]
     fn test_add_split_two_stack_indirect_inputs_need_two_scratch_regs() {
         // stack[2] <- add [stack[0]], [stack[1]]
         let lines = split_binop_disasm_lines(BinOpKind::Add,
@@ -2941,7 +2960,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "disasm")]
     fn test_add_split_memory_output_can_compute_in_place() {
         // stack[1] <- add cfp, stack[0]
         let lines = split_binop_disasm_lines(BinOpKind::Add, CFP, stack_mem(0), stack_mem(1));
@@ -2955,7 +2973,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "disasm")]
     fn test_add_split_reg_mem_mem_when_right_equals_out() {
         // stack[1] <- add cfp, stack[1]
         //
@@ -3050,7 +3067,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "disasm")]
     fn test_add_split_output_reg_reused_as_input_memory_base_with_imm() {
         // cfp <- add 7, [cfp + 16]
         //
@@ -3072,7 +3088,57 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "disasm")]
+    fn test_mul_split_preserves_left() {
+        let lines = split_binop_disasm_lines(BinOpKind::Mul, CFP, C_RET_OPND, C_ARG_OPNDS[0]);
+
+        assert_snapshot!(lines.join("\n"), @"
+            mov rdi, r13
+            imul rdi, rax
+        ");
+    }
+
+    #[test]
+    fn test_mul_split_when_right_equals_out() {
+        let lines = split_binop_disasm_lines(BinOpKind::Mul, CFP, C_ARG_OPNDS[0], C_ARG_OPNDS[0]);
+
+        assert_snapshot!(lines.join("\n"), @"imul rdi, r13");
+    }
+
+    #[test]
+    fn test_mul_split_when_left_equals_out() {
+        let lines = split_binop_disasm_lines(BinOpKind::Mul, CFP, Opnd::mem(64, CFP, 16), CFP);
+
+        assert_snapshot!(lines.join("\n"), @"imul r13, qword ptr [r13 + 0x10]");
+    }
+
+    #[test]
+    fn test_mul_split_output_reg_reused_as_both_memory_bases() {
+        let lines = split_binop_disasm_lines(
+            BinOpKind::Mul,
+            Opnd::mem(64, CFP, 8),
+            Opnd::mem(64, CFP, 16),
+            CFP,
+        );
+
+        assert_snapshot!(lines.join("\n"), @"
+            mov r10, qword ptr [r13 + 0x10]
+            mov r13, qword ptr [r13 + 8]
+            imul r13, r10
+        ");
+    }
+
+    #[test]
+    fn test_mul_split_mem_output() {
+        let lines = split_binop_disasm_lines(BinOpKind::Mul, CFP, C_RET_OPND, stack_mem(2));
+
+        assert_snapshot!(lines.join("\n"), @"
+            mov r11, r13
+            imul r11, rax
+            mov qword ptr [rbp - 0x18], r11
+        ");
+    }
+
+    #[test]
     fn test_binop_split_matrix() {
         let left_cases = [
             ("reg", CFP),
@@ -3140,6 +3206,62 @@ mod tests {
             for (case, left, right, out) in alias_mem_base_cases {
                 assert_split_binop_case(kind, left, right, out, case);
             }
+        }
+    }
+
+    fn emit_parallel_mov(moves: Vec<parcopy::RegisterCopy<Opnd>>) -> (Assembler, CodeBlock, Vec<CodePtr>) {
+        let (mut asm, mut cb) = setup_asm();
+        asm.parallel_mov(moves);
+        let block_order = asm.block_order();
+        asm.x86_scratch_split(&block_order);
+        let mut asm = asm.linearize();
+        for name in &asm.label_names {
+            cb.new_label(*name);
+        }
+        let gc_offsets = asm.x86_emit(&mut cb).unwrap();
+        (asm, cb, gc_offsets)
+    }
+
+    #[test]
+    fn test_parallel_mov_spill_cycle() {
+        let (asm, cb, _) = emit_parallel_mov(vec![
+            parcopy::RegisterCopy { source: stack_mem(1), destination: stack_mem(0) },
+            parcopy::RegisterCopy { source: Opnd::Reg(RDX_REG), destination: stack_mem(1) },
+            parcopy::RegisterCopy { source: stack_mem(0), destination: Opnd::Reg(RDX_REG) },
+        ]);
+        assert_eq!(asm.stack_state.stack_slot_count(), 0);
+        assert_disasm_snapshot!(cb.disasm(), @"
+        0x0: mov r11, qword ptr [rbp - 8]
+        0x4: mov r10, qword ptr [rbp - 0x10]
+        0x8: mov qword ptr [rbp - 8], r10
+        0xc: mov qword ptr [rbp - 0x10], rdx
+        0x10: mov rdx, r11
+        ");
+    }
+
+    #[test]
+    fn test_parallel_mov_special_sources_and_widths() {
+        let heap_val = VALUE(0x0000_7fff_1234_5600);
+        assert!(heap_val.heap_object_p());
+        let (asm, cb, gc_offsets) = emit_parallel_mov(vec![
+            parcopy::RegisterCopy { source: stack_mem(1), destination: stack_mem(0) },
+            parcopy::RegisterCopy { source: stack_mem(0), destination: stack_mem(1) },
+            parcopy::RegisterCopy { source: Opnd::UImm(0x1234_5678_9abc_def0), destination: stack_mem(2) },
+            parcopy::RegisterCopy { source: Opnd::Value(heap_val), destination: stack_mem(3) },
+            parcopy::RegisterCopy { source: stack_indirect_mem(4), destination: stack_mem(5) },
+        ]);
+        assert_eq!(asm.stack_state.stack_slot_count(), 0);
+        assert_eq!(gc_offsets.len(), 1);
+        assert!(!cb.has_dropped_bytes());
+
+        for num_bits in [8u8, 16, 32] {
+            let s0 = Opnd::Mem(Mem { base: MemBase::Stack { stack_idx: 0, num_bits }, disp: 0, num_bits });
+            let s1 = Opnd::Mem(Mem { base: MemBase::Stack { stack_idx: 1, num_bits }, disp: 0, num_bits });
+            let (_asm, cb, _) = emit_parallel_mov(vec![
+                parcopy::RegisterCopy { source: s1, destination: s0 },
+                parcopy::RegisterCopy { source: s0, destination: s1 },
+            ]);
+            assert!(!cb.has_dropped_bytes());
         }
     }
 }

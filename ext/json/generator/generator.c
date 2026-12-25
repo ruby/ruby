@@ -71,7 +71,6 @@ static VALUE cState_partial_generate(VALUE self, VALUE obj, generator_func, VALU
 static void generate_json(FBuffer *buffer, struct generate_json_data *data, VALUE obj);
 static void generate_json_object(FBuffer *buffer, struct generate_json_data *data, VALUE obj);
 static void generate_json_array(FBuffer *buffer, struct generate_json_data *data, VALUE obj);
-static void generate_json_string(FBuffer *buffer, struct generate_json_data *data, VALUE obj);
 static void generate_json_null(FBuffer *buffer, struct generate_json_data *data, VALUE obj);
 static void generate_json_false(FBuffer *buffer, struct generate_json_data *data, VALUE obj);
 static void generate_json_true(FBuffer *buffer, struct generate_json_data *data, VALUE obj);
@@ -976,12 +975,6 @@ static void raw_generate_json_string(FBuffer *buffer, struct generate_json_data 
     RB_GC_GUARD(str);
 }
 
-static void generate_json_string(FBuffer *buffer, struct generate_json_data *data, VALUE obj)
-{
-    obj = ensure_valid_encoding(data, obj, false, false);
-    raw_generate_json_string(buffer, data, obj);
-}
-
 struct hash_foreach_arg {
     VALUE hash;
     struct generate_json_data *data;
@@ -1111,8 +1104,12 @@ static inline size_t increase_depth(struct generate_json_data *data)
 static void generate_json_object(FBuffer *buffer, struct generate_json_data *data, VALUE obj)
 {
     if (RB_UNLIKELY(data->state->rfc8785)) {
-        VALUE args[2] = {obj, data->state->strict ? data->state->as_json : Qnil};
-        obj = rb_proc_call_with_block(rfc8785_sort_keys_proc, 2, args, Qnil);
+        VALUE args[3] = {
+            obj,
+            data->state->strict ? Qtrue : Qfalse,
+            RTEST(data->state->as_json) ? data->state->as_json : Qnil,
+        };
+        obj = rb_proc_call_with_block(rfc8785_sort_keys_proc, 3, args, Qnil);
         Check_Type(obj, T_HASH);
     } else if (RB_UNLIKELY(data->state->sort_keys)) {
         obj = rb_proc_call_with_block(data->state->sort_keys, 1, &obj, Qnil);
@@ -1159,6 +1156,8 @@ static void generate_json_array(FBuffer *buffer, struct generate_json_data *data
     fbuffer_append_char(buffer, '[');
     if (RB_UNLIKELY(data->state->array_nl)) fbuffer_append_str(buffer, data->state->array_nl);
     for (rb_len_t i = 0; i < RARRAY_LEN(obj); i++) {
+        // Appending may flush to the IO and run Ruby code that shrinks the array, so read the element first.
+        VALUE element = RARRAY_AREF(obj, i);
         if (i > 0) {
             fbuffer_append_char(buffer, ',');
             if (RB_UNLIKELY(data->state->array_nl)) fbuffer_append_str(buffer, data->state->array_nl);
@@ -1166,7 +1165,7 @@ static void generate_json_array(FBuffer *buffer, struct generate_json_data *data
         if (RB_UNLIKELY(data->state->array_nl && data->state->indent)) {
             fbuffer_append_str_repeat(buffer, data->state->indent, depth);
         }
-        generate_json(buffer, data, RARRAY_AREF(obj, i));
+        generate_json(buffer, data, element);
     }
     data->depth = --depth;
     if (RB_UNLIKELY(data->state->array_nl)) {
@@ -1178,16 +1177,15 @@ static void generate_json_array(FBuffer *buffer, struct generate_json_data *data
     fbuffer_append_char(buffer, ']');
 }
 
-static void generate_json_fallback(FBuffer *buffer, struct generate_json_data *data, VALUE obj)
+static bool generate_call_to_json(FBuffer *buffer, struct generate_json_data *data, VALUE obj)
 {
-    VALUE tmp;
     if (rb_respond_to(obj, i_to_json)) {
-        tmp = json_call_to_json(data, obj);
+        VALUE tmp = json_call_to_json(data, obj);
         Check_Type(tmp, T_STRING);
         fbuffer_append_str(buffer, tmp);
-    } else {
-        generate_json_string(buffer, data, json_to_s(obj));
+        return true;
     }
+    return false;
 }
 
 static void generate_json_null(FBuffer *buffer, struct generate_json_data *data, VALUE obj)
@@ -1299,7 +1297,11 @@ start:
                 goto generate_string;
             }
 
-            generate_json_fallback(buffer, data, obj);
+            if (!generate_call_to_json(buffer, data, obj)) {
+                // Goes through generate_string so as_json is called at most once for the to_s result.
+                obj = json_to_s(obj);
+                goto generate_string;
+            }
         } else {
             goto general;
         }
@@ -1338,7 +1340,10 @@ start:
                     goto generate_string;
                 }
 
-                generate_json_fallback(buffer, data, obj);
+                if (!generate_call_to_json(buffer, data, obj)) {
+                    obj = json_to_s(obj);
+                    goto generate_string;
+                }
                 break;
             case T_FLOAT:
                 if (fallback && klass != rb_cFloat) goto general;
@@ -1359,7 +1364,10 @@ start:
                         raise_generator_error(obj, "%"PRIsVALUE" not allowed in JSON", CLASS_OF(obj));
                     }
                 } else {
-                    generate_json_fallback(buffer, data, obj);
+                    if (!generate_call_to_json(buffer, data, obj)) {
+                        obj = json_to_s(obj);
+                        goto generate_string;
+                    }
                 }
         }
     }
@@ -1426,7 +1434,9 @@ static inline VALUE cState_partial_generate(VALUE self, VALUE obj, generator_fun
         .obj = obj,
         .func = func
     };
-    return rb_ensure(generate_json_try, (VALUE)&data, generate_json_ensure, (VALUE)&data);
+    VALUE result = rb_ensure(generate_json_try, (VALUE)&data, generate_json_ensure, (VALUE)&data);
+    RB_GC_GUARD(self);
+    return result;
 }
 
 /* call-seq:

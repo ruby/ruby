@@ -1356,8 +1356,8 @@ pm_compile_loop(rb_iseq_t *iseq, const pm_node_location_t *node_location, pm_nod
     LABEL *prev_end_label = ISEQ_COMPILE_DATA(iseq)->end_label;
     LABEL *prev_redo_label = ISEQ_COMPILE_DATA(iseq)->redo_label;
 
-    LABEL *next_label = ISEQ_COMPILE_DATA(iseq)->start_label = NEW_LABEL(location.line); /* next  */
-    LABEL *redo_label = ISEQ_COMPILE_DATA(iseq)->redo_label = NEW_LABEL(location.line);  /* redo  */
+    LABEL *next_label = ISEQ_COMPILE_DATA(iseq)->start_label = NEW_LABEL_WITH_BACKEDGE(location.line); /* next  */
+    LABEL *redo_label = ISEQ_COMPILE_DATA(iseq)->redo_label = NEW_LABEL_WITH_BACKEDGE(location.line);  /* redo  */
     LABEL *break_label = ISEQ_COMPILE_DATA(iseq)->end_label = NEW_LABEL(location.line);  /* break */
     LABEL *end_label = NEW_LABEL(location.line);
     LABEL *adjust_label = NEW_LABEL(location.line);
@@ -1732,8 +1732,8 @@ pm_compile_hash_elements(rb_iseq_t *iseq, const pm_node_t *node, const pm_node_l
             }
             else {
                 const pm_assoc_node_t *assoc = (const pm_assoc_node_t *) element;
-                pm_compile_shareable_constant_value(iseq, assoc->key, shareability, path, ret, scope_node, false);
-                pm_compile_shareable_constant_value(iseq, assoc->value, shareability, path, ret, scope_node, false);
+                pm_compile_shareable_constant_value(iseq, assoc->key, shareability, path, anchor, scope_node, false);
+                pm_compile_shareable_constant_value(iseq, assoc->value, shareability, path, anchor, scope_node, false);
             }
 
             if ((stack_length += 2) >= max_stack_length) FLUSH_CHUNK;
@@ -2964,7 +2964,7 @@ pm_compile_pattern(rb_iseq_t *iseq, pm_scope_node_t *scope_node, const pm_node_t
         PUSH_INSNL(ret, location, branchunless, match_failed_label);
 
         {
-            LABEL *while_begin_label = NEW_LABEL(location.line);
+            LABEL *while_begin_label = NEW_LABEL_WITH_BACKEDGE(location.line);
             LABEL *next_loop_label = NEW_LABEL(location.line);
             LABEL *find_succeeded_label = NEW_LABEL(location.line);
             LABEL *find_failed_label = NEW_LABEL(location.line);
@@ -4885,7 +4885,7 @@ pm_add_ensure_iseq(LINK_ANCHOR *const ret, rb_iseq_t *iseq, int is_return, pm_sc
             LABEL *lstart = NEW_LABEL(0);
             LABEL *lend = NEW_LABEL(0);
 
-            add_ensure_range(iseq, enlp->erange, lstart, lend);
+            add_ensure_range(iseq, prev_enlp, enlp, lstart, lend);
 
             ISEQ_COMPILE_DATA(iseq)->ensure_node_stack = enlp->prev;
             PUSH_LABEL(ensure_part, lstart);
@@ -5633,6 +5633,15 @@ pm_compile_for_node_index(rb_iseq_t *iseq, const pm_node_t *node, LINK_ANCHOR *c
 }
 
 static void
+pm_compile_rescue_expression(rb_iseq_t *iseq, const pm_node_t *node, LINK_ANCHOR *const ret, pm_scope_node_t *scope_node)
+{
+    bool prev_in_rescue = ISEQ_COMPILE_DATA(iseq)->in_rescue;
+    ISEQ_COMPILE_DATA(iseq)->in_rescue = true;
+    PM_COMPILE_NOT_POPPED(node);
+    ISEQ_COMPILE_DATA(iseq)->in_rescue = prev_in_rescue;
+}
+
+static void
 pm_compile_rescue(rb_iseq_t *iseq, const pm_begin_node_t *cast, const pm_node_location_t *node_location, LINK_ANCHOR *const ret, bool popped, pm_scope_node_t *scope_node)
 {
     LABEL *lstart = NEW_LABEL(node_location->line);
@@ -5655,18 +5664,14 @@ pm_compile_rescue(rb_iseq_t *iseq, const pm_begin_node_t *cast, const pm_node_lo
     lend->rescued = LABEL_RESCUE_END;
     PUSH_LABEL(ret, lstart);
 
-    bool prev_in_rescue = ISEQ_COMPILE_DATA(iseq)->in_rescue;
-    ISEQ_COMPILE_DATA(iseq)->in_rescue = true;
-
     if (cast->statements != NULL) {
-        PM_COMPILE_NOT_POPPED((const pm_node_t *) cast->statements);
+        pm_compile_rescue_expression(iseq, (const pm_node_t *) cast->statements, ret, scope_node);
     }
     else {
         const pm_node_location_t location = PM_NODE_START_LOCATION(cast->rescue_clause);
         PUSH_INSN(ret, location, putnil);
     }
 
-    ISEQ_COMPILE_DATA(iseq)->in_rescue = prev_in_rescue;
     PUSH_LABEL(ret, lend);
 
     if (cast->else_clause != NULL) {
@@ -7168,10 +7173,11 @@ pm_compile_scope_node(rb_iseq_t *iseq, pm_scope_node_t *scope_node, const pm_nod
         // A for-loop target is assigned during block argument setup, before
         // the body's redo and next labels are in scope and before B_CALL.
         if (PM_NODE_TYPE_P(scope_node->ast_node, PM_FOR_NODE)) {
+            ISEQ_COMPILE_DATA(iseq)->for_loop_block = true;
             pm_compile_for_node_index(iseq, ((const pm_for_node_t *) scope_node->ast_node)->index, ret, scope_node);
         }
 
-        LABEL *start = ISEQ_COMPILE_DATA(iseq)->start_label = NEW_LABEL(0);
+        LABEL *start = ISEQ_COMPILE_DATA(iseq)->start_label = NEW_LABEL_WITH_BACKEDGE(0);
         LABEL *end = ISEQ_COMPILE_DATA(iseq)->end_label = NEW_LABEL(0);
         const pm_node_location_t block_location = { .line = body->location.first_lineno, .node_id = scope_node->ast_node->node_id };
 
@@ -8333,7 +8339,21 @@ pm_compile_forwarding_super_node(rb_iseq_t *iseq, const pm_forwarding_super_node
         }
     }
 
-    if (flags.has_kw) {
+    struct rb_callinfo_kwarg *keywords = NULL;
+
+    if (flags.has_kw && !flags.has_kwrest && !flags.has_rest && iseq_param_kw_num(local_body) > 0) {
+        // Pass the keyword locals as literal keywords, as super(k:) does, so
+        // no keyword hash is allocated.
+        int local_size = local_body->local_table_size;
+        keywords = zsuper_keywords(iseq_param_keyword_table(local_body), iseq_param_kw_num(local_body));
+
+        for (int i = 0; i < keywords->keyword_len; i++) {
+            ID id = SYM2ID(keywords->keywords[i]);
+            int idx = local_size - get_local_var_idx(local_iseq, id);
+            PUSH_GETLOCAL(args, *location, idx, depth);
+        }
+    }
+    else if (flags.has_kw) {
         int local_size = local_body->local_table_size;
         argc++;
 
@@ -8376,7 +8396,7 @@ pm_compile_forwarding_super_node(rb_iseq_t *iseq, const pm_forwarding_super_node
     PUSH_SEQ(ret, args);
 
     {
-        const struct rb_callinfo *callinfo = new_callinfo(iseq, 0, argc, flag, NULL, block != NULL);
+        const struct rb_callinfo *callinfo = new_callinfo(iseq, 0, argc, flag, keywords, block != NULL);
         PUSH_INSN2(ret, *location, invokesuper, callinfo, block);
     }
 
@@ -8563,7 +8583,6 @@ pm_compile_next_node(rb_iseq_t *iseq, const pm_next_node_t *node, const pm_node_
     }
     else {
         const rb_iseq_t *ip = iseq;
-        unsigned long throw_flag = 0;
 
         while (ip) {
             if (!ISEQ_COMPILE_DATA(ip)) {
@@ -8571,7 +8590,6 @@ pm_compile_next_node(rb_iseq_t *iseq, const pm_next_node_t *node, const pm_node_
                 break;
             }
 
-            throw_flag = VM_THROW_NO_ESCAPE_FLAG;
             if (ISEQ_COMPILE_DATA(ip)->redo_label != 0) {
                 /* while loop */
                 break;
@@ -8595,7 +8613,7 @@ pm_compile_next_node(rb_iseq_t *iseq, const pm_next_node_t *node, const pm_node_
                 PUSH_INSN(ret, *location, putnil);
             }
 
-            PUSH_INSN1(ret, *location, throw, INT2FIX(throw_flag | TAG_NEXT));
+            PUSH_INSN1(ret, *location, throw, INT2FIX(block_exit_throw_flag(ip) | TAG_NEXT));
             if (popped) PUSH_INSN(ret, *location, pop);
         }
         else {
@@ -8683,7 +8701,7 @@ pm_compile_redo_node(rb_iseq_t *iseq, const pm_node_location_t *location, LINK_A
 
         if (ip != 0) {
             PUSH_INSN(ret, *location, putnil);
-            PUSH_INSN1(ret, *location, throw, INT2FIX(VM_THROW_NO_ESCAPE_FLAG | TAG_REDO));
+            PUSH_INSN1(ret, *location, throw, INT2FIX(block_exit_throw_flag(ip) | TAG_REDO));
             if (popped) PUSH_INSN(ret, *location, pop);
         }
         else {
@@ -8961,7 +8979,8 @@ pm_label(const char *prefix, size_t prefix_len, ID name)
     VALUE name_str = rb_id2str(name);
     rb_len_t name_len = RSTRING_LEN(name_str);
     size_t len = prefix_len + 1 + name_len;
-    char *str = alloca(len);
+    VALUE buf;
+    char *str = ALLOCV_N(char, buf, len);
     const char *start = str;
 
     memcpy(str, prefix, prefix_len);
@@ -8969,7 +8988,9 @@ pm_label(const char *prefix, size_t prefix_len, ID name)
     memcpy(str, RSTRING_PTR(name_str), name_len);
     str += name_len;
     *str = '>';
-    return rb_enc_interned_str(start, len, rb_str_enc_get(name_str));
+    VALUE label = rb_enc_interned_str(start, len, rb_str_enc_get(name_str));
+    ALLOCV_END(buf);
+    return label;
 }
 
 static VALUE
@@ -10513,7 +10534,7 @@ pm_compile_node(rb_iseq_t *iseq, const pm_node_t *node, LINK_ANCHOR *const ret, 
         lend->rescued = LABEL_RESCUE_END;
 
         PUSH_LABEL(ret, lstart);
-        PM_COMPILE_NOT_POPPED(cast->expression);
+        pm_compile_rescue_expression(iseq, cast->expression, ret, scope_node);
         PUSH_LABEL(ret, lend);
 
         PUSH_INSN(ret, location, nop);

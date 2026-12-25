@@ -13,6 +13,7 @@
 #include "internal/static_assert.h" /* for STATIC_ASSERT */
 #include "ruby/internal/stdbool.h"         /* for bool */
 #include "ruby/ruby.h"              /* for RARRAY_LEN */
+#include "internal.h"               /* for overwritten rb_ary_new_from_args */
 
 #ifndef ARRAY_DEBUG
 # define ARRAY_DEBUG (0+RUBY_DEBUG)
@@ -40,6 +41,8 @@ bool rb_ary_embedded_shared_root_p(VALUE ary);
 VALUE rb_ary_diff(VALUE ary1, VALUE ary2);
 VALUE rb_ary_compact_bang(VALUE ary);
 VALUE rb_ary_modify_expand(VALUE ary, rb_len_t expand);
+void rb_ary_merge_sort(VALUE ary, rb_len_t n, size_t width,
+                       int (*cmp)(const void *, const void *, void *), void *data);
 RUBY_EXTERN VALUE rb_cArray_empty_frozen;
 
 static inline VALUE rb_ary_entry_internal(VALUE ary, rb_len_t offset);

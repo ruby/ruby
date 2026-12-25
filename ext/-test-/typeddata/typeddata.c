@@ -69,6 +69,14 @@ test_dynamic_type(VALUE klass)
     return obj;
 }
 
+static VALUE
+test_alloc_with_ivar(VALUE klass)
+{
+    VALUE obj = test_alloc(klass);
+    rb_iv_set(obj, "@alloc", Qtrue);
+    return obj;
+}
+
 void
 Init_typeddata(void)
 {
@@ -78,4 +86,7 @@ Init_typeddata(void)
     rb_define_singleton_method(klass, "check", test_check, 1);
     rb_define_singleton_method(klass, "make", test_make, 1);
     rb_define_singleton_method(klass, "dynamic_type", test_dynamic_type, 0);
+
+    klass = rb_define_class_under(mBug, "TypedDataWithAllocIvar", rb_cObject);
+    rb_define_alloc_func(klass, test_alloc_with_ivar);
 }

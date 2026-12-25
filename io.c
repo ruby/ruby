@@ -202,6 +202,7 @@ VALUE rb_default_rs;
 static VALUE argf;
 
 static ID id_write, id_read, id_flush, id_readpartial, id_set_encoding, id_fileno;
+static ID id_tied_io_for_writing;
 static VALUE sym_mode, sym_perm, sym_flags, sym_extenc, sym_intenc, sym_encoding, sym_open_args;
 static VALUE sym_textmode, sym_binmode, sym_autoclose;
 static VALUE sym_SET, sym_CUR, sym_END;
@@ -551,6 +552,11 @@ static int io_fflush(rb_io_t *);
 static rb_io_t *flush_before_seek(rb_io_t *fptr, bool discard_rbuf);
 static void clear_readconv(rb_io_t *fptr);
 static void clear_codeconv(rb_io_t *fptr);
+static rb_off_t io_setpos(rb_io_t *fptr, rb_off_t pos, int whence);
+static void io_binmode(rb_io_t *fptr);
+static VALUE io_getbyte(rb_io_t *fptr);
+static void io_ungetbytes(const char *ptr, rb_len_t len, rb_io_t *fptr);
+static rb_encoding *io_set_encoding_by_bom(rb_io_t *fptr);
 
 #define FMODE_SIGNAL_ON_EPIPE (1<<17)
 
@@ -853,6 +859,9 @@ rb_io_set_write_io(VALUE io, VALUE w)
     }
     write_io = fptr->tied_io_for_writing;
     fptr->tied_io_for_writing = w;
+    if (w || write_io) {
+        rb_ivar_set(io, id_tied_io_for_writing, w);
+    }
     return write_io ? write_io : Qnil;
 }
 
@@ -953,8 +962,13 @@ static rb_encoding *io_input_encoding(rb_io_t *fptr);
 static void
 io_ungetbyte(VALUE str, rb_io_t *fptr)
 {
-    rb_len_t len = RSTRING_LEN(str);
+    io_ungetbytes(RSTRING_PTR(str), RSTRING_LEN(str), fptr);
+    RB_GC_GUARD(str);
+}
 
+static void
+io_ungetbytes(const char *ptr, rb_len_t len, rb_io_t *fptr)
+{
     if (fptr->rbuf.ptr == NULL) {
         const int min_capa = IO_RBUF_CAPA_FOR(fptr);
         fptr->rbuf.off = 0;
@@ -980,7 +994,7 @@ io_ungetbyte(VALUE str, rb_io_t *fptr)
     }
     fptr->rbuf.off-=(int)len;
     fptr->rbuf.len+=(int)len;
-    MEMMOVE(fptr->rbuf.ptr+fptr->rbuf.off, RSTRING_PTR(str), char, len);
+    MEMMOVE(fptr->rbuf.ptr+fptr->rbuf.off, ptr, char, len);
 }
 
 static void
@@ -994,7 +1008,7 @@ io_restore_read_buffer(VALUE str, rb_io_t *fptr)
     if (fptr->rbuf.ptr == NULL || fptr->rbuf.capa >= len + fptr->rbuf.len) {
         io_ungetbyte(str, fptr);
     }
-    else {
+    else if (!rb_thread_io_reading_p(fptr)) {
         int pending = fptr->rbuf.len;
         int capa = (int)len + pending;
         char *ptr = ALLOC_N(char, capa);
@@ -2023,6 +2037,8 @@ io_binwrite(const char *ptr, rb_len_t len, rb_io_t *fptr, int nosync)
                                         MODE_BTMODE(d, e, f) : \
                                         MODE_BTMODE(a, b, c))
 
+#define COMPACT_SAFE_STACK_BUF_SIZE 256
+
 static VALUE
 do_writeconv(VALUE str, rb_io_t *fptr, int *converted)
 {
@@ -2087,6 +2103,7 @@ io_fwrite(VALUE str, rb_io_t *fptr, int nosync)
     VALUE tmp;
     rb_len_t n, len;
     const char *ptr;
+    char buf[COMPACT_SAFE_STACK_BUF_SIZE];
 
 #ifdef _WIN32
     if (fptr->mode & FMODE_TTY) {
@@ -2098,10 +2115,10 @@ io_fwrite(VALUE str, rb_io_t *fptr, int nosync)
     if (converted)
         OBJ_FREEZE(str);
 
-    tmp = rb_str_no_gvl_safe_acquire(str);
-    RSTRING_GETMEM(tmp, ptr, len);
+    ptr = rb_str_no_gvl_safe_ptr(str, buf, sizeof(buf), &len, &tmp);
     n = io_binwrite(ptr, len, fptr, nosync);
-    rb_str_no_gvl_safe_release(str, tmp);
+    if (tmp) rb_str_no_gvl_safe_release(str, tmp);
+    RB_GC_GUARD(str);
 
     return n;
 }
@@ -2303,12 +2320,14 @@ static rb_len_t
 io_fwritev(int argc, const VALUE *argv, rb_io_t *fptr)
 {
     int i, converted, iovcnt = argc + 1;
-    rb_len_t n;
+    rb_len_t n, len;
     VALUE v1, v2, str, tmp, *tmp_array;
     struct iovec *iov;
+    char buf[COMPACT_SAFE_STACK_BUF_SIZE];
+    size_t buf_used = 0;
 
     iov = ALLOCV_N(struct iovec, v1, iovcnt);
-    tmp_array = ALLOCV_N(VALUE, v2, argc);
+    tmp_array = ALLOCV_N(VALUE, v2, argc * 2);
 
     for (i = 0; i < argc; i++) {
         str = rb_obj_as_string(argv[i]);
@@ -2318,19 +2337,21 @@ io_fwritev(int argc, const VALUE *argv, rb_io_t *fptr)
         if (converted)
             OBJ_FREEZE(str);
 
-        tmp = rb_str_no_gvl_safe_acquire(str);
+        const char *ptr = rb_str_no_gvl_safe_ptr(str, buf + buf_used, sizeof(buf) - buf_used, &len, &tmp);
+        if (ptr == buf + buf_used) buf_used += len;
         tmp_array[i] = tmp;
+        tmp_array[argc + i] = str;
 
         /* iov[0] is reserved for buffer of fptr */
-        iov[i+1].iov_base = RSTRING_PTR(tmp);
-        iov[i+1].iov_len = RSTRING_LEN(tmp);
+        iov[i+1].iov_base = (void *)ptr;
+        iov[i+1].iov_len = len;
     }
 
     n = io_binwritev(iov, iovcnt, fptr);
     if (v1) ALLOCV_END(v1);
 
     for (i = 0; i < argc; i++) {
-        rb_str_no_gvl_safe_release(argv[i], tmp_array[i]);
+        if (tmp_array[i]) rb_str_no_gvl_safe_release(tmp_array[argc + i], tmp_array[i]);
     }
 
     if (v2) ALLOCV_END(v2);
@@ -2564,7 +2585,7 @@ rb_io_tell(VALUE io)
     return OFFT2NUM(pos);
 }
 
-static VALUE
+static rb_off_t
 rb_io_seek(VALUE io, VALUE offset, int whence)
 {
     rb_io_t *fptr;
@@ -2572,11 +2593,19 @@ rb_io_seek(VALUE io, VALUE offset, int whence)
 
     pos = NUM2OFFT(offset);
     GetOpenFile(io, fptr);
+    return io_setpos(fptr, pos, whence);
+}
+
+static rb_off_t
+io_setpos(rb_io_t *fptr, rb_off_t pos, int whence)
+{
     pos = io_seek(fptr, pos, whence);
     if (pos < 0 && errno) rb_sys_fail_path(fptr->pathv);
     if (fptr->readconv) clear_readconv(fptr);
+    if (pos == 0 && (fptr->mode & FMODE_SETENC_BY_BOM))
+        io_set_encoding_by_bom(fptr);
 
-    return INT2FIX(0);
+    return pos;
 }
 
 static int
@@ -2656,7 +2685,8 @@ rb_io_seek_m(int argc, VALUE *argv, VALUE io)
         whence = interpret_seek_whence(ptrname);
     }
 
-    return rb_io_seek(io, offset, whence);
+    rb_io_seek(io, offset, whence);
+    return INT2FIX(0);
 }
 
 /*
@@ -2679,14 +2709,9 @@ rb_io_seek_m(int argc, VALUE *argv, VALUE io)
 static VALUE
 rb_io_set_pos(VALUE io, VALUE offset)
 {
-    rb_io_t *fptr;
     rb_off_t pos;
 
-    pos = NUM2OFFT(offset);
-    GetOpenFile(io, fptr);
-    pos = io_seek(fptr, pos, SEEK_SET);
-    if (pos < 0 && errno) rb_sys_fail_path(fptr->pathv);
-    if (fptr->readconv) clear_readconv(fptr);
+    pos = rb_io_seek(io, offset, SEEK_SET);
 
     return OFFT2NUM(pos);
 }
@@ -2721,7 +2746,7 @@ rb_io_rewind(VALUE io)
     rb_io_t *fptr;
 
     GetOpenFile(io, fptr);
-    if (io_seek(fptr, 0L, 0) < 0 && errno) rb_sys_fail_path(fptr->pathv);
+    io_setpos(fptr, 0L, SEEK_SET);
     if (io == ARGF.current_file) {
         ARGF.lineno -= fptr->lineno;
     }
@@ -4043,7 +4068,7 @@ static void
 unread_raw_character(rb_io_t *fptr, const char *buf, int len)
 {
     if (fptr->rbuf.capa - fptr->rbuf.len < len) {
-        if (fptr->rbuf.capa > INT_MAX - len)
+        if (fptr->rbuf.capa > INT_MAX - len || rb_thread_io_reading_p(fptr))
             rb_raise(rb_eIOError, "ungetbyte failed");
         fptr->rbuf.capa += len;
         REALLOC_N(fptr->rbuf.ptr, char, fptr->rbuf.capa);
@@ -5353,9 +5378,16 @@ VALUE
 rb_io_getbyte(VALUE io)
 {
     rb_io_t *fptr;
-    int c;
 
     GetOpenFile(io, fptr);
+    return io_getbyte(fptr);
+}
+
+static VALUE
+io_getbyte(rb_io_t *fptr)
+{
+    int c;
+
     rb_io_check_byte_readable(fptr);
     READ_CHECK(fptr);
     VALUE r_stdout = rb_ractor_stdout();
@@ -5812,15 +5844,7 @@ fptr_finalize_flush(rb_io_t *fptr, int noraise, int keepgvl)
             error = finish_writeconv(fptr, noraise);
         }
     }
-    /* Do not flush the write buffer on close when the stream is in sync
-     * mode. In sync mode Ruby's write buffer is not authoritative (writes go
-     * straight to the OS), so any bytes left in the buffer are the result of
-     * writes made while sync was disabled. Setting sync = true is therefore a
-     * way to abandon that pending output rather than replaying it on close,
-     * which matters after an interrupted write where the amount actually
-     * written is indeterminate. Call flush before enabling sync if the
-     * buffered data should still be sent. */
-    if (fptr->wbuf.len && !(fptr->mode & FMODE_SYNC)) {
+    if (fptr->wbuf.len) {
         if (noraise) {
             io_flush_buffer_sync(fptr);
         }
@@ -6234,6 +6258,7 @@ rb_io_close_read(VALUE io)
         RFILE(io)->fptr = wfptr;
         /* bind to write_io temporarily to get rid of memory/fd leak */
         fptr->tied_io_for_writing = 0;
+        rb_ivar_set(io, id_tied_io_for_writing, Qnil);
         RFILE(write_io)->fptr = fptr;
         rb_io_fptr_cleanup(fptr, FALSE);
         /* should not finalize fptr because another thread may be reading it */
@@ -6316,6 +6341,7 @@ rb_io_close_write(VALUE io)
     if (io != write_io) {
         fptr = rb_io_get_fptr(rb_io_taint_check(io));
         fptr->tied_io_for_writing = 0;
+        rb_ivar_set(io, id_tied_io_for_writing, Qnil);
     }
     rb_io_close(write_io);
     return Qnil;
@@ -6384,6 +6410,7 @@ rb_io_syswrite(VALUE io, VALUE str)
     rb_io_t *fptr;
     rb_len_t n, len;
     const char *ptr;
+    char buf[COMPACT_SAFE_STACK_BUF_SIZE];
 
     if (!RB_TYPE_P(str, T_STRING))
         str = rb_obj_as_string(str);
@@ -6396,11 +6423,11 @@ rb_io_syswrite(VALUE io, VALUE str)
         rb_warn("syswrite for buffered IO");
     }
 
-    tmp = rb_str_no_gvl_safe_acquire(str);
-    RSTRING_GETMEM(tmp, ptr, len);
+    ptr = rb_str_no_gvl_safe_ptr(str, buf, sizeof(buf), &len, &tmp);
     n = rb_io_write_memory(fptr, ptr, len);
     if (n < 0) rb_sys_fail_path(fptr->pathv);
-    rb_str_no_gvl_safe_release(str, tmp);
+    if (tmp) rb_str_no_gvl_safe_release(str, tmp);
+    RB_GC_GUARD(str);
 
     return LEN2NUM(n);
 }
@@ -6637,6 +6664,8 @@ rb_io_pwrite(VALUE io, VALUE str, VALUE offset)
     ssize_t n;
     struct prdwr_internal_arg arg;
     VALUE tmp;
+    rb_len_t len;
+    char buf[COMPACT_SAFE_STACK_BUF_SIZE];
 
     if (!RB_TYPE_P(str, T_STRING))
         str = rb_obj_as_string(str);
@@ -6650,13 +6679,13 @@ rb_io_pwrite(VALUE io, VALUE str, VALUE offset)
     arg.io = fptr;
     arg.fd = fptr->fd;
 
-    tmp = rb_str_no_gvl_safe_acquire(str);
-    arg.buf = RSTRING_PTR(tmp);
-    arg.count = (size_t)RSTRING_LEN(tmp);
+    arg.buf = (void *)rb_str_no_gvl_safe_ptr(str, buf, sizeof(buf), &len, &tmp);
+    arg.count = (size_t)len;
 
     n = (ssize_t)pwrite_internal_call((VALUE)&arg);
     if (n < 0) rb_sys_fail_path(fptr->pathv);
-    rb_str_no_gvl_safe_release(str, tmp);
+    if (tmp) rb_str_no_gvl_safe_release(str, tmp);
+    RB_GC_GUARD(str);
 
     return SSIZET2NUM(n);
 }
@@ -6667,6 +6696,13 @@ rb_io_binmode(VALUE io)
     rb_io_t *fptr;
 
     GetOpenFile(io, fptr);
+    io_binmode(fptr);
+    return io;
+}
+
+static void
+io_binmode(rb_io_t *fptr)
+{
     if (fptr->readconv)
         rb_econv_binmode(fptr->readconv);
     if (fptr->writeconv)
@@ -6682,7 +6718,6 @@ rb_io_binmode(VALUE io)
         setmode(fptr->fd, O_BINARY);
     }
 #endif
-    return io;
 }
 
 static void
@@ -7438,83 +7473,92 @@ io_check_tty(rb_io_t *fptr)
 }
 
 static VALUE rb_io_internal_encoding(VALUE);
+static VALUE io_internal_encoding(rb_io_t *fptr);
 static void io_encoding_set(rb_io_t *, VALUE, VALUE, VALUE);
 
 static int
-io_strip_bom(VALUE io)
+io_strip_bom(rb_io_t *fptr)
 {
     VALUE b1, b2, b3, b4;
-    rb_io_t *fptr;
+    char buf[4];
+    int n = 0, idx = 0;
 
-    GetOpenFile(io, fptr);
     if (!(fptr->mode & FMODE_READABLE)) return 0;
-    if (NIL_P(b1 = rb_io_getbyte(io))) return 0;
+    if (NIL_P(b1 = io_getbyte(fptr))) return 0;
     switch (b1) {
       case INT2FIX(0xEF):
-        if (NIL_P(b2 = rb_io_getbyte(io))) break;
-        if (b2 == INT2FIX(0xBB) && !NIL_P(b3 = rb_io_getbyte(io))) {
+        buf[n++] = 0xEF;
+        if (NIL_P(b2 = io_getbyte(fptr))) break;
+        buf[n++] = FIX2INT(b2);
+        if (b2 == INT2FIX(0xBB) && !NIL_P(b3 = io_getbyte(fptr))) {
+            buf[n++] = FIX2INT(b3);
             if (b3 == INT2FIX(0xBF)) {
                 return rb_utf8_encindex();
             }
-            rb_io_ungetbyte(io, b3);
         }
-        rb_io_ungetbyte(io, b2);
         break;
 
       case INT2FIX(0xFE):
-        if (NIL_P(b2 = rb_io_getbyte(io))) break;
+        buf[n++] = 0xFE;
+        if (NIL_P(b2 = io_getbyte(fptr))) break;
+        buf[n++] = FIX2INT(b2);
         if (b2 == INT2FIX(0xFF)) {
             return ENCINDEX_UTF_16BE;
         }
-        rb_io_ungetbyte(io, b2);
         break;
 
       case INT2FIX(0xFF):
-        if (NIL_P(b2 = rb_io_getbyte(io))) break;
+        buf[n++] = 0xFF;
+        if (NIL_P(b2 = io_getbyte(fptr))) break;
+        buf[n++] = FIX2INT(b2);
         if (b2 == INT2FIX(0xFE)) {
-            b3 = rb_io_getbyte(io);
-            if (b3 == INT2FIX(0) && !NIL_P(b4 = rb_io_getbyte(io))) {
+            idx = ENCINDEX_UTF_16LE;
+            n = 0;              /* don't unget UTF-16LE BOM */
+
+            if (NIL_P(b3 = io_getbyte(fptr))) break;
+            buf[n++] = FIX2INT(b3);
+            if (b3 == INT2FIX(0) && !NIL_P(b4 = io_getbyte(fptr))) {
+                buf[n++] = FIX2INT(b4);
                 if (b4 == INT2FIX(0)) {
                     return ENCINDEX_UTF_32LE;
                 }
-                rb_io_ungetbyte(io, b4);
             }
-            rb_io_ungetbyte(io, b3);
-            return ENCINDEX_UTF_16LE;
         }
-        rb_io_ungetbyte(io, b2);
         break;
 
       case INT2FIX(0):
-        if (NIL_P(b2 = rb_io_getbyte(io))) break;
-        if (b2 == INT2FIX(0) && !NIL_P(b3 = rb_io_getbyte(io))) {
-            if (b3 == INT2FIX(0xFE) && !NIL_P(b4 = rb_io_getbyte(io))) {
+        buf[n++] = 0;
+        if (NIL_P(b2 = io_getbyte(fptr))) break;
+        buf[n++] = FIX2INT(b2);
+        if (b2 == INT2FIX(0) && !NIL_P(b3 = io_getbyte(fptr))) {
+            buf[n++] = FIX2INT(b3);
+            if (b3 == INT2FIX(0xFE) && !NIL_P(b4 = io_getbyte(fptr))) {
+                buf[n++] = FIX2INT(b4);
                 if (b4 == INT2FIX(0xFF)) {
                     return ENCINDEX_UTF_32BE;
                 }
-                rb_io_ungetbyte(io, b4);
             }
-            rb_io_ungetbyte(io, b3);
         }
-        rb_io_ungetbyte(io, b2);
+        break;
+
+      default:
+        buf[n++] = FIX2INT(b1);
         break;
     }
-    rb_io_ungetbyte(io, b1);
-    return 0;
+    if (n > 0) io_ungetbytes(buf, n, fptr);
+    return idx;
 }
 
 static rb_encoding *
-io_set_encoding_by_bom(VALUE io)
+io_set_encoding_by_bom(rb_io_t *fptr)
 {
-    int idx = io_strip_bom(io);
-    rb_io_t *fptr;
+    int idx = io_strip_bom(fptr);
     rb_encoding *extenc = NULL;
 
-    GetOpenFile(io, fptr);
     if (idx) {
         extenc = rb_enc_from_index(idx);
         io_encoding_set(fptr, rb_enc_from_encoding(extenc),
-                        rb_io_internal_encoding(io), Qnil);
+                        io_internal_encoding(fptr), Qnil);
     }
     else {
         fptr->encs.enc2 = NULL;
@@ -7552,7 +7596,7 @@ rb_file_open_generic(VALUE io, VALUE filename, int oflags, enum rb_io_mode fmode
 #endif
     fptr->fd = rb_sysopen(pathv, oflags, perm);
     io_check_tty(fptr);
-    if (fmode & FMODE_SETENC_BY_BOM) io_set_encoding_by_bom(io);
+    if (fmode & FMODE_SETENC_BY_BOM) io_set_encoding_by_bom(fptr);
 
     return io;
 }
@@ -8080,7 +8124,7 @@ pipe_open(VALUE execarg_obj, const char *modestr, enum rb_io_mode fmode,
         write_fptr->mode = (fmode & ~FMODE_READABLE)| FMODE_SYNC|FMODE_DUPLEX;
         fptr->mode &= ~FMODE_WRITABLE;
         fptr->tied_io_for_writing = write_port;
-        rb_ivar_set(port, rb_intern("@tied_io_for_writing"), write_port);
+        rb_ivar_set(port, id_tied_io_for_writing, write_port);
     }
 
 #if defined (__CYGWIN__) || !defined(HAVE_WORKING_FORK)
@@ -8651,6 +8695,7 @@ io_reopen(VALUE io, VALUE nfile)
         }
     }
     flush_before_seek(fptr, true);
+    fptr->rbuf.off = fptr->rbuf.len = 0;
     /* in flush_before_seek, clear_codeconv called only if rbuf is filled */
     clear_codeconv(fptr);
     if (orig->mode & FMODE_READABLE) {
@@ -8840,6 +8885,12 @@ rb_io_reopen(int argc, VALUE *argv, VALUE file)
         (void)close(tmpfd);
         if (err) {
             rb_syserr_fail_path(err, fptr->pathv);
+        }
+        VALUE write_port = fptr->tied_io_for_writing;
+        if (write_port) {
+            fptr->tied_io_for_writing = 0;
+            rb_ivar_set(file, id_tied_io_for_writing, Qnil);
+            rb_io_close(write_port);
         }
     }
 
@@ -9715,10 +9766,9 @@ rb_io_buffer_init(struct rb_io_internal_buffer *buf)
     buf->capa = 0;
 }
 
-static inline rb_io_t *
-rb_io_fptr_new(void)
+static inline void
+rb_io_fptr_init(rb_io_t *fp)
 {
-    rb_io_t *fp = ALLOC(rb_io_t);
     fp->self = Qnil;
     fp->fd = -1;
     fp->stdio_file = NULL;
@@ -9747,23 +9797,34 @@ rb_io_fptr_new(void)
     fp->closing_ec = NULL;
     fp->wakeup_mutex = Qnil;
     fp->fork_generation = GET_VM()->fork_gen;
+}
+
+static inline rb_io_t *
+rb_io_fptr_new(void)
+{
+    rb_io_t *fp = ALLOC(rb_io_t);
+    rb_io_fptr_init(fp);
     return fp;
 }
 
 rb_io_t *
 rb_io_make_open_file(VALUE obj)
 {
-    rb_io_t *fp = 0;
+    rb_io_t *fp;
 
     Check_Type(obj, T_FILE);
     if (RFILE(obj)->fptr) {
         rb_io_close(obj);
-        rb_io_fptr_finalize(RFILE(obj)->fptr);
-        RFILE(obj)->fptr = 0;
+        fp = RFILE(obj)->fptr;
+        /* Methods may still hold fp across a block call, so reset it in place instead of freeing it. */
+        rb_io_fptr_cleanup_all(fp);
+        rb_io_fptr_init(fp);
     }
-    fp = rb_io_fptr_new();
+    else {
+        fp = rb_io_fptr_new();
+        RFILE(obj)->fptr = fp;
+    }
     fp->self = obj;
-    RFILE(obj)->fptr = fp;
     return fp;
 }
 
@@ -9891,7 +9952,7 @@ io_initialize(VALUE io, VALUE fnum, VALUE vmode, VALUE opt)
     else if (fileno(stderr) == fd)
         fp->stdio_file = stderr;
 
-    if (fmode & FMODE_SETENC_BY_BOM) io_set_encoding_by_bom(io);
+    if (fmode & FMODE_SETENC_BY_BOM) io_set_encoding_by_bom(fp);
     return io;
 }
 
@@ -9935,7 +9996,7 @@ rb_io_set_encoding_by_bom(VALUE io)
         rb_raise(rb_eArgError, "encoding is set to %s already",
                  rb_enc_name(fptr->encs.enc));
     }
-    if (!io_set_encoding_by_bom(io)) return Qnil;
+    if (!io_set_encoding_by_bom(fptr)) return Qnil;
     return rb_enc_from_encoding(fptr->encs.enc);
 }
 
@@ -10332,7 +10393,7 @@ argf_alloc(VALUE klass)
     struct argf *p;
     VALUE argf = TypedData_Make_Struct(klass, struct argf, &argf_type, p);
 
-    argf_init(argf, p, Qnil);
+    argf_init(argf, p, rb_ary_new());
     return argf;
 }
 
@@ -10412,7 +10473,7 @@ argf_forward(int argc, VALUE *argv, VALUE argf)
 
 #define next_argv() argf_next_argv(argf)
 #define ARGF_GENERIC_INPUT_P() \
-    (ARGF.current_file == rb_stdin && !RB_TYPE_P(ARGF.current_file, T_FILE))
+    (!RB_TYPE_P(ARGF.current_file, T_FILE))
 #define ARGF_FORWARD(argc, argv) do {\
     if (ARGF_GENERIC_INPUT_P())\
         return argf_forward((argc), (argv), argf);\
@@ -10490,7 +10551,7 @@ argf_next_argv(VALUE argf)
 
                 if (ARGF.inplace) {
                     struct stat st;
-#ifndef NO_SAFE_RENAME
+#ifndef _WIN32
                     struct stat st2;
 #endif
                     VALUE str;
@@ -10539,14 +10600,11 @@ argf_next_argv(VALUE argf)
                         }
 #endif
                     }
+#ifdef _WIN32
                     fw = rb_sysopen(filename, O_WRONLY|O_CREAT|O_TRUNC, 0666);
-#ifndef NO_SAFE_RENAME
-                    fstat(fw, &st2);
-#ifdef HAVE_FCHMOD
-                    fchmod(fw, st.st_mode);
 #else
-                    chmod(fn, st.st_mode);
-#endif
+                    fw = rb_sysopen(filename, O_WRONLY|O_CREAT|O_EXCL, 0600);
+                    fstat(fw, &st2);
                     if (st.st_uid!=st2.st_uid || st.st_gid!=st2.st_gid) {
                         int err;
 #ifdef HAVE_FCHOWN
@@ -10564,6 +10622,11 @@ argf_next_argv(VALUE argf)
                             goto retry;
                         }
                     }
+#ifdef HAVE_FCHMOD
+                    fchmod(fw, st.st_mode);
+#else
+                    chmod(fn, st.st_mode);
+#endif
 #endif
                     write_io = prep_io(fw, FMODE_WRITABLE, rb_cFile, fn);
                     rb_ractor_stdout_set(write_io);
@@ -11506,6 +11569,29 @@ rb_f_select(int argc, VALUE *argv, VALUE obj)
 # define NUM2IOCTLREQ(num) ((int)NUM2LONG(num))
 #endif
 
+struct narg_region_arg {
+    struct rb_io *io;
+    rb_blocking_function_t *func;
+    void *data;
+};
+
+static VALUE
+narg_region_call(VALUE v)
+{
+    struct narg_region_arg *p = (struct narg_region_arg *)v;
+
+    return rb_io_blocking_region(p->io, p->func, p->data);
+}
+
+static VALUE
+narg_region(struct rb_io *io, rb_blocking_function_t *func, void *data, VALUE arg)
+{
+    struct narg_region_arg p = {io, func, data};
+
+    if (!RB_TYPE_P(arg, T_STRING)) return narg_region_call((VALUE)&p);
+    return rb_str_locktmp_ensure(arg, narg_region_call, (VALUE)&p);
+}
+
 #ifdef HAVE_IOCTL
 struct ioctl_arg {
     int		fd;
@@ -11522,7 +11608,7 @@ nogvl_ioctl(void *ptr)
 }
 
 static int
-do_ioctl(struct rb_io *io, ioctl_req_t cmd, long narg)
+do_ioctl(struct rb_io *io, ioctl_req_t cmd, long narg, VALUE str)
 {
     int retval;
     struct ioctl_arg arg;
@@ -11531,7 +11617,7 @@ do_ioctl(struct rb_io *io, ioctl_req_t cmd, long narg)
     arg.cmd = cmd;
     arg.narg = narg;
 
-    retval = (int)rb_io_blocking_region(io, nogvl_ioctl, &arg);
+    retval = (int)narg_region(io, nogvl_ioctl, &arg, str);
 
     return retval;
 }
@@ -11758,6 +11844,7 @@ setup_narg(ioctl_req_t cmd, VALUE *argp, long (*narg_len)(ioctl_req_t))
                 MEMZERO(RSTRING_PTR(arg)+slen, char, req_len-slen);
                 slen = req_len+1;
             }
+            rb_str_make_heap(arg);
             /* a little sanity check here */
             ptr = RSTRING_PTR(arg);
             ptr[slen - 1] = NARG_SENTINEL;
@@ -11795,13 +11882,13 @@ rb_ioctl(VALUE io, VALUE req, VALUE arg)
 
     narg = setup_narg(cmd, &arg, ioctl_narg_len);
     GetOpenFile(io, fptr);
-    retval = do_ioctl(fptr, cmd, narg);
+    retval = do_ioctl(fptr, cmd, narg, arg);
     return finish_narg(retval, arg, fptr);
 }
 
 /*
  *  call-seq:
- *    ioctl(integer_cmd, argument) -> integer
+ *    ioctl(integer_cmd, argument = 0) -> integer
  *
  *  Invokes Posix system call {ioctl(2)}[https://man7.org/linux/man-pages/man2/ioctl.2.html],
  *  which issues a low-level command to an I/O device.
@@ -11812,6 +11899,7 @@ rb_ioctl(VALUE io, VALUE req, VALUE arg)
  *
  *  If argument +argument+ is an integer, it is passed directly;
  *  if it is a string, it is interpreted as a binary sequence of bytes.
+ *  If +argument+ is +nil+ or +false+, +0+ is passed; if +true+, +1+ is passed.
  *
  *  Not implemented on all platforms.
  *
@@ -11849,7 +11937,7 @@ nogvl_fcntl(void *ptr)
 }
 
 static int
-do_fcntl(struct rb_io *io, int cmd, long narg)
+do_fcntl(struct rb_io *io, int cmd, long narg, VALUE str)
 {
     int retval;
     struct fcntl_arg arg;
@@ -11858,7 +11946,7 @@ do_fcntl(struct rb_io *io, int cmd, long narg)
     arg.cmd = cmd;
     arg.narg = narg;
 
-    retval = (int)rb_io_blocking_region(io, nogvl_fcntl, &arg);
+    retval = (int)narg_region(io, nogvl_fcntl, &arg, str);
     if (retval != -1) {
         switch (cmd) {
 #if defined(F_DUPFD)
@@ -11884,13 +11972,13 @@ rb_fcntl(VALUE io, VALUE req, VALUE arg)
 
     narg = setup_narg(cmd, &arg, fcntl_narg_len);
     GetOpenFile(io, fptr);
-    retval = do_fcntl(fptr, cmd, narg);
+    retval = do_fcntl(fptr, cmd, narg, arg);
     return finish_narg(retval, arg, fptr);
 }
 
 /*
  *  call-seq:
- *    fcntl(integer_cmd, argument) -> integer
+ *    fcntl(integer_cmd, argument = 0) -> integer
  *
  *  Invokes Posix system call {fcntl(2)}[https://man7.org/linux/man-pages/man2/fcntl.2.html],
  *  which provides a mechanism for issuing low-level commands to control or query
@@ -11900,6 +11988,7 @@ rb_fcntl(VALUE io, VALUE req, VALUE arg)
  *  If +argument+ is a number, its value is passed directly;
  *  if it is a string, it is interpreted as a binary sequence of bytes.
  *  (Array#pack might be a useful way to build this string.)
+ *  If +argument+ is +nil+ or +false+, +0+ is passed; if +true+, +1+ is passed.
  *
  *  Not implemented on all platforms.
  *
@@ -12556,7 +12645,7 @@ io_s_read(VALUE v)
 
 struct seek_arg {
     VALUE io;
-    VALUE offset;
+    rb_off_t offset;
     int mode;
 };
 
@@ -12564,8 +12653,11 @@ static VALUE
 seek_before_access(VALUE argp)
 {
     struct seek_arg *arg = (struct seek_arg *)argp;
-    rb_io_binmode(arg->io);
-    return rb_io_seek(arg->io, arg->offset, arg->mode);
+    rb_io_t *fptr;
+    GetOpenFile(arg->io, fptr);
+    io_binmode(fptr);
+    io_setpos(fptr, arg->offset, arg->mode);
+    return Qnil;
 }
 
 /*
@@ -12648,7 +12740,7 @@ rb_io_s_read(int argc, VALUE *argv, VALUE io)
         struct seek_arg sarg;
         int state = 0;
         sarg.io = arg.io;
-        sarg.offset = offset;
+        sarg.offset = NUM2OFFT(offset);
         sarg.mode = SEEK_SET;
         rb_protect(seek_before_access, (VALUE)&sarg, &state);
         if (state) {
@@ -12694,7 +12786,7 @@ rb_io_s_binread(int argc, VALUE *argv, VALUE io)
         struct seek_arg sarg;
         int state = 0;
         sarg.io = arg.io;
-        sarg.offset = offset;
+        sarg.offset = NUM2OFFT(offset);
         sarg.mode = SEEK_SET;
         rb_protect(seek_before_access, (VALUE)&sarg, &state);
         if (state) {
@@ -12741,16 +12833,16 @@ io_s_write(int argc, VALUE *argv, VALUE klass, int binary)
 
     if (NIL_P(arg.io)) return Qnil;
     if (!NIL_P(offset)) {
-       struct seek_arg sarg;
-       int state = 0;
-       sarg.io = arg.io;
-       sarg.offset = offset;
-       sarg.mode = SEEK_SET;
-       rb_protect(seek_before_access, (VALUE)&sarg, &state);
-       if (state) {
-           rb_io_close(arg.io);
-           rb_jump_tag(state);
-       }
+        struct seek_arg sarg;
+        int state = 0;
+        sarg.io = arg.io;
+        sarg.offset = NUM2OFFT(offset);
+        sarg.mode = SEEK_SET;
+        rb_protect(seek_before_access, (VALUE)&sarg, &state);
+        if (state) {
+            rb_io_close(arg.io);
+            rb_jump_tag(state);
+        }
     }
 
     warg.io = arg.io;
@@ -13896,6 +13988,12 @@ rb_io_internal_encoding(VALUE io)
 {
     rb_io_t *fptr = rb_io_get_fptr(rb_io_taint_check(io));
 
+    return io_internal_encoding(fptr);
+}
+
+static VALUE
+io_internal_encoding(rb_io_t *fptr)
+{
     if (!fptr->encs.enc2) return Qnil;
     return rb_enc_from_encoding(io_read_encoding(fptr));
 }
@@ -14149,13 +14247,15 @@ static VALUE
 argf_rewind(VALUE argf)
 {
     VALUE ret;
+    rb_io_t *fptr;
     int old_lineno;
 
     if (!next_argv()) {
         rb_raise(rb_eArgError, "no stream to rewind");
     }
     ARGF_FORWARD(0, 0);
-    old_lineno = RFILE(ARGF.current_file)->fptr->lineno;
+    GetOpenFile(ARGF.current_file, fptr);
+    old_lineno = fptr->lineno;
     ret = rb_io_rewind(ARGF.current_file);
     if (!global_argf_p(argf)) {
         ARGF.last_lineno = ARGF.lineno -= old_lineno;
@@ -14305,7 +14405,7 @@ argf_read(int argc, VALUE *argv, VALUE argf)
         return str;
     }
     if (ARGF_GENERIC_INPUT_P()) {
-        tmp = argf_forward(argc, argv, argf);
+        tmp = rb_funcallv_public(ARGF.current_file, rb_frame_this_func(), argc, argv);
     }
     else {
         tmp = io_read(argc, argv, ARGF.current_file);
@@ -14333,13 +14433,16 @@ struct argf_call_arg {
     int argc;
     VALUE *argv;
     VALUE argf;
+    int kw_splat;
 };
 
 static VALUE
 argf_forward_call(VALUE arg)
 {
     struct argf_call_arg *p = (struct argf_call_arg *)arg;
-    argf_forward(p->argc, p->argv, p->argf);
+    VALUE argf = p->argf;
+    rb_funcallv_public_kw(ARGF.current_file, rb_frame_this_func(),
+                          p->argc, p->argv, p->kw_splat);
     return Qnil;
 }
 
@@ -14387,9 +14490,6 @@ argf_read_nonblock(int argc, VALUE *argv, VALUE argf)
 
     rb_scan_args(argc, argv, "11:", NULL, NULL, &opts);
 
-    if (!NIL_P(opts))
-        argc--;
-
     return argf_getpartial(argc, argv, argf, opts, 1);
 }
 
@@ -14398,8 +14498,9 @@ argf_getpartial(int argc, VALUE *argv, VALUE argf, VALUE opts, int nonblock)
 {
     VALUE tmp, str, length;
     int no_exception;
+    int kw_splat = NIL_P(opts) ? RB_NO_KEYWORDS : RB_PASS_KEYWORDS;
 
-    rb_scan_args(argc, argv, "11", &length, &str);
+    rb_scan_args(kw_splat ? argc - 1 : argc, argv, "11", &length, &str);
     if (!NIL_P(str)) {
         StringValue(str);
         argv[1] = str;
@@ -14418,6 +14519,7 @@ argf_getpartial(int argc, VALUE *argv, VALUE argf, VALUE opts, int nonblock)
         arg.argc = argc;
         arg.argv = argv;
         arg.argf = argf;
+        arg.kw_splat = kw_splat;
         tmp = rb_rescue2(argf_forward_call, (VALUE)&arg,
                          rescue_does_nothing, Qnil, rb_eEOFError, (VALUE)0);
     }
@@ -15066,6 +15168,7 @@ argf_write_io(VALUE argf)
     if (!RTEST(ARGF.current_file)) {
         rb_raise(rb_eIOError, "not opened for writing");
     }
+    ARGF_FORWARD(0, 0);
     return GetWriteIO(ARGF.current_file);
 }
 
@@ -15078,7 +15181,12 @@ argf_write_io(VALUE argf)
 static VALUE
 argf_write(int argc, VALUE *argv, VALUE argf)
 {
-    return rb_io_writev(argf_write_io(argf), argc, argv);
+    if (RTEST(ARGF.current_file) && ARGF_GENERIC_INPUT_P()) {
+        return rb_io_writev(ARGF.current_file, argc, argv);
+    }
+    else {
+        return rb_io_writev(argf_write_io(argf), argc, argv);
+    }
 }
 
 void
@@ -16045,6 +16153,7 @@ Init_IO(void)
     id_readpartial = rb_intern_const("readpartial");
     id_set_encoding = rb_intern_const("set_encoding");
     id_fileno = rb_intern_const("fileno");
+    id_tied_io_for_writing = rb_intern_const("@tied_io_for_writing");
 
     rb_define_global_function("syscall", rb_f_syscall, -1);
 

@@ -3,6 +3,7 @@ use crate::asm::arm64::*;
 use crate::codegen::split_patch_point;
 use crate::cruby::*;
 use crate::backend::lir::*;
+use crate::backend::parcopy;
 use crate::options::asm_dump;
 use crate::stats::{CompileError, trace_compile_phase};
 use crate::virtualmem::CodePtr;
@@ -171,7 +172,7 @@ fn emit_load_value(cb: &mut CodeBlock, rd: A64Opnd, value: u64) -> usize {
 }
 
 /// List of registers that can be used for register allocation.
-/// SCRATCH_OPND, SCRATCH1_OPND, and EMIT_OPND are excluded.
+/// SCRATCH0_OPND, SCRATCH1_OPND, SCRATCH2_OPND, and EMIT_OPND are excluded.
 pub const ALLOC_REGS: &[Reg] = &[
     X0_REG,
     X1_REG,
@@ -189,6 +190,7 @@ pub const ALLOC_REGS: &[Reg] = &[
 /// [`Assembler::arm64_scratch_split`] or [`Assembler::new_with_scratch_reg`].
 const SCRATCH0_OPND: Opnd = Opnd::Reg(X15_REG);
 const SCRATCH1_OPND: Opnd = Opnd::Reg(X17_REG);
+const SCRATCH2_OPND: Opnd = Opnd::Reg(X14_REG);
 
 /// Cached answer to whether the CPU implements FEAT_LSE (the Armv8.1 Large System Extensions),
 /// which provides single-instruction atomic add. Tests store to it directly to pick a lowering.
@@ -210,10 +212,9 @@ fn cpu_has_lse() -> bool {
     }
 }
 
-/// A scratch register available for use by resolve_ssa to break register copy cycles.
-/// Must not overlap with ALLOC_REGS or other preserved registers.
+/// A scratch register for `handle_caller_saved_regs` to save a CCall return value
+/// across survivor pops. Must not overlap with ALLOC_REGS or other preserved registers.
 pub const SCRATCH_REG: Reg = X15_REG;
-const SCRATCH2_OPND: Opnd = Opnd::Reg(X14_REG);
 
 impl Assembler {
     const MAX_FRAME_STACK_SLOTS: usize = 2048;
@@ -230,6 +231,8 @@ impl Assembler {
     /// Return true if opnd contains a scratch reg
     pub fn has_scratch_reg(opnd: Opnd) -> bool {
         Self::has_reg(opnd, SCRATCH0_OPND.unwrap_reg())
+            || Self::has_reg(opnd, SCRATCH1_OPND.unwrap_reg())
+            || Self::has_reg(opnd, SCRATCH2_OPND.unwrap_reg())
     }
 
     /// Get the list of registers from which we will allocate on this platform
@@ -924,6 +927,32 @@ impl Assembler {
                             _ => asm.push_insn(insn),
                         }
                     }
+                    Insn::ParallelMov { moves } => {
+                        // Use SCRATCH0_OPND for cycles, SCRATCH1_OPND for src, and SCRATCH2_OPND for dest.
+                        for copy in parcopy::sequentialize_register(moves, Some(SCRATCH0_OPND)).unwrap() {
+                            let src = match copy.source {
+                                Opnd::Value(val) if val.special_const_p() => Opnd::UImm(val.as_u64()),
+                                src => split_stack_membase(asm, src, SCRATCH1_OPND),
+                            };
+                            let dest = split_stack_membase(asm, copy.destination, SCRATCH2_OPND);
+                            let dest = if dest == SCRATCH0_OPND { dest.with_num_bits(src.rm_num_bits()) } else { dest };
+                            let src = if src == SCRATCH0_OPND { src.with_num_bits(dest.rm_num_bits()) } else { src };
+                            match dest {
+                                Opnd::Reg(_) => asm.load_into(dest, src),
+                                Opnd::Mem(_) => {
+                                    // Store treats NATIVE_STACK_PTR as xzr (zero); load into SCRATCH1_OPND first.
+                                    let src = if src == NATIVE_STACK_PTR {
+                                        asm.load_into(SCRATCH1_OPND, NATIVE_STACK_PTR);
+                                        SCRATCH1_OPND
+                                    } else {
+                                        src
+                                    };
+                                    asm.store(dest, src);
+                                }
+                                _ => unreachable!("unexpected ParallelMov destination: {dest:?}"),
+                            }
+                        }
+                    }
                     &mut Insn::PatchPoint(ref data) => {
                         split_patch_point(asm, &data.target, data.invariant, data.version);
                     }
@@ -1614,6 +1643,7 @@ impl Assembler {
                 Insn::Jonz(opnd, target) => {
                     emit_cmp_zero_jump(cb, opnd.into(), false, target.clone());
                 },
+                Insn::ParallelMov { .. } => unreachable!("ParallelMov should have been lowered in arm64_scratch_split"),
                 Insn::PatchPoint(..) => unreachable!("PatchPoint should have been lowered to PatchPointPad in arm64_scratch_split"),
                 Insn::PatchPointPad(side_exit) => {
                     if !patch_point_shares_address(last_patch_point, cb.get_write_pos(), *side_exit) {
@@ -1832,7 +1862,6 @@ impl Assembler {
 
 #[cfg(test)]
 mod tests {
-    #[cfg(feature = "disasm")]
     use crate::disasms_with;
     use crate::{assert_disasm_snapshot, hexdumps};
 
@@ -2346,7 +2375,6 @@ mod tests {
     /// - Instruction addresses are left out, and branches to instructions in the listing
     ///   use labels instead.
     /// - Each run of nops is collapsed into one `nop sled`.
-    #[cfg(feature = "disasm")]
     fn stable_disasm(cb: &CodeBlock, target: CodePtr) -> String {
         fn parse_imm(imm: &str) -> Option<u64> {
             match imm.strip_prefix("0x") {
@@ -2468,7 +2496,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "disasm")]
     fn test_stable_disasm_names_target() {
         let mut cb = CodeBlock::new_dummy();
         let target = cb.get_write_ptr().add_bytes(1 << 28);
@@ -2479,7 +2506,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "disasm")]
     fn test_stable_disasm_shows_other_values() {
         let mut cb = CodeBlock::new_dummy();
         let target = cb.get_write_ptr().add_bytes(1 << 28);
@@ -2489,7 +2515,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "disasm")]
     fn test_stable_disasm_labels_branches_and_collapses_nops() {
         let mut cb = CodeBlock::new_dummy();
         let target = cb.get_write_ptr();
@@ -3129,7 +3154,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "disasm")]
     fn test_simple_disasm() -> std::result::Result<(), capstone::Error> {
         // Test drive Capstone with simple input
         use capstone::prelude::*;
@@ -3777,5 +3801,55 @@ mod tests {
         0x28: sub sp, sp, #0x48
         ");
         assert_snapshot!(cb.hexdump(), @"fd7bbfa9fd030091ffff3fd1ffff3fd1ffff3fd1ffff3fd1ffff3fd1ffff3fd1ffff3fd1ffff3fd1ff2301d1");
+    }
+
+    fn emit_parallel_mov(moves: Vec<parcopy::RegisterCopy<Opnd>>) -> (Assembler, CodeBlock, Vec<CodePtr>) {
+        let (mut asm, mut cb) = setup_asm();
+        asm.parallel_mov(moves);
+        let block_order = asm.block_order();
+        asm.arm64_scratch_split(&block_order);
+        let mut asm = asm.linearize();
+        for name in &asm.label_names {
+            cb.new_label(*name);
+        }
+        let gc_offsets = asm.arm64_emit(&mut cb).unwrap();
+        (asm, cb, gc_offsets)
+    }
+
+    #[test]
+    fn test_parallel_mov_large_disp_and_indirect() {
+        let stack = |stack_idx, num_bits| Opnd::Mem(Mem { base: MemBase::Stack { stack_idx, num_bits }, disp: 0, num_bits });
+        let indirect = |stack_idx| Opnd::Mem(Mem { base: MemBase::StackIndirect { stack_idx }, disp: 0, num_bits: 64 });
+        let heap_val = VALUE(0x0000_7fff_1234_5600);
+        assert!(!heap_val.special_const_p());
+        let (asm, cb, gc_offsets) = emit_parallel_mov(vec![
+            parcopy::RegisterCopy { source: stack(41, 64), destination: stack(40, 64) },
+            parcopy::RegisterCopy { source: stack(40, 64), destination: stack(41, 64) },
+            parcopy::RegisterCopy { source: Opnd::Value(heap_val), destination: stack(42, 64) },
+            parcopy::RegisterCopy { source: Opnd::Value(Qnil), destination: stack(43, 64) },
+            parcopy::RegisterCopy { source: indirect(44), destination: stack(45, 64) },
+        ]);
+        assert_eq!(asm.stack_state.stack_slot_count(), 0);
+        assert_eq!(gc_offsets.len(), 1);
+        assert!(!cb.has_dropped_bytes());
+
+        let insns = &asm.basic_blocks[0].insns[1..];
+        let park = insns.iter().position(|i| matches!(i, Insn::LoadInto { dest, .. } if *dest == SCRATCH0_OPND)).unwrap();
+        let restore = insns.iter().rposition(|i| matches!(i, Insn::Store { src, .. } if *src == SCRATCH0_OPND)).unwrap();
+        assert!(park < restore);
+        assert!(insns[park + 1..restore].iter().all(|i| !matches!(
+            i,
+            Insn::Lea { out, .. } | Insn::LoadInto { dest: out, .. } | Insn::Mov { dest: out, .. } if *out == SCRATCH0_OPND
+        )));
+        assert!(insns[park + 1..restore].iter().any(|i| matches!(i, Insn::Lea { out, .. } if *out == SCRATCH1_OPND)));
+        assert!(insns[park + 1..restore].iter().any(|i| matches!(i, Insn::Lea { out, .. } if *out == SCRATCH2_OPND)));
+
+        for num_bits in [8u8, 16, 32] {
+            let (_asm, cb, _) = emit_parallel_mov(vec![
+                parcopy::RegisterCopy { source: stack(1, num_bits), destination: stack(0, num_bits) },
+                parcopy::RegisterCopy { source: stack(0, num_bits), destination: stack(1, num_bits) },
+            ]);
+            assert!(!cb.has_dropped_bytes());
+        }
     }
 }

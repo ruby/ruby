@@ -896,6 +896,47 @@ RSpec.describe "compact index api" do
       expect(err).to include('Invalid checksum for myrack-0.9.1: "checksum!" is not a valid SHA256 hex or base64 digest')
     end
 
+    it "raises when the API lists a locked version again with another checksum" do
+      gemfile <<-G
+        source "#{source_uri}"
+        gem "myrack", "1.0.0"
+      G
+
+      lockfile <<-L
+        GEM
+          remote: #{source_uri}/
+          specs:
+            myrack (1.0.0)
+
+        PLATFORMS
+          #{lockfile_platforms}
+
+        DEPENDENCIES
+          myrack (= 1.0.0)
+
+        CHECKSUMS
+          myrack (1.0.0) sha256=2222222222222222222222222222222222222222222222222222222222222222
+
+        BUNDLED WITH
+          #{Bundler::VERSION}
+      L
+
+      bundle :install, artifice: "compact_index_duplicate_versions", raise_on_error: false
+
+      expect(exitstatus).to eq(37)
+      expect(err).to include("from the lockfile CHECKSUMS at Gemfile.lock")
+      expect(the_bundle).not_to include_gems("myrack 1.0.0")
+    end
+
+    it "uses the last checksum when the API lists an unlocked version more than once" do
+      install_gemfile <<-G, artifice: "compact_index_duplicate_versions"
+        source "#{source_uri}"
+        gem "myrack"
+      G
+
+      expect(the_bundle).to include_gems("myrack 1.0.0")
+    end
+
     it "does not raise when disable_checksum_validation is set" do
       bundle_config "disable_checksum_validation true"
       install_gemfile <<-G, artifice: "compact_index_wrong_gem_checksum"

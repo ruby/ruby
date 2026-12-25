@@ -109,6 +109,15 @@ class TestString < Test::Unit::TestCase
     }
   end
 
+  def test_new_capacity_without_super
+    klass = Class.new(String) { def initialize(*) = nil }
+    str = klass.new(capacity: 4096)
+    assert_equal("", str)
+    assert_predicate(str, :ascii_only?)
+    assert_equal('""', str.inspect)
+    assert_equal("", str.encode(Encoding::UTF_8))
+  end
+
   def test_initialize_memory_leak
     return unless @cls == String
 
@@ -793,40 +802,45 @@ class TestString < Test::Unit::TestCase
     assert_raise(ArgumentError) { S("foo").count }
   end
 
-  def crypt_supports_des_crypt?
-    /openbsd/ !~ RUBY_PLATFORM
-  end
-
   def test_crypt
-    if crypt_supports_des_crypt?
-      pass      = "aaGUC/JkO9/Sc"
-      good_salt = "aa"
-      bad_salt  = "ab"
-    else
-      pass      = "$2a$04$0WVaz0pV3jzfZ5G5tpmHWuBQGbkjzgtSc3gJbmdy0GAGMa45MFM2."
-      good_salt = "$2a$04$0WVaz0pV3jzfZ5G5tpmHWu"
-      bad_salt  = "$2a$04$0WVaz0pV3jzfZ5G5tpmHXu"
-    end
-    assert_equal(S(pass), S("mypassword").crypt(S(good_salt)))
-    assert_not_equal(S(pass), S("mypassword").crypt(S(bad_salt)))
-    assert_raise(ArgumentError) {S("mypassword").crypt(S(""))}
-    assert_raise(ArgumentError) {S("mypassword").crypt(S("\0a"))}
-    assert_raise(ArgumentError) {S("mypassword").crypt(S("a\0"))}
-    assert_raise(ArgumentError) {S("poison\u0000null").crypt(S("aa"))}
-    WIDE_ENCODINGS.each do |enc|
-      assert_raise(ArgumentError) {S("mypassword").crypt(S("aa".encode(enc)))}
-      assert_raise(ArgumentError) {S("mypassword".encode(enc)).crypt(S("aa"))}
-    end
+    assert_deprecated_warning(/String#crypt is deprecated/) do
+      des_crypt = begin
+        s = "aa".crypt("ab")
+        s.start_with?("ab") && s.bytesize == 13
+      rescue NotImplementedError, SystemCallError
+        false
+      end
 
-    if @cls == String
-      assert_no_memory_leak([], "#{<<~"begin;"}", "#{<<~'end;'}", samples: 2..100)
-      s = ''
-      salt = -""#{(crypt_supports_des_crypt? ? '..' : good_salt).dump}
-      begin;
-        10.times { s.crypt(salt).clear  }
-      end;
+      if des_crypt
+        pass      = "aaGUC/JkO9/Sc"
+        good_salt = "aa"
+        bad_salt  = "ab"
+      else
+        pass      = "$2a$04$0WVaz0pV3jzfZ5G5tpmHWuBQGbkjzgtSc3gJbmdy0GAGMa45MFM2."
+        good_salt = "$2a$04$0WVaz0pV3jzfZ5G5tpmHWu"
+        bad_salt  = "$2a$04$0WVaz0pV3jzfZ5G5tpmHXu"
+      end
+      assert_equal(S(pass), S("mypassword").crypt(S(good_salt)))
+      assert_not_equal(S(pass), S("mypassword").crypt(S(bad_salt)))
+      assert_raise(ArgumentError) {S("mypassword").crypt(S(""))}
+      assert_raise(ArgumentError) {S("mypassword").crypt(S("\0a"))}
+      assert_raise(ArgumentError) {S("mypassword").crypt(S("a\0"))}
+      assert_raise(ArgumentError) {S("poison\u0000null").crypt(S("aa"))}
+      WIDE_ENCODINGS.each do |enc|
+        assert_raise(ArgumentError) {S("mypassword").crypt(S("aa".encode(enc)))}
+        assert_raise(ArgumentError) {S("mypassword".encode(enc)).crypt(S("aa"))}
+      end
+
+      if @cls == String
+        assert_no_memory_leak([], "#{<<~"begin;"}", "#{<<~'end;'}", samples: 2..100)
+        s = ''
+        salt = -""#{(des_crypt ? '..' : good_salt).dump}
+        begin;
+          10.times { s.crypt(salt).clear  }
+        end;
+      end
     end
-  end
+  end if "".respond_to?(:crypt)
 
   def test_delete
     assert_equal(S("heo"),  S("hello").delete(S("l"), S("lo")))
@@ -1342,7 +1356,7 @@ class TestString < Test::Unit::TestCase
     return unless @cls == String
 
     target = eval('"abcdefghij"')
-    with_chilled_string_warning(proc {target.replace("\xff\xfe\xfd".b)}) do
+    EnvUtil.with_chilled_string_warning(proc {target.replace("\xff\xfe\xfd".b)}) do
       target << target
       assert_equal("\xff\xfe\xfd\xff\xfe\xfd".b, target)
     end
@@ -1352,7 +1366,7 @@ class TestString < Test::Unit::TestCase
     return unless @cls == String
 
     target = eval('"abcd"')
-    with_chilled_string_warning(proc {target.force_encoding(Encoding::UTF_32BE)}) do
+    EnvUtil.with_chilled_string_warning(proc {target.force_encoding(Encoding::UTF_32BE)}) do
       target.__send__(:initialize, capacity: 4096)
       target << ("\0\0\0D" * 1024).force_encoding(Encoding::UTF_32BE)
       assert_equal(Encoding::UTF_32BE, target.encoding)
@@ -1367,7 +1381,7 @@ class TestString < Test::Unit::TestCase
 
     target = eval('"abcdefghij"') # chilled string
     value = "x" * 200
-    with_chilled_string_warning(proc {value.replace("w" * 100_000)}) do
+    EnvUtil.with_chilled_string_warning(proc {value.replace("w" * 100_000)}) do
       target.append_as_bytes(value, 0x41, value)
       assert_equal("abcdefghij" + "w" * 100_000 + "A" + "w" * 100_000, target)
     end
@@ -1377,14 +1391,14 @@ class TestString < Test::Unit::TestCase
     target = eval(<<~STR)       # chilled string
     "#{("A"*63+"\n")*128}"      # 64*128 = 8192
     STR
-    with_chilled_string_warning(proc {target.clear; target << ("B" * 1024)}) do
+    EnvUtil.with_chilled_string_warning(proc {target.clear; target << ("B" * 1024)}) do
       assert_raise(IndexError) {target.__send__(op, *args)}
     end
   end
 
   def test_modify_chilled_string_in_warning
     target = eval('"abcdefghij"')
-    with_chilled_string_warning(proc {target.replace("B" * 1_000)}) do
+    EnvUtil.with_chilled_string_warning(proc {target.replace("B" * 1_000)}) do
       target[0, 2] = ""
       assert_equal("B" * 998, target)
     end
@@ -2072,6 +2086,15 @@ class TestString < Test::Unit::TestCase
     assert_raise(TypeError) { S("\x00").bitwise_or(Object.new) }
     assert_raise(FrozenError) { S("\x00").freeze.bitwise_not! }
     assert_raise(FrozenError) { S("\x00").freeze.bitwise_xor!(S("\x00")) }
+
+    n = 4_194_304
+    all_assertions_foreach(%w[and or xor]) do |op|
+      other = "C" * n
+      target = eval("'#{'A' * n}'") # chilled string literal, size n
+      EnvUtil.with_chilled_string_warning(proc {other.clear}) do
+        assert_raise(ArgumentError) {target.__send__("bitwise_#{op}!", other)}
+      end
+    end
   end
 
   def test_each_codepoint
@@ -2506,6 +2529,25 @@ class TestString < Test::Unit::TestCase
     assert_equal('a[\&]c', S('abc').gsub(/b/, "b" => '[\&]'))
     assert_equal('aBcaBc', S('abcabc').gsub(/b/, Hash.new {|h, k| h[k] = k.upcase }))
     assert_equal('aBcDEf', S('abcdef').gsub(/de|b/, "b" => "B", "de" => "DE"))
+  end
+
+  def test_gsub_hash_with_redefined_eql
+    assert_separately([], <<~'RUBY')
+      class String
+        alias _orig_eq ==
+        def ==(other) = _orig_eq(other)
+        alias _orig_eql? eql?
+        def eql?(other)
+          ($keys ||= []) << self
+          _orig_eql?(other)
+        end
+      end
+      h = { Class.new(String).new("a") => "x" }
+      assert_equal("xbx", "aba".gsub(/a/, h))
+      20.times { Array.new(100) { "q" * 50 } }
+      GC.start
+      assert_equal(["a", "a"], $keys)
+    RUBY
   end
 
   def test_hash
@@ -5073,6 +5115,39 @@ class TestString < Test::Unit::TestCase
       end
     end
     GC.start
+  end
+
+  def test_uminus_during_iteration
+    return unless @cls == String
+
+    assert_separately([], <<~'RUBY')
+      sub = Class.new(String)
+      i = 0
+      %i[each_char each_codepoint each_grapheme_cluster].product(%i[subclass ivar shared]) do |meth, kind|
+        ch = (0x3041 + (i += 1)).chr(Encoding::UTF_8)
+        body = ch * 100_000
+        case kind
+        when :subclass then body.dup.dedup; s = sub.new("") << body
+        when :ivar then body.dup.dedup; s = "".dup << body; s.instance_variable_set(:@a, 1)
+        when :shared then s = ("x" + body)[1..]
+        end
+        s.freeze
+        expected = meth == :each_codepoint ? ch.ord : ch
+        n = 0
+        junk = nil
+        s.__send__(meth) do |c|
+          if n == 0
+            s.dedup
+            GC.start
+            junk = Array.new(10) { "x" * body.bytesize }
+          end
+          break unless c == expected
+          n += 1
+        end
+        assert_equal(100_000, n, "#{meth} #{kind}")
+        assert_equal(10, junk.size)
+      end
+    RUBY
   end
 
   def test_ord

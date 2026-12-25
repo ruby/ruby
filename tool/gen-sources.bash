@@ -44,8 +44,20 @@ for mk in Makefile GNUmakefile; do
     clean+=("$mk")
 done
 clean+=(prism/.time prism/util/.time build-tool)
-${nop} make "HAVE_BASERUBY=yes" "BASERUBY=${RUBY-ruby}" \
-       ${RUBY_DUMP_AST:+"DUMP_AST=$RUBY_DUMP_AST" "DUMP_AST_TARGET=no"} \
-       "${@-prereq}"
+vars=("HAVE_BASERUBY=yes" "BASERUBY=${RUBY-ruby}"
+      ${RUBY_DUMP_AST:+"DUMP_AST=$RUBY_DUMP_AST" "DUMP_AST_TARGET=no"})
+${nop} make "${vars[@]}" "${@-prereq}"
+
+# On Windows ARM64, .rbinc files are sometimes missing though make succeeded.
+case " ${*-prereq} " in *" up "*|*" prereq "*|*" srcs "*)
+    for arg; do [[ "$arg" != *=* ]] || vars+=("$arg"); done
+    made=" $(cd "$srcdir" && echo *.rbinc) "
+    ${nop} make "${vars[@]}" builtin-rbincs
+    for f in "$srcdir"/*.rbinc; do
+        [[ "$made" = *" ${f##*/} "* ]] || echo "${f##*/} was missing and has been regenerated"
+    done
+    ;;
+esac
+
 [ -z "$dump_ast" ] || ${nop} cp build-tool/dump_ast "$dump_ast"
 ${nop} rm -fr "${clean[@]}"

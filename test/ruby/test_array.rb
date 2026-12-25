@@ -1607,7 +1607,15 @@ class TestArray < Test::Unit::TestCase
     assert_raise(FrozenError) { fa.replace(fa) }
     assert_raise(ArgumentError) { fa.replace() }
     assert_raise(TypeError) { a.replace(42) }
-    assert_raise(FrozenError) { fa.replace(42) }
+    assert_raise(TypeError) { fa.replace(42) }
+  end
+
+  def test_replace_to_ary_freezes_receiver
+    a = @cls[1, 2]
+    obj = Object.new
+    obj.define_singleton_method(:to_ary) { a.freeze; [3] }
+    assert_raise(FrozenError) { a.replace(obj) }
+    assert_equal(@cls[1, 2], a)
   end
 
   def test_replace_wb_variable_width_alloc
@@ -2148,6 +2156,32 @@ class TestArray < Test::Unit::TestCase
     PREP
       5_000.times {t}
     TEST
+  end
+
+  def test_sort_with_raise
+    # Large enough for qsort_r in glibc to allocate a buffer, which used to leak
+    ary = [*1..1000, nil]
+    assert_raise(ArgumentError) {ary.sort}
+    assert_raise(ArgumentError) {ary.sort {|a, b| a <=> b}}
+    assert_raise(ArgumentError) {ary.dup.sort!}
+  end
+
+  def test_sort_with_gc_compact
+    omit "compaction is not supported on this platform" unless GC.respond_to?(:compact)
+    # Sorting must not keep elements where the GC cannot update them
+    assert_separately([], "#{<<~"begin;"}\n#{<<~'end;'}", timeout: 60)
+    begin;
+      expected = Array.new(500) {|i| "%05d" % i}
+      3.times do
+        ary = Array.new(500) {|i| Array.new(20) {+""}; "%05d" % (i * 7919 % 500)}
+        n = 0
+        sorted = ary.sort do |a, b|
+          GC.verify_compaction_references(expand_heap: true, toward: :empty) if (n += 1) % 700 == 0
+          a <=> b
+        end
+        assert_equal(expected, sorted)
+      end
+    end;
   end
 
   def test_sort_uncomparable
@@ -2991,6 +3025,11 @@ class TestArray < Test::Unit::TestCase
     assert_equal(0, a.rindex(0, offset: o))
   end
 
+  def test_rindex_continues_from_new_end_when_block_shrinks_array
+    a = [0, 1, 2]
+    assert_equal(0, a.rindex {|x| a.pop(2) if x == 2; x == 0 })
+  end
+
   def test_ary_to_ary
     o = Object.new
     def o.to_ary; [1, 2, 3]; end
@@ -3521,6 +3560,16 @@ class TestArray < Test::Unit::TestCase
       0.5
     end
     assert_raise(RuntimeError) {ary.shuffle!(random: gen)}
+  end
+
+  def test_shuffle_random_freeze
+    ary = [1, 2, 3, 4, 5]
+    gen = random_generator do
+      ary.freeze
+      0
+    end
+    assert_raise(FrozenError) {ary.shuffle!(random: gen)}
+    assert_equal([1, 2, 3, 4, 5], ary)
   end
 
   def test_shuffle_random_zero

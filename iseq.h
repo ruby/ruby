@@ -193,7 +193,7 @@ STATIC_ASSERT(iseq_trace_events_fit_in_iseq_events_t, (rb_iseq_events_t)ISEQ_TRA
 
 /* TOP or class body without locals or script lines, referenced weakly by the
  * iseqs and envs under it once built */
-#define ISEQ_WEAKLY_REFERENCED FL_USER12
+#define ISEQ_WEAKLY_REFERENCED FL_USER13
 
 #define ISEQ_EXECUTABLE_P(iseq) (FL_TEST_RAW(((VALUE)iseq), ISEQ_NOT_LOADED_YET | ISEQ_USE_COMPILE_DATA) == 0)
 
@@ -208,6 +208,13 @@ STATIC_ASSERT(iseq_trace_events_fit_in_iseq_events_t, (rb_iseq_events_t)ISEQ_TRA
  * lexical scope */
 #define ISEQ_CREF_BOUND       IMEMO_FL_USER5
 #define ISEQ_CREF_REBOUND     IMEMO_FL_USER6
+// The first method binding sets this if the class can only have heap instances.
+// A second binding clears it, and nothing sets it again.
+#define ISEQ_SELF_IS_HEAP_OBJECT FL_USER14
+STATIC_ASSERT(iseq_self_is_heap_object_distinct,
+    (ISEQ_SELF_IS_HEAP_OBJECT & (IMEMO_MASK | IMEMO_FL_HAS_GEN_FIELDS | ISEQ_JIT_EP_ESCAPE_RECORDED |
+     ISEQ_NOT_LOADED_YET | ISEQ_USE_COMPILE_DATA | ISEQ_TRANSLATED | ISEQ_REFINED_COPY |
+     ISEQ_CREF_BOUND | ISEQ_CREF_REBOUND | ISEQ_WEAKLY_REFERENCED)) == 0);
 #endif
 
 #if USE_YJIT || USE_ZJIT
@@ -264,6 +271,7 @@ struct iseq_compile_data {
       struct iseq_compile_data_storage *storage_current;
     } insn;
     bool in_rescue;
+    bool for_loop_block;
     int loopval_popped;	/* used by NODE_BREAK */
     int last_line;
     int label_no;

@@ -1,5 +1,5 @@
 .\"Ruby is copyrighted by Yukihiro Matsumoto <matz@netlab.jp>.
-.Dd October 23, 2026
+.Dd December 25, 2026
 .Dt RUBY 1 "Ruby Programmer's Reference Guide"
 .Os UNIX
 .Sh NAME
@@ -603,15 +603,22 @@ Reaching the old malloc limit.
 .Pp
 There are currently 4 possible areas where the GC may be tuned by
 the following environment variables:
-.Bl -hang -compact -width "RUBY_GC_HEAP_n_INIT_SLOTS"
+.Bl -hang -compact -width "RUBY_GC_HEAP_INIT_BYTES"
 .Pp
-.It Ev RUBY_GC_HEAP_ Ns Ar n Ns Ev _INIT_SLOTS
-Initial allocation of slots in a specific heap.
+.It Ev RUBY_GC_HEAP_INIT_BYTES
+Initial allocation of each heap in bytes.
 The available heaps can be found in the keys of
 .Li GC.stat_heap .
-.Ar n
-is a decimal number between 0 and 4.
-Introduced in Ruby 3.3.
+Replaces RUBY_GC_HEAP_INIT_SLOTS (introduced in Ruby 2.1) and
+.Ev RUBY_GC_HEAP_ Ns Ar n Ns Ev _INIT_SLOTS
+(introduced in Ruby 3.3), which are ignored.
+Introduced in Ruby 4.1, default: 2560KB
+.Pp
+.It Ev RUBY_GC_RACTOR_HEAP_INIT_BYTES
+Initial allocation of each heap of a non-main Ractor in bytes.
+The default suits many short-lived Ractors.
+Raise it (e.g. 4M) for few long-lived ones.
+Introduced in Ruby 4.1, default: 256KB
 .Pp
 .It Ev RUBY_GC_HEAP_FREE_SLOTS
 Prepare at least this amount of slots after GC.
@@ -622,10 +629,12 @@ Introduced in Ruby 2.1, default: 4096
 Increase allocation rate of heap slots by this factor.
 Introduced in Ruby 2.1, default: 1.8, minimum: 1.0 (no growth)
 .Pp
-.It Ev RUBY_GC_HEAP_GROWTH_MAX_SLOTS
-Allocation rate is limited to this number of slots,
+.It Ev RUBY_GC_HEAP_GROWTH_MAX_BYTES
+Allocation rate is limited to this number of bytes,
 preventing excessive allocation due to RUBY_GC_HEAP_GROWTH_FACTOR.
-Introduced in Ruby 2.1, default: 0 (no limit)
+Replaces RUBY_GC_HEAP_GROWTH_MAX_SLOTS (introduced in Ruby 2.1),
+which is ignored.
+Introduced in Ruby 4.1, default: 0 (no limit)
 .Pp
 .It Ev RUBY_GC_HEAP_OLDOBJECT_LIMIT_FACTOR
 Perform a full GC when the number of old objects is more than R * N,

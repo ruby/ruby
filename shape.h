@@ -157,8 +157,10 @@ static inline shape_id_t
 RBASIC_SHAPE_ID(VALUE obj)
 {
     RUBY_ASSERT(!RB_SPECIAL_CONST_P(obj));
-    RUBY_ASSERT(!RB_TYPE_P(obj, T_IMEMO) || IMEMO_TYPE_P(obj, imemo_fields));
 #if RBASIC_SHAPE_ID_FIELD
+    if (UNLIKELY(RB_TYPE_P(obj, T_IMEMO) && !IMEMO_TYPE_P(obj, imemo_fields))) {
+        return SHAPE_ID_LAYOUT_OTHER | ((RBASIC(obj)->flags & IMEMO_FL_HAS_GEN_FIELDS) ? (ROOT_SHAPE_WITH_OBJ_ID | SHAPE_ID_FL_HAS_OBJECT_ID) : ROOT_SHAPE_ID);
+    }
     return (shape_id_t)((RBASIC(obj)->shape_id));
 #else
     return (shape_id_t)((RBASIC(obj)->flags) >> SHAPE_FLAG_SHIFT);
@@ -181,6 +183,18 @@ static inline void
 RBASIC_SET_FULL_SHAPE_ID_NO_CHECKS(VALUE obj, shape_id_t shape_id)
 {
 #if RBASIC_SHAPE_ID_FIELD
+    if (UNLIKELY(RB_TYPE_P(obj, T_IMEMO) && !IMEMO_TYPE_P(obj, imemo_fields))) {
+        RUBY_ASSERT(!(shape_id & SHAPE_ID_FL_COMPLEX));
+        RUBY_ASSERT(((shape_id & ~(SHAPE_ID_FL_PRIVATE_MASK | SHAPE_ID_FL_FROZEN)) == ROOT_SHAPE_ID) ||
+                    ((shape_id & ~(SHAPE_ID_FL_PRIVATE_MASK | SHAPE_ID_FL_FROZEN)) == (ROOT_SHAPE_WITH_OBJ_ID | SHAPE_ID_FL_HAS_OBJECT_ID)));
+        if (shape_id & SHAPE_ID_FL_HAS_OBJECT_ID) {
+            RBASIC(obj)->flags |= IMEMO_FL_HAS_GEN_FIELDS;
+        }
+        else {
+            RBASIC(obj)->flags &= ~IMEMO_FL_HAS_GEN_FIELDS;
+        }
+        return;
+    }
     RBASIC(obj)->shape_id = (VALUE)shape_id;
 #else
     // Object shapes are occupying top bits
@@ -230,7 +244,6 @@ static inline void
 RBASIC_SET_FULL_SHAPE_ID(VALUE obj, shape_id_t shape_id)
 {
     RUBY_ASSERT(!RB_SPECIAL_CONST_P(obj));
-    RUBY_ASSERT(!RB_TYPE_P(obj, T_IMEMO) || IMEMO_TYPE_P(obj, imemo_fields));
 
     RBASIC_SET_FULL_SHAPE_ID_NO_CHECKS(obj, shape_id);
 
@@ -506,8 +519,11 @@ rb_obj_gen_fields_p(VALUE obj)
         case T_OBJECT:
         case T_CLASS:
         case T_MODULE:
-        case T_IMEMO:
           return false;
+        case T_IMEMO:
+          /* An imemo_fields' shape describes its contents, so it flags its own
+           * generic fields (see rb_imemo_fields_gen_fields). */
+          return IMEMO_TYPE_P(obj, imemo_fields) ? FL_TEST_RAW(obj, IMEMO_FL_HAS_GEN_FIELDS) : rb_obj_shape_has_fields(obj);
         default:
           break;
     }

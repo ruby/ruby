@@ -1508,6 +1508,8 @@ vm_setivar_class(VALUE obj, VALUE val, rb_setivar_cache cache)
         RBASIC_SET_SHAPE_ID_ATOMIC(obj, dest_shape_id);
         RBASIC_SET_SHAPE_ID(fields_obj, dest_shape_id);
     }
+    // other Ractors read the public copy of fields_obj
+    rb_class_pub_ivar_written(obj, cache.index, val, shape_id != dest_shape_id);
 
     RB_DEBUG_COUNTER_INC(ivar_set_ic_hit);
 
@@ -1914,6 +1916,12 @@ vm_throw_start(const rb_execution_context_t *ec, rb_control_frame_t *const reg_c
 
       valid_return:;
         /* do nothing */
+    }
+    else if (state == TAG_NEXT || state == TAG_REDO) {
+        /* The compiler leaves VM_THROW_NO_ESCAPE_FLAG clear when no enclosing
+         * catch entry handles this jump. This can happen in a parameter default,
+         * before the block body's catch range begins. */
+        rb_exc_raise(rb_vm_make_jump_tag_but_local_jump(state, throwobj));
     }
     else {
         rb_bug("isns(throw): unsupported throw type");
@@ -2527,9 +2535,11 @@ typedef union {
     VALUE (*fm1)(int, union { VALUE *x; const VALUE *y; } __attribute__((__transparent_union__)), VALUE);
 } __attribute__((__transparent_union__)) cfunc_type;
 # define make_cfunc_type(f) (cfunc_type){.anyargs = (VALUE (*)(ANYARGS))(f)}
+# define to_cfunc_t(f) (f).anyargs
 #else
-typedef VALUE (*cfunc_type)(ANYARGS);
+typedef rb_cfunc_t cfunc_type;
 # define make_cfunc_type(f) (cfunc_type)(f)
+# define to_cfunc_t(f) (f)
 #endif
 
 static inline bool
@@ -2551,11 +2561,7 @@ cfunc_equal(const rb_callable_method_entry_t *me, cfunc_type func)
 {
     VM_ASSERT(cfunc_p(me));
 
-#if __has_attribute(transparent_union)
-            return me->def->body.cfunc.func == func.anyargs;
-#else
-            return me->def->body.cfunc.func == func;
-#endif
+    return me->def->body.cfunc.func == to_cfunc_t(func);
 }
 
 static inline bool
@@ -3625,6 +3631,9 @@ vm_call_iseq_setup_normal(rb_execution_context_t *ec, rb_control_frame_t *cfp, s
 {
     const rb_iseq_t *iseq = def_iseq_ptr(me->def);
     const struct rb_iseq_constant_body *body = def_iseq_body(me->def);
+
+    RUBY_DTRACE_METHOD_ENTRY_HOOK(ec, me->owner, me->def->original_id);
+
     VALUE *argv = cfp->sp - calling->argc;
     VALUE *sp = argv + param_size;
     cfp->sp = argv - 1 /* recv */;
@@ -3662,6 +3671,10 @@ vm_call_iseq_setup_tailcall(rb_execution_context_t *ec, rb_control_frame_t *cfp,
         }
     }
 
+    if (VM_FRAME_TYPE(cfp) == VM_FRAME_MAGIC_METHOD) {
+        RUBY_DTRACE_METHOD_RETURN_HOOK(ec, 0, 0);
+    }
+
     vm_pop_frame(ec, cfp, cfp->ep);
     cfp = ec->cfp;
 
@@ -3675,6 +3688,8 @@ vm_call_iseq_setup_tailcall(rb_execution_context_t *ec, rb_control_frame_t *cfp,
     for (unsigned int i = 0; i < param_size; i++) {
         *sp++ = src_argv[i];
     }
+
+    RUBY_DTRACE_METHOD_ENTRY_HOOK(ec, me->owner, me->def->original_id);
 
     vm_push_frame(ec, iseq, VM_FRAME_MAGIC_METHOD | VM_ENV_FLAG_LOCAL | finish_flag,
                   calling->recv, calling->block_handler, (VALUE)me,
@@ -6304,30 +6319,6 @@ vm_check_keyword(lindex_t bits, lindex_t idx, const VALUE *ep)
     return Qtrue;
 }
 
-static void
-vm_dtrace(rb_event_flag_t flag, rb_execution_context_t *ec)
-{
-    if (RUBY_DTRACE_METHOD_ENTRY_ENABLED() ||
-        RUBY_DTRACE_METHOD_RETURN_ENABLED() ||
-        RUBY_DTRACE_CMETHOD_ENTRY_ENABLED() ||
-        RUBY_DTRACE_CMETHOD_RETURN_ENABLED()) {
-
-        switch (flag) {
-          case RUBY_EVENT_CALL:
-            RUBY_DTRACE_METHOD_ENTRY_HOOK(ec, 0, 0);
-            return;
-          case RUBY_EVENT_C_CALL:
-            RUBY_DTRACE_CMETHOD_ENTRY_HOOK(ec, 0, 0);
-            return;
-          case RUBY_EVENT_RETURN:
-            RUBY_DTRACE_METHOD_RETURN_HOOK(ec, 0, 0);
-            return;
-          case RUBY_EVENT_C_RETURN:
-            RUBY_DTRACE_CMETHOD_RETURN_HOOK(ec, 0, 0);
-            return;
-        }
-    }
-}
 
 static VALUE
 vm_const_get_under(ID id, rb_num_t flags, VALUE cbase)
@@ -6532,7 +6523,7 @@ vm_define_method(const rb_execution_context_t *ec, VALUE obj, ID id, VALUE iseqv
         rb_raise(rb_eTypeError, "no class/module to add method");
     }
 
-    rb_zjit_iseq_cref_bound((const rb_iseq_t *)iseqval);
+    rb_zjit_iseq_method_bound((const rb_iseq_t *)iseqval, klass);
     rb_add_method_iseq(klass, id, (const rb_iseq_t *)iseqval, cref, visi);
     // Set max_iv_count on klasses based on number of ivar sets that are in the initialize method
     if (id == idInitialize && RB_TYPE_P(klass, T_CLASS) &&
@@ -7793,7 +7784,6 @@ vm_trace_hook(rb_execution_context_t *ec, rb_control_frame_t *reg_cfp, const VAL
     if (event & global_hooks->events) {
         /* point PC to the next instruction, like during execution, for the source line */
         reg_cfp->pc += pc_len;
-        vm_dtrace(event, ec);
         rb_exec_event_hook_orig(ec, global_hooks, event, self, 0, 0, 0 , val, 0);
         reg_cfp->pc -= pc_len;
     }

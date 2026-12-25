@@ -1163,7 +1163,7 @@ bsock_sendmsg_internal(VALUE sock, VALUE data, VALUE vflags,
     rb_io_t *fptr;
     struct msghdr mh;
     struct iovec iov;
-    VALUE tmp;
+    VALUE tmp, tmp_dest = Qnil;
     int controls_num;
 #if defined(HAVE_STRUCT_MSGHDR_MSG_CONTROL)
     VALUE controls_str = 0;
@@ -1178,7 +1178,7 @@ bsock_sendmsg_internal(VALUE sock, VALUE data, VALUE vflags,
 #endif
 
     StringValue(data);
-    tmp = rb_str_tmp_frozen_acquire(data);
+    tmp = rb_str_no_gvl_safe_acquire(data);
 
     if (!RB_TYPE_P(controls, T_ARRAY)) {
         controls = rb_ary_new();
@@ -1276,16 +1276,22 @@ bsock_sendmsg_internal(VALUE sock, VALUE data, VALUE vflags,
         flags |= MSG_DONTWAIT;
 #endif
 
-    if (!NIL_P(dest_sockaddr))
+    if (!NIL_P(dest_sockaddr)) {
         SockAddrStringValue(dest_sockaddr);
+        tmp_dest = rb_str_no_gvl_safe_acquire(dest_sockaddr);
+    }
+#if defined(HAVE_STRUCT_MSGHDR_MSG_CONTROL)
+    if (controls_str)
+        controls_str = rb_str_no_gvl_safe_acquire(controls_str);
+#endif
 
     rb_io_check_closed(fptr);
 
   retry:
     memset(&mh, 0, sizeof(mh));
-    if (!NIL_P(dest_sockaddr)) {
-        mh.msg_name = RSTRING_PTR(dest_sockaddr);
-        mh.msg_namelen = RSTRING_SOCKLEN(dest_sockaddr);
+    if (!NIL_P(tmp_dest)) {
+        mh.msg_name = RSTRING_PTR(tmp_dest);
+        mh.msg_namelen = RSTRING_SOCKLEN(tmp_dest);
     }
     mh.msg_iovlen = 1;
     mh.msg_iov = &iov;
@@ -1323,7 +1329,8 @@ bsock_sendmsg_internal(VALUE sock, VALUE data, VALUE vflags,
 #if defined(HAVE_STRUCT_MSGHDR_MSG_CONTROL)
     RB_GC_GUARD(controls_str);
 #endif
-    rb_str_tmp_frozen_release(data, tmp);
+    rb_str_no_gvl_safe_release(data, tmp);
+    if (!NIL_P(tmp_dest)) rb_str_no_gvl_safe_release(dest_sockaddr, tmp_dest);
 
     return SSIZET2NUM(ss);
 }
@@ -1541,6 +1548,7 @@ bsock_recvmsg_internal(VALUE sock,
         dat_str = rb_str_tmp_new(maxdatlen);
     else
         rb_str_resize(dat_str, maxdatlen);
+    rb_str_make_heap(dat_str);
     datbuf = RSTRING_PTR(dat_str);
 
 #if defined(HAVE_STRUCT_MSGHDR_MSG_CONTROL)
@@ -1548,6 +1556,7 @@ bsock_recvmsg_internal(VALUE sock,
         ctl_str = rb_str_tmp_new(maxctllen);
     else
         rb_str_resize(ctl_str, maxctllen);
+    rb_str_make_heap(ctl_str);
     ctlbuf = RSTRING_PTR(ctl_str);
 #endif
 

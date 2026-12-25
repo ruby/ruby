@@ -661,9 +661,10 @@ class TestSocket_UNIXSocket < Test::Unit::TestCase
 
     def test_windows_unix_socket_pair_paths
       s1, s2 = UNIXSocket.pair
-      assert !s1.path.empty?
-      assert s2.path.empty?
-      assert !File.exist?(s1.path)
+      assert_not_empty s1.path
+      assert_not_empty s2.path
+      assert_file.not_exist?(s1.path)
+      assert_file.not_exist?(s2.path)
     end
   end
 
