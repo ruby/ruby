@@ -8767,6 +8767,11 @@ io_reopen(VALUE io, VALUE nfile)
             rb_io_close(write_port);
         }
     }
+    else if (orig_write_port) {
+        write_port = rb_obj_dup(orig_write_port);
+        fptr->tied_io_for_writing = write_port;
+        rb_ivar_set(io, id_tied_io_for_writing, write_port);
+    }
     return io;
 }
 
