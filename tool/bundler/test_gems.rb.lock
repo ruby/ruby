@@ -1,29 +1,14 @@
 GEM
   remote: https://rubygems.org/
   specs:
-    builder (3.3.0)
     compact_index (0.15.0)
     concurrent-ruby (1.3.6)
-    date (3.5.1)
-    date (3.5.1-java)
-    etc (1.4.6)
-    fiddle (1.1.8)
-    jar-dependencies (0.5.7)
-    open3 (0.2.1)
-    psych (5.3.1)
-      date
-      stringio
-    psych (5.3.1-java)
-      date
-      jar-dependencies (>= 0.1.7)
     rake (13.4.2)
     rake-compiler-dock (1.12.0)
     rb_sys (0.9.128)
       rake-compiler-dock (= 1.12.0)
     rubygems-generate_index (1.1.3)
       compact_index (~> 0.15.0)
-    shellwords (0.2.2)
-    stringio (3.2.0)
 
 PLATFORMS
   java
@@ -35,35 +20,18 @@ PLATFORMS
   x86_64-linux
 
 DEPENDENCIES
-  builder (~> 3.2)
   concurrent-ruby
-  etc
-  fiddle
-  open3
-  psych
   rake (~> 13.1)
   rb_sys (>= 0.9.128)
   rubygems-generate_index (~> 1.1)
-  shellwords
 
 CHECKSUMS
-  builder (3.3.0) sha256=497918d2f9dca528fdca4b88d84e4ef4387256d984b8154e9d5d3fe5a9c8835f
   compact_index (0.15.0) sha256=5c6c404afca8928a7d9f4dde9524f6e1610db17e675330803055db282da84a8b
   concurrent-ruby (1.3.6) sha256=6b56837e1e7e5292f9864f34b69c5a2cbc75c0cf5338f1ce9903d10fa762d5ab
-  date (3.5.1) sha256=750d06384d7b9c15d562c76291407d89e368dda4d4fff957eb94962d325a0dc0
-  date (3.5.1-java) sha256=12e09477dc932afe45bf768cd362bf73026804e0db1e6c314186d6cd0bee3344
-  etc (1.4.6) sha256=0f7e9e7842ea5e3c3bd9bc81746ebb8c65ea29e4c42a93520a0d638129c7de01
-  fiddle (1.1.8) sha256=7fa8ee3627271497f3add5503acdbc3f40b32f610fc1cf49634f083ef3f32eee
-  jar-dependencies (0.5.7) sha256=013ce5f4639414ac8cf1169cdbe763da164b81e2d2c983d11042b5ff7bfcce80
-  open3 (0.2.1) sha256=8e2d7d2113526351201438c1aa35c8139f0141c9e8913baa007c898973bf3952
-  psych (5.3.1) sha256=eb7a57cef10c9d70173ff74e739d843ac3b2c019a003de48447b2963d81b1974
-  psych (5.3.1-java) sha256=20a4a81ad01479ef060f604ed75ba42fe673169e67d923b1bae5aa4e13cc5820
   rake (13.4.2) sha256=cb825b2bd5f1f8e91ca37bddb4b9aaf345551b4731da62949be002fa89283701
   rake-compiler-dock (1.12.0) sha256=f13205c2738f3d2053afcd03491a9e4541b22a59a0bfc53fc8bc883bd8188023
   rb_sys (0.9.128) sha256=9ab81f4d6d4e1895de18762232362d1264475aa7035756b50441e442130538fd
   rubygems-generate_index (1.1.3) sha256=3571424322666598e9586a906485e1543b617f87644913eaf137d986a3393f5c
-  shellwords (0.2.2) sha256=b8695a791de2f71472de5abdc3f4332f6535a4177f55d8f99e7e44266cd32f94
-  stringio (3.2.0) sha256=c37cb2e58b4ffbd33fe5cd948c05934af997b36e0b6ca6fdf43afa234cf222e1
 
 BUNDLED WITH
   4.2.0.dev
