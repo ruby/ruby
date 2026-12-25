@@ -92,25 +92,26 @@ RSpec.describe Bundler::Settings::Validator do
 
     describe "#set" do
       it "works when the value has not changed" do
-        allow(Bundler.ui).to receive(:info).never
-
-        subject.set({}, "key", nil)
-        subject.set({ "BUNDLE_KEY" => "value" }, "key", "value")
+        ui = record_ui do
+          subject.set({}, "key", nil)
+          subject.set({ "BUNDLE_KEY" => "value" }, "key", "value")
+        end
+        expect(ui.calls(:info)).to be_empty
       end
 
       it "prints out when the value is changing" do
         settings = {}
 
-        expect(Bundler.ui).to receive(:info).with("Setting `key` to \"value\", since rule description, reason1")
-        subject.set(settings, "key", "value", "reason1")
+        ui = record_ui { subject.set(settings, "key", "value", "reason1") }
+        expect(ui.calls(:info)).to eq([["Setting `key` to \"value\", since rule description, reason1"]])
         expect(settings).to eq("BUNDLE_KEY" => "value")
 
-        expect(Bundler.ui).to receive(:info).with("Setting `key` to \"value2\", since rule description, reason2")
-        subject.set(settings, "key", "value2", "reason2")
+        ui = record_ui { subject.set(settings, "key", "value2", "reason2") }
+        expect(ui.calls(:info)).to eq([["Setting `key` to \"value2\", since rule description, reason2"]])
         expect(settings).to eq("BUNDLE_KEY" => "value2")
 
-        expect(Bundler.ui).to receive(:info).with("Setting `key` to nil, since rule description, reason3")
-        subject.set(settings, "key", nil, "reason3")
+        ui = record_ui { subject.set(settings, "key", nil, "reason3") }
+        expect(ui.calls(:info)).to eq([["Setting `key` to nil, since rule description, reason3"]])
         expect(settings).to eq({})
       end
     end

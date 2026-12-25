@@ -63,7 +63,6 @@ RSpec.describe Bundler::Definition do
   describe "#lock" do
     before do
       allow(Bundler::SharedHelpers).to receive(:find_gemfile) { bundled_app_gemfile }
-      allow(Bundler).to receive(:ui) { double("UI", info: "", debug: "") }
     end
 
     subject { Bundler::Definition.new(bundled_app_lock, [], Bundler::SourceList.new, {}) }
@@ -383,7 +382,10 @@ RSpec.describe Bundler::Definition do
       end
 
       it "returns false and warns about the non-API sources" do
-        expect(Bundler.ui).to receive(:warn).with(<<-W.strip)
+        ui = record_ui do
+          expect(subject.send(:precompute_source_requirements_for_indirect_dependencies?)).to be_falsy
+        end
+        expect(ui.calls(:warn)).to eq([[<<-W.strip]])
 Your Gemfile contains scoped sources that don't implement a dependency API, namely:
 
   * b
@@ -391,8 +393,6 @@ Your Gemfile contains scoped sources that don't implement a dependency API, name
 
 Using the above gem servers may result in installing unexpected gems. To resolve this warning, make sure you use gem servers that implement dependency APIs, such as gemstash or geminabox gem servers.
         W
-
-        expect(subject.send(:precompute_source_requirements_for_indirect_dependencies?)).to be_falsy
       end
     end
   end

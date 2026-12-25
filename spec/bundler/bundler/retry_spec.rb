@@ -52,29 +52,31 @@ RSpec.describe Bundler::Retry do
 
     context "with debugging on" do
       it "print error message with newline" do
-        allow(Bundler.ui).to receive(:debug?).and_return(true)
-        expect(Bundler.ui).to_not receive(:info)
-        expect(Bundler.ui).to receive(:warn).with(failure_message, true)
+        ui = record_ui(debug: true) do
+          expect do
+            Bundler::Retry.new("test", [], 1).attempt do
+              raise error
+            end
+          end.to raise_error(error)
+        end
 
-        expect do
-          Bundler::Retry.new("test", [], 1).attempt do
-            raise error
-          end
-        end.to raise_error(error)
+        expect(ui.calls(:info)).to be_empty
+        expect(ui.calls(:warn)).to eq([[failure_message, true]])
       end
     end
 
     context "with debugging off" do
       it "print error message with newlines" do
-        allow(Bundler.ui).to  receive(:debug?).and_return(false)
-        expect(Bundler.ui).to receive(:info).with("").twice
-        expect(Bundler.ui).to receive(:warn).with(failure_message, true)
+        ui = record_ui(debug: false) do
+          expect do
+            Bundler::Retry.new("test", [], 1).attempt do
+              raise error
+            end
+          end.to raise_error(error)
+        end
 
-        expect do
-          Bundler::Retry.new("test", [], 1).attempt do
-            raise error
-          end
-        end.to raise_error(error)
+        expect(ui.calls(:info)).to eq([[""], [""]])
+        expect(ui.calls(:warn)).to eq([[failure_message, true]])
       end
     end
   end

@@ -178,9 +178,11 @@ that would suck --ehhh=oh geez it looks like i might have broken bundler somehow
       it "coerces an unparsable cooldown to 0 without warning here" do
         # The warning lives in CLI::Common so it fires once per command,
         # outside any Bundler.ui.silence block. See cli_common_spec.rb.
-        expect(Bundler.ui).not_to receive(:warn)
-        settings.set_local :cooldown, "abc"
-        expect(settings[:cooldown]).to be 0
+        ui = record_ui do
+          settings.set_local :cooldown, "abc"
+          expect(settings[:cooldown]).to be 0
+        end
+        expect(ui.calls(:warn)).to be_empty
       end
     end
 
@@ -204,7 +206,6 @@ that would suck --ehhh=oh geez it looks like i might have broken bundler somehow
 
       it "leaves out a gemrc value that takes no part in the resolution" do
         allow(Gem.configuration).to receive(:each).and_yield(:cooldown, "abc")
-        allow(Bundler.ui).to receive(:warn)
 
         expect(settings.pretty_values_for(:cooldown)).to eq(["You have not configured a value for `cooldown`"])
       end
@@ -225,7 +226,6 @@ that would suck --ehhh=oh geez it looks like i might have broken bundler somehow
 
       it "is false for a gemrc value that takes no part in the resolution" do
         allow(Gem.configuration).to receive(:each).and_yield(:cooldown, "abc")
-        allow(Bundler.ui).to receive(:warn)
 
         expect(settings.stored_outside_config_files?(:cooldown)).to be false
       end
@@ -255,15 +255,15 @@ that would suck --ehhh=oh geez it looks like i might have broken bundler somehow
       it "warns once when the gemrc value is not a number" do
         allow(Gem.configuration).to receive(:each).and_yield(:cooldown, "abc")
 
-        expect(Bundler.ui).to receive(:warn).with(/Invalid cooldown value "abc"/).once
-        2.times { settings.rubygems_cooldown }
+        ui = record_ui { 2.times { settings.rubygems_cooldown } }
+        expect(ui.calls(:warn)).to match([[/Invalid cooldown value "abc"/]])
       end
 
       it "stays quiet for a usable value" do
         allow(Gem.configuration).to receive(:each).and_yield(:cooldown, 7)
 
-        expect(Bundler.ui).not_to receive(:warn)
-        expect(settings.rubygems_cooldown).to be 7
+        ui = record_ui { expect(settings.rubygems_cooldown).to be 7 }
+        expect(ui.calls(:warn)).to be_empty
       end
 
       it "reads a value that Gem::ConfigFile#[] cannot look up" do
@@ -841,12 +841,12 @@ that would suck --ehhh=oh geez it looks like i might have broken bundler somehow
       end
 
       it "warns once and falls back to the config file without raising" do
-        allow(Bundler.ui).to receive(:warn)
+        ui = record_ui do
+          expect { settings.set_local "gemserver.example.org", "username:password" }.not_to raise_error
+          expect(settings.credentials_for(uri)).to eq("username:password")
+        end
 
-        expect { settings.set_local "gemserver.example.org", "username:password" }.not_to raise_error
-        expect(settings.credentials_for(uri)).to eq("username:password")
-
-        expect(Bundler.ui).to have_received(:warn).once
+        expect(ui.calls(:warn).size).to eq(1)
       end
     end
   end
@@ -883,12 +883,10 @@ that would suck --ehhh=oh geez it looks like i might have broken bundler somehow
 
     it "names the host and the file it fell back to when the store write fails" do
       Gem::CredentialStore.instance = Gem::CredentialStore.new(backend: nil)
-      allow(Bundler.ui).to receive(:warn)
 
-      settings.set_local "gemserver.example.org", "username:password"
+      ui = record_ui { settings.set_local "gemserver.example.org", "username:password" }
 
-      expect(Bundler.ui).to have_received(:warn).
-        with(%r{credential for gemserver\.example\.org .* #{Regexp.escape(bundled_app.to_s)}/config in plain text}m)
+      expect(ui.calls(:warn)).to match([[%r{credential for gemserver\.example\.org .* #{Regexp.escape(bundled_app.to_s)}/config in plain text}m]])
     end
 
     it "warns when the credential cannot be removed from the credential_store" do
@@ -900,11 +898,10 @@ that would suck --ehhh=oh geez it looks like i might have broken bundler somehow
         end
       end.new
       Gem::CredentialStore.instance = Gem::CredentialStore.new(backend: refusing)
-      allow(Bundler.ui).to receive(:warn)
 
-      settings.set_local "gemserver.example.org", nil
+      ui = record_ui { settings.set_local "gemserver.example.org", nil }
 
-      expect(Bundler.ui).to have_received(:warn).with(/Could not remove the credential for gemserver\.example\.org/)
+      expect(ui.calls(:warn)).to match([[/Could not remove the credential for gemserver\.example\.org/]])
     end
 
     it "says the store was unreachable rather than claiming a removal" do
@@ -912,12 +909,11 @@ that would suck --ehhh=oh geez it looks like i might have broken bundler somehow
       # a clean removal would be a lie, and reporting a failure would be one
       # too, so the warning says which it is.
       Gem::CredentialStore.instance = Gem::CredentialStore.new(backend: nil)
-      allow(Bundler.ui).to receive(:warn)
 
-      settings.set_local "gemserver.example.org", nil
+      ui = record_ui { settings.set_local "gemserver.example.org", nil }
 
-      expect(Bundler.ui).to have_received(:warn).with(/enabled but unavailable/)
-      expect(Bundler.ui).not_to have_received(:warn).with(/Could not remove/)
+      expect(ui.calls(:warn)).to match([[/enabled but unavailable/]])
+      expect(ui.messages(:warn)).not_to include(/Could not remove/)
     end
 
     it "removes the stored credential when the same host is set to a value it cannot store" do
@@ -935,12 +931,13 @@ that would suck --ehhh=oh geez it looks like i might have broken bundler somehow
     it "routes credential store warnings to Bundler.ui" do
       # Bundler replaces Gem.ui with a Gem::SilentUI subclass, so a warning
       # left on Gem.ui would never reach the user during a bundle command.
-      allow(Bundler.ui).to receive(:warn)
-      settings.set_local "gemserver.example.org", "username:password"
+      ui = record_ui do
+        settings.set_local "gemserver.example.org", "username:password"
 
-      Gem::CredentialStore.warn_once "store trouble"
+        Gem::CredentialStore.warn_once "store trouble"
+      end
 
-      expect(Bundler.ui).to have_received(:warn).with("store trouble")
+      expect(ui.calls(:warn)).to eq([["store trouble"]])
     end
 
     it "lists stored credentials by key" do
@@ -1017,12 +1014,13 @@ that would suck --ehhh=oh geez it looks like i might have broken bundler somehow
 
     it "falls back to the local config file and warns when the credential_store write fails" do
       Gem::CredentialStore.instance = Gem::CredentialStore.new(backend: nil)
-      allow(Bundler.ui).to receive(:warn)
 
-      settings.set_local "gemserver.example.org", "username:password"
+      ui = record_ui do
+        settings.set_local "gemserver.example.org", "username:password"
 
-      expect(settings["gemserver.example.org"]).to eq("username:password")
-      expect(Bundler.ui).to have_received(:warn).once
+        expect(settings["gemserver.example.org"]).to eq("username:password")
+      end
+      expect(ui.calls(:warn).size).to eq(1)
     end
 
     it "removes a stale plaintext credential from the config file once it moves to the store" do
@@ -1116,18 +1114,18 @@ that would suck --ehhh=oh geez it looks like i might have broken bundler somehow
         # BUNDLE_MY-PERSONAL-SERVER__ORG: my-personal-server.org
       C
 
-      expect(Bundler.ui).not_to receive(:warn)
-      expect(settings.all).to be_empty
+      ui = record_ui { expect(settings.all).to be_empty }
+      expect(ui.calls(:warn)).to be_empty
     end
 
     it "converts older keys with dashes" do
       bundle_config("BUNDLE_MY-PERSONAL-SERVER__ORG" => "my-personal-server.org")
-      expect(Bundler.ui).to receive(:warn).with(
+      ui = record_ui { expect(settings["my-personal-server.org"]).to eq("my-personal-server.org") }
+      expect(ui.calls(:warn)).to eq([[
         "Your #{bundled_app(".bundle/config")} config includes `BUNDLE_MY-PERSONAL-SERVER__ORG`, which contains the dash character (`-`).\n" \
         "This is deprecated, because configuration through `ENV` should be possible, but `ENV` keys cannot include dashes.\n" \
-        "Please edit #{bundled_app(".bundle/config")} and replace any dashes in configuration keys with a triple underscore (`___`)."
-      )
-      expect(settings["my-personal-server.org"]).to eq("my-personal-server.org")
+        "Please edit #{bundled_app(".bundle/config")} and replace any dashes in configuration keys with a triple underscore (`___`).",
+      ]])
     end
 
     it "reads newer keys format properly" do

@@ -172,35 +172,34 @@ RSpec.describe Bundler::Source::Git::GitProxy do
 
     context "when the password contains characters that need shell escaping" do
       let(:secret) { "s3cr3t%21" }
-      let(:warnings) { [] }
-
-      before do
-        allow(Bundler.ui).to receive(:warn) {|msg, *| warnings << msg }
-      end
 
       it "redacts configured credentials from failed commands and retries" do
-        Bundler.settings.temporary("github.com" => "user:#{secret}") do
-          expect { git_proxy.checkout }.to raise_error(Bundler::Source::Git::GitCommandError) do |error|
-            expect(error.message).not_to include("s3cr3t")
-            expect(error.command).to include(redacted_uri)
+        ui = record_ui do
+          Bundler.settings.temporary("github.com" => "user:#{secret}") do
+            expect { git_proxy.checkout }.to raise_error(Bundler::Source::Git::GitCommandError) do |error|
+              expect(error.message).not_to include("s3cr3t")
+              expect(error.command).to include(redacted_uri)
+            end
           end
         end
 
-        expect(warnings).to include(a_string_starting_with("Retrying `git clone"))
-        expect(warnings.join).not_to include("s3cr3t")
+        expect(ui.messages(:warn)).to include(a_string_starting_with("Retrying `git clone"))
+        expect(ui.messages(:warn).join).not_to include("s3cr3t")
       end
 
       context "when the URI itself embeds credentials" do
         let(:uri) { credentialed_uri }
 
         it "redacts them from failed commands and retries" do
-          expect { git_proxy.checkout }.to raise_error(Bundler::Source::Git::GitCommandError) do |error|
-            expect(error.message).not_to include("s3cr3t")
-            expect(error.command).to include(redacted_uri)
+          ui = record_ui do
+            expect { git_proxy.checkout }.to raise_error(Bundler::Source::Git::GitCommandError) do |error|
+              expect(error.message).not_to include("s3cr3t")
+              expect(error.command).to include(redacted_uri)
+            end
           end
 
-          expect(warnings).to include(a_string_starting_with("Retrying `git clone"))
-          expect(warnings.join).not_to include("s3cr3t")
+          expect(ui.messages(:warn)).to include(a_string_starting_with("Retrying `git clone"))
+          expect(ui.messages(:warn).join).not_to include("s3cr3t")
         end
       end
 
@@ -233,32 +232,33 @@ RSpec.describe Bundler::Source::Git::GitProxy do
     end
 
     describe "debug output of the commands run" do
-      let(:debug_messages) { [] }
-      let(:debug_commands) { debug_messages.grep(/\ARunning `git /) }
-
-      before do
-        allow(Bundler.ui).to receive(:debug) {|msg = nil, &blk| debug_messages << (msg || blk.call) }
+      def debug_commands(&block)
+        record_ui(&block).messages(:debug).grep(/\ARunning `git /)
       end
 
       it "reports each git command with configured credentials redacted" do
-        Bundler.settings.temporary("github.com" => "user:#{secret}") do
-          expect { git_proxy.checkout }.to raise_error(Bundler::Source::Git::GitCommandError)
+        commands = debug_commands do
+          Bundler.settings.temporary("github.com" => "user:#{secret}") do
+            expect { git_proxy.checkout }.to raise_error(Bundler::Source::Git::GitCommandError)
+          end
         end
 
-        expect(debug_commands).to include(a_string_including("clone --bare"))
-        expect(debug_commands.join).not_to include(secret)
-        expect(debug_commands.join).to include(redacted_uri)
+        expect(commands).to include(a_string_including("clone --bare"))
+        expect(commands.join).not_to include(secret)
+        expect(commands.join).to include(redacted_uri)
       end
 
       context "when the URI itself embeds credentials" do
         let(:uri) { credentialed_uri }
 
         it "redacts them" do
-          expect { git_proxy.checkout }.to raise_error(Bundler::Source::Git::GitCommandError)
+          commands = debug_commands do
+            expect { git_proxy.checkout }.to raise_error(Bundler::Source::Git::GitCommandError)
+          end
 
-          expect(debug_commands).not_to be_empty
-          expect(debug_commands.join).not_to include(secret)
-          expect(debug_commands.join).to include(redacted_uri)
+          expect(commands).not_to be_empty
+          expect(commands.join).not_to include(secret)
+          expect(commands.join).to include(redacted_uri)
         end
       end
 
@@ -266,12 +266,14 @@ RSpec.describe Bundler::Source::Git::GitProxy do
         let(:secret) { "s3cr3t%21" }
 
         it "still redacts it" do
-          Bundler.settings.temporary("github.com" => "user:#{secret}") do
-            expect { git_proxy.checkout }.to raise_error(Bundler::Source::Git::GitCommandError)
+          commands = debug_commands do
+            Bundler.settings.temporary("github.com" => "user:#{secret}") do
+              expect { git_proxy.checkout }.to raise_error(Bundler::Source::Git::GitCommandError)
+            end
           end
 
-          expect(debug_commands).not_to be_empty
-          expect(debug_commands.join).not_to include("s3cr3t")
+          expect(commands).not_to be_empty
+          expect(commands.join).not_to include("s3cr3t")
         end
       end
     end
@@ -669,9 +671,9 @@ RSpec.describe Bundler::Source::Git::GitProxy do
       context "with git < 2.25" do
         it "skips sparse checkout and warns" do
           allow(described_class).to receive(:full_version).and_return("2.20.0")
-          expect(Bundler.ui).to receive(:warn).with(/doesn't support sparse-checkout/)
           expect(git_proxy).not_to receive(:git).with("sparse-checkout", any_args)
-          git_proxy.send(:setup_sparse_checkout, destination)
+          ui = record_ui { git_proxy.send(:setup_sparse_checkout, destination) }
+          expect(ui.calls(:warn)).to match([[/doesn't support sparse-checkout/]])
         end
       end
     end
