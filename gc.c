@@ -5117,6 +5117,9 @@ rb_gc_prepare_heap_process_object(VALUE obj)
         // eventually needed, and avoid mutating heap pages after a potential fork.
         rb_enc_str_coderange(obj);
         break;
+      case T_CLASS:
+        rb_vm_trim_metaclass_cc_table(obj);
+        break;
       case T_IMEMO:
         rb_iseq_stop_weak_references(obj);
         break;
