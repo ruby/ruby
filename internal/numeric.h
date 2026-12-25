@@ -12,6 +12,7 @@
 #include "internal/bits.h"      /* for RUBY_BIT_ROTL */
 #include "internal/compar.h"    /* for rb_cmperr_reason */
 #include "internal/fixnum.h"    /* for FIXNUM_POSITIVE_P */
+#include "internal/static_assert.h" /* for STATIC_ASSERT */
 #include "internal/vm.h"        /* for rb_method_basic_definition_p */
 #include "ruby/ruby.h"          /* for USE_FLONUM */
 #include "ruby/util.h"          /* for RUBY_FLOAT_FORMAT_MAXLEN */
@@ -262,11 +263,12 @@ rb_float_flonum_value(VALUE v)
             VALUE v;
         } t;
 
-        VALUE b63 = (v >> 63);
         /* e: xx1... -> 011... */
         /*    xx0... -> 100... */
         /*      ^b63           */
-        t.v = RUBY_BIT_ROTR((2 - b63) | (v & ~(VALUE)0x03), 3);
+        RUBY_ASSERT(FLONUM_P(v));
+        STATIC_ASSERT(flonum_flag_bits, RUBY_FLONUM_FLAG == 0x02 && RUBY_FLONUM_MASK == 0x03);
+        t.v = RUBY_BIT_ROTR(v - (v >> 63), 3);
         return t.d;
     }
 #endif
