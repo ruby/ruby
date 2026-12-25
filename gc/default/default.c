@@ -886,8 +886,6 @@ typedef struct rb_global_objspace {
      * GC.  Set at boot, re-pointed in a forked child. */
     rb_objspace_t *main_objspace;
 
-    /* gc_malloc_trim does nothing before this time.  Accessed with one objspace or in a
-     * global GC, except that Process.warmup sets it around its GC. */
     rb_hrtime_t malloc_trim_after;
 
     /* GC.stress is process-global (upstream semantics).  Written by GC.stress= in any
@@ -3007,9 +3005,6 @@ page_pool_reclaim_major(rb_global_objspace_t *g)
 #endif
 }
 
-/* Return free malloc pages to the OS.  malloc_trim takes time in proportion to the free
- * memory in every arena, and the pages have to be faulted in again if they are reused, so
- * after a trim that took t, don't trim again for t * GC_MALLOC_TRIM_INTERVAL_RATIO. */
 #define GC_MALLOC_TRIM_INTERVAL_RATIO 100
 
 static void
@@ -5924,7 +5919,6 @@ gc_sweep_finish(rb_objspace_t *objspace)
         /* A global GC reclaims once, after every objspace is swept. */
         if (is_full_marking(objspace) && !objspace->flags.during_global_gc) {
             page_pool_reclaim_major(global_objspace);
-            /* With several objspaces only a global GC trims: other Ractors are using malloc. */
             if (single_objspace) gc_malloc_trim(global_objspace);
         }
     }
@@ -10582,7 +10576,6 @@ rb_gc_impl_prepare_heap(void *objspace_ptr)
     double orig_max_free_slots = gc_params.heap_free_slots_max_ratio;
     /* Ensure that all empty pages are moved onto empty_pages. */
     gc_params.heap_free_slots_max_ratio = 0.0;
-    /* Trim once at the end instead of in this GC. */
     global_objspace->malloc_trim_after = UINT64_MAX;
     rb_gc_impl_start(objspace, true, true, true, true, true);
     global_objspace->malloc_trim_after = 0;
