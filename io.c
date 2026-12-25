@@ -8753,6 +8753,20 @@ io_reopen(VALUE io, VALUE nfile)
     }
 
     RBASIC_SET_CLASS(io, rb_obj_class(nfile));
+
+    /* the write side of a duplex pipe is a separate IO */
+    VALUE write_port = fptr->tied_io_for_writing;
+    VALUE orig_write_port = orig->tied_io_for_writing;
+    if (write_port) {
+        if (orig_write_port) {
+            io_reopen(write_port, orig_write_port);
+        }
+        else {
+            fptr->tied_io_for_writing = 0;
+            rb_ivar_set(io, id_tied_io_for_writing, Qnil);
+            rb_io_close(write_port);
+        }
+    }
     return io;
 }
 
