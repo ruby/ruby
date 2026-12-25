@@ -7016,9 +7016,16 @@ pm_compile_scope_node(rb_iseq_t *iseq, pm_scope_node_t *scope_node, const pm_nod
     // lambda { |x; y| y }
     //              ^
     if (block_locals && block_locals->size) {
-        for (uint32_t i = 0; i < block_locals->size; i++, local_index++) {
-            pm_constant_id_t constant_id = ((const pm_block_local_variable_node_t *) block_locals->nodes[i])->name;
+        for (uint32_t i = 0; i < block_locals->size; i++) {
+            const pm_node_t *block_local = block_locals->nodes[i];
+
+            // A repeated name (`|_a; _a, _a|`) is in the locals only once, so
+            // it must not take another slot in the local table.
+            if (PM_NODE_FLAG_P(block_local, PM_PARAMETER_FLAGS_REPEATED_PARAMETER)) continue;
+
+            pm_constant_id_t constant_id = ((const pm_block_local_variable_node_t *) block_local)->name;
             pm_insert_local_index(constant_id, local_index, &index_lookup_table, local_table_for_iseq, scope_node);
+            local_index++;
         }
     }
 
