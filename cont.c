@@ -3000,13 +3000,17 @@ fiber_resume_kw(rb_fiber_t *fiber, int argc, const VALUE *argv, int kw_splat)
 VALUE
 rb_fiber_resume_kw(VALUE self, int argc, const VALUE *argv, int kw_splat)
 {
-    return fiber_resume_kw(fiber_ptr(self), argc, argv, kw_splat);
+    VALUE ret = fiber_resume_kw(fiber_ptr(self), argc, argv, kw_splat);
+    RB_GC_GUARD(self);
+    return ret;
 }
 
 VALUE
 rb_fiber_resume(VALUE self, int argc, const VALUE *argv)
 {
-    return fiber_resume_kw(fiber_ptr(self), argc, argv, RB_NO_KEYWORDS);
+    VALUE ret = fiber_resume_kw(fiber_ptr(self), argc, argv, RB_NO_KEYWORDS);
+    RB_GC_GUARD(self);
+    return ret;
 }
 
 VALUE
