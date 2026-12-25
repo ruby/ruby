@@ -25,6 +25,15 @@ RSpec.describe Spec::InProcess do
     expect(the_bundle).to include_gems "myrack 1.0.0"
   end
 
+  it "uses the gemspec of the installed Bundler" do
+    gemfile "puts Gem.loaded_specs['bundler'].cache_file"
+
+    bundle "install"
+
+    expect(last_command.command).to end_with("(in process)")
+    expect(out).to include(system_gem_path("cache", "bundler-#{Bundler::VERSION}.gem").to_s)
+  end
+
   it "restores the process after a command fails" do
     gemfile <<-G
       ENV["LEAKED"] = "1"

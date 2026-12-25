@@ -146,6 +146,9 @@ module Spec
         Gem::RemoteFetcher.instance_variable_set(:@fetcher, nil)
         Gem.clear_paths
 
+        # The binstub activates the installed copy, which also has a cached .gem.
+        Gem.loaded_specs["bundler"] = Gem::Specification.find_by_full_name("bundler-#{Bundler::VERSION}")
+
         preserver = Bundler::EnvironmentPreserver.from_env
         Bundler::ORIGINAL_ENV.replace(preserver.restore)
         preserver.replace_with_backup
