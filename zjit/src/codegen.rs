@@ -3706,15 +3706,23 @@ fn gen_spill_stack(jit: &JITState, asm: &mut Assembler, function: &Function, sta
     let mut slot = BPSlot::try_from(state.stack_size()).expect("stack size does not fit in i32");
     // Whether the cursor is in a frame's locals area; see StackMapEntry::SkipVmEnvData.
     let mut locals_area = false;
+    let mut f64_slots = Vec::new();
     for entry in build_stack_map(jit, function, state) {
         match entry {
             // Skip over locals in stack memory
-            StackMapEntry::Opnd(_) if locals_area => {
+            StackMapEntry::Opnd(_) | StackMapEntry::F64(_) if locals_area => {
                 slot -= 1;
             }
             StackMapEntry::Opnd(opnd) => {
                 slot -= 1;
                 asm.mov(sp_slot(slot), opnd);
+            }
+            StackMapEntry::F64(opnd) => {
+                slot -= 1;
+                // Write a GC-safe Qnil placeholder first; box in pass 2 after all
+                // VM stack slots are initialized.
+                asm.mov(sp_slot(slot), Qnil.into());
+                f64_slots.push((slot, opnd));
             }
             StackMapEntry::Skip(skip) => {
                 slot -= skip;
@@ -3732,6 +3740,11 @@ fn gen_spill_stack(jit: &JITState, asm: &mut Assembler, function: &Function, sta
             // Only gen_prepare_non_leaf_call() prepends this, and it doesn't spill.
             StackMapEntry::BasePtr { .. } => unreachable!("build_stack_map() does not emit BasePtr"),
         }
+    }
+    for (slot, opnd) in f64_slots {
+        let fp_opnd = if opnd.is_fp() { opnd } else { asm.load_f64(opnd) };
+        let boxed = asm.ccall(rb_float_new as *const u8, vec![fp_opnd]);
+        asm.mov(sp_slot(slot), boxed);
     }
 }
 
@@ -3752,6 +3765,14 @@ fn build_stack_map(jit: &JITState, function: &Function, state: &FrameState) -> V
     loop {
         let to_entry = |insn_id| {
             let opnd = jit.get_opnd(insn_id);
+            let ty = function.type_of(insn_id);
+            if !ty.bit_equal(types::Empty) && ty.is_subtype(types::CDouble) {
+                assert!(
+                    matches!(opnd, Opnd::UImm(_) | Opnd::Imm(_) | Opnd::VReg { .. }),
+                    "raw F64 FrameState should reference CDouble bits or FP VReg, but got: {opnd:?}",
+                );
+                return StackMapEntry::F64(opnd);
+            }
             assert!(
                 matches!(opnd, Opnd::Value(_) | Opnd::VReg { .. }),
                 "FrameState should only reference Opnd::Value or Opnd::VReg, but got: {opnd:?}",

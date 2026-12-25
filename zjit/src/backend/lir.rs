@@ -1117,7 +1117,7 @@ macro_rules! target_for_each_operand_impl {
             Target::SideExit(data) => {
                 let SideExitStackMap { stack, .. } = $reborrow!(data.exit.stack_map);
                 for entry in stack {
-                    if let StackMapEntry::Opnd(opnd) = entry {
+                    if let StackMapEntry::Opnd(opnd) | StackMapEntry::F64(opnd) = entry {
                         visit_one!(opnd);
                     }
                 }
@@ -1240,7 +1240,7 @@ macro_rules! for_each_operand_impl {
                 // both.
                 if let Some(StackMap { stack, .. }) = $reborrow!(data.stack_map) {
                     for entry in stack {
-                        if let StackMapEntry::Opnd(opnd) = entry {
+                        if let StackMapEntry::Opnd(opnd) | StackMapEntry::F64(opnd) = entry {
                             visit_one!(opnd);
                         }
                     }
@@ -2035,6 +2035,8 @@ impl StackMap {
 pub enum StackMapEntry {
     /// Immediate Ruby VALUE or VReg to materialize.
     Opnd(Opnd),
+    /// Raw IEEE 754 f64 bits or FP VReg to box as a Ruby Float on materialization.
+    F64(Opnd),
     /// Number of VM stack slots to skip when materializing across inlined frames.
     Skip(usize),
     /// Anchor the write cursor on the SP register saved on the native stack
@@ -2869,7 +2871,7 @@ impl Assembler
                     // Build a set of VRegIds that can be referenced by JITFrame for materializing the VM stack
                     let stack_vreg_ids: HashSet<VRegId> = if let Some(StackMap { stack, .. }) = &stack_map {
                         stack.iter().filter_map(|entry| match entry {
-                            StackMapEntry::Opnd(Opnd::VReg { idx, .. }) => Some(*idx),
+                            StackMapEntry::Opnd(Opnd::VReg { idx, .. }) | StackMapEntry::F64(Opnd::VReg { idx, .. }) => Some(*idx),
                             _ => None,
                         }).collect()
                     } else {
@@ -2955,7 +2957,7 @@ impl Assembler
                                 StackMapEntry::BasePtr { slot_index, stack_size } => writer.base_ptr(slot_index, stack_size),
                                 StackMapEntry::SkipVmEnvData => writer.skip_vm_env_data(),
                                 StackMapEntry::PrevFrame { receiver } => writer.prev_frame(receiver),
-                                StackMapEntry::Opnd(Opnd::VReg { idx: vreg, .. }) => {
+                                StackMapEntry::Opnd(Opnd::VReg { idx: vreg, .. }) | StackMapEntry::F64(Opnd::VReg { idx: vreg, .. }) => {
                                     let vreg_stack_index = match intervals[vreg].assigned.get().expect("StackMap VReg should have an allocation") {
                                         Allocation::Reg(_) => {
                                             let caller_saved_reg_idx = survivor_slot_idx(vreg);
@@ -2966,7 +2968,10 @@ impl Assembler
                                             self.stack_state.stack_map_index_for_spill(stack_idx, frame_depth)
                                         }
                                     };
-                                    writer.vreg(vreg_stack_index);
+                                    match *stack_entry {
+                                        StackMapEntry::F64(_) => writer.f64(vreg_stack_index),
+                                        _ => writer.vreg(vreg_stack_index),
+                                    }
                                 }
                                 _ => unreachable!("unexpected entry in StackMap: {stack_entry:?}"),
                             }
@@ -3151,13 +3156,14 @@ impl Assembler
         data.exit.stack_map.stack.iter().filter(|entry| match entry {
             StackMapEntry::Opnd(Opnd::Value(value)) => !value.special_const_p(),
             StackMapEntry::Opnd(Opnd::UImm(value)) => !VALUE(*value as usize).special_const_p(),
-            StackMapEntry::Opnd(Opnd::VReg { idx, .. }) => {
+            StackMapEntry::Opnd(Opnd::VReg { idx, .. }) | StackMapEntry::F64(Opnd::VReg { idx, .. }) => {
                 matches!(
                     intervals[*idx].assigned.get().expect("StackMap VReg should have an allocation"),
                     Allocation::Reg(_)
                 )
             }
-            StackMapEntry::Opnd(Opnd::Reg(_)) => true,
+            StackMapEntry::Opnd(Opnd::Reg(_))
+            | StackMapEntry::F64(Opnd::Reg(_) | Opnd::UImm(_) | Opnd::Imm(_)) => true,
             _ => false,
         }).count()
     }
@@ -3272,8 +3278,12 @@ impl Assembler
                 disp: 0,
                 num_bits: 64,
             });
-            let opnd = if matches!(opnd, Opnd::Reg(_)) { opnd.with_num_bits(64) } else { opnd };
-            asm.store(capture_slot, opnd);
+            if opnd.is_fp_reg() {
+                asm.store_f64(capture_slot, opnd);
+            } else {
+                let opnd = if matches!(opnd, Opnd::Reg(_)) { opnd.with_num_bits(64) } else { opnd };
+                asm.store(capture_slot, opnd);
+            }
             asm.stack_state.stack_map_index_for_spill(stack_idx, frame_depth)
         }
 
@@ -3303,7 +3313,16 @@ impl Assembler
                     StackMapEntry::Opnd(opnd @ Opnd::Reg(_)) => {
                         writer.vreg(capture_stack_map_opnd(asm, opnd, &mut capture_idx, *frame_depth));
                     }
-                    StackMapEntry::Opnd(_) => unreachable!("unexpected entry in SideExit StackMap: {stack_entry:?}"),
+                    StackMapEntry::F64(Opnd::Mem(Mem { base: MemBase::Stack { stack_idx, .. }, disp, .. })) => {
+                        assert_eq!(disp, 0, "StackMap F64 stack slot should not have a displacement");
+                        writer.f64(asm.stack_state.stack_map_index_for_spill(stack_idx.to_usize(), *frame_depth));
+                    }
+                    StackMapEntry::F64(opnd @ (Opnd::Reg(_) | Opnd::UImm(_) | Opnd::Imm(_))) => {
+                        writer.f64(capture_stack_map_opnd(asm, opnd, &mut capture_idx, *frame_depth));
+                    }
+                    StackMapEntry::Opnd(_) | StackMapEntry::F64(_) => {
+                        unreachable!("unexpected entry in SideExit StackMap: {stack_entry:?}");
+                    }
                 }
             }
             let jit_frame = jit_frame.alloc(writer);
