@@ -332,6 +332,24 @@ class TestRegexp < Test::Unit::TestCase
     RUBY
   end
 
+  def test_escaped_nonascii_byte_fixes_encoding
+    assert_separately([], <<-'RUBY')
+      re = Regexp.new("\\\x81[(?<a>)]|x".b)
+      assert_raise(Encoding::CompatibilityError) { re.match("\x82\xA0".dup.force_encoding("Shift_JIS")) }
+      assert_equal([], re.names)
+      assert_predicate(re, :fixed_encoding?)
+      assert_equal(Encoding::BINARY, re.encoding)
+      assert_match(re, "\x81(".b)
+      assert_match(re, "x".encode("Shift_JIS"))
+
+      latin1 = Encoding::ISO_8859_1
+      assert_equal(latin1, Regexp.new("\\\xE9".dup.force_encoding(latin1)).encoding)
+      assert_equal(latin1, Regexp.new("[\\\xE9]".dup.force_encoding(latin1)).encoding)
+      assert_equal(Encoding::US_ASCII, Regexp.new("\\a".dup.force_encoding(latin1)).encoding)
+      assert_raise(RegexpError) { Regexp.new("\\u3042\\\xE9".dup.force_encoding(latin1)) }
+    RUBY
+  end
+
   def test_union
     assert_equal :ok, begin
       Regexp.union(
