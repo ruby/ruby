@@ -1,15 +1,9 @@
 # frozen_string_literal: true
 
 require_relative "../path"
+require_relative "helpers/server"
 
-$LOAD_PATH.unshift(*Spec::Path.sinatra_dependency_paths)
-
-require "sinatra/base"
-
-class Windows < Sinatra::Base
-  set :raise_errors, true
-  set :show_exceptions, false
-
+class Windows < Artifice::Server
   helpers do
     def default_gem_repo
       Pathname.new(ENV["BUNDLER_SPEC_GEM_REPO"] || Spec::Path.gem_repo1)

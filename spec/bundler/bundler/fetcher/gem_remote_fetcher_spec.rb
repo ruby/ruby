@@ -46,7 +46,6 @@ RSpec.describe Bundler::Fetcher::GemRemoteFetcher do
       $LOAD_PATH.unshift(concurrent_ruby_path)
       require "concurrent-ruby"
 
-      require_rack_test
       responses = []
 
       latch1 = Concurrent::CountDownLatch.new

@@ -1,12 +1,8 @@
 # frozen_string_literal: true
 
-require_relative "../path"
+require_relative "helpers/server"
 
-$LOAD_PATH.unshift(*Spec::Path.sinatra_dependency_paths)
-
-require "sinatra/base"
-
-class Endpoint500 < Sinatra::Base
+class Endpoint500 < Artifice::Server
   before do
     halt 500
   end

@@ -2,9 +2,7 @@
 
 require_relative "../../path"
 
-$LOAD_PATH.unshift(*Spec::Path.sinatra_dependency_paths)
-
-require "sinatra/base"
+require_relative "server"
 
 ALL_REQUESTS = [] # rubocop:disable Style/MutableConstant
 ALL_REQUESTS_MUTEX = Thread::Mutex.new
@@ -20,19 +18,11 @@ at_exit do
   end
 end
 
-class Endpoint < Sinatra::Base
-  def self.all_requests
-    @all_requests ||= []
-  end
-
-  set :raise_errors, true
-  set :show_exceptions, false
-  set :host_authorization, permitted_hosts: [".example.org", ".local", ".mirror", ".repo", ".repo1", ".repo2", ".repo3", ".repo4", ".rubygems.org", ".security", ".source", ".test", "127.0.0.1"]
-
-  def call!(*)
+class Endpoint < Artifice::Server
+  def call
     super.tap do
       ALL_REQUESTS_MUTEX.synchronize do
-        ALL_REQUESTS << @request.url
+        ALL_REQUESTS << request.url
       end
     end
   end
