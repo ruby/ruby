@@ -8550,6 +8550,31 @@ fn test_attr_accessor_setivar() {
 }
 
 #[test]
+fn test_attr_writer_overridden_on_singleton_class() {
+    // The receiver's class is known statically from C.new, so there is no
+    // class guard after the hook that could notice the new singleton class.
+    assert_snapshot!(assert_compiles_allowing_exits(r#"
+        class C
+          attr_accessor :foo
+          def initialize = @foo = 0
+        end
+        def test(hook)
+          c = C.new
+          hook.call(c)
+          c.foo = 5
+          c
+        end
+        nop = proc { |c| }
+        test(nop)
+        test(nop)
+        c = test(proc { |c| def c.foo=(v); @foo = v * 100; end })
+        [c.foo, test(nop).foo]
+    "#), @"[500, 5]");
+    let iseq = get_method_iseq("self", "test");
+    assert!(!get_or_create_iseq_payload(iseq).versions.is_empty());
+}
+
+#[test]
 fn test_attr_writer() {
     eval("
         class C

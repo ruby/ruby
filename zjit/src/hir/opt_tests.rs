@@ -12820,18 +12820,19 @@ mod hir_opt_tests {
           CondBranchHasType v10, ObjectSubclass[class_exact:C], bb6(), bb5()
         bb6():
           v23:ObjectSubclass[class_exact:C] = RefineType v10, ObjectSubclass[class_exact:C]
+          PatchPoint NoSingletonClass(C@0x1008)
           PatchPoint MethodRedefined(C@0x1008, foo=@0x1010, cme:0x1018)
-          v37:CShape = LoadField v23, :shape_id@0x1040
-          v38:CShape[0x1041] = Const CShape(0x1041)
-          v39:CBool = IsBitEqual v37, v38
-          CondBranch v39, bb8(), bb9()
+          v38:CShape = LoadField v23, :shape_id@0x1040
+          v39:CShape[0x1041] = Const CShape(0x1041)
+          v40:CBool = IsBitEqual v38, v39
+          CondBranch v40, bb8(), bb9()
         bb8():
           StoreField v23, :@foo@0x1042, v17
           Jump bb7()
         bb9():
-          v43:CShape[0x1043] = Const CShape(0x1043)
-          v44:CBool = IsBitEqual v37, v43
-          CondBranch v44, bb10(), bb11()
+          v44:CShape[0x1043] = Const CShape(0x1043)
+          v45:CBool = IsBitEqual v38, v44
+          CondBranch v45, bb10(), bb11()
         bb10():
           StoreField v23, :@foo@0x1044, v17
           Jump bb7()
@@ -13736,41 +13737,42 @@ mod hir_opt_tests {
           v9:BasicObject = LoadArg :x@2
           Jump bb3(v7, v8, v9)
         bb3(v11:HeapBasicObject, v12:BasicObject, v13:BasicObject):
+          PatchPoint NoSingletonClass(FinalAttr@0x1008)
           PatchPoint MethodRedefined(FinalAttr@0x1008, foo=@0x1010, cme:0x1018)
           v18:Fixnum[5] = Const Value(5)
-          v42:ObjectSubclass[class_exact:FinalAttr] = GuardType v12, ObjectSubclass[class_exact:FinalAttr] recompile
-          v43:CShape = LoadField v42, :shape_id@0x1040
-          v44:CShape[0x1041] = Const CShape(0x1041)
-          v45:CBool = IsBitEqual v43, v44
-          CondBranch v45, bb5(), bb6()
+          v43:ObjectSubclass[class_exact:FinalAttr] = GuardType v12, ObjectSubclass[class_exact:FinalAttr] recompile
+          v44:CShape = LoadField v43, :shape_id@0x1040
+          v45:CShape[0x1041] = Const CShape(0x1041)
+          v46:CBool = IsBitEqual v44, v45
+          CondBranch v46, bb5(), bb6()
         bb5():
-          StoreField v42, :@foo@0x1042, v18
+          StoreField v43, :@foo@0x1042, v18
           Jump bb4()
         bb6():
-          SetIvar v42, :@foo, v18
+          SetIvar v43, :@foo, v18
           Jump bb4()
         bb4():
           PatchPoint NoEPEscape(test)
           PatchPoint NoSingletonClass(FinalAttr@0x1008)
           PatchPoint MethodRedefined(FinalAttr@0x1008, foo@0x1043, cme:0x1048)
-          v55:CShape = LoadField v42, :shape_id@0x1040
-          v56:CShape[0x1041] = Const CShape(0x1041)
-          v57:CBool = IsBitEqual v55, v56
-          CondBranch v57, bb8(), bb9()
+          v56:CShape = LoadField v43, :shape_id@0x1040
+          v57:CShape[0x1041] = Const CShape(0x1041)
+          v58:CBool = IsBitEqual v56, v57
+          CondBranch v58, bb8(), bb9()
         bb8():
-          v59:BasicObject = LoadField v42, :@foo@0x1042
-          Jump bb7(v59)
+          v60:BasicObject = LoadField v43, :@foo@0x1042
+          Jump bb7(v60)
         bb9():
-          v61:BasicObject = GetIvar v42, :@foo
-          Jump bb7(v61)
-        bb7(v63:BasicObject):
+          v62:BasicObject = GetIvar v43, :@foo
+          Jump bb7(v62)
+        bb7(v64:BasicObject):
           PatchPoint NoEPEscape(test)
           PatchPoint MethodRedefined(Integer@0x1070, +@0x1078, cme:0x1080)
-          v66:Fixnum = GuardType v63, Fixnum recompile
-          v67:BasicObject = CCallWithFrame v66, :Integer#+@0x10a8, v13
+          v67:Fixnum = GuardType v64, Fixnum recompile
+          v68:BasicObject = CCallWithFrame v67, :Integer#+@0x10a8, v13
           PatchPoint NoEPEscape(test)
           CheckInterrupts
-          Return v67
+          Return v68
         ");
     }
 
@@ -15168,15 +15170,16 @@ mod hir_opt_tests {
           v7:BasicObject = LoadArg :o@1
           Jump bb3(v6, v7)
         bb3(v9:BasicObject, v10:BasicObject):
+          PatchPoint NoSingletonClass(C@0x1008)
           PatchPoint MethodRedefined(C@0x1008, foo=@0x1010, cme:0x1018)
           PatchPoint NoEPEscape(test)
           v17:Fixnum[5] = Const Value(5)
-          v30:ObjectSubclass[class_exact:C] = GuardType v10, ObjectSubclass[class_exact:C] recompile
-          v32:CShape = LoadField v30, :shape_id@0x1040
-          v33:CShape[0x1041] = GuardBitEquals v32, CShape(0x1041) recompile
-          StoreField v30, :@foo@0x1042, v17
-          v35:CShape[0x1043] = Const CShape(0x1043)
-          StoreField v30, :shape_id@0x1040, v35
+          v31:ObjectSubclass[class_exact:C] = GuardType v10, ObjectSubclass[class_exact:C] recompile
+          v33:CShape = LoadField v31, :shape_id@0x1040
+          v34:CShape[0x1041] = GuardBitEquals v33, CShape(0x1041) recompile
+          StoreField v31, :@foo@0x1042, v17
+          v36:CShape[0x1043] = Const CShape(0x1043)
+          StoreField v31, :shape_id@0x1040, v36
           CheckInterrupts
           Return v17
         ");
@@ -15207,15 +15210,16 @@ mod hir_opt_tests {
           v7:BasicObject = LoadArg :o@1
           Jump bb3(v6, v7)
         bb3(v9:BasicObject, v10:BasicObject):
+          PatchPoint NoSingletonClass(C@0x1008)
           PatchPoint MethodRedefined(C@0x1008, foo=@0x1010, cme:0x1018)
           PatchPoint NoEPEscape(test)
           v17:Fixnum[5] = Const Value(5)
-          v30:ObjectSubclass[class_exact:C] = GuardType v10, ObjectSubclass[class_exact:C] recompile
-          v32:CShape = LoadField v30, :shape_id@0x1040
-          v33:CShape[0x1041] = GuardBitEquals v32, CShape(0x1041) recompile
-          StoreField v30, :@foo@0x1042, v17
-          v35:CShape[0x1043] = Const CShape(0x1043)
-          StoreField v30, :shape_id@0x1040, v35
+          v31:ObjectSubclass[class_exact:C] = GuardType v10, ObjectSubclass[class_exact:C] recompile
+          v33:CShape = LoadField v31, :shape_id@0x1040
+          v34:CShape[0x1041] = GuardBitEquals v33, CShape(0x1041) recompile
+          StoreField v31, :@foo@0x1042, v17
+          v36:CShape[0x1043] = Const CShape(0x1043)
+          StoreField v31, :shape_id@0x1040, v36
           CheckInterrupts
           Return v17
         ");

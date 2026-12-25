@@ -5740,6 +5740,10 @@ impl Function {
             self.count_complex_call_features(block, insn_id, flags, state);
             return Err(ComplexArgPass);
         }
+        // Check singleton class assumption first, before emitting other patchpoints
+        if !self.assume_no_singleton_classes(block, klass, state) {
+            return Err(SingletonClassSeen);
+        }
         self.push_insn(block, Insn::PatchPoint { invariant: Invariant::MethodRedefined { klass, method: mid, cme: lookup_cme }, state });
         let id = unsafe { get_cme_def_body_attr_id(cme) };
         let recv = self.guard_send_receiver(block, &send);
