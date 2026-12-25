@@ -392,6 +392,36 @@ class TestMarshal < Test::Unit::TestCase
     assert_raise(ArgumentError) { Marshal.load("\x04\x08C:\x0aArray/\x06a\x00".b) }
   end
 
+  class RegexpSubclass < Regexp; end
+
+  def test_uclass_regexp
+    bug22804 = '[Bug #22804]'
+
+    [
+      ['\A\h+\R\p{Alpha}\z', "c0ffee\na"],
+      ["\u3042+", "\u3042\u3042"],
+      ["\u00C9".encode("ISO-8859-1"), "\u00C9".encode("ISO-8859-1")],
+    ].each do |src, str|
+      re = RegexpSubclass.new(src)
+      extended = RegexpSubclass.new(src).extend(Mod1)
+      prepended = RegexpSubclass.new(src)
+      prepended.singleton_class.prepend(Mod1)
+      with_ivar = RegexpSubclass.new(src)
+      with_ivar.instance_variable_set(:@foo, :bar)
+
+      [re, extended, prepended, with_ivar].each do |re|
+        copy = Marshal.load(Marshal.dump(re))
+        assert_instance_of(RegexpSubclass, copy, bug22804)
+        assert_equal(re.source, copy.source, bug22804)
+        assert_equal(re.encoding, copy.encoding, bug22804)
+        assert_equal(re.options, copy.options, bug22804)
+        assert_equal(str, copy.match(str)&.[](0), bug22804)
+        assert_equal(re.singleton_class.include?(Mod1), copy.singleton_class.include?(Mod1), bug22804)
+        assert_equal(re.instance_variables, copy.instance_variables, bug22804)
+      end
+    end
+  end
+
   def test_regexp2
     assert_equal(/\\u/, Marshal.load("\004\b/\b\\\\u\000"))
     assert_equal(/u/, Marshal.load("\004\b/\a\\u\000"))
