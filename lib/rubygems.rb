@@ -9,7 +9,7 @@
 require "rbconfig"
 
 module Gem
-  VERSION = "4.1.2"
+  VERSION = "4.1.4"
 end
 
 require_relative "rubygems/defaults"

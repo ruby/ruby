@@ -64,6 +64,16 @@ class JSONCoderTest < Test::Unit::TestCase
     assert_equal "Integer not allowed as object key in JSON", error.message
   end
 
+  def test_json_coder_ascii_only_binary_key
+    coder = JSON::Coder.new { |obj| obj.to_s.upcase }
+    assert_equal '{"abc":"def"}', coder.dump({ "abc".b => "def".b })
+  end
+
+  def test_json_coder_returning_same_non_utf8_key
+    coder = JSON::Coder.new { |obj| obj }
+    assert_equal '{"é":1}', coder.dump({ "\u00e9".encode(Encoding::ISO_8859_1) => 1 })
+  end
+
   def test_json_coder_rfc8785_converted_keys
     time = Time.utc(1999)
     calls = []
@@ -110,6 +120,27 @@ class JSONCoderTest < Test::Unit::TestCase
     end
     assert_equal '{"a":1,"b":2}', coder.dump('b' => 2, "\xFF" => 1)
     assert_equal [["\xFF", true]], calls
+  end
+
+  def test_json_coder_rfc8785_strict_keys
+    coder = JSON::Coder.new(rfc8785: true)
+
+    object = Object.new
+    error = assert_raise(JSON::GeneratorError) { coder.dump(object => 'a') }
+    assert_equal 'Object not allowed as object key in JSON', error.message
+    assert_same object, error.invalid_object
+
+    error = assert_raise(JSON::GeneratorError) { coder.dump(1 => 'a') }
+    assert_equal 'Integer not allowed as object key in JSON', error.message
+    assert_equal 1, error.invalid_object
+
+    assert_equal '{"a":1,"b":2}', coder.dump(b: 2, 'a' => 1)
+    assert_equal "{\"é\":1}", coder.dump("\u00e9".encode(Encoding::ISO_8859_1) => 1)
+
+    invalid_utf8 = "\xFF"
+    error = assert_raise(JSON::GeneratorError) { coder.dump(invalid_utf8 => 1) }
+    assert_equal 'source sequence is illegal/malformed utf-8', error.message
+    assert_same invalid_utf8, error.invalid_object
   end
 
   def test_json_coder_options
@@ -282,6 +313,47 @@ class JSONCoderTest < Test::Unit::TestCase
     assert_equal "[[]]", coder.dump([[]])
   end
 
+  def test_dump_with_compaction_in_callback
+    omit "GC compaction is not supported" unless GC.respond_to?(:verify_compaction_references)
+
+    # An embedded State lives in its object's slot, so moving the object mid-dump must not
+    # leave the generator with a stale pointer to it. With a JIT enabled (e.g.
+    # --yjit-call-threshold=1), nothing else keeps the State object pinned during the callback.
+    custom = Struct.new(:value)
+    compact = false
+    coder = JSON::Coder.new do |object|
+      if compact
+        compact = false
+        compact_heap
+      end
+      object.value
+    end
+    30.times do
+      assert_equal '[1,2,{"k":3}]', coder.dump([custom.new(1), custom.new(2), { "k" => custom.new(3) }])
+    end
+    compact = true
+    assert_equal '[1,2,{"k":3}]', coder.dump([custom.new(1), custom.new(2), { "k" => custom.new(3) }])
+  end
+
+  def test_load_with_compaction_in_callback
+    omit "GC compaction is not supported" unless GC.respond_to?(:verify_compaction_references)
+
+    # Same as test_dump_with_compaction_in_callback, for the embedded ParserConfig.
+    compact = false
+    coder = JSON::Coder.new(on_load: ->(value) {
+      if compact
+        compact = false
+        compact_heap
+      end
+      Integer === value ? value * 10 : value
+    })
+    30.times do
+      assert_equal [10, 20, { "k" => 30 }], coder.load('[1, 2, {"k": 3}]')
+    end
+    compact = true
+    assert_equal [10, 20, { "k" => 30 }], coder.load('[1, 2, {"k": 3}]')
+  end
+
   def test_dump_concurrently_with_depth
     coder = JSON::Coder.new(depth: 1, max_nesting: 3)
     results = run_concurrently(10, 500) { coder.dump([[1]]) }
@@ -305,6 +377,12 @@ class JSONCoderTest < Test::Unit::TestCase
   end
 
   private
+
+  def compact_heap
+    GC.verify_compaction_references(expand_heap: true, toward: :empty)
+  rescue NotImplementedError, ArgumentError
+    # Some platforms don't support compaction, like in test_helper.rb
+  end
 
   def run_concurrently(thread_count, iterations)
     threads = thread_count.times.map do

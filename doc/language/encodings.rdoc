@@ -428,7 +428,7 @@ These keyword-value pairs specify encoding options:
     "\u{3042}".encode(Encoding::US_ASCII, fallback: fallback.method(:escape)) # => "U+3042"
 
     proc = Proc.new {|x| x == "\u3042" ? 'xyzzy' : 'XYZZY' }
-    s.encode('ASCII', fallback: proc) # => "XYZZYfooXYZZY"
+    s.encode('ASCII', fallback: proc) # => "xyzzyfooXYZZY"
 
 - XML entities:
 

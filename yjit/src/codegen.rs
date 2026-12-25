@@ -1416,9 +1416,11 @@ pub fn gen_single_block(
             gen_exit(jit.pc, &mut asm);
 
             // If this is the first instruction in the block, then
-            // the entry address is the address for block_entry_exit
+            // the entry address is the address for block_entry_exit.
             if insn_idx == jit.starting_insn_idx {
-                jit.block_entry_exit = Some(jit.output_ptr);
+                // The exit may already exist in case the codegen function
+                // takes an assumption then return None, e.g. with VM_CALL_TAILCALL.
+                let _ = jit.block_entry_exit.get_or_insert(jit.output_ptr);
             }
 
             break;
@@ -3433,9 +3435,10 @@ fn gen_definedivar(
     if comptime_receiver.special_const_p() || comptime_receiver.shape_complex() || asm.ctx.get_chain_depth() >= GET_IVAR_MAX_DEPTH {
         // Fall back to calling rb_ivar_defined
 
-        // Save the PC and SP because the callee may allocate
+        // For a class owned by another Ractor, rb_ivar_defined waits for the owner, which
+        // can run interrupts and raise.
         // Note that this modifies REG_SP, which is why we do it first
-        jit_prepare_call_with_gc(jit, asm);
+        jit_prepare_non_leaf_call(jit, asm);
 
         // Call rb_ivar_defined(recv, ivar_name)
         let def_result = asm.ccall(rb_ivar_defined as *const u8, vec![recv, ivar_name.into()]);
@@ -7037,16 +7040,24 @@ fn gen_send_cfunc(
         passed_argc -= 1;
     }
 
-    // If the argument count doesn't match
-    if cfunc_argc >= 0 && cfunc_argc != passed_argc && flags & VM_CALL_ARGS_SPLAT == 0 {
-        gen_counter_incr(jit, asm, Counter::send_cfunc_argc_mismatch);
-        return None;
-    }
-
-    // Don't JIT functions that need C stack arguments for now
-    if cfunc_argc >= 0 && passed_argc + 1 > (C_ARG_OPNDS.len() as i32) {
-        gen_counter_incr(jit, asm, Counter::send_cfunc_toomany_args);
-        return None;
+    // Bail if definitely not passing what the C method expects.
+    {
+        let callee_argc = if flags & VM_CALL_ARGS_SPLAT != 0 {
+            // "Do we pass too many args even when the splat array is empty?"
+            // If let through, splat size is then dynamically checked below.
+            cfunc_argc.max(passed_argc - 1)
+        } else {
+            passed_argc
+        };
+        if cfunc_argc >= 0 && cfunc_argc != callee_argc {
+            gen_counter_incr(jit, asm, Counter::send_cfunc_argc_mismatch);
+            return None;
+        }
+        // Don't JIT functions that need C stack arguments for now. + 1 for self.
+        if cfunc_argc >= 0 && callee_argc + 1 > (C_ARG_OPNDS.len() as i32) {
+            gen_counter_incr(jit, asm, Counter::send_cfunc_toomany_args);
+            return None;
+        }
     }
 
     let mut block_arg_type = if block_arg {
@@ -7089,11 +7100,6 @@ fn gen_send_cfunc(
     // push_splat_args() does stack manipulation so we can no longer side exit
     if flags & VM_CALL_ARGS_SPLAT != 0 && cfunc_argc >= 0 {
         let required_args : u32 = (cfunc_argc as u32).saturating_sub(argc as u32 - 1);
-        // + 1 because we pass self
-        if required_args + 1 >= C_ARG_OPNDS.len() as u32 {
-            gen_counter_incr(jit, asm, Counter::send_cfunc_toomany_args);
-            return None;
-        }
 
         // We are going to assume that the splat fills
         // all the remaining arguments. So the number of args

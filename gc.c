@@ -736,6 +736,7 @@ typedef struct gc_function_map {
     void (*writebarrier_unprotect)(void *objspace_ptr, VALUE obj);
     void (*writebarrier_remember)(void *objspace_ptr, VALUE obj);
     void (*obj_became_shareable)(void *objspace_ptr, VALUE obj);
+    void (*shref_forget)(void *objspace_ptr, VALUE obj);
     // Heap walking
     void (*each_objects)(void *objspace_ptr, int (*callback)(void *, void *, size_t, void *), void *data);
     void (*each_objects_shareable)(void *objspace_ptr, int (*callback)(void *, void *, size_t, void *), void *data);
@@ -934,6 +935,7 @@ ruby_modular_gc_init(void)
     load_modular_gc_func(writebarrier_unprotect);
     load_modular_gc_func(writebarrier_remember);
     load_modular_gc_func(obj_became_shareable);
+    load_modular_gc_func(shref_forget);
     // Heap walking
     load_modular_gc_func(each_objects);
     load_modular_gc_func(each_objects_shareable);
@@ -1041,6 +1043,7 @@ ruby_modular_gc_init(void)
 # define rb_gc_impl_writebarrier_unprotect rb_gc_functions.writebarrier_unprotect
 # define rb_gc_impl_writebarrier_remember rb_gc_functions.writebarrier_remember
 # define rb_gc_impl_obj_became_shareable rb_gc_functions.obj_became_shareable
+# define rb_gc_impl_shref_forget rb_gc_functions.shref_forget
 // Heap walking
 # define rb_gc_impl_each_objects rb_gc_functions.each_objects
 # define rb_gc_impl_each_objects_shareable rb_gc_functions.each_objects_shareable
@@ -1602,6 +1605,8 @@ rb_gc_handle_weak_references(void *objspace, VALUE obj)
 static inline bool
 rb_gc_imemo_needs_cleanup_p(VALUE obj)
 {
+    if (rb_obj_gen_fields_p(obj)) return true;
+
     switch (imemo_type(obj)) {
       case imemo_constcache:
       case imemo_cref:
@@ -2479,6 +2484,30 @@ shareable_data_object_id(VALUE obj)
     return rb_imemo_fields_field_get(fields_obj, object_id_field_shape(shape_id));
 }
 
+// The shape of an imemo_fields describes the fields of its owner, which it
+// stores, so its own object id goes in the generic fields table instead.
+static VALUE
+imemo_fields_object_id(VALUE obj)
+{
+    VALUE id;
+    unsigned int lock_lev = RB_GC_VM_LOCK();
+
+    VALUE id_fields = rb_imemo_fields_gen_fields(obj);
+    if (id_fields) {
+        id = object_id_get(id_fields, RBASIC_SHAPE_ID(id_fields));
+    }
+    else {
+        shape_id_t shape_id = rb_shape_transition_object_id(ROOT_SHAPE_ID);
+        id = generate_next_object_id();
+        id_fields = rb_imemo_fields_new(obj, shape_id, RB_OBJ_SHAREABLE_P(obj));
+        RB_OBJ_WRITE(id_fields, &rb_imemo_fields_ptr(id_fields)[RSHAPE_INDEX(shape_id)], id);
+        rb_imemo_fields_set_gen_fields(obj, id_fields);
+    }
+
+    RB_GC_VM_UNLOCK(lock_lev);
+    return id;
+}
+
 static VALUE
 object_id(VALUE obj)
 {
@@ -2490,15 +2519,24 @@ object_id(VALUE obj)
         // in fields.
         return class_object_id(obj);
       case T_IMEMO:
+        if (IMEMO_TYPE_P(obj, imemo_fields)) {
+            return imemo_fields_object_id(obj);
+        }
         break;
       default:
         break;
     }
 
-    if (UNLIKELY(rb_gc_multi_ractor_p() && rb_ractor_shareable_p(obj))) {
+    if (UNLIKELY(rb_gc_multi_ractor_p() && RB_OBJ_SHAREABLE_P(obj))) {
         if (BUILTIN_TYPE(obj) == T_DATA) {
             VALUE existing_id = shareable_data_object_id(obj);
             if (existing_id) return existing_id;
+        }
+
+        // A shareable T_OBJECT has its id before another Ractor can reach it.
+        shape_id_t shape_id = RBASIC_SHAPE_ID(obj);
+        if (BUILTIN_TYPE(obj) == T_OBJECT && rb_shape_has_object_id(shape_id)) {
+            return object_id_get(obj, shape_id);
         }
 
         unsigned int lock_lev = RB_GC_VM_LOCK();
@@ -2508,6 +2546,25 @@ object_id(VALUE obj)
     }
 
     return object_id0(obj);
+}
+
+static int
+shareable_object_id_i(void *vstart, void *vend, size_t stride, void *data)
+{
+    for (VALUE v = (VALUE)vstart; v != (VALUE)vend; v += stride) {
+        if (!internal_object_p(v) && BUILTIN_TYPE(v) == T_OBJECT && RB_OBJ_SHAREABLE_P(v)) {
+            rb_obj_id(v);
+        }
+    }
+    return 0;
+}
+
+// With a single Ractor, mark_shareable leaves a T_OBJECT without its object_id.
+void
+rb_gc_create_shareable_object_ids(void)
+{
+    RUBY_ASSERT(!rb_multi_ractor_p());
+    rb_gc_impl_each_objects(rb_gc_get_objspace(), shareable_object_id_i, NULL);
 }
 
 void
@@ -2620,6 +2677,9 @@ rb_obj_id(VALUE obj)
 bool
 rb_obj_id_p(VALUE obj)
 {
+    if (IMEMO_TYPE_P(obj, imemo_fields)) {
+        return FL_TEST_RAW(obj, IMEMO_FL_HAS_GEN_FIELDS);
+    }
     return rb_obj_shape_has_id(obj);
 }
 
@@ -3824,6 +3884,7 @@ gc_mark_classext_module(rb_classext_t *ext, bool prime, VALUE box_value, void *a
     mark_m_tbl(ctx, RCLASSEXT_M_TBL(ext));
 
     gc_mark_internal(ctx, RCLASSEXT_FIELDS_OBJ(ext));
+    gc_mark_internal(ctx, RCLASSEXT_PUB_FIELDS_OBJ(ext));
     gc_mark_internal(ctx, RCLASSEXT_CVC_TBL(ext));
 
     if (!RCLASSEXT_SHARED_CONST_TBL(ext) && RCLASSEXT_CONST_TBL(ext)) {
@@ -4184,6 +4245,14 @@ void
 rb_gc_obj_became_shareable(VALUE obj)
 {
     rb_gc_impl_obj_became_shareable(rb_gc_get_objspace(), obj);
+}
+
+/* No shareable object references obj, unshareable and the current Ractor's, any more, and
+ * none ever lent it to another Ractor: drop its shref so a local GC may free it. */
+void
+rb_gc_shref_forget(VALUE obj)
+{
+    rb_gc_impl_shref_forget(rb_gc_get_objspace(), obj);
 }
 
 /* Pin an in-flight message payload in its owner's (the sender's) objspace, so the
@@ -4761,8 +4830,8 @@ rb_gc_single_objspace_p(void)
 {
     if (!rb_gc_impl_multi_objspace_p()) return true;
     rb_vm_t *vm = GET_VM();
-    /* One Ractor is not one objspace: a forked child re-enters single-Ractor mode while
-     * the pre-fork Ractors' objspaces are still parked in zombie_objspaces. */
+    /* One Ractor is not one objspace: a forked child has a single Ractor while the
+     * pre-fork Ractors' objspaces are still parked in zombie_objspaces. */
     return (ruby_single_main_ractor != NULL || vm->ractor.cnt == 1) &&
            vm->gc.zombie_objspaces_count == 0 && gc_absorbing_zombie == 0 &&
            !gc_absorbed_since_global_gc &&
@@ -5158,6 +5227,7 @@ update_classext(rb_classext_t *ext, bool is_prime, VALUE box_value, void *arg)
     update_m_tbl(objspace, RCLASSEXT_M_TBL(ext));
 
     UPDATE_IF_MOVED(objspace, ext->fields_obj);
+    UPDATE_IF_MOVED(objspace, ext->pub_fields_obj);
     if (!RCLASSEXT_SHARED_CONST_TBL(ext)) {
         update_const_tbl(objspace, RCLASSEXT_CONST_TBL(ext));
     }
@@ -5427,6 +5497,7 @@ rb_gc_vm_weak_table_foreach(vm_table_foreach_callback_func callback,
             {
                 for (size_t i = 0; i < foreach_data.gf_deferred_cnt; i++) {
                     struct gen_fields_deferred_insert *const d = &foreach_data.gf_deferred[i];
+                    RUBY_ASSERT(!st_lookup(foreach_data.gen_fields_current_tbl, d->k, NULL));
                     st_insert(foreach_data.gen_fields_current_tbl, d->k, d->v);
                 }
             }

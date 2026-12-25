@@ -86,6 +86,19 @@ class TestEnumerator < Test::Unit::TestCase
     }
   end
 
+  def test_reinitialize
+    e = [1, 2, 3].each_slice(2)
+    e.__send__(:initialize) { |y, *a| y << a }
+    assert_equal([[]], e.to_a)
+
+    assert_separately([], <<~'RUBY')
+      lazy = (1..3).lazy.map { _1 * 2 }
+      lazy.__send__(:initialize, [4, 5]) { |y, v| y << v }
+      assert_nil(lazy.size)
+      assert_equal([4, 5], lazy.to_a)
+    RUBY
+  end
+
   def test_initialize_copy
     assert_equal([1, 2, 3], @obj.to_enum(:foo, 1, 2, 3).dup.to_a)
     e = @obj.to_enum(:foo, 1, 2, 3)
@@ -95,6 +108,26 @@ class TestEnumerator < Test::Unit::TestCase
     e = Enumerator.new { |y| i = 0; loop { y << (i += 1) } }.dup
     assert_nothing_raised { assert_equal(1, e.next) }
     assert_raise(TypeError) { e.dup }
+  end
+
+  def test_initialize_copy_lazy
+    lazy = (1..10).lazy.map { _1 * 2 }.take(3)
+    assert_equal(3, lazy.dup.size)
+    assert_equal([2, 4, 6], lazy.dup.to_a)
+
+    assert_separately([], <<~'RUBY')
+      lazy = (1..3).lazy.map { _1 * 2 }
+      lazy.__send__(:initialize_copy, (4..5).lazy)
+      assert_equal(2, lazy.size)
+      assert_equal([4, 5], lazy.to_a)
+    RUBY
+  end
+
+  def test_initialize_copy_kw_splat
+    obj = Object.new
+    def obj.foo(*args, **kw) = yield(args, kw)
+    e = obj.to_enum(:foo, k: 1)
+    assert_equal([[[], {k: 1}]], e.dup.to_a)
   end
 
   def test_gc
@@ -478,6 +511,17 @@ class TestEnumerator < Test::Unit::TestCase
     s = assert_nothing_raised(Encoding::CompatibilityError) {break e.inspect}
     assert_equal(Encoding::UTF_8, s.encoding)
     assert_match(/\A#<Enumerator: .*:\u{3042}>\z/, s)
+  end
+
+  def test_inspect_arguments_modified
+    assert_separately([], <<~'RUBY')
+      args = nil
+      obj = Object.new
+      obj.define_singleton_method(:inspect) { args.each(&:clear); "obj" }
+      e = Object.new.to_enum(:foo, obj, *1..300)
+      args = ObjectSpace.each_object(Array).select {|a| a.size == 301 && obj.equal?(a[0]) }
+      assert_kind_of(String, e.inspect)
+    RUBY
   end
 
   def test_generator

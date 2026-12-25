@@ -29,7 +29,7 @@ extern size_t onig_region_memsize(const struct re_registers *regs);
 
 #include <stdbool.h>
 
-#define STRSCAN_VERSION "3.2.0"
+#define STRSCAN_VERSION "3.2.1"
 
 
 #ifdef HAVE_RB_DEPRECATE_CONSTANT
@@ -324,6 +324,8 @@ strscan_initialize(int argc, VALUE *argv, VALUE self)
     }
     StringValue(str);
     RB_OBJ_WRITE(self, &p->str, str);
+    p->curr = 0;
+    CLEAR_MATCH_STATUS(p);
 
     return self;
 }
@@ -356,6 +358,8 @@ strscan_init_copy(VALUE vself, VALUE vorig)
 	RB_OBJ_WRITE(vself, &self->str, orig->str);
 	self->prev = orig->prev;
 	self->curr = orig->curr;
+	RB_OBJ_WRITE(vself, &self->regex, orig->regex);
+	self->fixed_anchor_p = orig->fixed_anchor_p;
 	if (rb_reg_region_copy(&self->regs, &orig->regs))
 	    rb_memerror();
 	RB_GC_GUARD(vorig);
@@ -3269,7 +3273,7 @@ strscan_named_captures(VALUE self)
  *
  * Pattern matching in `StringScanner` is the same as in Ruby's,
  * except for its fixed-anchor property,
- * which determines the meaning of `'\A'`:
+ * which determines the meaning of `'\A'` and `'^'`:
  *
  * * `false` (the default): matches the current byte position.
  *
@@ -3291,6 +3295,23 @@ strscan_named_captures(VALUE self)
  *     scanner.reset
  *     scanner.scan(/\A./) # => "f"
  *     ```
+ *
+ * The line anchor `^` also matches at the current position by default,
+ * even in the middle of a line. To match only at the start of a line
+ * in the target string, use `fixed_anchor: true`.
+ * You can also check the current position with #beginning_of_line?.
+ *
+ * ```rb
+ * scanner = StringScanner.new("foobar\nbar")
+ * scanner.scan(/foo/)   # => "foo"
+ * scanner.scan(/^bar/)  # => "bar"
+ *
+ * scanner = StringScanner.new("foobar\nbar", fixed_anchor: true)
+ * scanner.scan(/foo/)   # => "foo"
+ * scanner.scan(/^bar/)  # => nil
+ * scanner.scan(/bar\n/) # => "bar\n"
+ * scanner.scan(/^bar/)  # => "bar"
+ * ```
  *
  * The fixed-anchor property is set when the `StringScanner` object is created,
  * and may not be modified

@@ -48,8 +48,41 @@ describe "IO::Buffer#transfer" do
     end
 
     context "with a block" do
+      ruby_version_is ""..."4.1" do
+        it "transfers memory to a new buffer, breaking the transaction by nullifying the original" do
+          IO::Buffer.for(+"test") do |buffer|
+            info = buffer.to_s
+            @buffer = buffer.transfer
+            @buffer.to_s.should == info
+            buffer.null?.should == true
+          end
+          @buffer.null?.should == false
+        end
+      end
+
+      ruby_version_is "4.1" do
+        it "raises IO::Buffer::LockedError for a mutable String, without nullifying the buffer" do
+          IO::Buffer.for(+"test") do |buffer|
+            -> { buffer.transfer }.should.raise(IO::Buffer::LockedError, "Cannot transfer ownership of locked buffer!")
+            buffer.get_string.should == "test"
+          end
+        end
+
+        it "transfers memory to a new buffer for a frozen String" do
+          IO::Buffer.for("test".freeze) do |buffer|
+            @buffer = buffer.transfer
+            buffer.null?.should == true
+          end
+          @buffer.get_string.should == "test"
+        end
+      end
+    end
+  end
+
+  context "with a String-backed buffer created with .string" do
+    ruby_version_is ""..."4.1" do
       it "transfers memory to a new buffer, breaking the transaction by nullifying the original" do
-        IO::Buffer.for(+"test") do |buffer|
+        IO::Buffer.string(4) do |buffer|
           info = buffer.to_s
           @buffer = buffer.transfer
           @buffer.to_s.should == info
@@ -58,17 +91,14 @@ describe "IO::Buffer#transfer" do
         @buffer.null?.should == false
       end
     end
-  end
 
-  context "with a String-backed buffer created with .string" do
-    it "transfers memory to a new buffer, breaking the transaction by nullifying the original" do
-      IO::Buffer.string(4) do |buffer|
-        info = buffer.to_s
-        @buffer = buffer.transfer
-        @buffer.to_s.should == info
-        buffer.null?.should == true
+    ruby_version_is "4.1" do
+      it "raises IO::Buffer::LockedError without nullifying the buffer" do
+        IO::Buffer.string(4) do |buffer|
+          -> { buffer.transfer }.should.raise(IO::Buffer::LockedError, "Cannot transfer ownership of locked buffer!")
+          buffer.null?.should == false
+        end
       end
-      @buffer.null?.should == false
     end
   end
 

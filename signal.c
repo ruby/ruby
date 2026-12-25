@@ -801,7 +801,7 @@ reset_sigmask(int sig)
 #endif
 }
 
-int ruby_stack_overflowed_p(const rb_thread_t *, const void *);
+int ruby_stack_overflowed_p(const rb_execution_context_t *, const void *);
 
 # ifdef USE_UCONTEXT_REG
 static void
@@ -863,7 +863,7 @@ check_stack_overflow(int sig, const uintptr_t addr, const ucontext_t *ctx)
      * probes ahead of SP for a large frame (e.g. ___chkstk_darwin). */
     if (sp_page == fault_page || sp_page == fault_page + 1 ||
         (sp_page <= fault_page && fault_page <= bp_page) ||
-        ruby_stack_overflowed_p(rb_ec_thread_ptr(ec), (const void *)addr)) {
+        ruby_stack_overflowed_p(ec, (const void *)addr)) {
         ruby_stack_overflow_critical_level crit = rb_stack_overflow_signal;
         int uplevel = roomof(pagesize, sizeof(*ec->tag)) / 2; /* XXX: heuristic */
         while ((uintptr_t)ec->tag->buf / pagesize <= fault_page + 1) {
@@ -887,10 +887,9 @@ check_stack_overflow(int sig, const void *addr)
 {
     rb_execution_context_t *ec = rb_current_execution_context(false);
     if (!ec) return;
-    rb_thread_t *th = rb_ec_thread_ptr(ec);
-    if (ruby_stack_overflowed_p(th, addr)) {
+    if (ruby_stack_overflowed_p(ec, addr)) {
         reset_sigmask(sig);
-        rb_ec_stack_overflow(th->ec, 1);
+        rb_ec_stack_overflow(ec, 1);
     }
 }
 # endif

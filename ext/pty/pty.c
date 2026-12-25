@@ -621,7 +621,7 @@ pty_detach_process(VALUE v)
  * +command+ and +command_line+ are the full commands to run, given a String.
  * Any additional +arguments+ will be passed to the command.
  *
- * === Return values
+ * <b>Return Values</b>
  *
  * In the non-block form this returns an array of size three,
  * <tt>[r, w, pid]</tt>.
@@ -633,7 +633,7 @@ pty_detach_process(VALUE v)
  * +w+:: A writable IO that is the command's standard input
  * +pid+:: The process identifier for the command.
  *
- * === Clean up
+ * <b>Clean Up</b>
  *
  * This method does not clean up like closing IOs or waiting for child
  * process, except that the process is detached in the block form to

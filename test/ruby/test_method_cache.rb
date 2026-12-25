@@ -91,5 +91,26 @@ class TestMethodCache < Test::Unit::TestCase
       assert_equal :shadowed, call_bar.(c1.new)
     RUBY
   end
-end
 
+  def test_arity_check_after_calls_from_c_with_another_argc
+    # A failure here can be a crash. -W0: the methods ignore their blocks.
+    assert_separately(%w[-W0], <<~'RUBY')
+      o = Object.new
+      def o.required(a) = a
+      def o.optional(a, b = 1) = [a, b]
+      def o.two(a, b) = [a, b]
+
+      [[:required, [], [0]], [:optional, [], [0]], [:two, [0], [0, 1]]].each do |mid, too_few, enough|
+        call = ->(args) { o.public_send(mid, *args) }
+        assert_raise(ArgumentError) { call.(too_few) }
+        call.(enough)
+        call_with_block = ->(args) { o.public_send(mid, *args) { } }
+        call_with_block.(enough)
+      end
+
+      assert_raise(ArgumentError) { o.required { } }
+      assert_raise(ArgumentError) { o.optional { } }
+      assert_raise(ArgumentError) { o.two(0) { } }
+    RUBY
+  end
+end

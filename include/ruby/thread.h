@@ -62,11 +62,13 @@
  * Passing  this  flag   to  rb_nogvl()  indicates  that  the   passed  UBF  is
  * async-signal-safe.   An UBF  could  be  async safe,  and  that makes  things
  * simpler.   However async  unsafe UBFs  are just  okay.  If  unsure, you  can
- * safely leave it unspecified.
+ * safely leave it unspecified.  With this flag, Ruby may call the UBF from a
+ * signal handler.
  *
  * @internal
  *
- * This makes sense only in case of POSIX threads.
+ * This makes sense only in case of POSIX threads.  Unused for now, but may be
+ * used in the future.
  */
 #define RB_NOGVL_UBF_ASYNC_SAFE  (0x2)
 

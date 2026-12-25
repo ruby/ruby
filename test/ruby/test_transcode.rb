@@ -2235,6 +2235,33 @@ class TestTranscode < Test::Unit::TestCase
     check_both_ways(utf8, cesu, 'CESU-8')
   end
 
+  def test_nomap_after_readagain
+    s = "\xCE\xCE\x8F".force_encoding("CESU-8").encode("UTF-8", invalid: :replace)
+    assert_equal("\uFFFD\u038F", s)
+    assert_predicate(s, :valid_encoding?)
+
+    %w[UTF8-MAC UTF8-DoCoMo UTF8-KDDI UTF8-SoftBank].each do |enc|
+      s = "\xCE\xCE\xB1".force_encoding("UTF-8").encode(enc, invalid: :replace)
+      assert_equal("?\u03B1".force_encoding(enc), s, enc)
+      assert_predicate(s, :valid_encoding?, enc)
+    end
+  end
+
+  def test_nomap_after_decorator
+    s = "\u3042\u3044"
+    assert_equal(s.encode("CESU-8"), s.encode("CESU-8", universal_newline: true))
+    assert_equal(s.encode("CESU-8"), s.encode("CESU-8", crlf_newline: true))
+  end
+
+  def test_nomap_partial_input
+    ec = Encoding::Converter.new("CESU-8", "UTF-8")
+    dst = +""
+    assert_equal(:source_buffer_empty, ec.primitive_convert("\xCE", dst, nil, nil, partial_input: true))
+    assert_equal(:source_buffer_empty, ec.primitive_convert("\x8F", dst, nil, nil, partial_input: true))
+    assert_equal(:finished, ec.primitive_convert("", dst))
+    assert_equal("\u038F", dst)
+  end
+
   def test_nothing_changed
     a = "James".force_encoding("US-ASCII")
     b = a.encode("Shift_JIS")
@@ -2292,6 +2319,21 @@ class TestTranscode < Test::Unit::TestCase
           s.clear
           "?"
         })
+    end
+  end
+
+  def test_modify_encoding_name
+    [:encode, :encode!].each do |meth|
+      ["NOT-AN-ENCODING".dup, String.new("NOT-AN-ENCODING", capacity: 1000)].each do |name|
+        sname = Object.new
+        sname.define_singleton_method(:to_str) do
+          name.replace("EUC-JP")
+          "UTF-8"
+        end
+        assert_raise_with_message(Encoding::ConverterNotFoundError, /NOT-AN-ENCODING/) do
+          "abc".dup.send(meth, name, sname)
+        end
+      end
     end
   end
 
@@ -2444,6 +2486,39 @@ class TestTranscode < Test::Unit::TestCase
     assert_equal("\u3042".encode("EUC-JP"), s.encode("EUC-JP", invalid: :replace, replace: "\u3042"))
     s = "ab\x9Fcd".b.force_encoding("UTF8-MAC")
     assert_equal("ab\u3013cd".encode("Shift_JIS"), s.encode("Shift_JIS", invalid: :replace, replace: "\u3013"))
+  end
+
+  def test_unconvertible_replacement
+    assert_separately([], "#{<<~"begin;"}\n#{<<~'end;'}")
+    begin;
+      assert_raise(Encoding::UndefinedConversionError) { "\u20ac".encode("CP50220", undef: :replace, replace: "\e") }
+      assert_raise(Encoding::UndefinedConversionError) { "\u20ac".encode("CP50221", undef: :replace, replace: "x\x0F".b) }
+      assert_raise(Encoding::InvalidByteSequenceError) { "\xFF".dup.force_encoding("UTF-8").encode("ISO-2022-JP-KDDI", invalid: :replace, replace: "\e") }
+      assert_equal("\e$B\".\e(B".b, "\u20ac".encode("CP50220", undef: :replace, replace: "\u3013").b)
+    end;
+  end
+
+  def test_long_replacement
+    assert_separately([], "#{<<~"begin;"}\n#{<<~'end;'}")
+    begin;
+      rep = "x" * 300
+      invalid = "\xFF".dup.force_encoding("UTF-8")
+      assert_equal(rep, invalid.encode("ISO-8859-1", invalid: :replace, replace: rep, universal_newline: true))
+      assert_equal(rep, "\u{1F600}".encode("ISO-8859-1", universal_newline: true, fallback: ->(_) { rep }))
+      assert_equal(rep.encode("UTF-16LE"), invalid.encode("UTF-16LE", invalid: :replace, replace: rep))
+      assert_equal(rep.encode("UTF-32BE"), invalid.encode("UTF-32BE", invalid: :replace, replace: rep))
+      jis = ("\e$B" + "$\"" * 200 + "\e(B").b
+      assert_equal(jis, "\u20ac".encode("ISO-2022-JP", undef: :replace, replace: "\u3042" * 200).b)
+      assert_equal(jis, "\u20ac".encode("CP50220", undef: :replace, replace: "\u3042" * 200).b)
+      assert_raise(Encoding::UndefinedConversionError) { "\u20ac".encode("CP50220", undef: :replace, replace: rep + "\e") }
+
+      ec = Encoding::Converter.new("ISO-8859-1", "UTF-8", universal_newline: true)
+      ec.insert_output(rep)
+      assert_equal(rep, ec.finish)
+      ec = Encoding::Converter.new("UTF-8", "UTF-32BE")
+      ec.insert_output(rep)
+      assert_equal(rep.encode("UTF-32BE"), ec.finish)
+    end;
   end
 
   def test_ractor_lazy_load_encoding

@@ -15,7 +15,7 @@ module Lrama
         @lineno = lineno
       end
 
-      # @rbs (Lexer::Token::Tag tag) -> String
+      # @rbs (Lexer::Token::Tag? tag) -> String
       def translated_code(tag)
         Code::PrinterCode.new(type: :error_token, token_code: token_code, tag: tag).translated_code
       end

@@ -13,6 +13,7 @@
 struct rb_block;                /* in vm_core.h */
 struct rb_code_location_struct; /* in rubyparser.h */
 struct rb_iseq_struct;          /* in vm_core.h */
+struct vm_ifunc;                /* in imemo.h */
 
 /* proc.c */
 VALUE rb_proc_location(VALUE self);
@@ -30,5 +31,8 @@ VALUE rb_func_proc_dup(VALUE src_obj);
 VALUE rb_func_lambda_new(rb_block_call_func_t func, VALUE val, int min_argc, int max_argc);
 VALUE rb_iseq_location(const struct rb_iseq_struct *iseq);
 VALUE rb_sym_to_proc(VALUE sym);
+VALUE rb_method_proc_method(const struct vm_ifunc *ifunc);
+VALUE rb_method_receiver(VALUE method);
+const struct vm_ifunc *rb_method_proc_shareable_ifunc(VALUE method, const struct vm_ifunc *ifunc);
 
 #endif /* INTERNAL_PROC_H */

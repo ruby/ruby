@@ -51,7 +51,7 @@ In a character selector, these three characters get special treatment:
 
     'abracadabra'.delete('a-d') # => "rr"
     '0123456789'.delete('4-7')  # => "012389"
-    '!@#$%&*()_+'.delete(' -/') # => "@^_"
+    '!@#$%&*()_+'.delete(' -/') # => "@_"
 
     # May contain more than one range.
     'abracadabra'.delete('a-cq-t') # => "d"

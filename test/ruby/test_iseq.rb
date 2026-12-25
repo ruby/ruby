@@ -522,6 +522,14 @@ class TestISeq < Test::Unit::TestCase
     iseq.eval
   end
 
+  def test_long_class_name_label
+    name = "C" + "a" * 2_000_000
+    iseq = Thread.new { compile("class #{name}; end; module #{name}; end") }.value
+    labels = []
+    iseq.each_child { |child| labels << child.label }
+    assert_equal(["<class:#{name}>", "<module:#{name}>"], labels)
+  end
+
   def test_label_fstring
     c = Class.new{ def foobar() end }
 
@@ -1513,6 +1521,42 @@ class TestISeq < Test::Unit::TestCase
     each_compiler(source) do |iseq|
       assert_equal([:returned, [:ensured]], iseq.eval)
     end
+  end
+
+  def test_short_circuited_return_in_ensure_does_not_cover_preceding_code
+    assert_in_out_err(["--parser=parse.y"], <<~'RUBY', ["pre", "0"], success: true)
+      $ensure_runs = 0
+      def m
+        raise 'pre'
+        begin
+          if false && (return if foo); end
+        ensure
+          $ensure_runs += 1
+        end
+      end
+      begin
+        m
+      rescue => e
+        puts e.message
+      end
+      puts $ensure_runs
+    RUBY
+  end
+
+  def test_short_circuited_return_in_ensure_with_live_exit
+    assert_in_out_err(["--parser=parse.y"], <<~'RUBY', [":ok", "1"], success: true)
+      $ensure_runs = 0
+      def m
+        begin
+          if false && (return if foo); end
+          return :ok
+        ensure
+          $ensure_runs += 1
+        end
+      end
+      p m
+      p $ensure_runs
+    RUBY
   end
 
   def test_break_in_ensure_overrides_return_in_loop

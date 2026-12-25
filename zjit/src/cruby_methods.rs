@@ -13,6 +13,7 @@ use std::collections::HashMap;
 use std::ffi::c_void;
 use crate::hir_type::{types, Type};
 use crate::hir::{self, FieldName};
+use crate::vm_frame::EnvField;
 
 // Core library builtin functions (defined in array.c and object.c)
 unsafe extern "C" {
@@ -38,7 +39,9 @@ pub struct FnProperties {
     pub leaf: bool,
     /// What Type the C function returns
     pub return_type: Type,
-    /// Whether it's legal to remove the call if the result is unused
+    /// Whether it's legal to remove the call if the result is unused. If the function is also `leaf`
+    /// and `no_gc`, it must not stop at a VM barrier (e.g., by taking the VM lock) because we
+    /// deduplicate and hoist PatchPoints across the call.
     pub elidable: bool,
     pub inline: fn(&mut hir::Function, hir::BlockId, hir::InsnId, &[hir::InsnId], hir::InsnId) -> Option<hir::InsnId>,
 }
@@ -241,7 +244,7 @@ pub fn init() -> Annotations {
     annotate!(rb_cString, "%", types::StringExact);
     annotate!(rb_cIOBuffer, "get_value", inline_io_buffer_get_value, types::Integer.union(types::Float));
     // Not elidable; has a side effect of setting the encoding if ENC_CODERANGE_UNKNOWN.
-    annotate!(rb_cModule, "name", types::StringExact.union(types::NilClass), no_gc, leaf, elidable);
+    annotate!(rb_cModule, "name", types::String.union(types::NilClass), no_gc, leaf, elidable);
     annotate!(rb_cModule, "===", inline_module_eqq, types::BoolExact, no_gc, leaf);
     annotate!(rb_cArray, "length", inline_array_length, types::Fixnum, no_gc, leaf, elidable);
     annotate!(rb_cArray, "empty?", inline_array_empty_p, types::BoolExact, no_gc, leaf, elidable);
@@ -455,7 +458,7 @@ fn inline_kernel_block_given_p(fun: &mut hir::Function, block: hir::BlockId, _re
         // Equivalent of GET_LEP() macro.
         let level = crate::cruby::get_lvar_level(call_site_iseq);
         let lep = fun.push_insn(block, hir::Insn::GetEP { level });
-        let block_handler = fun.load_field(block, lep, FieldName::VM_ENV_DATA_INDEX_SPECVAL, SIZEOF_VALUE_I32 * VM_ENV_DATA_INDEX_SPECVAL, types::RubyValue);
+        let block_handler = fun.load_ep_env_field(block, lep, EnvField::Specval, types::RubyValue);
         Some(fun.push_insn(block, hir::Insn::IsBlockGiven { block_handler }))
     } else {
         Some(fun.push_insn(block, hir::Insn::Const { val: hir::Const::Value(Qfalse) }))
@@ -929,6 +932,23 @@ fn try_inline_fixnum_op(fun: &mut hir::Function, block: hir::BlockId, f: &dyn Fn
     None
 }
 
+fn constant_shift_amount(fun: &hir::Function, other: hir::InsnId) -> Option<u8> {
+    let other_value = fun.type_of(other).fixnum_value()?;
+    u8::try_from(other_value).ok().filter(|&amount| amount < 64)
+}
+
+fn try_inline_fixnum_shift(fun: &mut hir::Function, block: hir::BlockId, f: &dyn Fn(hir::InsnId) -> hir::Insn, bop: u32, left: hir::InsnId, state: hir::InsnId) -> Option<hir::InsnId> {
+    if !unsafe { rb_BASIC_OP_UNREDEFINED_P(bop, INTEGER_REDEFINED_OP_FLAG) } {
+        // If the basic operation is already redefined, we cannot optimize it.
+        return None;
+    }
+    if fun.likely_a(left, types::Fixnum, state) {
+        let left = fun.coerce_to(block, left, types::Fixnum, state);
+        return Some(fun.push_insn(block, f(left)));
+    }
+    None
+}
+
 fn inline_integer_eq(fun: &mut hir::Function, block: hir::BlockId, recv: hir::InsnId, args: &[hir::InsnId], state: hir::InsnId) -> Option<hir::InsnId> {
     let &[other] = args else { return None; };
     if let Some(result) = try_inline_fixnum_op(fun, block, &|left, right| hir::Insn::FixnumEq { left, right }, BOP_EQ, recv, other, state) {
@@ -1029,19 +1049,17 @@ fn inline_integer_lshift(fun: &mut hir::Function, block: hir::BlockId, recv: hir
     let &[other] = args else { return None; };
     // Only convert to FixnumLShift if we know the shift amount is known at compile-time and could
     // plausibly create a fixnum.
-    let Some(other_value) = fun.type_of(other).fixnum_value() else { return None; };
-    if other_value < 0 || other_value > 63 { return None; }
-    try_inline_fixnum_op(fun, block, &|left, right| hir::Insn::FixnumLShift { left, right, state }, BOP_LTLT, recv, other, state)
+    let shift_amount = constant_shift_amount(fun, other)?;
+    try_inline_fixnum_shift(fun, block, &|left| hir::Insn::FixnumLShift { left, shift_amount, state }, BOP_LTLT, recv, state)
 }
 
 fn inline_integer_rshift(fun: &mut hir::Function, block: hir::BlockId, recv: hir::InsnId, args: &[hir::InsnId], state: hir::InsnId) -> Option<hir::InsnId> {
     let &[other] = args else { return None; };
-    // Only convert to FixnumLShift if we know the shift amount is known at compile-time and could
+    // Only convert to FixnumRShift if we know the shift amount is known at compile-time and could
     // plausibly create a fixnum.
-    let Some(other_value) = fun.type_of(other).fixnum_value() else { return None; };
     // TODO(max): If other_value > 63, rewrite to constant zero.
-    if other_value < 0 || other_value > 63 { return None; }
-    try_inline_fixnum_op(fun, block, &|left, right| hir::Insn::FixnumRShift { left, right }, BOP_GTGT, recv, other, state)
+    let shift_amount = constant_shift_amount(fun, other)?;
+    try_inline_fixnum_shift(fun, block, &|left| hir::Insn::FixnumRShift { left, shift_amount }, BOP_GTGT, recv, state)
 }
 
 fn inline_integer_aref(fun: &mut hir::Function, block: hir::BlockId, recv: hir::InsnId, args: &[hir::InsnId], state: hir::InsnId) -> Option<hir::InsnId> {
@@ -1056,8 +1074,7 @@ fn inline_integer_aref(fun: &mut hir::Function, block: hir::BlockId, recv: hir::
             if (0..=FIXNUM_SIGN_BIT_INDEX).contains(&index_value) {
                 // Optimize `recv[i]` into `(recv >> i) & 1`.
                 let recv = fun.coerce_to(block, recv, types::Fixnum, state);
-                let shift = fun.push_insn(block, hir::Insn::Const { val: hir::Const::Value(VALUE::fixnum_from_usize(index_value as usize)) });
-                let shifted = fun.push_insn(block, hir::Insn::FixnumRShift { left: recv, right: shift });
+                let shifted = fun.push_insn(block, hir::Insn::FixnumRShift { left: recv, shift_amount: index_value as u8 });
                 let mask = fun.push_insn(block, hir::Insn::Const { val: hir::Const::Value(VALUE::fixnum_from_usize(1)) });
                 return Some(fun.push_insn(block, hir::Insn::FixnumAnd { left: shifted, right: mask }));
             }

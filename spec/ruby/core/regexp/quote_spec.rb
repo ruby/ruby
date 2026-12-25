@@ -19,9 +19,15 @@ describe "Regexp.quote" do
     Regexp.quote(str).should == '\+\[\]\('
   end
 
-  it "works for broken strings" do
-    Regexp.quote("a.\x85b.".dup.force_encoding("US-ASCII")).should =="a\\.\x85b\\.".dup.force_encoding("US-ASCII")
-    Regexp.quote("a.\x80".dup.force_encoding("UTF-8")).should == "a\\.\x80".dup.force_encoding("UTF-8")
+  ruby_bug "", ""..."4.1" do
+    it "raises a RegexpError for broken strings" do
+      -> {
+        Regexp.quote("a.\x85b.".dup.force_encoding("US-ASCII"))
+      }.should.raise(RegexpError)
+      -> {
+        Regexp.quote("a.\x80".dup.force_encoding("UTF-8"))
+      }.should.raise(RegexpError)
+    end
   end
 
   it "sets the encoding of the result to US-ASCII if there are only US-ASCII characters present in the input String" do

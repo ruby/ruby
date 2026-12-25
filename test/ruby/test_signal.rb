@@ -364,4 +364,39 @@ class TestSignal < Test::Unit::TestCase
     RUBY
     assert_predicate(status, :signaled?) if Signal.list.include?("QUIT")
   end if Process.respond_to?(:kill)
+
+  def test_signal_while_entering_a_blocking_region
+    omit "needs fork" unless Process.respond_to?(:fork)
+    begin
+      require "zlib"
+    rescue LoadError
+      return
+    end
+    assert_separately(["-rzlib"], "#{<<~"begin;"}\n#{<<~'end;'}", timeout: 30)
+    begin;
+      count = 0
+      trap(:USR1) { count += 1 }
+      parent = $$
+      data = Zlib.deflate("a" * 100)
+      child = fork do
+        # the pause lets the parent do more than run its trap handler
+        while Process.ppid == parent
+          Process.kill(:USR1, parent)
+          200.times {}
+        end
+      rescue Errno::ESRCH
+      end
+      begin
+        stop = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 2
+        while Process.clock_gettime(Process::CLOCK_MONOTONIC) < stop
+          sleep 0.000001 # its ubf_clear leaves unblock.arg == NULL
+          Zlib::Inflate.inflate(data)
+        end
+      ensure
+        Process.kill(:KILL, child)
+        Process.wait(child)
+      end
+      assert_operator count, :>, 0
+    end;
+  end
 end

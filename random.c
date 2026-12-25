@@ -769,7 +769,9 @@ rand_mt_copy(VALUE obj, VALUE orig)
 
     *rnd1 = *rnd2;
     RB_OBJ_WRITTEN(obj, Qundef, rnd1->base.seed);
-    mt->next = mt->state + numberof(mt->state) - mt->left + 1;
+    if (genrand_initialized(mt)) {
+        mt->next = mt->state + numberof(mt->state) - mt->left + 1;
+    }
     return obj;
 }
 

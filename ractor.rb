@@ -68,8 +68,8 @@
 #
 # When a shareable object is sent via #send, no additional processing occurs
 # on it and it becomes usable by both ractors. When an unshareable object is sent, it can be
-# either _copied_ or _moved_. Copying is the default, and it copies the object fully by
-# deep cloning (Object#clone) the non-shareable parts of its structure.
+# either _copied_ or _moved_. Copying is the default, and it deep copies the non-shareable
+# parts of the object's structure.
 #
 #     data = ['foo'.dup, 'bar'.freeze]
 #     r = Ractor.new do
@@ -89,7 +89,7 @@
 # the ractor because they are different objects. The second array's element, which is a
 # shareable frozen string, is the same object.
 #
-# Deep cloning of objects may be slow, and sometimes impossible. Alternatively, <tt>move: true</tt> may
+# Deep copying of objects may be slow, and sometimes impossible. Alternatively, <tt>move: true</tt> may
 # be used during sending. This will <em>move</em> the unshareable object to the receiving ractor, making it
 # inaccessible to the sending ractor.
 #
@@ -107,7 +107,7 @@
 #
 #     In ractor: 100, 120
 #     Outside: moved? true
-#     test.rb:9:in `method_missing': can not send any methods to a moved object (Ractor::MovedError)
+#     test.rb:9:in 'Ractor::MovedObject#method_missing': can not send any methods to a moved object (Ractor::MovedError)
 #
 # Notice that even +inspect+ and more basic methods like <tt>__id__</tt> are inaccessible
 # on a moved object.
@@ -116,10 +116,12 @@
 # \Ractor objects are also shareable. All operations on shareable objects are thread-safe across ractors.
 # Defining mutable, shareable objects in Ruby is not possible, but C extensions can introduce them.
 #
-# It is prohibited to access (get) instance variables of shareable objects in other ractors if the values of the
-# variables aren't shareable. This can occur because modules/classes are shareable, but they can have
-# instance variables whose values are not. In non-main ractors, it's also prohibited to set instance
-# variables on classes/modules (even if the value is shareable).
+# Every class/module is owned by the ractor which created it (classes/modules defined at boot or by
+# the main ractor, including by +require+d libraries, are owned by the main ractor).
+# A ractor which does not own a class/module is prohibited from getting its instance variables if the
+# values of the variables aren't shareable. This can occur because modules/classes are shareable, but
+# they can have instance variables whose values are not. It is also prohibited from setting instance
+# variables on the class/module (even if the value is shareable).
 #
 #     class C
 #       class << self
@@ -136,10 +138,10 @@
 #     end
 #     r.join
 #     # I see C
-#     # can not access instance variables of classes/modules from non-main Ractors (RuntimeError)
+#     # can not get unshareable values from instance variables of classes/modules created by another Ractor (@tricky from C) (Ractor::IsolationError)
 #
-# Ractors can access constants if they are shareable. The main \Ractor is the only one that can
-# access non-shareable constants.
+# Ractors can access constants if they are shareable. Only the ractor which owns the class/module
+# the constant is defined in can access a non-shareable constant.
 #
 #     GOOD = 'good'.freeze
 #     BAD = 'bad'.dup
@@ -150,7 +152,7 @@
 #     end
 #     r.join
 #     # GOOD=good
-#     # can not access non-shareable objects in constant Object::BAD by non-main Ractor. (NameError)
+#     # can not access non-shareable objects in constant Object::BAD of a class/module created by another Ractor. (Ractor::IsolationError)
 #
 #     # Consider the same C class from above
 #
@@ -160,7 +162,7 @@
 #     end
 #     r.join
 #     # I see C
-#     # can not access instance variables of classes/modules from non-main Ractors (RuntimeError)
+#     # can not get unshareable values from instance variables of classes/modules created by another Ractor (@tricky from C) (Ractor::IsolationError)
 #
 # See also the description of <tt># shareable_constant_value</tt> pragma in
 # {Comments syntax}[rdoc-ref:syntax/comments.rdoc] explanation.
@@ -211,7 +213,7 @@ class Ractor
   #
   # Any +args+ passed are propagated to the block arguments by the same rules as
   # objects sent via #send/Ractor.receive. If an argument in +args+ is not shareable, it
-  # will be copied (via deep cloning, which might be inefficient).
+  # will be deep copied, which might be inefficient.
   #
   #    arg = [1, 2, 3]
   #    puts "Passing: #{arg} (##{arg.object_id})"
@@ -475,6 +477,8 @@ class Ractor
   # If +copy+ keyword is +true+, it will copy objects before freezing them, and will not
   # modify +obj+ or its internal objects.
   #
+  # This method will raise a Ractor::Error if the object could not be made shareable.
+  #
   # Note that the specification and implementation of this method are not
   # mature and may be changed in the future.
   #
@@ -496,6 +500,10 @@ class Ractor
   #   obj2s.frozen?                       #=> true
   #   obj2s.object_id == obj2.object_id   #=> false
   #   obj2s[0].object_id == obj2[0].object_id #=> false
+  #
+  #   # Objects that cannot be made shareable:
+  #   obj3 = Thread::Mutex.new
+  #   Ractor.make_shareable(obj3) # raises a Ractor::Error
   #
   # See also the "Shareable and unshareable objects" section in the Ractor class docs.
   def self.make_shareable obj, copy: false
@@ -625,12 +633,12 @@ class Ractor
   #
   # Waits for the termination of the Ractor.
   # If the Ractor was aborted (terminated by an unhandled exception),
-  # the exception is raised in the current ractor.
+  # Ractor::RemoteError is raised in the current ractor, with the exception as its +cause+.
   #
   #     Ractor.new{}.join #=> ractor
   #
   #     Ractor.new{ raise "foo" }.join
-  #     #=> raises the exception "foo (RuntimeError)"
+  #     #=> raises Ractor::RemoteError, whose cause is "foo (RuntimeError)"
   #
   def join
     __builtin_ractor_join
@@ -640,16 +648,17 @@ class Ractor
   # call-seq:
   #    ractor.value -> obj
   #
-  # Waits for +ractor+ to complete and returns its value or raises the exception
-  # which terminated the Ractor. The termination value will be moved to the calling
+  # Waits for +ractor+ to complete and returns its value. If the Ractor was aborted
+  # (terminated by an unhandled exception), raises Ractor::RemoteError as #join
+  # does. The termination value will be moved to the calling
   # Ractor. Therefore, at most 1 Ractor can receive another ractor's termination
   # value, and it can be received only once.
   #
   #   r = Ractor.new{ [1, 2] }
   #   r.value #=> [1, 2] (unshareable object)
-  #   r.value #=> Ractor::Error
+  #   r.value #=> raises Ractor::Error ("The value was already taken")
   #
-  #   Ractor.new(r){|r| r.value} #=> Ractor::Error
+  #   Ractor.new(r){|r| r.value} # raises Ractor::Error in the new ractor
   #
   def value
     self.join
@@ -717,10 +726,10 @@ class Ractor
   #     Ractor.shareable_proc(self: self){}
   #     #=> self should be shareable: main (Ractor::IsolationError)
   #
-  def self.shareable_proc self: nil
+  def self.shareable_proc self: (self_omitted = true; nil)
     Primitive.attr! :use_block
 
-    Primitive.rb_builtin_shareable_proc(Primitive.arg!(:self))
+    Primitive.rb_builtin_shareable_proc(Primitive.arg!(:self), self_omitted)
   end
 
   #
@@ -729,10 +738,10 @@ class Ractor
   #
   # Same as Ractor.shareable_proc, but returns a lambda Proc.
   #
-  def self.shareable_lambda self: nil
+  def self.shareable_lambda self: (self_omitted = true; nil)
     Primitive.attr! :use_block
 
-    Primitive.rb_builtin_shareable_lambda(Primitive.arg!(:self))
+    Primitive.rb_builtin_shareable_lambda(Primitive.arg!(:self), self_omitted)
   end
 
   # \Port objects transmit messages between Ractors.
@@ -820,7 +829,7 @@ class Ractor
     #     end
     #     value = port.receive
     #     puts "Received #{value}"
-    #     # Prints: "Received: message"
+    #     # Prints: "Received message"
     #
     # The method is non-blocking (it will return immediately even if the ractor that created the port is not ready
     # to receive anything):
@@ -841,9 +850,11 @@ class Ractor
     #   port = r.value
     #   port.send('test') # raise Ractor::ClosedError
     #
-    # If the +obj+ is unshareable, by default it will be copied into the receiving ractor by deep cloning.
+    # If the +obj+ is unshareable, by default it will be deep copied into the receiving ractor.
+    # With <tt>move: true</tt> it is moved instead, and the sending ractor can no longer use it.
     #
-    # If the object is shareable, a reference to the object will be sent to the receiving ractor.
+    # If the object is shareable, a reference to the object will be sent to the receiving ractor,
+    # whatever +move+ says.
     #
     def send obj, move: false
       __builtin.ractor_port_send(obj, move)

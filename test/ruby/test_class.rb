@@ -319,6 +319,13 @@ class TestClass < Test::Unit::TestCase
     assert_nothing_raised { allocator.bind_call(Rational) }
   end
 
+  def test_cloned_singleton_class_new
+    o = Object.new
+    def o.x = nil
+    assert_raise_with_message(TypeError, /singleton class/) { o.clone.singleton_class.new }
+    assert_raise_with_message(TypeError, /singleton class/) { o.clone.singleton_class.allocate }
+  end
+
   def test_singleton_class_new
     assert_raise_with_message(TypeError, /singleton class/) { Integer.singleton_class.new }
     assert_raise_with_message(TypeError, /singleton class/) { Class.new.singleton_class.new }

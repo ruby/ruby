@@ -22,6 +22,19 @@
 #include <unistd.h>
 #endif
 
+/* Workaround for Solaris 10 that does not have dirfd.
+   Note: Solaris 11 (POSIX.1-2008 compliant) has dirfd(3C).
+ */
+#if defined(__sun) && !defined(HAVE_DIRFD)
+# if defined(HAVE_DIR_D_FD)
+#  define dirfd(x) ((x)->d_fd)
+#  define HAVE_DIRFD 1
+# elif defined(HAVE_DIR_DD_FD)
+#  define dirfd(x) ((x)->dd_fd)
+#  define HAVE_DIRFD 1
+# endif
+#endif
+
 #ifndef USE_OPENDIR_AT
 # if defined(HAVE_FDOPENDIR) && defined(HAVE_DIRFD) && \
     defined(HAVE_OPENAT) && defined(HAVE_FSTATAT)
@@ -580,18 +593,6 @@ opendir_without_gvl(const char *path)
 }
 
 static void
-close_dir_data(struct dir_data *dp)
-{
-    if (dp->dir) {
-        if (closedir(dp->dir) < 0) {
-            dp->dir = NULL;
-            rb_sys_fail("closedir");
-        }
-        dp->dir = NULL;
-    }
-}
-
-static void
 check_closedir(DIR *dirp)
 {
     if (closedir(dirp) < 0)
@@ -611,9 +612,11 @@ dir_initialize(rb_execution_context_t *ec, VALUE dir, VALUE dirname, VALUE enc)
     dirname = rb_str_encode_ospath(dirname);
     dirname = rb_str_dup_frozen(dirname);
 
+    rb_check_frozen(dir);
     TypedData_Get_Struct(dir, struct dir_data, &dir_data_type, dp);
-    close_dir_data(dp);
-    RB_OBJ_WRITE(dir, &dp->path, Qnil);
+    if (dp->dir || RTEST(dp->path) || dp->using_thread) {
+        rb_raise(rb_eTypeError, "already initialized %"PRIsVALUE, rb_obj_class(dir));
+    }
     dp->enc = fsenc;
     path = RSTRING_PTR(dirname);
     dp->dir = opendir_without_gvl(path);
@@ -823,19 +826,6 @@ dir_inspect(VALUE dir)
     }
     return rb_funcallv(dir, idTo_s, 0, 0);
 }
-
-/* Workaround for Solaris 10 that does not have dirfd.
-   Note: Solaris 11 (POSIX.1-2008 compliant) has dirfd(3C).
- */
-#if defined(__sun) && !defined(HAVE_DIRFD)
-# if defined(HAVE_DIR_D_FD)
-#  define dirfd(x) ((x)->d_fd)
-#  define HAVE_DIRFD 1
-# elif defined(HAVE_DIR_DD_FD)
-#  define dirfd(x) ((x)->dd_fd)
-#  define HAVE_DIRFD 1
-# endif
-#endif
 
 #ifdef HAVE_DIRFD
 /*
@@ -1341,9 +1331,8 @@ dir_rewind(VALUE dir)
 static VALUE
 dir_close(VALUE dir)
 {
-    struct dir_data *dirp;
+    struct dir_data *dirp = rb_check_typeddata(dir, &dir_data_type);
 
-    dirp = dir_get(dir);
     if (!dirp->dir) return Qnil;
 
     int ret = 0;

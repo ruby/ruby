@@ -3075,6 +3075,21 @@ class TestIO < Test::Unit::TestCase
     }
   end
 
+  def test_reopen_io_with_pending_byte_popen
+    IO.popen([EnvUtil.rubybin, "-e", "print 'abc'"], "rb") {|f|
+      pid = f.pid
+      f.getbyte
+      IO.pipe {|r, w|
+        w.binmode
+        w.write("ABC")
+        w.close
+        f.reopen(r)
+        Process.wait(pid)
+        assert_equal("ABC", f.read)
+      }
+    }
+  end
+
   def test_reopen_io_with_pending_char
     bug22239 = '[Bug #22239]'
     make_tempfile {|t|
@@ -3116,6 +3131,21 @@ class TestIO < Test::Unit::TestCase
         }
         assert_equal("XXXXXXXXY", File.binread(dst), "reopen a #{mode} IO #{bug22239}")
       }
+    }
+  end
+
+  def test_reopen_duplex_io
+    expected = {old: "", new: "hello\n"}
+    mkcdtmpdir {
+      ruby("-e", "File.write(ARGV[0], $stdin.read)", "old.txt") do |io|
+        io.reopen("new.txt", "w+")
+        io.write(expected[:new])
+        io.close
+      end
+
+      old = File.read("old.txt")
+      new = File.read("new.txt")
+      assert_equal(expected, {old:, new:})
     }
   end
 
@@ -3423,6 +3453,36 @@ class TestIO < Test::Unit::TestCase
     }
   end
 
+  def test_reinitialize_while_iterating
+    make_tempfile do |t|
+      io = IO.new(IO.sysopen(t.path))
+      bytes = +""
+      io.each_byte {|b|
+        io.send(:initialize, IO.sysopen(t.path)) if bytes.empty?
+        bytes << b
+      }
+      assert_equal("ffoo\nbar\nbaz\n", bytes)
+    ensure
+      io&.close
+    end
+  end
+
+  def test_initialize_copy_while_iterating
+    make_tempfile do |t|
+      f = File.open(t.path)
+      other = File.open(t.path)
+      bytes = +""
+      f.each_byte {|b|
+        f.send(:initialize_copy, other) if bytes.empty?
+        bytes << b
+      }
+      assert_equal("ffoo\nbar\nbaz\n", bytes)
+    ensure
+      f&.close
+      other&.close
+    end
+  end
+
   def test_new_with_block
     assert_in_out_err([], "r, w = IO.pipe; r.autoclose=false; IO.new(r.fileno) {}.close", [], /^.+$/)
     n = "IO\u{5165 51fa 529b}"
@@ -3519,40 +3579,6 @@ __END__
         }
       end
     end.each {|th| th.join}
-  end
-
-  def test_close_discards_write_buffer_in_sync_mode
-    IO.pipe do |r, w|
-      w.sync = false
-      w.write("buffered")
-
-      # Enabling sync marks the write buffer as non-authoritative, so close
-      # must abandon the pending bytes rather than replaying them.
-      w.sync = true
-      assert_nothing_raised { w.close }
-
-      assert_equal("", r.read)
-    end
-  end
-
-  def test_close_flushes_write_buffer_when_not_sync
-    IO.pipe do |r, w|
-      w.sync = false
-      w.write("data")
-      w.close
-      assert_equal("data", r.read)
-    end
-  end
-
-  def test_sync_write_is_not_lost_on_close
-    IO.pipe do |r, w|
-      w.sync = true
-      payload = "x" * 200_000
-      reader = Thread.new { r.read }
-      w.write(payload)
-      w.close
-      assert_equal(payload, reader.value)
-    end
   end
 
   def test_flush_in_finalizer1
@@ -3743,6 +3769,39 @@ __END__
     end
   end if /x86_64-linux/ =~ RUBY_PLATFORM and # A binary form of struct flock depend on platform
     [nil].pack("p").bytesize == 8 # unless x32 platform.
+
+  def test_fcntl_arg_modified_while_waiting
+    Tempfile.create(self.class.name) do |f|
+      r, w = IO.pipe
+      pid = fork do
+        r.close
+        lock = [Fcntl::F_WRLCK, IO::SEEK_SET, 0, 12, 34, 0].pack("s!s!i!L!L!i!")
+        f.fcntl Fcntl::F_SETLKW, lock
+        w.syswrite "."
+        sleep
+      end
+      w.close
+      assert_equal ".", r.read(1)
+      r.close
+
+      lock = [Fcntl::F_WRLCK, IO::SEEK_SET, 0, 12, 34, 0].pack("s!s!i!L!L!i!")
+      th = Thread.new { f.fcntl Fcntl::F_SETLKW, lock }
+      Thread.pass until th.stop?
+      assert_raise(RuntimeError) { lock.clear }
+
+      Process.kill :TERM, pid
+      Process.waitpid2(pid)
+      pid = nil
+      assert_equal(0, th.value)
+      assert_equal("", lock.clear)
+    ensure
+      th&.kill&.join
+      if pid
+        Process.kill :TERM, pid
+        Process.waitpid2(pid)
+      end
+    end
+  end if /x86_64-linux/ =~ RUBY_PLATFORM and [nil].pack("p").bytesize == 8
 
   def test_fcntl_lock_freebsd
     start = 12
