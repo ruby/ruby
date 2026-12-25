@@ -47,6 +47,7 @@
 #include "internal/coverage.h"
 #include "internal/error.h"
 #include "internal/file.h"
+#include "internal/gc.h"
 #include "internal/inits.h"
 #include "internal/io.h"
 #include "internal/load.h"
@@ -3316,6 +3317,7 @@ fill_standard_fds(void)
 void
 ruby_sysinit(int *argc, char ***argv)
 {
+    rb_malloc_cap_arenas();
 #if defined(_WIN32)
     rb_w32_sysinit(argc, argv);
 #endif

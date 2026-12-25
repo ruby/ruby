@@ -656,6 +656,7 @@ cancel_single_ractor_mode(void)
     // enable multi-ractor mode
     RUBY_DEBUG_LOG("enable multi-ractor mode");
 
+    rb_malloc_uncap_arenas();
     rb_gc_create_shareable_object_ids();
     ruby_single_main_ractor = NULL;
     rb_yjit_invalidate_single_ractor();
