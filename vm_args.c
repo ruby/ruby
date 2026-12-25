@@ -1140,11 +1140,17 @@ refine_sym_proc_call(RB_BLOCK_CALL_FUNC_ARGLIST(yielded_arg, callback_arg))
     return rb_vm_call0(ec, obj, mid, argc, argv, me, kw_splat);
 }
 
+// Whether the caller's `&:sym` resolves to the builtin Symbol#to_proc.
+// Usually, BOP checks like this one guard a fast path of a method, but
+// not here. Symbol#to_proc doesn't refinement aware procs like this.
 static inline bool
 vm_symbol_to_proc_basic_p(void)
 {
-    return BASIC_OP_UNREDEFINED_P(BOP_TO_PROC, SYMBOL_REDEFINED_OP_FLAG) ||
-        rb_method_basic_definition_p(rb_cSymbol, idTo_proc);
+    if (BASIC_OP_UNREDEFINED_P(BOP_TO_PROC, SYMBOL_REDEFINED_OP_FLAG)) return true;
+
+    const rb_callable_method_entry_t *me =
+        rb_callable_method_entry_with_refinements(rb_cSymbol, idTo_proc, NULL);
+    return me && METHOD_ENTRY_BASIC(me);
 }
 
 static VALUE

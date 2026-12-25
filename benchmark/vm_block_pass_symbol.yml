@@ -48,7 +48,7 @@ benchmark:
   - name: symbol_refinement_unused
     prelude: using Refined
     script: unused(&:refined_itself)
-  # Symbol#to_proc keeps its builtin definition, but is flagged as redefined.
+  # Symbol#to_proc is flagged as redefined, but the refinement is not active.
   - name: symbol_to_proc_refined_unused
     prelude: "Module.new { refine(Symbol) { def to_proc = super } }"
     script: unused(&:itself)

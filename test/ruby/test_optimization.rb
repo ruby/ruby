@@ -1194,6 +1194,10 @@ class TestRubyOptimization < Test::Unit::TestCase
       "prepend" => "Symbol.prepend(Module.new { def to_proc = proc { :redefined } })",
       "prepend then def" => "m = Module.new; Symbol.prepend(m); m.define_method(:to_proc) { proc { :redefined } }",
       "alias" => "class Symbol; def other = proc { :redefined }; alias to_proc other; end",
+      "refine then def" => "Module.new { refine(Symbol) { def to_proc = super } }; class Symbol; def to_proc = proc { :redefined }; end",
+      "refine then prepend" => "Module.new { refine(Symbol) { def to_proc = super } }; Symbol.prepend(Module.new { def to_proc = proc { :redefined } })",
+      "prepend, refine, then def" => "Symbol.prepend(Module.new); Module.new { refine(Symbol) { def to_proc = super } }; class Symbol; def to_proc = proc { :redefined }; end",
+      "private then def" => "Symbol.send(:private, :to_proc); class Symbol; def to_proc = proc { :redefined }; end",
     }.each do |name, redefine|
       assert_separately([], "#{<<~"begin;"}\n#{<<~'end;'}")
         $VERBOSE = nil
@@ -1223,9 +1227,13 @@ class TestRubyOptimization < Test::Unit::TestCase
   # These set the redefinition flag but leave the builtin Symbol#to_proc in
   # place, so refinements at the call site must still apply to the symbol.
   def test_symbol_to_proc_flagged_but_builtin
+    refine = "Module.new { refine(Symbol) { def to_proc = proc { :redefined } } }"
     {
-      "refined" => "Module.new { refine(Symbol) { def to_proc = proc { :redefined } } }",
-      "visibility" => "Symbol.send(:private, :to_proc); Symbol.send(:public, :to_proc)",
+      "refine" => refine,
+      "refine then prepend" => "#{refine}; Symbol.prepend(Module.new)",
+      "prepend then refine" => "Symbol.prepend(Module.new); #{refine}",
+      "private" => "Symbol.send(:private, :to_proc)",
+      "refine then private" => "#{refine}; Symbol.send(:private, :to_proc)",
     }.each do |name, change|
       assert_separately([], "#{<<~"begin;"}\n#{<<~'end;'}")
         change, name = #{change.dump}, #{name.dump}
