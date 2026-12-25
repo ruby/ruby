@@ -9,7 +9,7 @@ RSpec.describe Spec::InProcess do
 
   def process_state
     [ENV.to_h, Dir.pwd, ARGV.dup, $stdin, $stdout, $stderr, $PROGRAM_NAME, $VERBOSE, $LOAD_PATH.dup,
-     Gem::Net::HTTP, Gem.method(:bindir), Gem.paths.home, Gem.ui, Bundler.ui]
+     Gem::Net::HTTP, Gem.method(:bindir), Bundler.method(:home), Gem.paths.home, Gem.ui, Bundler.ui]
   end
 
   it "runs commands in the test process with the results of a subprocess" do
@@ -39,6 +39,7 @@ RSpec.describe Spec::InProcess do
       $LOAD_PATH.unshift "leaked"
       Dir.chdir "/"
       def Gem.bindir; "/leaked"; end
+      def Bundler.home; "/leaked"; end
       raise "broken"
     G
     state = process_state
@@ -48,6 +49,27 @@ RSpec.describe Spec::InProcess do
     expect(last_command.command).to end_with("(in process)")
     expect(exitstatus).to eq(4)
     expect(process_state).to eq(state)
+  end
+
+  it "forgets what a Gemfile changes in the fake server" do
+    gemfile "puts Gem::Net::HTTP.method_defined?(:leaked); class Gem::Net::HTTP; def leaked; end; end"
+
+    2.times do
+      bundle "install", artifice: "fail"
+
+      expect(last_command.command).to end_with("(in process)")
+      expect(out).to start_with("false")
+    end
+  end
+
+  it "reports an error that Bundler does not handle like Ruby does" do
+    gemfile "def Bundler.ui = raise('unhandled'); raise 'broken'"
+
+    bundle "install", raise_on_error: false
+
+    expect(last_command.command).to end_with("(in process)")
+    expect(exitstatus).to eq(1)
+    expect(err).to include("unhandled (RuntimeError)")
   end
 
   it "stops the threads that a failed command leaves" do

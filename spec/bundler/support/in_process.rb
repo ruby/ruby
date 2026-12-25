@@ -108,6 +108,9 @@ module Spec
         rescue SystemExit => e
           execution.exitstatus = e.status
         rescue Timeout::Error
+        rescue StandardError, ScriptError, SystemStackError => e
+          err.puts e.full_message(highlight: false)
+          execution.exitstatus = 1
         end
 
         # Bundler can turn the timeout into an exit status of its own.
@@ -160,6 +163,7 @@ module Spec
         Gem.clear_paths
 
         # The binstub activates the installed copy, which also has a cached .gem.
+        Gem.loaded_specs.delete("bundler")
         Gem.loaded_specs["bundler"] = Gem::Specification.find_by_full_name("bundler-#{Bundler::VERSION}")
 
         preserver = Bundler::EnvironmentPreserver.from_env
@@ -180,7 +184,7 @@ module Spec
         load_shared_libraries
         restores << use_fake_server(requires.find {|file| FAKE_SERVERS.include?(file) })
         restores << keep_loaded_code
-        restores << keep_methods(Gem)
+        [Gem, Bundler].each {|mod| restores << keep_methods(mod) }
         [Gem, Gem::RemoteFetcher, Bundler::Fetcher, Bundler::FriendlyErrors].each {|mod| restores << keep_variables(mod) }
         [Gem::Deprecate, Bundler, Bundler::Plugin].each {|mod| restores << keep_variables(mod, clear: true) }
         Bundler::Plugin.reset!
@@ -256,6 +260,8 @@ module Spec
         http = Gem::Net::HTTP
         client = Gem::Request::ConnectionPools.client
         load file
+        # A Gemfile can redefine methods of the server, which stays loaded.
+        Artifice.replace_net_http(Gem::Net::HTTP.dup)
         Gem::Request::ConnectionPools.client = Gem::Net::HTTP
 
         lambda do
@@ -286,7 +292,7 @@ module Spec
         end
       end
 
-      # A Gemfile or a gemspec can redefine methods such as Gem.bindir.
+      # A Gemfile or a gemspec can redefine methods such as Gem.bindir or Bundler.ui.
       def keep_methods(mod)
         # JRuby also lists methods that were undefined.
         list = -> { mod.singleton_methods(false).select {|name| mod.respond_to?(name) } }
