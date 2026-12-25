@@ -269,10 +269,12 @@ module Spec
 
       # A Gemfile or a gemspec can redefine methods such as Gem.bindir.
       def keep_methods(mod)
-        methods = mod.singleton_methods(false).to_h {|name| [name, mod.method(name)] }
+        # JRuby also lists methods that were undefined.
+        list = -> { mod.singleton_methods(false).select {|name| mod.respond_to?(name) } }
+        methods = list.call.to_h {|name| [name, mod.method(name)] }
 
         lambda do
-          mod.singleton_methods(false).each do |name|
+          list.call.each do |name|
             next if methods[name] == mod.method(name)
 
             mod.singleton_class.send(:remove_method, name)
