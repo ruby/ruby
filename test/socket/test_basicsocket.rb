@@ -258,4 +258,60 @@ class TestSocket_BasicSocket < Test::Unit::TestCase
       s&.close
     end
   end
+
+  def test_recv_gc_compact
+    omit "UNIXSocket is not supported" unless defined?(UNIXSocket)
+    omit "fork is not supported" unless Process.respond_to?(:fork)
+    omit "compaction not supported" unless GC.respond_to?(:compact)
+
+    assert_separately(["-rsocket", "-rio/nonblock"], <<~RUBY, timeout: 60)
+      begin
+        pairs = Array.new(32) { UNIXSocket.pair }
+        pairs.each {|socket, _| socket.nonblock = false }
+        start, start_in = IO.pipe
+        done_out, done = IO.pipe
+        # The data must come from another process: no thread in this one runs
+        # while it compacts.
+        writer = fork do
+          loop do
+            start.read(1)
+            pairs.each {|_, peer| peer.write('x'); sleep 0.001 }
+            done.write('x')
+          end
+        end
+
+        buffers = pairs.map { Queue.new }
+        readers = pairs.zip(buffers).map do |(socket, _), queue|
+          Thread.new { loop { socket.recv(500, 0, queue.pop) } }
+        end
+        readers.each {|reader| reader.report_on_exception = false }
+
+        assert_nothing_raised do
+          5.times do
+            strings = Array.new(200_000) { 'y' * 500 }
+            pinned = {}.compare_by_identity
+            _movable = strings.each_slice(20).map {|slice| pinned[slice[0]] = true; slice[10] }
+            buffers.each_with_index {|queue, i| queue << strings[60_000 + i * 2_000] }
+            strings = nil
+            sleep 0.01
+            start_in.write('x')
+            GC.compact
+            done_out.read(1)
+            readers.each {|reader| reader.join(0) }
+          end
+        end
+      ensure
+        if writer
+          begin
+            Process.kill(:KILL, writer)
+            Process.waitpid(writer)
+          rescue Errno::ESRCH, Errno::ECHILD
+          end
+        end
+        readers&.each {|reader| reader.kill; reader.join }
+        pairs&.each {|socks| socks.each(&:close) }
+        [start, start_in, done_out, done].each {|io| io&.close }
+      end
+    RUBY
+  end
 end if defined?(BasicSocket)

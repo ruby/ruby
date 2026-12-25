@@ -1,7 +1,6 @@
 # Parse built-in script and make rbinc file
 
 require 'json'
-require 'open3'
 require 'stringio'
 require_relative 'ruby_vm/helpers/c_escape'
 
@@ -184,11 +183,9 @@ def visit_node(source, root, name, locals, requires, bs, inlines)
 end
 
 def collect_builtins(dump_ast, file)
-  stdout, stderr, status = Open3.capture3(dump_ast, file)
-  unless status.success?
-    warn(stderr)
-    exit(1)
-  end
+  # Avoid Open3, whose threads can crash Cygwin's Ruby on Windows ARM64.
+  stdout = IO.popen([dump_ast, file], &:read)
+  exit(1) unless $?.success?
 
   # dump_ast reports byte offsets against the raw file bytes, so the source
   # must be read in binary mode; text mode would convert CRLF to LF on Windows

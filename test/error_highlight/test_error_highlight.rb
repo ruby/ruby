@@ -1712,6 +1712,21 @@ wrong number of arguments (given 1, expected 2) (ArgumentError)
     assert_equal expected_spot, actual_spot
   end
 
+  def test_spot_with_prism_gem_node
+    omit unless defined?(Ruby::Prism)
+
+    begin
+      require "prism"
+    rescue LoadError
+      omit "the prism gem is not available"
+    end
+
+    node = Prism.parse("foo.bar(1)\n").value.statements.body.first
+    spot = ErrorHighlight.spot(node).except(:script_lines)
+
+    assert_equal({ first_lineno: 1, first_column: 3, last_lineno: 1, last_column: 7, snippet: "foo.bar(1)\n" }, spot)
+  end
+
   module SingletonMethodWithSpacing
     LINENO = __LINE__ + 1
     def self . baz(x:)

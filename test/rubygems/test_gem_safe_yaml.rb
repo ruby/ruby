@@ -1509,6 +1509,27 @@ class TestGemSafeYAML < Gem::TestCase
     assert_equal ["x, y", "a, b", "z"], result["items"]
   end
 
+  def test_load_nested_flow_array
+    assert_equal [[["a"]]], yaml_load("items: [[[a]]]")["items"]
+    assert_equal [[[]]], yaml_load("items: [ [ [ ] ] ]")["items"]
+    assert_equal [["a", "b"], ["x]", [1, true]], "c"], yaml_load("items: [[a, b] , ['x]', ! [1, true]], c]")["items"]
+  end
+
+  def test_load_flow_array_with_brackets_inside_entries
+    # Psych rejects this.
+    result = Gem::YAMLSerializer.load("items: [http://[::1]:9292/, a[0]]")
+    assert_equal ["http://[::1]:9292/", "a[0]"], result["items"]
+  end
+
+  def test_load_nested_flow_array_in_linear_time
+    ["[", "! ["].each do |opening|
+      pre = ->(n) { "items: #{opening * (n / 500)}#{"a" * n}#{"]" * (n / 500)}\n" }
+      assert_linear_performance([1_000, 10_000, 100_000], rehearsal: 10, pre: pre) do |yaml|
+        Gem::YAMLSerializer.load(yaml)
+      end
+    end
+  end
+
   def test_load_flow_empty_array
     result = yaml_load("items: []")
     assert_equal [], result["items"]

@@ -74,6 +74,7 @@ command help for an example.
 
   def execute
     security_policy = options[:security_policy]
+    rejected = false
 
     get_all_gem_names.each do |name|
       dependency = Gem::Dependency.new name, options[:version]
@@ -107,7 +108,15 @@ command help for an example.
         end
       else
         basename = File.basename path, ".gem"
-        target_dir = File.expand_path basename, options[:target]
+
+        if [".", ".."].include?(basename)
+          alert_error "Cannot unpack '#{name}' because its file name doesn't give a directory name."
+          rejected = true
+          next
+        end
+
+        # Use the file name literally as the directory name
+        target_dir = File.expand_path "./#{basename}", options[:target]
 
         package = Gem::Package.new path, security_policy
         package.extract_files target_dir
@@ -115,6 +124,8 @@ command help for an example.
         say "Unpacked gem: '#{target_dir}'"
       end
     end
+
+    terminate_interaction 1 if rejected
   end
 
   ##

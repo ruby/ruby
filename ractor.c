@@ -656,6 +656,7 @@ cancel_single_ractor_mode(void)
     // enable multi-ractor mode
     RUBY_DEBUG_LOG("enable multi-ractor mode");
 
+    rb_gc_create_shareable_object_ids();
     ruby_single_main_ractor = NULL;
     rb_yjit_invalidate_single_ractor();
     rb_zjit_invalidate_single_ractor();
@@ -1626,6 +1627,7 @@ rb_obj_set_shareable_no_assert(VALUE obj)
     if (RB_OBJ_SHAREABLE_P(obj)) return;
 
     if (RB_TYPE_P(obj, T_STRING)) {
+        rb_str_prepare_ractor_shareable(obj);
         rb_enc_str_coderange(obj);
         rb_str_mark_shared_root(obj);
     }
@@ -2308,6 +2310,7 @@ make_shareable_check_shareable_freeze(VALUE obj, enum obj_traverse_iterator_resu
 }
 
 static int obj_refer_only_shareables_p(VALUE obj);
+static void shareable_object_id_create(VALUE obj);
 
 static enum obj_traverse_iterator_result
 make_shareable_check_shareable(VALUE obj, struct obj_traverse_data *data)
@@ -2353,38 +2356,51 @@ make_shareable_check_shareable(VALUE obj, struct obj_traverse_data *data)
         }
     }
 
-    switch (TYPE(obj)) {
-      case T_IMEMO:
+    if (RB_TYPE_P(obj, T_IMEMO)) {
         return traverse_skip;
-      case T_OBJECT:
-        {
-            // If a T_OBJECT is shared and has no free capacity, we can't safely store the object_id inline,
-            // as it would require to move the object content into an external buffer.
-            // This is only a problem for T_OBJECT, given other types have external fields and can do RCU.
-            // To avoid this issue, we proactively create the object_id.
-            shape_id_t shape_id = RBASIC_SHAPE_ID(obj);
-            attr_index_t capacity = RSHAPE_CAPACITY(shape_id);
-            attr_index_t free_capacity = capacity - RSHAPE_LEN(shape_id);
-            if (!rb_shape_has_object_id(shape_id) && capacity && !free_capacity) {
-                rb_obj_id(obj);
-            }
-        }
-        break;
-      default:
-        break;
     }
 
-    return make_shareable_check_shareable_freeze(obj, traverse_cont, data);
+    enum obj_traverse_iterator_result result = make_shareable_check_shareable_freeze(obj, traverse_cont, data);
+    // On a cycle, the lazy shareable check above marks objects whose ivars are still
+    // being iterated here, so they must have their object_id before the iteration starts.
+    if (result == traverse_cont) shareable_object_id_create(obj);
+    return result;
+}
+
+// Storing the id must not allocate a fields object for a zombie's obj: it would be
+// born in our objspace. It fits in a complex table or a free slot of the current fields.
+// TODO: a Bignum id would be allocated in our objspace and run the write barrier
+// against the zombie's page. Fixnum ids skip the write barrier.
+static bool
+zombie_object_id_fits_p(VALUE obj)
+{
+    shape_id_t shape_id = RBASIC_SHAPE_ID(obj);
+    if (rb_shape_has_object_id(shape_id) || rb_shape_complex_p(shape_id)) return true;
+
+    return !rb_shape_complex_p(rb_shape_transition_object_id(shape_id)) &&
+        RSHAPE_LEN(shape_id) < RSHAPE_CAPACITY(shape_id);
+}
+
+// Create the object_id while obj is still local, so a shareable T_OBJECT
+// never gains a field and object_id() can read the id without the VM lock.
+// With a single Ractor, cancel_single_ractor_mode creates it.
+static void
+shareable_object_id_create(VALUE obj)
+{
+    if (RB_BUILTIN_TYPE(obj) == T_OBJECT && rb_multi_ractor_p() &&
+        (!rb_objspace_foreign_object_p(obj) || zombie_object_id_fits_p(obj))) {
+        rb_obj_id(obj);
+    }
 }
 
 static enum obj_traverse_iterator_result
 mark_shareable(VALUE obj)
 {
-    if (RB_BUILTIN_TYPE(obj) == T_STRING) {
-        rb_str_make_independent(obj);
-    }
-    else if (RB_BUILTIN_TYPE(obj) == T_ARRAY) {
+    if (RB_BUILTIN_TYPE(obj) == T_ARRAY) {
         rb_ary_cancel_sharing(obj);
+    }
+    else {
+        shareable_object_id_create(obj);
     }
 
     rb_obj_set_shareable_no_assert(obj);
@@ -2474,6 +2490,12 @@ static enum obj_traverse_iterator_result
 shareable_p_enter(VALUE obj, struct obj_traverse_data *data)
 {
     if (RB_OBJ_SHAREABLE_P(obj)) {
+        return traverse_skip;
+    }
+    else if (imemo_type_p(obj, imemo_fields)) {
+        // Reached as a T_DATA's fields_obj when obj_traverse_reachable replays its GC
+        // marking. The fields were already visited via rb_ivar_foreach, and
+        // rb_obj_set_shareable_no_assert marks this imemo shareable with its owner.
         return traverse_skip;
     }
     else if (RB_TYPE_P(obj, T_CLASS)  ||
@@ -2986,7 +3008,7 @@ courier_capture(struct courier_build *b, VALUE obj)
     st_insert(b->c->seen, (st_data_t)obj, (st_data_t)(uintptr_t)(id + 1));
 
     /* Reject an unmovable object before anything is mutated. */
-    if (BUILTIN_TYPE(obj) == T_FILE && RFILE(obj)->fptr == NULL) {
+    if (!b->copy && BUILTIN_TYPE(obj) == T_FILE && RFILE(obj)->fptr == NULL) {
         rb_raise(rb_eRactorError, "can not move an uninitialized IO");
     }
 
@@ -3107,8 +3129,9 @@ courier_capture(struct courier_build *b, VALUE obj)
       }
 
       case T_FILE:
+        /* A dump hook's payload is not preflighted, so a copy can get here. */
+        if (b->copy) goto dump_hook;
       {
-        VM_ASSERT(!b->copy);   /* copy_courier_supported_p rejects it */
         /* Carry the whole fptr (fd included) by pointer; the source shell does not
          * close it.  fptr's VALUE members lose their root once the source is T_MOVED,
          * so capture them as ordinary child nodes, detached; rebuild writes them back. */
@@ -3166,7 +3189,8 @@ courier_capture(struct courier_build *b, VALUE obj)
             break;
         }
         /* fall through */
-      default: {
+      default:
+      dump_hook: {
         /* Copy has one more option: the object's own dump hook, which the preflight
          * already found.  Move has not, since it would have to take the source apart. */
         enum courier_hook hook = b->copy ? courier_hook_of(obj) : COURIER_HOOK_NONE;

@@ -5068,7 +5068,7 @@ Init_VM(void)
      *      thr = Thread.new { sleep 1; "Useful value" }
      *      thr.value #=> "Useful value"
      *
-     *	=== Thread initialization
+     *	== Thread initialization
      *
      *	In order to create new threads, Ruby provides ::new, ::start, and
      *	::fork. A block must be provided with each of these methods, otherwise
@@ -5078,7 +5078,7 @@ Init_VM(void)
      *	subclass will be ignored by ::start and ::fork. Otherwise, be sure to
      *	call super in your +initialize+ method.
      *
-     * 	=== Thread termination
+     * 	== Thread termination
      *
      * 	For terminating threads, Ruby provides a variety of ways to do this.
      *
@@ -5092,7 +5092,7 @@ Init_VM(void)
      *
      *	    thr.exit
      *
-     * 	=== Thread status
+     * 	== Thread status
      *
      * 	Ruby provides a few instance methods for querying the state of a given
      * 	thread. To get a string with the current thread's state use #status
@@ -5105,13 +5105,13 @@ Init_VM(void)
      *	You can also use #alive? to tell if the thread is running or sleeping,
      *	and #stop? if the thread is dead or sleeping.
      *
-     * 	=== Thread variables and scope
+     * 	== Thread variables and scope
      *
      * 	Since threads are created with blocks, the same rules apply to other
      * 	Ruby blocks for variable scope. Any local variables created within this
      * 	block are accessible to only this thread.
      *
-     * 	==== Fiber-local vs. Thread-local
+     * 	=== Fiber-local vs. Thread-local
      *
      *	Each fiber has its own bucket for Thread#[] storage. When you set a
      *	new fiber-local it is only accessible within this Fiber. To illustrate:
@@ -5149,7 +5149,7 @@ Init_VM(void)
      *  There is also #thread_variables to list all thread-locals, and
      *  #thread_variable? to check if a given thread-local exists.
      *
-     * 	=== Exception handling
+     * 	== Exception handling
      *
      *  When an unhandled exception is raised inside a thread, it will
      *  terminate. By default, this exception will not propagate to other
@@ -5170,7 +5170,7 @@ Init_VM(void)
      *	With the addition of the class method ::handle_interrupt, you can now
      *	handle exceptions asynchronously with threads.
      *
-     * 	=== Scheduling
+     * 	== Scheduling
      *
      * 	Ruby provides a few ways to support scheduling threads in your program.
      *

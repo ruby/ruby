@@ -102,6 +102,22 @@ class TestRange < Test::Unit::TestCase
     assert_raise(RangeError) { (0..).min {|a, b| a <=> b } }
   end
 
+  def test_first_with_saved_block
+    range_class = Class.new(Range) do
+      attr_reader :block
+
+      def each(&block)
+        @block = block
+        yield self.begin
+      end
+    end
+
+    range = range_class.new(1, 10)
+    assert_equal([1], range.first(3))
+    2.times { |i| range.block.call(100 + i) }
+    assert_raise(LocalJumpError) { range.block.call(102) }
+  end
+
   def test_max
     assert_equal(2, (1..2).max)
     assert_equal(nil, (2..1).max)
@@ -135,6 +151,22 @@ class TestRange < Test::Unit::TestCase
 
     assert_equal(Float::INFINITY, (1..Float::INFINITY).max)
     assert_nil((1..-Float::INFINITY).max)
+  end
+
+  def test_max_with_saved_block
+    range_class = Class.new(Range) do
+      attr_reader :block
+
+      def reverse_each(&block)
+        @block = block
+        yield self.end
+      end
+    end
+
+    range = range_class.new(1, 10)
+    assert_equal([10], range.max(3))
+    2.times { |i| range.block.call(100 + i) }
+    assert_raise(LocalJumpError) { range.block.call(102) }
   end
 
   def test_minmax

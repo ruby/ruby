@@ -284,10 +284,12 @@ rsock_sock_s_socketpair(int argc, VALUE *argv, VALUE klass)
  * Requests a connection to be made on the given +remote_sockaddr+. Returns 0 if
  * successful, otherwise an exception is raised.
  *
- * === Parameter
+ * Parameter:
+ *
  * * +remote_sockaddr+ - the +struct+ sockaddr contained in a string or Addrinfo object
  *
- * === Example:
+ * Example:
+ *
  *   # Pull down Google's web page
  *   require 'socket'
  *   include Socket::Constants
@@ -297,7 +299,8 @@ rsock_sock_s_socketpair(int argc, VALUE *argv, VALUE klass)
  *   socket.write( "GET / HTTP/1.0\r\n\r\n" )
  *   results = socket.read
  *
- * === Unix-based Exceptions
+ * <b>Unix-based Exceptions</b>
+ *
  * On unix-based systems the following system exceptions may be raised if
  * the call to _connect_ fails:
  * * Errno::EACCES - search permission is denied for a component of the prefix
@@ -353,7 +356,8 @@ rsock_sock_s_socketpair(int argc, VALUE *argv, VALUE klass)
  * * Errno::ENOTDIR - a component of the path prefix of the pathname in _sockaddr_
  *   is not a directory
  *
- * === Windows Exceptions
+ * <b>Windows Exceptions</b>
+ *
  * On Windows systems the following system exceptions may be raised if
  * the call to _connect_ fails:
  * * Errno::ENETDOWN - the network is down
@@ -384,9 +388,11 @@ rsock_sock_s_socketpair(int argc, VALUE *argv, VALUE klass)
  * * Errno::EACCES - the attempt to connect the datagram socket to the
  *   broadcast address failed
  *
- * === See
+ * See:
+ *
  * * connect manual pages on unix-based systems
  * * connect function in Microsoft's Winsock functions reference
+ *
  */
 static VALUE
 sock_connect(VALUE self, VALUE addr)
@@ -443,10 +449,12 @@ sock_connect_nonblock(VALUE sock, VALUE addr, VALUE ex)
  *
  * Binds to the given local address.
  *
- * === Parameter
+ * Parameter:
+ *
  * * +local_sockaddr+ - the +struct+ sockaddr contained in a string or an Addrinfo object
  *
- * === Example
+ * Example:
+ *
  *   require 'socket'
  *
  *   # use Addrinfo
@@ -460,7 +468,8 @@ sock_connect_nonblock(VALUE sock, VALUE addr, VALUE ex)
  *   sockaddr = Socket.pack_sockaddr_in( 2200, 'localhost' )
  *   socket.bind( sockaddr )
  *
- * === Unix-based Exceptions
+ * <b>Unix-based Exceptions</b>
+ *
  * On unix-based based systems the following system exceptions may be raised if
  * the call to _bind_ fails:
  * * Errno::EACCES - the specified _sockaddr_ is protected and the current
@@ -504,7 +513,8 @@ sock_connect_nonblock(VALUE sock, VALUE addr, VALUE ex)
  *   is not a directory
  * * Errno::EROFS - the name would reside on a read only filesystem
  *
- * === Windows Exceptions
+ * <b>Windows Exceptions</b>
+ *
  * On Windows systems the following system exceptions may be raised if
  * the call to _bind_ fails:
  * * Errno::ENETDOWN-- the network is down
@@ -519,9 +529,11 @@ sock_connect_nonblock(VALUE sock, VALUE addr, VALUE ex)
  * * Errno::ENOBUFS - no buffer space is available
  * * Errno::ENOTSOCK - the +socket+ argument does not refer to a socket
  *
- * === See
+ * See:
+ *
  * * bind manual pages on unix-based systems
  * * bind function in Microsoft's Winsock functions reference
+ *
  */
 static VALUE
 sock_bind(VALUE sock, VALUE addr)
@@ -545,10 +557,12 @@ sock_bind(VALUE sock, VALUE addr)
  * to _listen_ only applies if the +socket+ is of type SOCK_STREAM or
  * SOCK_SEQPACKET.
  *
- * === Parameter
+ * Parameter:
+ *
  * * +backlog+ - the maximum length of the queue for pending connections.
  *
- * === Example 1
+ * Example 1:
+ *
  *   require 'socket'
  *   include Socket::Constants
  *   socket = Socket.new( AF_INET, SOCK_STREAM, 0 )
@@ -556,13 +570,15 @@ sock_bind(VALUE sock, VALUE addr)
  *   socket.bind( sockaddr )
  *   socket.listen( 5 )
  *
- * === Example 2 (listening on an arbitrary port, unix-based systems only):
+ * Example 2 (listening on an arbitrary port, unix-based systems only):
+ *
  *   require 'socket'
  *   include Socket::Constants
  *   socket = Socket.new( AF_INET, SOCK_STREAM, 0 )
  *   socket.listen( 1 )
  *
- * === Unix-based Exceptions
+ * <b>Unix-based Exceptions</b>
+ *
  * On unix based systems the above will work because a new +sockaddr+ struct
  * is created on the address ADDR_ANY, for an arbitrary port number as handed
  * off by the kernel. It will not work on Windows, because Windows requires that
@@ -584,7 +600,8 @@ sock_bind(VALUE sock, VALUE addr)
  * * Errno::ENOBUFS - insufficient resources are available in the system to
  *   complete the call
  *
- * === Windows Exceptions
+ * <b>Windows Exceptions</b>
+ *
  * On Windows systems the following system exceptions may be raised if
  * the call to _listen_ fails:
  * * Errno::ENETDOWN - the network is down
@@ -603,9 +620,11 @@ sock_bind(VALUE sock, VALUE addr)
  * * Errno::EOPNOTSUPP - the referenced +socket+ is not a type that supports
  *   the _listen_ method
  *
- * === See
+ * See:
+ *
  * * listen manual pages on unix-based systems
  * * listen function in Microsoft's Winsock functions reference
+ *
  */
 VALUE
 rsock_sock_listen(VALUE sock, VALUE log)
@@ -631,11 +650,13 @@ rsock_sock_listen(VALUE sock, VALUE log)
  * received. The second element, _sender_addrinfo_, contains protocol-specific
  * address information of the sender.
  *
- * === Parameters
+ * Parameters:
+ *
  * * +maxlen+ - the maximum number of bytes to receive from the socket
  * * +flags+ - zero or more of the +MSG_+ options
  *
- * === Example
+ * Example:
+ *
  *   # In one file, start this first
  *   require 'socket'
  *   include Socket::Constants
@@ -658,7 +679,8 @@ rsock_sock_listen(VALUE sock, VALUE log)
  *   socket.puts "Watch this get cut short!"
  *   socket.close
  *
- * === Unix-based Exceptions
+ * <b>Unix-based Exceptions</b>
+ *
  * On unix-based based systems the following system exceptions may be raised if the
  * call to _recvfrom_ fails:
  * * Errno::EAGAIN - the +socket+ file descriptor is marked as O_NONBLOCK and no
@@ -687,7 +709,8 @@ rsock_sock_listen(VALUE sock, VALUE log)
  * * Errno::ETIMEDOUT - the connection timed out during connection establishment
  *   or due to a transmission timeout on an active connection
  *
- * === Windows Exceptions
+ * <b>Windows Exceptions</b>
+ *
  * On Windows systems the following system exceptions may be raised if
  * the call to _recvfrom_ fails:
  * * Errno::ENETDOWN - the network is down
@@ -790,7 +813,8 @@ sock_accept_nonblock(VALUE sock, VALUE ex)
  * file descriptor for the incoming connection, _client_socket_fd_,
  * and an Addrinfo, _client_addrinfo_.
  *
- * === Example
+ * Example:
+ *
  *   # In one script, start this first
  *   require 'socket'
  *   include Socket::Constants
@@ -817,8 +841,7 @@ sock_accept_nonblock(VALUE sock, VALUE ex)
  * Refer to Socket#accept for the exceptions that may be thrown if the call
  * to _sysaccept_ fails.
  *
- * === See
- * * Socket#accept
+ * See Socket#accept.
  */
 static VALUE
 sock_sysaccept(VALUE server)
@@ -1785,7 +1808,8 @@ VALUE socket_s_tcp_fast_fallback(VALUE self) {
  *
  * To control the setting on a per-method basis, use the fast_fallback keyword argument for each method.
  *
- * === Happy Eyeballs Version 2
+ * <b>Happy Eyeballs Version 2</b>
+ *
  * Happy Eyeballs Version 2 ({RFC 8305}[https://datatracker.ietf.org/doc/html/rfc8305])
  * is an algorithm designed to improve client socket connectivity.<br>
  * It aims for more reliable and efficient connections by performing hostname resolution
@@ -1827,7 +1851,7 @@ Init_socket(void)
      * Socket::Constants::AF_INET.  See Socket::Constants for the list of
      * constants.
      *
-     * === What's a socket?
+     * == What's a socket?
      *
      * Sockets are endpoints of a bidirectional communication channel.
      * Sockets can communicate within a process, between processes on the same
@@ -1859,7 +1883,7 @@ Init_socket(void)
      * *    a zero-length string which specifies INADDR_ANY
      * *    an integer (interpreted as binary address in host byte order).
      *
-     * === Quick start
+     * == Quick start
      *
      * Many of the classes, such as TCPSocket, UDPSocket or UNIXSocket,
      * ease the use of sockets comparatively to the equivalent C programming interface.
@@ -1900,7 +1924,7 @@ Init_socket(void)
      *
      *   s.close             # close socket when done
      *
-     * === Exception Handling
+     * == Exception Handling
      *
      * Ruby's Socket implementation raises exceptions based on the error
      * generated by the system dependent implementation.  This is why the
@@ -1909,7 +1933,7 @@ Init_socket(void)
      * particular exception is needed, please refer to the Unix manual pages or
      * the Windows WinSock reference.
      *
-     * === Convenience methods
+     * == Convenience methods
      *
      * Although the general way to create socket is Socket.new,
      * there are several methods of socket creation for most cases.
@@ -1923,7 +1947,7 @@ Init_socket(void)
      * UNIX server socket::
      *   Socket.unix_server_loop, UNIXServer.open
      *
-     * === Documentation by
+     * == Documentation by
      *
      * * Zach Dennis
      * * Sam Roberts

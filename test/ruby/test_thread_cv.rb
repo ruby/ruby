@@ -219,6 +219,29 @@ INPUT
     end
   end
 
+  def test_condvar_wait_relock_keeps_signal
+    assert_separately([], <<~'RUBY', timeout: 60)
+      trapped = 0
+      trap(:USR1) { trapped += 1 }
+      5.times do |i|
+        m = Thread::Mutex.new
+        cv = Thread::ConditionVariable.new
+        t = nil
+        m.synchronize do
+          t = Thread.new do
+            m.synchronize { cv.signal; sleep 0.05 } # unlocking wakes main, which finds m locked again
+            m.synchronize { sleep 0.05; Process.kill(:USR1, $$); sleep 0.1 }
+          end
+          cv.wait(m)
+        end
+        t.join
+        limit = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 1
+        sleep 0.01 while trapped <= i && Process.clock_gettime(Process::CLOCK_MONOTONIC) < limit
+        assert_equal i + 1, trapped, "trap handler did not run after cv.wait re-locked the mutex"
+      end
+    RUBY
+  end if Process.respond_to?(:kill) && Signal.list.key?("USR1")
+
   def test_condvar_fork
     mutex = Thread::Mutex.new
     condvar = Thread::ConditionVariable.new

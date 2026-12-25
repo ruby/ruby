@@ -10409,6 +10409,31 @@ compile_op_log(rb_iseq_t *iseq, LINK_ANCHOR *const ret, const NODE *const node, 
     return COMPILE_OK;
 }
 
+/* The keyword parameter names of an implicit super as a keyword list,
+ * each name once: repeated underscore-prefixed names share a local, and
+ * the keyword hash previously built for them had each key once. */
+static struct rb_callinfo_kwarg *
+zsuper_keywords(const ID *keyword_table, int kw_num)
+{
+    VALUE keywords_v;
+    VALUE *keywords = ALLOCV_N(VALUE, keywords_v, kw_num);
+    int len = 0;
+    for (int i = 0; i < kw_num; i++) {
+        VALUE sym = ID2SYM(keyword_table[i]);
+        int j;
+        for (j = 0; j < len && keywords[j] != sym; j++);
+        if (j == len) keywords[len++] = sym;
+    }
+
+    struct rb_callinfo_kwarg *kw_arg =
+        rb_xmalloc_mul_add(len, sizeof(VALUE), sizeof(struct rb_callinfo_kwarg));
+    kw_arg->references = 0;
+    kw_arg->keyword_len = len;
+    MEMCPY(kw_arg->keywords, keywords, VALUE, len);
+    ALLOCV_END(keywords_v);
+    return kw_arg;
+}
+
 static int
 compile_super(rb_iseq_t *iseq, LINK_ANCHOR *const ret, const NODE *const node, int popped, const enum node_type type)
 {
@@ -10501,7 +10526,18 @@ compile_super(rb_iseq_t *iseq, LINK_ANCHOR *const ret, const NODE *const node, i
             }
         }
 
-        if (flags.has_kw) { /* TODO: support keywords */
+        if (flags.has_kw && !flags.has_kwrest && !flags.has_rest && iseq_param_kw_num(local_body) > 0) {
+            /* Pass the keyword locals as literal keywords, as super(k:)
+             * does, so no keyword hash is allocated. */
+            int local_size = local_body->local_table_size;
+            keywords = zsuper_keywords(iseq_param_keyword_table(local_body), iseq_param_kw_num(local_body));
+            for (i = 0; i < keywords->keyword_len; ++i) {
+                ID id = SYM2ID(keywords->keywords[i]);
+                int idx = local_size - get_local_var_idx(liseq, id);
+                ADD_GETLOCAL(args, node, idx, lvar_level);
+            }
+        }
+        else if (flags.has_kw) {
             int local_size = local_body->local_table_size;
             argc++;
 

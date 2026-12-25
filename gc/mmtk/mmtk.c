@@ -404,17 +404,29 @@ rb_mmtk_vm_live_bytes(void)
     return 0;
 }
 
+/* Jobs can be pushed from several GC worker threads at the same time: obj_free
+ * packets push dfree jobs through rb_gc_impl_make_zombie while another worker
+ * pushes finalizer jobs through make_final_job. */
+static void
+push_final_job(struct objspace *objspace, struct MMTk_final_job *job)
+{
+    struct MMTk_final_job *prev;
+    do {
+        job->next = objspace->finalizer_jobs;
+        prev = RUBY_ATOMIC_PTR_CAS(objspace->finalizer_jobs, job->next, job);
+    } while (prev != job->next);
+}
+
 static void
 make_final_job(struct objspace *objspace, VALUE obj, VALUE table)
 {
     MMTK_ASSERT(RB_BUILTIN_TYPE(table) == T_ARRAY);
 
     struct MMTk_final_job *job = xmalloc(sizeof(struct MMTk_final_job));
-    job->next = objspace->finalizer_jobs;
     job->kind = MMTK_FINAL_JOB_FINALIZE;
     job->as.finalize.finalizer_array = table;
 
-    objspace->finalizer_jobs = job;
+    push_final_job(objspace, job);
 }
 
 static int
@@ -1547,11 +1559,7 @@ rb_gc_impl_make_zombie(void *objspace_ptr, VALUE obj, void (*dfree)(void *), voi
     job->as.dfree.func = dfree;
     job->as.dfree.data = data;
 
-    struct MMTk_final_job *prev;
-    do {
-        job->next = objspace->finalizer_jobs;
-        prev = RUBY_ATOMIC_PTR_CAS(objspace->finalizer_jobs, job->next, job);
-    } while (prev != job->next);
+    push_final_job(objspace, job);
 
     if (!ruby_free_at_exit_p()) {
         rb_postponed_job_trigger(objspace->finalizer_postponed_job);

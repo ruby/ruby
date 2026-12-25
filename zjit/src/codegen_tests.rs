@@ -11,6 +11,7 @@ use crate::options::{CallThreshold, disable_hir_opt, get_option, rb_zjit_prepare
 use crate::payload::IseqVersion;
 use crate::hir::tests::hir_build_tests::assert_contains_opcode;
 use crate::payload::*;
+use crate::stats::{Counter, counter_ptr};
 use insta::assert_snapshot;
 
 /// Run the Ruby fragment with the inliner enabled with the default inline
@@ -112,6 +113,7 @@ fn test_breakpoint_hir_codegen() {
         function.num_insns(),
         function.num_blocks(),
         0,
+        0,
     );
     let mut asm = Assembler::new();
     asm.new_block_without_id("test");
@@ -125,6 +127,42 @@ fn test_breakpoint_hir_codegen() {
 
     #[cfg(target_arch = "aarch64")]
     assert_eq!(cb.hexdump(), "00003ed4");
+}
+
+// The poison is only compiled in with runtime checks.
+#[cfg(feature = "runtime_checks")]
+#[test]
+fn test_push_c_frame_poisons_pc_of_pushed_frame() {
+    use super::{PC_POISON, PushFrameArgs, gen_push_frame};
+    use crate::backend::lir::{self, CFP, Opnd};
+    use crate::vm_frame::FrameLayout;
+
+    rb_zjit_prepare_options();
+
+    let mut asm = Assembler::new();
+    asm.new_block_without_id("test");
+    gen_push_frame(&mut asm, FrameLayout::for_cfunc(0), PushFrameArgs {
+        recv: Qnil.into(),
+        cme: std::ptr::null(),
+        frame_type: VM_FRAME_MAGIC_CFUNC | VM_FRAME_FLAG_CFRAME | VM_ENV_FLAG_LOCAL,
+        specval: VM_BLOCK_HANDLER_NONE.into(),
+        write_block_code: false,
+    });
+
+    let poison = Opnd::const_ptr(PC_POISON.unwrap());
+    let poisoned: Vec<Opnd> = asm.basic_blocks.iter()
+        .flat_map(|block| block.insns.iter())
+        .filter_map(|insn| match insn {
+            lir::Insn::Mov { dest, src } | lir::Insn::Store { dest, src } if *src == poison => Some(*dest),
+            _ => None,
+        })
+        .collect();
+
+    // gen_push_frame() runs while the CFP register points at the caller's frame, so the new frame
+    // is one control frame below the register. The caller's `cfp->pc` is at the register itself.
+    let frame_size = i32::try_from(std::mem::size_of::<rb_control_frame_t>()).unwrap();
+    let pc_offset = i32::try_from(std::mem::offset_of!(rb_control_frame_t, pc)).unwrap();
+    assert_eq!(vec![Opnd::mem(64, CFP, pc_offset - frame_size)], poisoned);
 }
 
 #[test]
@@ -213,6 +251,64 @@ fn test_function_stub_profiles_before_compiling() {
     // The following hit observes a completed profiling window and compiles.
     assert_eq!(VALUE::fixnum_from_usize(2), eval("zjit_profile_stub_entry(true)"));
     assert_eq!(1, get_or_create_iseq_payload(target_iseq).versions.len());
+}
+
+#[test]
+fn test_function_stub_exit_with_optional_keyword_bits_and_block() {
+    rb_zjit_prepare_options();
+    set_inline_threshold(0);
+    let num_profiles = get_option!(num_profiles);
+    let call_threshold = CallThreshold::from(num_profiles) + 2;
+    set_call_threshold(call_threshold);
+
+    // With a known receiver, the caller can compile a direct call without profiling the callee
+    // first. So, the first time the stub is hit it has to resume in the interpreter.
+    eval(&format!(r#"
+        def zjit_stub_fallback_kw_default = 2
+
+        class Integer
+          def zjit_stub_fallback_target(req, a = 10, b = 20, p1, p2, p3, p4, tail:, k: zjit_stub_fallback_kw_default, &blk)
+            [req, a, b, p1, p2, p3, p4, tail, k, blk.call]
+          end
+        end
+
+        def zjit_stub_fallback_entry(run)
+          1.zjit_stub_fallback_target(1, 4, 5, 6, 7, tail: 9) {{ 3 }} if run
+        end
+
+        i = 0
+        while i < {call_threshold}
+          zjit_stub_fallback_entry(false)
+          i += 1
+        end
+    "#));
+
+    let entry_iseq = get_method_iseq("self", "zjit_stub_fallback_entry");
+    let entry_payload = get_or_create_iseq_payload(entry_iseq);
+    let entry_version = unsafe { entry_payload.versions.last().unwrap().as_ref() };
+    assert_eq!(1, entry_version.outgoing.len(), "expected a JIT-to-JIT function stub");
+
+    let target_iseq = get_method_iseq("1", "zjit_stub_fallback_target");
+    assert!(get_or_create_iseq_payload(target_iseq).versions.is_empty());
+
+    // The post-positionals and the required keyword have to be spilled past both omitted
+    // positionals. With four post-positionals, the keyword bits and the block are passed on the
+    // native stack on both x86_64 and arm64, so the stub has to read them from there.
+    let call = "zjit_stub_fallback_entry(true)";
+    let expected = "[1, 10, 20, 4, 5, 6, 7, 9, 2, 3]";
+    assert_eq!(expected, inspect(call));
+    assert!(get_or_create_iseq_payload(target_iseq).versions.is_empty());
+
+    for _ in 0..num_profiles {
+        assert_eq!(expected, inspect(call));
+    }
+
+    // A version is recorded for a failed compile too, so check that this one succeeded. Then
+    // make the call once more so that it runs the compiled callee.
+    let target_payload = get_or_create_iseq_payload(target_iseq);
+    let target_version = unsafe { target_payload.versions.last().unwrap().as_ref() };
+    assert!(matches!(target_version.status, IseqStatus::Compiled(_)));
+    assert_eq!(expected, inspect(call));
 }
 
 #[test]
@@ -572,6 +668,61 @@ fn test_getlocal_after_eval() {
         test
         test
     "), @"2");
+}
+
+// Basic operator instructions fall back to a method call for receivers they aren't
+// specialized for, and that method can write to the caller's locals.
+#[test]
+fn test_getlocal_after_basic_op_calling_eval() {
+    assert_snapshot!(inspect("
+        class EvalOp
+          OPS = %i[+ - * == != < <= > >= & |]
+          OPS.each { |op| alias_method op, :eval; public op }
+        end
+
+        EvalOp::OPS.map do |op|
+          Object.class_eval <<~RUBY
+            def test(a, b)
+              y = 1
+              a #{op} b
+              y
+            end
+          RUBY
+          # Polymorphic receivers make the instruction use the generic send fallback
+          30.times do
+            test(1, 1)
+            test('', '') rescue nil
+          end
+          test(EvalOp.new, 'y = 2')
+        end
+    "), @"[2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2]");
+}
+
+// Same as above for the unary instructions, using a Binding since they can't pass a String to eval.
+#[test]
+fn test_getlocal_after_unary_basic_op_calling_binding() {
+    assert_snapshot!(inspect("
+        class BindingOp
+          OPS = %i[nil? length size empty? succ !]
+          OPS.each { |op| alias_method op, :binding; public op }
+        end
+
+        BindingOp::OPS.map do |op|
+          Object.class_eval <<~RUBY
+            def test(a)
+              y = 1
+              b = a.#{op}
+              y += 1
+              b.local_variable_get(:y) if Binding === b
+            end
+          RUBY
+          30.times do
+            test('a')
+            test([]) rescue nil
+          end
+          test(BindingOp.new)
+        end
+    "), @"[2, 2, 2, 2, 2, 2]");
 }
 
 #[test]
@@ -2843,7 +2994,7 @@ fn test_stub_hit_keeps_gc_enabled_only_for_uncompilable_callees() {
 // This test depends on how the GC paces lazy sweeping, so it may go flaky when that changes.
 // It only checks a performance property, so feel free to remove it then.
 #[test]
-fn test_constant_state_changed_disables_gc_only_to_patch() {
+fn test_constant_state_changed_keeps_gc_enabled() {
     set_call_threshold(100);
     assert_snapshot!(inspect(r#"
         def lazy_sweep_pending?
@@ -2870,11 +3021,72 @@ fn test_constant_state_changed_disables_gc_only_to_patch() {
         other.const_set(:HookTestPatched, 2)
         all_kept = [pending, GC.latest_gc_info(:state)]
 
-        # Patching the code that reads the constant takes the barrier, which disables the GC
+        # Patching the code that reads the constant keeps GC enabled
         pending = lazy_sweep_pending?
         Object.send(:remove_const, :HookTestPatched)
-        [nothing_to_patch, all_kept, [pending, GC.latest_gc_info(:state)]]
-    "#), @"[[true, :sweeping], [true, :sweeping], [true, :none]]");
+        patched = [pending, GC.latest_gc_info(:state)]
+        invalidated = begin
+          read_const
+        rescue NameError
+          true
+        end
+        [nothing_to_patch, all_kept, patched, invalidated]
+    "#), @"[[true, :sweeping], [true, :sweeping], [true, :sweeping], true]");
+}
+
+#[test]
+fn test_non_compiling_paths_keep_gc_enabled() {
+    set_inline_threshold(0);
+    set_call_threshold(4);
+    assert_snapshot!(inspect(r#"
+        def lazy_sweep_pending?
+          10.times do
+            100_000.times { "x" * 20 }
+            GC.start(immediate_sweep: false)
+            return true if GC.latest_gc_info(:state) == :sweeping
+          end
+          false
+        end
+
+        def compiled_callee(x) = x + 1
+        def call_compiled(run, x) = run ? compiled_callee(x) : nil
+        call_compiled(true, 1)
+        4.times { compiled_callee(1) }
+        5.times { call_compiled(false, 0) }
+
+        def unprofiled_callee(x) = x + 2
+        def call_unprofiled(run, x) = run ? unprofiled_callee(x) : nil
+        call_unprofiled(true, 1)
+        5.times { call_unprofiled(false, 0) }
+
+        def with_rescue(flag)
+          raise if flag
+          :ok
+        rescue
+          :rescued
+        end
+        5.times { with_rescue(false) }
+        3.times { with_rescue(true) }
+
+        def redefined_target = 1
+        def call_redefined = redefined_target
+        5.times { call_redefined }
+
+        p1 = lazy_sweep_pending?
+        r1 = [p1, call_compiled(true, 1), GC.latest_gc_info(:state)]
+
+        p2 = lazy_sweep_pending?
+        r2 = [p2, call_unprofiled(true, 1), GC.latest_gc_info(:state)]
+
+        p3 = lazy_sweep_pending?
+        r3 = [p3, with_rescue(true), GC.latest_gc_info(:state)]
+
+        p4 = lazy_sweep_pending?
+        def redefined_target = 2
+        r4 = [p4, GC.latest_gc_info(:state), call_redefined]
+
+        [r1, r2, r3, r4]
+    "#), @"[[true, 2, :sweeping], [true, 3, :sweeping], [true, :rescued, :sweeping], [true, :sweeping, 2]]");
 }
 
 #[test]
@@ -9023,6 +9235,210 @@ fn test_cref_freed_by_local_gc_of_another_ractor() {
 }
 
 #[test]
+fn test_hoisted_patch_point_exit_runs_skipped_code_once() {
+    eval("
+        FLAG = :old
+
+        class HoistedPatchPointTest
+          attr_reader :increments
+
+          def initialize = @increments = 0
+
+          def set_flag(value)
+            Object.send(:remove_const, :FLAG)
+            Object.const_set(:FLAG, value)
+          end
+
+          # `set_flag` is inlined, and its call to `const_set` ends the PatchPoint span. So,
+          # `FLAG`'s PatchPoint is hoisted from just before the read of `FLAG` into `set_flag`'s
+          # inlined frame, right after that call, putting it ahead of `@increments += 1`. This test
+          # passes without the hoist as well, so `test_hoisted_patch_point_moves_above_skipped_code`
+          # asserts that placement in the HIR.
+          def test(value)
+            set_flag(value)
+            @increments += 1
+            FLAG
+          end
+        end
+
+        $obj = HoistedPatchPointTest.new
+        $obj.test(:old)
+    ");
+
+    // Run the compiled `test` once. The inlined `set_flag` reassigns `FLAG`, which invalidates
+    // `FLAG`'s PatchPoint while `test` is still running. So, when the call to `const_set` returns,
+    // `test` leaves the compiled code through that PatchPoint, still inside `set_flag`'s inlined
+    // frame, and the interpreter runs the rest of both methods.
+    let flag_exits = || crate::state::ZJITState::get_counters().exit_patchpoint_stable_constant_names;
+    let exits_before = flag_exits();
+    let result = assert_compiles_allowing_exits("
+        increments_before = $obj.increments
+        flag = $obj.test(:new)
+        [flag, $obj.increments - increments_before]
+    ");
+    let exits = flag_exits() - exits_before;
+
+    // Verify the call did take the PatchPoint's exit.
+    assert_eq!(1, exits, "expected test to take FLAG's PatchPoint exit");
+
+    // Verify the call returned the new `FLAG`, and `@increments += 1` ran exactly once. The exit
+    // comes before the compiled increment, so the interpreter has to run it.
+    assert_snapshot!(result, @"[:new, 1]");
+}
+
+#[test]
+fn test_elided_nested_inline_frames_patch_point_reexecutes_send() {
+    with_inlining(|| {
+        // With max_versions == 1, invalidating `FLAG` can't trigger a recompile of `test`,
+        // so the next call takes the PatchPoint's side exit.
+        let old_max_versions = get_option!(max_versions);
+        set_max_versions(1);
+        eval("
+            FLAG = false
+            def inner(x) = FLAG ? x : 0
+            def outer(x) = inner(x)
+            def test(a, x) = outer(x) + a
+            test(1, 5)
+            test(1, 5)
+            test(1, 5)
+        ");
+        let flag_exits = || crate::state::ZJITState::get_counters().exit_patchpoint_stable_constant_names;
+        let exits_before = flag_exits();
+        let result = assert_compiles_allowing_exits("
+            before = test(1, 5)
+            Object.send(:remove_const, :FLAG)
+            FLAG = true
+
+            # This call takes FLAG's `PatchPoint` exit. The `+ a` in `test` only runs if the exit
+            # resumes `test` before its call to `outer`.
+            [before, test(1, 5)]
+        ");
+        let exits = flag_exits() - exits_before;
+        set_max_versions(old_max_versions);
+
+        assert_snapshot!(result, @"[1, 6]");
+        assert_eq!(1, exits, "expected the second call of test to take FLAG's PatchPoint exit");
+    });
+}
+
+#[test]
+fn test_elided_inline_frame_patch_point_exits_into_kept_inline_frame() {
+    with_inlining(|| {
+        // With max_versions == 1, invalidating `FLAG` can't trigger a recompile of `test`,
+        // so the next call takes the PatchPoint's side exit.
+        let old_max_versions = get_option!(max_versions);
+        set_max_versions(1);
+
+        // `inner`'s frame is elided, but `outer`'s is kept, and the call to `concat` before
+        // `inner`'s `PatchPoint` could invalidate it. That keeps the `PatchPoint` in `outer`'s
+        // frame, so the exit lands inside `outer`'s inlined frame, after the call to `concat`.
+        eval("
+            FLAG = false
+            $log = []
+            def inner = FLAG ? 10 : 20
+            def outer(x) = $log.concat([x]).size + inner
+            def test(x) = outer(x)
+            test(1)
+            test(1)
+            test(1)
+        ");
+        let flag_exits = || crate::state::ZJITState::get_counters().exit_patchpoint_stable_constant_names;
+        let exits_before = flag_exits();
+        let result = assert_compiles_allowing_exits("
+            $log = []
+            before = test(1)
+            Object.send(:remove_const, :FLAG)
+            FLAG = true
+
+            # If the exit re-executed the call to `concat`, `$log` would end up with three elements.
+            [before, test(1), $log]
+        ");
+        let exits = flag_exits() - exits_before;
+        set_max_versions(old_max_versions);
+
+        assert_snapshot!(result, @"[21, 12, [1, 1]]");
+        assert_eq!(1, exits, "expected the second call of test to take FLAG's PatchPoint exit");
+    });
+}
+
+#[test]
+fn test_hoisted_caller_patch_point_exits_into_callee_frame() {
+    with_inlining(|| {
+        // With max_versions == 1, invalidating `FLAG2` can't trigger a recompile of `test`,
+        // so the next call takes the PatchPoint's side exit.
+        let old_max_versions = get_option!(max_versions);
+        set_max_versions(1);
+
+        // `$log << x` ends the span inside `inner`, so the NoEPEscape PatchPoint right after it
+        // starts a new one with `inner`'s FrameState. `FLAG2`'s PatchPoint in `test` hoists
+        // across PopInlineFrame into that span and adopts `inner`'s FrameState.
+        eval("
+            FLAG = 10
+            FLAG2 = 20
+            $log = []
+            def inner(x) = ($log << x; FLAG)
+            def test(x) = inner(x) + FLAG2
+            test(1)
+            test(1)
+            test(1)
+        ");
+        let flag_exits = || crate::state::ZJITState::get_counters().exit_patchpoint_stable_constant_names;
+        let exits_before = flag_exits();
+        let result = assert_compiles_allowing_exits("
+            $log = []
+            before = test(1)
+            Object.send(:remove_const, :FLAG2)
+            FLAG2 = 30
+
+            # Taking `FLAG2`'s exit resumes inside `inner` after `$log << x`, returns
+            # `FLAG` to `test`, and adds the new `FLAG2`.
+            [before, test(2), $log]
+        ");
+        let exits = flag_exits() - exits_before;
+        set_max_versions(old_max_versions);
+
+        assert_snapshot!(result, @"[30, 40, [1, 2]]");
+        assert_eq!(1, exits, "expected the second call of test to take FLAG2's PatchPoint exit");
+    });
+}
+
+#[test]
+fn test_hoisted_patch_point_uses_inline_frame_exit_state() {
+    with_inlining(|| {
+        // With max_versions == 1, redefining `inner_reply` can't trigger a recompile of
+        // `call_kw`, so the next call takes the PatchPoint's side exit.
+        let old_max_versions = get_option!(max_versions);
+        set_max_versions(1);
+
+        // Building the keyword hash for `leaf` ends the span, so `leaf`'s `PushInlineFrame`
+        // starts a new one and `inner_reply`'s `PatchPoint` is hoisted to just before the push.
+        // It exits with the push's `exit_state`, which describes the original send. That has
+        // `x` and `y` on the stack, not the hash they were packed into, and `:prefix` below the
+        // receiver.
+        eval("
+            def inner_reply(h) = h
+            def leaf(h) = inner_reply(h)
+            def call_kw(x, y) = [:prefix, leaf(a: x, b: y)]
+
+            call_kw(1, 2)
+            call_kw(1, 2)
+            call_kw(1, 2)
+        ");
+        let method_exits = || crate::state::ZJITState::get_counters().exit_patchpoint_method_redefined;
+        let exits_before = method_exits();
+        let result = assert_compiles_allowing_exits("
+            def inner_reply(h) = [:changed, h]
+            call_kw(11, 22)
+        ");
+        let exits = method_exits() - exits_before;
+        set_max_versions(old_max_versions);
+
+        assert_snapshot!(result, @"[:prefix, [:changed, {a: 11, b: 22}]]");
+        assert_eq!(1, exits, "expected call_kw to take inner_reply's PatchPoint exit");
+    });
+}
+
+#[test]
 fn test_dupn() {
     eval("
         def test(array) = (array[1, 2] ||= :rhs)
@@ -10505,6 +10921,154 @@ fn test_stack_overflow() {
 }
 
 #[test]
+fn test_stack_overflow_in_nested_inline_frames() {
+    let result = with_inlining(|| assert_inlines_allowing_exits("
+        def so_leaf(n) = n.zero? ? 0 : so_recurse(n - 1)
+        def so_middle(n) = so_leaf(n)
+        def so_recurse(n) = so_middle(n) + 1
+        so_recurse(2); so_recurse(2); so_recurse(2)
+        depth = 0
+        begin
+          depth = so_recurse(depth + 100) while true
+        rescue SystemStackError
+        end
+        [so_recurse(depth) == depth + 1, depth > 1000]
+    "));
+    assert_snapshot!(result, @"[true, true]");
+}
+
+#[test]
+fn test_stack_overflow_at_method_entry() {
+    let result = with_rubyvm(|| {
+        let before = crate::state::ZJITState::get_counters().exit_stackoverflow;
+        let out = assert_compiles_allowing_exits(r#"
+            eval "def so_big(x)\n#{(0...50).map { |i| "l#{i} = x\n" }.join}l0\nend"
+            pad = (0...20).map { |i| "_l#{i} = 0\n" }.join
+
+            def so_opt(n, a = 10, b = a + 20)
+              extra = n if n > 0
+              return [a, b, extra] if n == 0
+              so_big(n)
+            end
+            eval "def so_opt_interp(n, *args)\n#{pad}n == 0 ? __send__(:so_opt, 0, *args) : so_opt_interp(n - 1, *args)\nend"
+            eval "def so_opt_jit0(n)\n#{pad}n == 0 ? so_opt(0) : so_opt_jit0(n - 1)\nend"
+            eval "def so_opt_jit1(n)\n#{pad}n == 0 ? so_opt(0, 7) : so_opt_jit1(n - 1)\nend"
+            eval "def so_opt_jit2(n)\n#{pad}n == 0 ? so_opt(0, 7, 8) : so_opt_jit2(n - 1)\nend"
+
+            def so_many(n, a1, a2, a3, a4, a5, a6, a7, a8, a9) = n == 0 ? [a1, a2, a3, a4, a5, a6, a7, a8, a9] : so_big(n)
+            eval "def so_many_drv(n)\n#{pad}n == 0 ? so_many(0, 1, 2, 3, 4, 5, 6, 7, 8, 9) : so_many_drv(n - 1)\nend"
+
+            def so_kw(n, a = 10, post, k1:, k2: 20, k3: k2 + 3) = n == 0 ? [a, post, k1, k2, k3] : so_big(n)
+            eval "def so_kw_drv0(n)\n#{pad}n == 0 ? so_kw(0, 99, k1: 5) : so_kw_drv0(n - 1)\nend"
+            eval "def so_kw_drv1(n)\n#{pad}n == 0 ? so_kw(0, 11, 99, k1: 5, k2: 30) : so_kw_drv1(n - 1)\nend"
+
+            $so_fwd_big = false
+            def so_fwd_sink(a, b, c: 3) = [a, b, c]
+            def so_fwd_wrap(...)
+              extra = nil
+              return so_big(1) if $so_fwd_big
+              [so_fwd_sink(...), extra]
+            end
+            eval "def so_fwd_drv(n)\n#{pad}n == 0 ? so_fwd_wrap(10, 20, c: 30) : so_fwd_drv(n - 1)\nend"
+
+            def so_ep(n, a, b, do_escape)
+              proc { [a, b] } if do_escape
+              return [a, b] if n == 0
+              so_big(n)
+            end
+            eval "def so_ep_drv(n)\n#{pad}n == 0 ? so_ep(0, 42, 99, false) : so_ep_drv(n - 1)\nend"
+
+            def so_dead(n, dead1, dead2, live)
+              dead1 = 777
+              return [dead1, live] if n == 0
+              so_big(n)
+            end
+            eval "def so_dead_drv(n)\n#{pad}n == 0 ? so_dead(0, :x, :y, 55) : so_dead_drv(n - 1)\nend"
+
+            $so_fwd_big = true
+            3.times { so_fwd_wrap(1, 2) }
+            $so_fwd_big = false
+            so_ep(1, 1, 2, true)
+            3.times do
+              so_opt(1); so_opt(0); so_opt(0, 7); so_opt(0, 7, 8)
+              so_opt_interp(2); so_opt_interp(2, 7); so_opt_interp(2, 7, 8)
+              so_opt_jit0(2); so_opt_jit1(2); so_opt_jit2(2)
+              so_many(1, 1, 2, 3, 4, 5, 6, 7, 8, 9); so_many_drv(2)
+              so_kw(1, 99, k1: 5); so_kw_drv0(2); so_kw_drv1(2)
+              so_fwd_drv(2)
+              so_ep(1, 1, 2, false); so_ep_drv(2)
+              so_dead(1, :x, :y, 55); so_dead_drv(2)
+            end
+
+            def so_probe(expected)
+              lo, hi = 0, 1
+              loop do
+                raise unless yield(hi) == expected
+                lo, hi = hi, hi * 2
+              rescue SystemStackError
+                break
+              end
+              while hi - lo > 1
+                mid = (lo + hi) / 2
+                begin
+                  raise unless yield(mid) == expected
+                  lo = mid
+                rescue SystemStackError
+                  hi = mid
+                end
+              end
+              d = lo - 5
+              while d <= lo
+                return false unless yield(d) == expected
+                d += 1
+              end
+              true
+            end
+
+            [
+              so_probe([10, 30, nil]) { |n| so_opt_interp(n) },
+              so_probe([7, 27, nil]) { |n| so_opt_interp(n, 7) },
+              so_probe([7, 8, nil]) { |n| so_opt_interp(n, 7, 8) },
+              so_probe([10, 30, nil]) { |n| so_opt_jit0(n) },
+              so_probe([7, 27, nil]) { |n| so_opt_jit1(n) },
+              so_probe([7, 8, nil]) { |n| so_opt_jit2(n) },
+              so_probe([1, 2, 3, 4, 5, 6, 7, 8, 9]) { |n| so_many_drv(n) },
+              so_probe([10, 99, 5, 20, 23]) { |n| so_kw_drv0(n) },
+              so_probe([11, 99, 5, 30, 33]) { |n| so_kw_drv1(n) },
+              so_probe([[10, 20, 30], nil]) { |n| so_fwd_drv(n) },
+              so_probe([42, 99]) { |n| so_ep_drv(n) },
+              so_probe([777, 55]) { |n| so_dead_drv(n) },
+            ].all?
+        "#);
+        assert!(crate::state::ZJITState::get_counters().exit_stackoverflow > before);
+        out
+    });
+    assert_snapshot!(result, @"true");
+}
+
+#[test]
+fn test_leaf_method_has_no_stack_overflow_check() {
+    with_rubyvm(|| {
+        eval("
+            def so_leaf_only(x) = x + 1
+            def so_non_leaf(x) = so_leaf_only(x)
+            so_non_leaf(1); so_non_leaf(2)
+        ");
+        let leaf_iseq = get_method_iseq("self", "so_leaf_only");
+        unsafe { crate::cruby::rb_zjit_profile_disable(leaf_iseq) };
+        let mut leaf_fn = iseq_to_hir(leaf_iseq).unwrap();
+        leaf_fn.optimize();
+        assert_eq!(leaf_fn.max_stack_overflow_bytes(), 0);
+
+        let caller_iseq = get_method_iseq("self", "so_non_leaf");
+        unsafe { crate::cruby::rb_zjit_profile_disable(caller_iseq) };
+        let mut caller_fn = iseq_to_hir(caller_iseq).unwrap();
+        caller_fn.optimize();
+        assert!(caller_fn.max_stack_overflow_bytes() > 0);
+    });
+}
+
+#[test]
 fn test_invokeblock() {
     eval("
         def test
@@ -10761,6 +11325,37 @@ fn test_singleton_class_invalidation_retracks_for_other_iseq() {
 }
 
 #[test]
+fn test_singleton_class_invalidation_extend() {
+    // First, have ZJIT compile `test`.
+    eval("
+        module PushOverride
+          def push(x) = super(x * 1000)
+        end
+
+        def maybe_extend(arr, extend)
+          arr.extend(PushOverride) if extend
+          1
+        end
+
+        def test(extend)
+          arr = []
+          val = maybe_extend(arr, extend)
+          arr.push(val)
+          arr[0]
+        end
+
+        test(false)
+        test(false)
+    ");
+
+    // Extending one array creates its singleton class and changes method lookup for that
+    // object only. Array#push itself is untouched, so its CME shouldn't be invalidated.
+    let cme_invalidations_before = unsafe { *counter_ptr(Counter::invalidation_event_count_cme) };
+    assert_snapshot!(inspect("test(true)"), @"1000");
+    assert_eq!(cme_invalidations_before, unsafe { *counter_ptr(Counter::invalidation_event_count_cme) }, "extend should not invalidate CMEs");
+}
+
+#[test]
 fn test_is_a_string_special_case() {
     assert_snapshot!(inspect(r#"
         def test(x)
@@ -10995,6 +11590,30 @@ fn test_keep_version_invalidated_after_code_region_is_full() {
     assert_eq!(payload.versions.len(), 1);
     assert!(matches!(unsafe { payload.versions.last().unwrap().as_ref() }.status, IseqStatus::Compiled(_)));
     assert_snapshot!(inspect("[test, test]"), @"[2, 2]");
+}
+
+#[test]
+fn test_patch_compiled_stub_when_code_region_is_full() {
+    set_inline_threshold(0);
+    set_call_threshold(2);
+    eval("
+        def callee(x) = x + 1
+        def kaller(run, x) = run ? callee(x) : nil
+        kaller(true, 1)
+        callee(1)
+        3.times { kaller(false, 0) }
+    ");
+    set_mem_bytes(crate::stats::total_mem_bytes());
+    eval("
+        def other = 1
+        other; other
+    ");
+    assert!(crate::state::ZJITState::get_code_block().has_dropped_bytes());
+
+    assert_snapshot!(inspect("[kaller(true, 1), kaller(true, 2)]"), @"[2, 3]");
+    let payload = get_or_create_iseq_payload(get_method_iseq("self", "callee"));
+    let version = unsafe { payload.versions.last().unwrap().as_ref() };
+    assert_eq!(version.incoming.len(), 1);
 }
 
 #[test]
@@ -12709,4 +13328,185 @@ fn test_spilled_vreg_parallel_copy_cycle() {
         test(1, 2, 3, 4)
         [test(1, 2, 3, 1), test(1, 2, 3, 2), test(1, 2, 3, 5)]
     "#), @"[[2, 3, 1], [3, 1, 2], [3, 1, 2]]");
+}
+
+#[test]
+fn test_shared_class_eval_iseq_immediate_self() {
+    assert_snapshot!(inspect(r#"
+        class A; end
+        [A, Integer].each do |klass|
+          klass.class_eval do
+            def foo = @x
+          end
+        end
+        a = A.new
+        a.instance_variable_set(:@x, 42)
+        [a.foo, a.foo, a.foo, 1.foo]
+    "#), @"[42, 42, 42, nil]");
+}
+
+#[test]
+fn test_rebound_class_eval_iseq_after_compile_immediate_self() {
+    assert_snapshot!(inspect(r#"
+        class A; end
+        define_foo = proc do |klass|
+          klass.class_eval do
+            def foo = @x
+          end
+        end
+        define_foo.call(A)
+        a = A.new
+        a.instance_variable_set(:@x, 42)
+        r = [a.foo, a.foo, a.foo]
+        define_foo.call(Integer)
+        r << 1.foo
+    "#), @"[42, 42, 42, nil]");
+}
+
+#[test]
+fn test_aliased_object_method_immediate_self() {
+    assert_snapshot!(inspect(r#"
+        class Object
+          def foo_obj = @x
+        end
+        class A
+          alias_method :bar_obj, :foo_obj
+        end
+        a = A.new
+        a.instance_variable_set(:@x, 42)
+        [a.bar_obj, a.bar_obj, a.bar_obj, 1.foo_obj]
+    "#), @"[42, 42, 42, nil]");
+}
+
+#[test]
+fn test_defined_module_method_immediate_self() {
+    assert_snapshot!(inspect(r#"
+        module M
+          def foo_mod = @x
+        end
+        class A
+          define_method(:bar_mod, M.instance_method(:foo_mod))
+        end
+        class Integer
+          include M
+        end
+        a = A.new
+        a.instance_variable_set(:@x, 42)
+        [a.bar_mod, a.bar_mod, a.bar_mod, 1.foo_mod]
+    "#), @"[42, 42, 42, nil]");
+}
+
+#[test]
+fn test_rebound_class_body_iseq_immediate_self() {
+    assert_snapshot!(inspect(r#"
+        i = 0
+        r = nil
+        while i < 2
+          Object.send(:remove_const, :ReboundClassBody) if Object.const_defined?(:ReboundClassBody)
+          ReboundClassBody = i == 0 ? Class.new : Integer
+          class ReboundClassBody
+            def foo_rebound_body = @x
+          end
+          if i == 0
+            a = ReboundClassBody.new
+            a.instance_variable_set(:@x, 42)
+            r = [a.foo_rebound_body, a.foo_rebound_body, a.foo_rebound_body]
+          end
+          i += 1
+        end
+        r << 1.foo_rebound_body
+    "#), @"[42, 42, 42, nil]");
+}
+
+#[test]
+fn test_rebound_iseq_eval_immediate_self() {
+    assert_snapshot!(inspect(r#"
+        iseq = RubyVM::InstructionSequence.compile("class ReboundIseqEval; def foo_iseq_eval = @x; end")
+        ReboundIseqEval = Class.new
+        iseq.eval
+        a = ReboundIseqEval.new
+        a.instance_variable_set(:@x, 42)
+        r = [a.foo_iseq_eval, a.foo_iseq_eval, a.foo_iseq_eval]
+        Object.send(:remove_const, :ReboundIseqEval)
+        ReboundIseqEval = Integer
+        iseq.eval
+        r << 1.foo_iseq_eval
+    "#), @"[42, 42, 42, nil]");
+}
+
+#[test]
+fn test_method_throw_return_in_rescue() {
+    with_inlining(|| {
+        ensure_rubyvm();
+        let counters = crate::state::ZJITState::get_counters();
+        eval("
+            def inner(x)
+              return x + 1 if x
+              0
+            rescue StandardError
+              :rescued
+            end
+            def caller_m(x) = inner(x) + 10
+            def with_pending(prefix)
+              [prefix, (begin; return yield(:a, :b); rescue; :fallback; end)]
+            end
+            def caller_pending(prefix)
+              with_pending(prefix) { |a, b| [a, b] }
+            end
+            inner(1); inner(1)
+            caller_m(1); caller_m(1)
+            caller_pending(:p); caller_pending(:p)
+        ");
+        let throw_count_before = counters.throw_count;
+        assert_snapshot!(assert_compiles("
+            [inner(2), inner(nil), caller_m(2), caller_pending(:p)]
+        "), @"[3, 0, 13, [:a, :b]]");
+        assert_eq!(counters.throw_count, throw_count_before);
+        assert_snapshot!(assert_compiles_allowing_exits("
+            with_pending(:p) { raise }
+        "), @"[:p, :fallback]");
+    });
+}
+
+#[test]
+fn test_method_throw_return_in_rescue_with_ensure() {
+    with_inlining(|| {
+        eval("
+            def test(x, log)
+              return x if x
+              nil
+            rescue StandardError
+              :rescued
+            ensure
+              log << :ensured
+            end
+            test(1, []); test(1, [])
+        ");
+        assert_snapshot!(assert_compiles_allowing_exits("
+            log = []; [test(42, log), log]
+        "), @"[42, [:ensured]]");
+    });
+}
+
+#[test]
+fn test_method_throw_return_in_rescue_fires_tracepoint() {
+    assert_snapshot!(inspect(r#"
+        events = []
+        tp = TracePoint.new(:return) { |t| events << [t.method_id, t.return_value] if t.method_id == :foo }
+        def foo(p)
+          return p.call
+        rescue => e
+          "caught:#{e.message}"
+        end
+        noop = proc { :ok }
+        enabler = proc { tp.enable; :ok }
+        foo(noop)
+        foo(noop)
+        r1 = foo(enabler)
+        tp.disable
+        r2 = tp.enable { foo(noop) }
+        boom_tp = TracePoint.new(:return) { |t| if t.method_id == :foo; t.disable; raise "boom"; end }
+        r3 = boom_tp.enable { begin; foo(noop); rescue => e; "outer:#{e.message}"; end }
+        [r1, r2, r3, events]
+    "#), @r#"[:ok, :ok, "outer:boom", [[:foo, :ok], [:foo, :ok]]]"#);
 }

@@ -580,7 +580,7 @@ rb_obj_dup_setup(VALUE obj, VALUE dup)
  *  behavior will be documented under the #+initialize_copy+ method of
  *  the class.
  *
- *  === on dup vs clone
+ *  <b>On dup vs clone</b>
  *
  *  In general, #clone and #dup may have different semantics in
  *  descendant classes. While #clone is used to duplicate an object,
@@ -4287,7 +4287,7 @@ rb_f_loop_size(VALUE self, VALUE args, VALUE eobj)
  *        end
  *      end
  *
- *  === What's Here
+ *  == What's Here
  *
  *  These are the methods defined for \BasicObject:
  *

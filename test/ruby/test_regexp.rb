@@ -150,6 +150,27 @@ class TestRegexp < Test::Unit::TestCase
     end
   end
 
+  def test_to_s_too_many_open_parentheses_in_wide_char
+    # to_s counts more open groups here than the pattern has
+    src = "[[:#{'a' * 30}:](?x)]#" + "(" * 300
+    [Encoding::UTF_8, Encoding::UTF_16LE, Encoding::UTF_16BE, Encoding::UTF_32LE, Encoding::UTF_32BE].each do |enc|
+      re = EnvUtil.suppress_warning { Regexp.new(src.encode(enc)) }
+      assert_raise_with_message(RegexpError, /too many open parentheses/, enc.name) { re.to_s }
+    end
+  end
+
+  def test_to_s_parentheses_in_group_name
+    sources = ["(?<a" + "(" * 200 + ">)", "(?'a" + "(" * 200 + "')",
+               "(?<=i:abc)", "(?<!i:abc)"]
+    [Encoding::UTF_16LE, Encoding::UTF_16BE,
+     Encoding::UTF_32LE, Encoding::UTF_32BE].each do |enc|
+      sources.each do |src|
+        re = Regexp.new(src.encode(enc))
+        assert_equal("(?-mix:#{src})".encode(enc), re.to_s, enc.name)
+      end
+    end
+  end
+
   def test_to_s_under_gc_compact_stress
     EnvUtil.under_gc_compact_stress do
       str = "abcd\u3042"
@@ -1247,6 +1268,27 @@ class TestRegexp < Test::Unit::TestCase
     # the replace happened in the other match only if it is still running
     omit "the other match finished first" unless in_match.()
     assert_raise_with_message(RuntimeError, /string modified/) { th.join }
+  end
+
+  # Threads of non-main Ractors are M:N: after a thread switch in the match,
+  # the thread may resume on another native thread, possibly after the first
+  # one exited.  The state of the match must not be in its thread-locals.
+  def test_match_thread_switch_in_ractors
+    assert_ractor("#{<<~"begin;"}\n#{<<~'end;'}", args: [{"RUBY_THREAD_TIMESLICE" => "1"}], timeout: 60)
+    begin;
+      Warning[:experimental] = false
+      s = ("a" * 2000 + "-" * 1000).freeze
+      5.times do
+        rs = Array.new(4) do
+          Ractor.new(s) do |s|
+            Array.new(4) {
+              Thread.new { Array.new(5) { /(\w)\1*\d/.match?(s) } }
+            }.flat_map(&:value)
+          end
+        end
+        rs.each { |r| assert_equal([false] * 20, r.value) }
+      end
+    end;
   end
 
   def test_eqq
@@ -2639,6 +2681,29 @@ class TestRegexp < Test::Unit::TestCase
     assert_equal(0, /x\u2c65/i =~ "x\u023a")
     assert_equal(0, /\u2c65\u2c65\u2c65\u2c65\z/i =~ "\u023a" * 4)
     assert_equal(0, /kkkk\z/i =~ "\u212a" * 4)
+  end
+
+  def test_ignorecase_multi_char_fold_length_estimate
+    assert_equal(0, /k\u0390\z/i =~ "k\u0390")
+    assert_equal(1, /k\u0390\z/i =~ "x\u212a\u0390")
+    assert_equal(0, /k\u0390\Z/i =~ "k\u0390\n")
+    assert_equal(0, /\u023e\u0390\z/i =~ "\u023e\u0390")
+    assert_equal(0, /\u00df\u0390\z/i =~ "\u00df\u0390")
+    assert_equal(15, ("z" * 15 + "\u00df\u0390").rindex(/\u00df\u0390\z/i))
+    assert_nil(/k\u0390\z/i =~ "k\u0390x")
+    assert_equal(0, /(?i:\u00df\u0390)x/ =~ "\u00df\u0390x")
+    %w[UTF-16LE UTF-32BE ISO-8859-1].each do |enc|
+      re = Regexp.new("\u00df\u00df\\z".encode(enc), Regexp::IGNORECASE)
+      assert_equal(0, re =~ "\u00df\u00df".encode(enc), enc)
+    end
+  end
+
+  def test_backref_to_multi_char_fold_length_estimate
+    assert_equal(0, /(?i:(k\u0390))\1\z/ =~ "k\u0390k\u0390")
+    assert_equal(0, /(?i:(\u00df\u0390))\1\z/ =~ "\u00df\u0390\u00df\u0390")
+    assert_equal(0, /(?i:(\u00df\u0390))\1x/ =~ "\u00df\u0390\u00df\u0390x")
+    assert_equal(0, /(?i:(kk))\1\z/ =~ "\u212a" * 4)
+    assert_nil(/(?i:(k\u0390))\1\z/ =~ "k\u0390K\u0390")
   end
 
   def test_match_cache_large_table

@@ -224,13 +224,17 @@ struct_member_pos(VALUE s, VALUE name)
 }
 
 /*
+ *  :markup: markdown
+ *
  *  call-seq:
- *    StructClass::members -> array_of_symbols
+ *    <created_class>.members -> array_of_symbols
  *
- *  Returns the member names of the Struct descendant as an array:
+ *  Returns an array of the symbol member names in the created class:
  *
- *     Customer = Struct.new(:name, :address, :zip)
- *     Customer.members # => [:name, :address, :zip]
+ *  ```
+ *  Point = Struct.new(:x, :y)
+ *  Point.members # => [:x, :y]
+ *  ```
  *
  */
 
@@ -243,15 +247,19 @@ rb_struct_s_members_m(VALUE klass)
 }
 
 /*
+ *  :markup: markdown
+ *
  *  call-seq:
  *    members -> array_of_symbols
  *
- *  Returns the member names from +self+ as an array:
+ *  Returns an array of the symbol member names in an instance of the created class:
  *
- *     Customer = Struct.new(:name, :address, :zip)
- *     Customer.new.members # => [:name, :address, :zip]
+ *  ```
+ *  Point = Struct.new(:x, :y)
+ *  point = Point.new(2, 3) # => #<struct Point x=2, y=3>
+ *  point.members           # => [:x, :y]
+ *  ```
  *
- *  Related: #to_a.
  */
 
 static VALUE
@@ -363,19 +371,29 @@ rb_data_s_new(int argc, const VALUE *argv, VALUE klass)
 #if 0 /* for RDoc */
 
 /*
- * call-seq:
- *   StructClass::keyword_init? -> true or falsy value
+ * :markup: markdown
  *
- * Returns +true+ if the class was initialized with <tt>keyword_init: true</tt>.
- * Otherwise returns +nil+ or +false+.
+ * call-seq:
+ *   <created_class>.keyword_init? -> nil, true, or false
+ *
+ * Returns the setting for keyword initialization in the created class.
+ * See section "Keyword and Positional Arguments" in ::new.
+ *
+ * The returned value is:
+ *
+ * - `nil` if the setting was given as `nil` (the default).
+ * - `false` if the setting was given as `false`.
+ * - `true` otherwise.
  *
  * Examples:
- *   Foo = Struct.new(:a)
- *   Foo.keyword_init? # => nil
- *   Bar = Struct.new(:a, keyword_init: true)
- *   Bar.keyword_init? # => true
- *   Baz = Struct.new(:a, keyword_init: false)
- *   Baz.keyword_init? # => false
+ *
+ * ```
+ * Struct.new(:x).keyword_init?                      # => nil
+ * Struct.new(:x, keyword_init: true).keyword_init?  # => true
+ * Struct.new(:x, keyword_init: false).keyword_init? # => false
+ * Struct.new(:x, keyword_init: 1).keyword_init?     # => true
+ * ```
+ *
  */
 static VALUE
 rb_struct_s_keyword_init_p(VALUE obj)
@@ -635,8 +653,10 @@ rb_struct_define_under(VALUE outer, const char *class_name, ...)
     point = Struct::Point.new(2, 3) # => #<struct Struct::Point x=2, y=3>
  *  ```
  *
+ *  **Keyword And Positional Arguments**
+ *
  *  With keyword `keyword_init` given as `nil` (the default),
- *  theconstructor method in the created class
+ *  the constructor method in the created class
  *  may take either positional or keyword arguments:
  *
  *  ```
@@ -1406,28 +1426,43 @@ invalid_struct_pos(VALUE s, VALUE idx)
 }
 
 /*
+ *  :markup: markdown
+ *
  *  call-seq:
- *    struct[name] -> object
- *    struct[n] -> object
+ *    self[name] -> object
+ *    self[n] -> object
  *
- *  Returns a value from +self+.
+ *  Returns a value from `self`.
  *
- *  With symbol or string argument +name+ given, returns the value for the named member:
+ *  With symbol or string argument `name` given,
+ *  returns the value for the named member:
  *
- *    Customer = Struct.new(:name, :address, :zip)
- *    joe = Customer.new("Joe Smith", "123 Maple, Anytown NC", 12345)
- *    joe[:zip] # => 12345
+ *  ```
+ *  Rectangle = Struct.new(:x, :y, :width, :height)
+ *  rect = Rectangle.new(2, 4, 10, 20)
+ *  # => #<struct Rectangle x=2, y=4, width=10, height=20>
+ *  rect['x'] # => 2
+ *  rect[:y]  # => 4
+ *  rect[:z]  # Raises NameError: no member 'z' in struct.
+ *  ```
  *
- *  Raises NameError if +name+ is not the name of a member.
+ *  With non-negative integer argument `n` given,
+ *  returns the `n`th value from `self`:
  *
- *  With integer argument +n+ given, returns <tt>self.values[n]</tt>
- *  if +n+ is in range;
- *  see Array@Array+Indexes:
+ *  ```
+ *  rect[0]   # => 2
+ *  rect[3]   # => 20
+ *  rect[4]   # Raises IndexError: offset 4 too large for struct(size:4).
+ *  ```
  *
- *    joe[2]  # => 12345
- *    joe[-2] # => "123 Maple, Anytown NC"
+ *  With negative integer argument `n` given,
+ *  counts backward from the last value:
  *
- *  Raises IndexError if +n+ is out of range.
+ *  ```
+ *  rect[-1]  # => 20
+ *  rect[-3]  # => 4
+ *  rect[-5]  # Raises IndexError: offset -5 too small for struct(size:4).
+ *  ```
  *
  */
 
@@ -1594,23 +1629,38 @@ recursive_equal(VALUE s, VALUE s2, int recur)
 
 
 /*
+ *  :markup: markdown
+ *
  *  call-seq:
  *    self == other -> true or false
  *
- *  Returns whether both the following are true:
+ *  Returns whether each of the following is true:
  *
- *  - <tt>other.class == self.class</tt>.
- *  - For each member name +name+, <tt>other.name == self.name</tt>.
+ *  - `self.class == other.class`.
+ *  - For each member `name`, `self[name] == other[name]`.
  *
  *  Examples:
  *
- *    Customer = Struct.new(:name, :address, :zip)
- *    joe    = Customer.new("Joe Smith", "123 Maple, Anytown NC", 12345)
- *    joe_jr = Customer.new("Joe Smith", "123 Maple, Anytown NC", 12345)
- *    joe_jr == joe # => true
- *    joe_jr[:name] = 'Joe Smith, Jr.'
- *    # => "Joe Smith, Jr."
- *    joe_jr == joe # => false
+ *  ```
+ *  Point_0 = Struct.new(:x, :y)
+ *  point_0 = Point_0.new(2, 3) # => #<struct Point_0 x=2, y=3>
+ *  point_1 = Point_0.new(2, 3) # => #<struct Point_0 x=2, y=3>
+ *  point_0 == point_1          # => true   # All good.
+ *
+ *  Point_1 = Struct.new(:x, :y)
+ *  point_2 = Point_1.new(2, 3) # => #<struct Point_1 x=2, y=3>
+ *  point_0 == point_2          # => false  # Different classes.
+ *
+ *  point_3 = Point_1.new(3, 2) # => #<struct Point_1 x=3, y=2>
+ *  point_2 == point_3          # => false  # Same class, different values.
+ *
+ *  i = Point_0.new(2, 3)       # => #<struct Point_0 x=2, y=3>
+ *  f = Point_0.new(2.0, 3.0)   # => #<struct Point_0 x=2.0, y=3.0>
+ *  i == f                      # => true   # Because 2 == 2.0 and 3 == 3.0.
+ *  i.eql? f                    # => false  # Because 2.eql? 2.0 is false.
+ *  ```
+ *
+ *  Related: #eql?.
  */
 
 static VALUE
@@ -1726,34 +1776,47 @@ rb_struct_size(VALUE s)
 }
 
 /*
- * call-seq:
- *   dig(name, *identifiers) -> object
- *   dig(n, *identifiers) -> object
+ * :markup: markdown
+ *
+ *  call-seq:
+ *    dig(name, *identifiers) -> object
+ *    dig(n, *identifiers) -> object
  *
  *  Finds and returns an object among nested objects.
  *  The nested objects may be instances of various classes.
  *  See {Dig Methods}[rdoc-ref:dig_methods.rdoc].
  *
+ *  With symbol or string argument `name` given,
+ *  returns the object specified by `name` and `identifiers`:
  *
- *  Given symbol or string argument +name+,
- *  returns the object that is specified by +name+ and +identifiers+:
+ *  ```
+ *  Foo = Struct.new(:a)
+ *  x = Foo.new({b: [1, 2, 3]})
+ *  # => #<struct Foo a={b: [1, 2, 3]}>
+ *  y = Foo.new(x)
+ *  # => #<struct Foo a=#<struct Foo a={b: [1, 2, 3]}>>
+ *  y.dig('a')           # => #<struct Foo a={b: [1, 2, 3]}>
+ *  y.dig(:a, :a)        # => {b: [1, 2, 3]}
+ *  y.dig(:a, :a, :b)    # => [1, 2, 3]
+ *  y.dig(:a, :a, :b, 0) # => 1
+ *  y.dig(:b, 0)         # => nil
+ *  ```
  *
- *   Foo = Struct.new(:a)
- *   f = Foo.new(Foo.new({b: [1, 2, 3]}))
- *   f.dig(:a) # => #<struct Foo a={b: [1, 2, 3]}>
- *   f.dig(:a, :a) # => {b: [1, 2, 3]}
- *   f.dig(:a, :a, :b) # => [1, 2, 3]
- *   f.dig(:a, :a, :b, 0) # => 1
- *   f.dig(:b, 0) # => nil
+ *  With non-negative integer argument `n` given,
+ *  returns the object specified by `n` and `identifiers`:
  *
- *  Given integer argument +n+,
- *  returns the object that is specified by +n+ and +identifiers+:
+ *  ```
+ *  y.dig(0)
+ *  # => #<struct Foo a={b: [1, 2, 3]}>
+ *  ```
  *
- *   f.dig(0) # => #<struct Foo a={b: [1, 2, 3]}>
- *   f.dig(0, 0) # => {b: [1, 2, 3]}
- *   f.dig(0, 0, :b) # => [1, 2, 3]
- *   f.dig(0, 0, :b, 0) # => 1
- *   f.dig(:b, 0) # => nil
+ *  With negative integer argument `n` given,
+ *  counts backward from the last member in `self`:
+ *
+ *  ```
+ *  y.dig(-1)
+ *  # => #<struct Foo a={b: [1, 2, 3]}>
+ *  ```
  *
  */
 
@@ -2371,7 +2434,7 @@ rb_data_deconstruct_keys(VALUE s, VALUE keys)
  *    for given member names.
  *  - #dig: Returns the object in nested objects that is specified
  *    by a given member name and additional arguments.
- *  - #members: Returns an array of the member names.
+ *  - ::members and #members: Returns an array of the member names.
  *  - #select (aliased as #filter): Returns an array of member values from `self`,
  *    as selected by the given block.
  *  - #values_at: Returns an array containing values for given member names.
@@ -2396,6 +2459,7 @@ rb_data_deconstruct_keys(VALUE s, VALUE keys)
  *  ### Methods for Querying
  *
  *  - #hash: Returns the integer hash code.
+ *  - ::keyword_init?: Returns the setting for keyword initialization.
  *  - #size (aliased as #length): Returns the number of members.
  *
  */

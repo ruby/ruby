@@ -1,5 +1,258 @@
 # NEWS for Lrama
 
+## Lrama 0.8.1 (2026-12-23)
+
+### Faster IELR state splitting
+
+Lrama now splits IELR states on the compact automaton. It tracks lookahead
+tokens that can change how a conflict is resolved and reuses the LALR
+lookaheads for states that do not split. IELR reports recover the full
+annotations from the same automaton on demand.
+
+This also fixes the parser generated for some grammars. When a merge changed
+the lookaheads of the state that a transition came from, the transition could
+go to the wrong state and the parser could reject a valid sentence. States that
+become unreachable by the split are removed, so their conflicts are no longer
+counted.
+
+https://github.com/ruby/lrama/pull/966
+
+### Faster reductions in generated parsers
+
+The generated parser finds the state to go to after a reduction with fewer
+table lookups that wait for each other. The goto tables are indexed by the
+rule (`yyrbase` and `yyrgoto` replace `yypgoto` and `yydefgoto`), and a default
+reduction reads the length of its rule and its gotos from tables indexed by
+the state (`yydlen`, `yydbase`, `yydgoto`) along with the rule number.
+The parser does the same shifts and reductions and prints the same trace.
+
+https://github.com/ruby/lrama/pull/954
+
+### Support `%define lr.eliminate-unit-rules`
+
+Lrama can now skip reductions by rules with only one symbol on the right-hand side and no action (e.g. `expr: term;`).
+To enable this optimization, add the following directive to your grammar file.
+
+```yacc
+%define lr.eliminate-unit-rules true
+```
+
+`%before-reduce` and `%after-reduce` are not called for the skipped reductions.
+
+https://github.com/ruby/lrama/pull/898
+
+### Keep compiled code of the `lrama` command with `LRAMA_ISEQ_CACHE`
+
+When the environment variable `LRAMA_ISEQ_CACHE` names a directory, the
+`lrama` command keeps compiled code of itself and of the libraries it requires
+in a file there and loads it in the next run (CRuby only). Most of the time to
+start the command is spent in compiling them. The file is loaded as code, so a
+directory which belongs to another user or which everyone can write to is not
+used.
+
+https://github.com/ruby/lrama/pull/955
+
+### Typed inline actions
+
+An inline rule can declare its semantic type and assign its result to `$$`.
+The parser evaluates the action once per occurrence, even when the enclosing action reads its result more than once.
+
+```yacc
+%union { int i; }
+%token <i> NUM
+%type <i> expr
+%rule %inline twice <i>: NUM { $$ = 2 * $1; };
+%%
+expr: twice { $$ = $1 + $1; };
+```
+
+Inline actions run as C code within the generated parser.
+Bare operator fragments such as `{ + }` cause a C compilation error.
+To pass an operator to the enclosing action, return a function pointer through `$$` and call it there.
+Use `--no-inline` to generate ordinary nonterminals for inline rules, including parameterized rules such as `ioption(X)`.
+To run the same grammar in both modes, use a semantic value for each result that the enclosing action reads.
+
+Inlining can delay an action until the enclosing rule reduces.
+When a midrule action depends on a computed inline value or location, Lrama can introduce an extra reduction to make that result available.
+Alternatives that share the same saved result also share its reduction.
+That reduction can affect parser conflicts, and `-W` reports where Lrama inserted it.
+
+https://github.com/ruby/lrama/pull/771
+
+### Allow suffixes in parameterized rule arguments
+
+The suffixes `?`, `+` and `*` can now be used in any argument of a parameterized rule.
+For example, `number*` in the following rule is expanded to `list(number)`.
+
+```yacc
+program: delimited('(', number*, ')')
+       ;
+```
+
+You can also use named references and type tags after a suffix (e.g. `X?[opt]<i>`) inside a `%rule` body.
+
+https://github.com/ruby/lrama/pull/820
+https://github.com/ruby/lrama/pull/897
+
+### Support structured semantic value tags
+
+You can now use `.` and `->` in type tags to access members of a structure.
+
+```yacc
+%union {
+    struct { int integer; } value;
+}
+
+%token <value.integer> NUM
+%type <value.integer> expr
+```
+
+https://github.com/ruby/lrama/pull/802
+
+### Use raw token numbers with `%define api.token.raw`
+
+The generated parser uses the same numbers for lexer tokens and parser symbols
+and omits the token translation table. Grammars in this mode must use named
+tokens or string aliases in place of character literals.
+
+https://github.com/ruby/lrama/pull/770
+
+### Support `%define api.prefix`
+
+You can change the default prefix `yy` by using `%define api.prefix`.
+This is useful when you use more than one parser in a program.
+
+```yacc
+%define api.prefix {calc}
+```
+
+In this example, `yyparse`, `yylex` and `yyerror` are renamed to `calcparse`, `calclex` and `calcerror`, respectively.
+
+https://github.com/ruby/lrama/pull/939
+
+### Support `%param` and multiple parameters
+
+You can now use `%param` to pass the same parameters to both `yyparse` and `yylex`.
+
+```yacc
+%param {int *result} {void *scanner}
+```
+
+`%parse-param` and `%lex-param` also support multiple parameters.
+
+https://github.com/ruby/lrama/pull/818
+
+### Report syntax errors with `%define parse.error custom`
+
+Define `yyreport_syntax_error` in the grammar epilogue to report a syntax
+error. The generated parser passes the error context followed by any
+`%parse-param` arguments. Use `yypcontext_token`, `yypcontext_location` and
+`yypcontext_expected_tokens` to inspect the error. To send the usual message
+to `yyerror`, return the result of Lrama's `yyreport_syntax_error_verbose`
+with the same arguments.
+
+https://github.com/ruby/lrama/pull/893
+
+### Diagnose syntax errors with stack patterns (experimental)
+
+`lrama --error-messages=FILE grammar.y` embeds a matcher for patterns over the
+parser stack. A matching clause can report a diagnostic using captured values,
+locations and the unexpected token. Use `lrama interpret-error` to see which
+clauses match a token sequence. `lrama list-errors --sentences`
+produces inputs that reach missing diagnostics. Use `--error-messages-strict`
+to require complete coverage and detect redundant clauses during generation.
+The [calculator example](sample/calc.errors) and [usage guide](doc/syntax_diagnostic.md)
+show how to write and test a specification.
+
+https://github.com/ruby/lrama/pull/893
+https://github.com/ruby/lrama/pull/894
+
+### Support `YY_BEFORE_SHIFT` macro
+
+You can now use `YY_BEFORE_SHIFT` to check whether a token was inserted by error recovery.
+The last argument of this macro is `1` for a token inserted by error recovery and `0` for a token returned by `yylex`.
+
+https://github.com/ruby/lrama/pull/963
+
+### Interpret token sequences with `lrama interpret`
+
+`lrama interpret grammar.y [sentences.txt]` reads one space-separated token
+sequence per line from a file or standard input. Write terminal names,
+character literals, or quoted aliases. `ACCEPT` means the parser reached its
+final state. `REJECT` reports the unexpected token, its position, and the
+state stack. Use `--show-cst` to inspect the concrete syntax tree or
+`--trace` to see shifts and reductions.
+`--no-eof` reports `INCOMPLETE` when the input ends before the parser can
+accept it. Use `--assert` to check expected results marked with `+`, `-`,
+or `~` for acceptance, rejection, or incomplete input.
+To generate a parser from a grammar named `interpret`, use `lrama ./interpret`.
+
+https://github.com/ruby/lrama/pull/903
+
+### Generate random sentences with `lrama random-sentence`
+
+`lrama random-sentence grammar.y` prints token sequences derived from the
+grammar, one per line, in the spelling that `lrama interpret` reads. An empty
+sentence is written as `%empty`. Use `--length` for the target maximum number
+of tokens, `--count` for the number of sentences, and `--seed` to reproduce
+the output. The sentences are not uniformly distributed.
+Each sentence is checked with the parser tables. Sentences that the grammar
+derives but the parser rejects because of precedence, associativity, or
+`%nonassoc` are generated again, and the rejecting states and lookaheads are
+summarized on standard error. Use `--keep-rejected` to print them or
+`--no-validate` to skip the check. `--concrete` spells tokens with string
+aliases, character literals, and a JSON `--token-map`.
+To generate a parser from a grammar named `random-sentence`, use
+`lrama ./random-sentence`.
+
+https://github.com/ruby/lrama/pull/911
+
+### Print expanded grammars with `--only-preprocess`
+
+`lrama --only-preprocess grammar.y > expanded.y` expands parameterized and inline
+rules and writes a grammar that Lrama can read. Bison 3.8 can read the subset
+that uses its declaration and action syntax. Expanded inline actions can use
+Lrama references or its C skeleton. Use `lrama diff --exit-code grammar.y expanded.y`
+to compare the default `full` output with the original automaton.
+`--only-preprocess=bare` omits actions so you can inspect the rule structure.
+
+https://github.com/ruby/lrama/pull/901
+https://github.com/ruby/lrama/pull/902
+
+### Compare parser automata with `lrama diff`
+
+`lrama diff old.y new.y` reports changes to states, transitions, reductions
+and conflicts. It can compare LALR and IELR for the same grammar, or compare
+a grammar against a JSON snapshot saved with `--graph-snapshot=FILE`.
+
+https://github.com/ruby/lrama/pull/888
+https://github.com/ruby/lrama/pull/890
+
+### Support `--report=ielr` option
+
+When you use `%define lr.type ielr`, you can use `--report=ielr` to see why a state was split.
+The report shows the incoming transitions and the differences in lookahead tokens between the split states.
+
+```console
+$ exe/lrama --report=ielr grammar.y
+```
+
+https://github.com/ruby/lrama/pull/790
+
+### Support `-Wcounterexamples` option
+
+You can now use `-Wcounterexamples` or `-Wcex` to show counterexamples along with conflict warnings.
+
+```console
+$ exe/lrama -Wcounterexamples expr.y
+warning: shift/reduce conflicts: 1 found
+
+warning: shift/reduce conflict on token '+' [-Wcounterexamples]
+  Example: expr '+' expr • '+' expr
+```
+
+https://github.com/ruby/lrama/pull/791
+
 ## Lrama 0.8.0 (2026-03-01)
 
 ### Support parser generation without %union directive (Bison compatibility)

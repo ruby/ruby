@@ -3075,6 +3075,21 @@ class TestIO < Test::Unit::TestCase
     }
   end
 
+  def test_reopen_io_with_pending_byte_popen
+    IO.popen([EnvUtil.rubybin, "-e", "print 'abc'"], "rb") {|f|
+      pid = f.pid
+      f.getbyte
+      IO.pipe {|r, w|
+        w.binmode
+        w.write("ABC")
+        w.close
+        f.reopen(r)
+        Process.wait(pid)
+        assert_equal("ABC", f.read)
+      }
+    }
+  end
+
   def test_reopen_io_with_pending_char
     bug22239 = '[Bug #22239]'
     make_tempfile {|t|
@@ -3773,6 +3788,39 @@ __END__
     end
   end if /x86_64-linux/ =~ RUBY_PLATFORM and # A binary form of struct flock depend on platform
     [nil].pack("p").bytesize == 8 # unless x32 platform.
+
+  def test_fcntl_arg_modified_while_waiting
+    Tempfile.create(self.class.name) do |f|
+      r, w = IO.pipe
+      pid = fork do
+        r.close
+        lock = [Fcntl::F_WRLCK, IO::SEEK_SET, 0, 12, 34, 0].pack("s!s!i!L!L!i!")
+        f.fcntl Fcntl::F_SETLKW, lock
+        w.syswrite "."
+        sleep
+      end
+      w.close
+      assert_equal ".", r.read(1)
+      r.close
+
+      lock = [Fcntl::F_WRLCK, IO::SEEK_SET, 0, 12, 34, 0].pack("s!s!i!L!L!i!")
+      th = Thread.new { f.fcntl Fcntl::F_SETLKW, lock }
+      Thread.pass until th.stop?
+      assert_raise(RuntimeError) { lock.clear }
+
+      Process.kill :TERM, pid
+      Process.waitpid2(pid)
+      pid = nil
+      assert_equal(0, th.value)
+      assert_equal("", lock.clear)
+    ensure
+      th&.kill&.join
+      if pid
+        Process.kill :TERM, pid
+        Process.waitpid2(pid)
+      end
+    end
+  end if /x86_64-linux/ =~ RUBY_PLATFORM and [nil].pack("p").bytesize == 8
 
   def test_fcntl_lock_freebsd
     start = 12

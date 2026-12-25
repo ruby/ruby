@@ -120,10 +120,22 @@ static char *w32_getenv(const char *name, UINT cp);
 #define enough_to_put(n) (--(n) >= 0)
 
 #ifdef WIN32_DEBUG
-#define Debug(something) something
+static char debug_flag = 0;
 #else
-#define Debug(something) /* nothing */
+static const char debug_flag = 0;
 #endif
+
+#define DEBUG_PRINT(fmt, ...) \
+    if (debug_flag) { \
+        fprintf(stderr, "%s: " fmt, RUBY_FUNCTION_NAME_STRING, __VA_ARGS__); \
+        fflush(stderr); \
+    } else {}
+#define DEBUG_PAUSE(fmt, ...) do { \
+        DEBUG_PRINT(fmt, __VA_ARGS__); \
+        if (debug_flag == 'P') { \
+            for (int c; (c = getchar()) != EOF && c != '\n';); \
+        } \
+    } while (0)
 
 #define TO_SOCKET(x)	_get_osfhandle(x)
 
@@ -456,6 +468,18 @@ regulate_path(WCHAR *path)
         *p++ = L'/';
         *p = L'\0';
     }
+}
+
+enum {width_of_random_fill = (int)sizeof(uint64_t) * 2};
+
+/* License: Ruby's */
+static int
+fill_random_name(char *ptr)
+{
+    uint64_t serial;
+    ruby_fill_random_bytes(&serial, sizeof(serial), TRUE);
+    return snprintf(ptr, width_of_random_fill + 1, "%.*" PRIx64,
+                    width_of_random_fill, serial);
 }
 
 /* License: Ruby's */
@@ -907,6 +931,13 @@ rb_w32_sysinit(int *argc, char ***argv)
 
     // Initialize Winsock
     StartSockets();
+
+#ifdef WIN32_DEBUG
+    {
+        const char *debug_env = getenv("RUBY_W32_DEBUG");
+        debug_flag = debug_env ? *debug_env : 0;
+    }
+#endif
 }
 
 char *
@@ -4088,19 +4119,8 @@ rb_w32_getservbyport(int port, const char *proto)
 
 /* License: Ruby's */
 static size_t
-socketpair_unix_path(struct sockaddr_un *sock_un, WCHAR *wpath, const int maxpath)
+socketpair_unix_path(SOCKET socket, struct sockaddr_un *sock_un, WCHAR *wpath, const int maxpath)
 {
-    SOCKET listener;
-
-    /* AF_UNIX/SOCK_STREAM became available in Windows 10
-     * See https://devblogs.microsoft.com/commandline/af_unix-comes-to-windows
-     */
-    listener = socket(AF_UNIX, SOCK_STREAM, 0);
-    if (listener == INVALID_SOCKET) {
-        errno = EAFNOSUPPORT;
-        return 0;
-    }
-
     memset(sock_un, 0, sizeof(*sock_un));
     sock_un->sun_family = AF_UNIX;
 
@@ -4113,7 +4133,6 @@ socketpair_unix_path(struct sockaddr_un *sock_un, WCHAR *wpath, const int maxpat
      * directories and putting high-res time and PID in the filename.
      */
     for (int try = 0; ; try++) {
-        LARGE_INTEGER ticks;
         int path_len = 0;
         static const WCHAR FALLBACK_TEMP[] = L"C:/Temp/"; // always C: exists?
         static const int FALLBACK_TEMP_SIZE = numberof(FALLBACK_TEMP) - 1;
@@ -4140,31 +4159,42 @@ socketpair_unix_path(struct sockaddr_un *sock_un, WCHAR *wpath, const int maxpat
             path_len = 0;
             break;
           case 3:
-            closesocket(listener);
+            closesocket(socket);
             errno = EADDRNOTAVAIL;
             return 0;
         }
 
         /* Windows UNIXSocket implementation expects UTF-8 instead of UTF16 */
         int un_len = WideCharToMultiByte(CP_UTF8, 0, wpath, path_len, sock_un->sun_path, maxpath, NULL, NULL);
-        QueryPerformanceCounter(&ticks);
-        int base_len = snprintf(sock_un->sun_path + un_len,
-                 maxpath - un_len,
-                 "%lld-%ld.($)",
-                 ticks.QuadPart,
-                 GetCurrentProcessId());
+        if (maxpath - un_len < width_of_random_fill + 1) continue;
+        int base_len = fill_random_name(sock_un->sun_path + un_len);
+        base_len += snprintf(sock_un->sun_path + un_len + base_len,
+                             maxpath - un_len - base_len,
+                             "-%ld.($)",
+                             GetCurrentProcessId());
         if (un_len + base_len >= maxpath) continue;
 
         /* Convert to UTF16 for DeleteFileW */
         MultiByteToWideChar(CP_UTF8, 0, sock_un->sun_path + un_len, base_len + 1, wpath + path_len, maxpath - path_len);
 
-        if (bind(listener, (struct sockaddr *)sock_un, sizeof(*sock_un)) != SOCKET_ERROR)
+        if (bind(socket, (struct sockaddr *)sock_un, sizeof(*sock_un)) != SOCKET_ERROR) {
+            DEBUG_PRINT("bound to [%.*s]\n", (int)sizeof(sock_un->sun_path), sock_un->sun_path);
             break;
+        }
     }
-    closesocket(listener);
-    DeleteFileW(wpath);
     return sizeof(*sock_un);
 }
+
+# define DEBUG_PRINT_SUN(af, ...) \
+    if (af != AF_UNIX) {} else DEBUG_PRINT(__VA_ARGS__)
+# define DEBUG_PAUSE_SUN(af, ...) \
+    if (af != AF_UNIX) {} else DEBUG_PAUSE(__VA_ARGS__)
+
+#else
+
+# define DEBUG_PRINT_SUN(af, ...) if (false)  /* nothing */
+# define DEBUG_PAUSE_SUN(af, ...)   /* nothing */
+
 #endif
 
 typedef union {
@@ -4180,7 +4210,8 @@ typedef union {
 } sockaddr_any;
 
 static BOOL
-sockaddr_eql(int af, const sockaddr_any *sock1, int len1, const sockaddr_any *sock2, int len2)
+sockaddr_eql(int af, const sockaddr_any *sock1, int len1,
+             const sockaddr_any *sock2, int len2, SOCKET rsock)
 {
     if (af != sock1->storage.ss_family) return FALSE;
     if (af != sock2->storage.ss_family) return FALSE;
@@ -4210,9 +4241,23 @@ sockaddr_eql(int af, const sockaddr_any *sock1, int len1, const sockaddr_any *so
       case AF_UNIX: {
         const struct sockaddr_un *s1 = &sock1->un;
         const struct sockaddr_un *s2 = &sock2->un;
-        if (len1 < (int)offsetof(struct sockaddr_un, sun_path)) return FALSE;
-        if (len2 < (int)offsetof(struct sockaddr_un, sun_path)) return FALSE;
-        if (strcmp(s1->sun_path, s2->sun_path) != 0) return FALSE;
+        DEBUG_PRINT("sock1 = [%.*s]\n", len1, sock1->un.sun_path);
+        DEBUG_PRINT("sock2 = [%.*s]\n", len2, sock2->un.sun_path);
+        if (len1 <= (int)offsetof(struct sockaddr_un, sun_path)) return FALSE;
+        if (len2 <= (int)offsetof(struct sockaddr_un, sun_path)) return FALSE;
+        int cap = (len1 < len2 ? len1 : len2) -
+            (int)offsetof(struct sockaddr_un, sun_path);
+        if (strncmp(s1->sun_path, s2->sun_path, cap) != 0) return FALSE;
+
+        ULONG peer_pid = 0;
+        DWORD peer_size = 0;
+        int result = WSAIoctl(rsock, SIO_AF_UNIX_GETPEERPID, NULL, 0,
+                              &peer_pid, sizeof(peer_pid),
+                              &peer_size, NULL, NULL);
+        if (result == SOCKET_ERROR) return FALSE;
+        DEBUG_PRINT("Peer-ID = %lu (%lu bytes)\n", peer_pid, peer_size);
+        if (peer_size && peer_size != sizeof(peer_pid)) return FALSE;
+        if (peer_pid != rb_w32_getpid()) return FALSE;
         break;
       }
 #endif
@@ -4232,7 +4277,8 @@ socketpair_internal(int af, int type, int protocol, SOCKET *sv)
     sockaddr_any sock = {{0}};
 
 #ifdef HAVE_AFUNIX_H
-    WCHAR wpath[numberof(sock.un.sun_path)] = L"";
+    enum {un_path_max = numberof(sock.un.sun_path)};
+    WCHAR wpath[un_path_max] = L"";
 #endif
 
     struct sockaddr *const addr = &sock.addr;
@@ -4258,8 +4304,6 @@ socketpair_internal(int af, int type, int protocol, SOCKET *sv)
 #endif
 #ifdef HAVE_AFUNIX_H
       case AF_UNIX:
-        len = socketpair_unix_path(&sock.un, wpath, numberof(wpath));
-        if (!len) return -1;
         break;
 #endif
       default:
@@ -4275,25 +4319,48 @@ socketpair_internal(int af, int type, int protocol, SOCKET *sv)
     sv[1] = (SOCKET)INVALID_HANDLE_VALUE;
     RUBY_CRITICAL {
         sockaddr_any w_sock;
-        int w_len, err = 0;
+        int w_len = sizeof(w_sock), err = 0;
 
         do {
             svr = open_ifs_socket(af, type, protocol);
             if (svr == INVALID_SOCKET)
                 break;
-            if (bind(svr, addr, len) < 0)
-                break;
-            if (getsockname(svr, addr, &len) < 0)
-                break;
+
+#ifdef HAVE_AFUNIX_H
+            if (af == AF_UNIX) {
+                len = socketpair_unix_path(svr, &sock.un, wpath, un_path_max);
+                if (!len) break;
+                DEBUG_PAUSE("listening on [%.*s]\n", len, sock.un.sun_path);
+            }
+            else
+#endif
+            {
+                if (bind(svr, addr, len) < 0)
+                    break;
+                if (getsockname(svr, addr, &len) < 0)
+                    break;
+            }
             if (type == SOCK_STREAM)
                 listen(svr, 5);
 
             w = open_ifs_socket(af, type, protocol);
             if (w == INVALID_SOCKET)
                 break;
+#ifdef HAVE_AFUNIX_H
+            if (af == AF_UNIX) {
+                WCHAR wsock_path[un_path_max] = L"";
+                w_len = socketpair_unix_path(w, &w_sock.un, wsock_path, un_path_max);
+                if (w_len) {
+                    DEBUG_PRINT("bound to [%.*s]\n", w_len, w_sock.un.sun_path);
+                    DeleteFileW(wsock_path);
+                    ret = connect(w, addr, len);
+                }
+                DeleteFileW(wpath); /* svr's path created by bind() */
+                break;
+            }
+#endif
             if (connect(w, addr, len) < 0)
                 break;
-            w_len = sizeof(w_sock);
             if (getsockname(w, &w_sock.addr, &w_len))
                 break;
 
@@ -4308,10 +4375,12 @@ socketpair_internal(int af, int type, int protocol, SOCKET *sv)
                     ret = -1;
                     break;
                 }
-                if (sockaddr_eql(af, &r_sock, r_len, &w_sock, w_len)) {
+                DEBUG_PRINT_SUN(af, "accepted from [%.*s]\n", r_len, r_sock.un.sun_path);
+                if (sockaddr_eql(af, &r_sock, r_len, &w_sock, w_len, r)) {
                     break;
                 }
                 closesocket(r);
+                r = INVALID_SOCKET;
                 if (!--retry) {
                     ret = -1;
                     err = EAGAIN;
@@ -4334,10 +4403,6 @@ socketpair_internal(int af, int type, int protocol, SOCKET *sv)
         }
         if (svr != INVALID_SOCKET)
             closesocket(svr);
-#ifdef HAVE_AFUNIX_H
-        if (sock.un.sun_family == AF_UNIX)
-            DeleteFileW(wpath);
-#endif
     }
 
     return ret;
@@ -5383,7 +5448,6 @@ reparse_symlink(const WCHAR *path, rb_w32_reparse_buffer_t *rp, size_t size)
 int
 rb_w32_reparse_symlink_p(const WCHAR *path)
 {
-    VALUE wtmp = 0;
     rb_w32_reparse_buffer_t rbuf, *rp = &rbuf;
     WCHAR *wbuf;
     DWORD len;
@@ -5392,9 +5456,10 @@ rb_w32_reparse_symlink_p(const WCHAR *path)
     e = rb_w32_read_reparse_point(path, rp, sizeof(rbuf), &wbuf, &len);
     if (e == ERROR_MORE_DATA) {
         size_t size = rb_w32_reparse_buffer_size(len + 1);
-        rp = ALLOCV(wtmp, size);
+        rp = malloc(size);
+        if (!rp) return TRUE;
         e = rb_w32_read_reparse_point(path, rp, size, &wbuf, &len);
-        ALLOCV_END(wtmp);
+        free(rp);
     }
     switch (e) {
       case 0:
@@ -5455,32 +5520,37 @@ rb_w32_read_reparse_point(const WCHAR *path, rb_w32_reparse_buffer_t *rp,
 static ssize_t
 w32_readlink(UINT cp, const char *path, char *buf, size_t bufsize)
 {
-    VALUE rp_buf, rp_buf_bigger = 0;
     DWORD len = MultiByteToWideChar(cp, 0, path, -1, NULL, 0);
     size_t size = rb_w32_reparse_buffer_size(bufsize);
     WCHAR *wname;
-    WCHAR *wpath = ALLOCV(rp_buf, sizeof(WCHAR) * len + size);
-    rb_w32_reparse_buffer_t *rp = (void *)(wpath + len);
+    WCHAR *wpath = malloc(sizeof(WCHAR) * len + size);
+    rb_w32_reparse_buffer_t *rp, *rp_bigger = NULL;
     ssize_t ret;
     int e;
 
+    if (!wpath) return -1;
+    rp = (void *)(wpath + len);
     MultiByteToWideChar(cp, 0, path, -1, wpath, len);
     e = rb_w32_read_reparse_point(wpath, rp, size, &wname, &len);
     if (e == ERROR_MORE_DATA) {
         size = rb_w32_reparse_buffer_size(len + 1);
-        rp = ALLOCV(rp_buf_bigger, size);
+        rp = rp_bigger = malloc(size);
+        if (!rp) {
+            free(wpath);
+            return -1;
+        }
         e = rb_w32_read_reparse_point(wpath, rp, size, &wname, &len);
     }
     if (e) {
-        ALLOCV_END(rp_buf);
-        ALLOCV_END(rp_buf_bigger);
+        free(wpath);
+        free(rp_bigger);
         errno = e == -1 ? EINVAL : map_errno(e);
         return -1;
     }
     len = lstrlenW(wname);
     ret = WideCharToMultiByte(cp, 0, wname, len, buf, bufsize, NULL, NULL);
-    ALLOCV_END(rp_buf);
-    ALLOCV_END(rp_buf_bigger);
+    free(wpath);
+    free(rp_bigger);
     if (!ret) {
         ret = bufsize;
     }
@@ -6228,20 +6298,22 @@ static int
 wstati128(const WCHAR *path, struct stati128 *st, BOOL lstat)
 {
     WCHAR *buf1;
-    int ret, size;
-    VALUE v;
+    int ret, size, e;
 
     if (!path || !st) {
         errno = EFAULT;
         return -1;
     }
     size = lstrlenW(path) + 2;
-    buf1 = ALLOCV_N(WCHAR, v, size);
+    buf1 = malloc(size * sizeof(WCHAR));
+    if (!buf1) return -1;
     if (!(path = name_for_stat(buf1, path)))
-        return -1;
-    ret = winnt_stat(path, st, lstat);
-    if (v)
-        ALLOCV_END(v);
+        ret = -1;
+    else
+        ret = winnt_stat(path, st, lstat);
+    e = errno;
+    free(buf1);
+    errno = e;
 
     return ret;
 }
@@ -6542,12 +6614,12 @@ rb_w32_asynchronize(asynchronous_func_t func, uintptr_t self,
 
                 memset(&m, 0, sizeof(m));
                 if (!VirtualQuery(arg.stackaddr, &m, sizeof(m))) {
-                    Debug(fprintf(stderr, "couldn't get stack base:%p:%d\n",
-                                  arg.stackaddr, GetLastError()));
+                    DEBUG_PRINT("couldn't get stack base:%p:%lu\n",
+                                arg.stackaddr, GetLastError());
                 }
                 else if (!VirtualFree(m.AllocationBase, 0, MEM_RELEASE)) {
-                    Debug(fprintf(stderr, "couldn't release stack:%p:%d\n",
-                                  m.AllocationBase, GetLastError()));
+                    DEBUG_PRINT("couldn't release stack:%p:%lu\n",
+                                m.AllocationBase, GetLastError());
                 }
                 errno = EINTR;
             }
@@ -6948,12 +7020,10 @@ rb_w32_pipe(int fds[2])
      * give attackers more opportunities */
     static const int max_tries = 3;
 
-    uint64_t serial;
     enum {
         width_of_prefix = (int)sizeof(prefix) - 1,
         width_of_pid = (int)sizeof(rb_pid_t) * 2,
-        width_of_serial = (int)sizeof(serial) * 2,
-        width_of_ids = width_of_pid + 1 + width_of_serial + 1
+        width_of_ids = width_of_pid + 1 + width_of_random_fill + 1
     };
     char name[sizeof(prefix) + width_of_ids];
     SECURITY_ATTRIBUTES sec;
@@ -6961,36 +7031,22 @@ rb_w32_pipe(int fds[2])
     int fdRead, fdWrite;
     int ret;
 
-#if defined(W32_PIPE_DEBUG) && W32_PIPE_DEBUG+0
     /* Debug code for manual testing */
     const char *const pipe_name = name + rb_strlen_lit("//./pipe/");
-    const char *debug_env = getenv("RB_W32_PIPE_DEBUG");
-    const char debug = !debug_env ? 0 : *debug_env;
-# define DEBUG_PAUSE(fmt, ...) \
-    if (debug) { \
-        fprintf(stderr, "w32_pipe: " fmt, __VA_ARGS__); fflush(stderr); \
-        if (debug == 'P' && fmt[0] != '!') { \
-            for (int c; (c = getchar()) != EOF && c != '\n';); \
-        } \
-    }
-#else
-# define DEBUG_PAUSE(...) /* nothing */
-#endif
 
     memcpy(name, prefix, width_of_prefix);
     int pos = width_of_prefix;
     pos += snprintf(name + pos, width_of_pid + 2, "%.*"PRI_PIDT_PREFIX"x-",
                     width_of_pid, rb_w32_getpid());
-    RUBY_ASSERT(pos + width_of_serial < sizeof(name),
-                "%zd >= %zd", pos + width_of_serial, sizeof(name));
+    RUBY_ASSERT(pos + width_of_random_fill < sizeof(name),
+                "%zd >= %zd", pos + width_of_random_fill, sizeof(name));
 
     sec.nLength = sizeof(sec);
     sec.lpSecurityDescriptor = NULL;
     sec.bInheritHandle = FALSE;
 
     for (int retry = max_tries;;) {
-        ruby_fill_random_bytes(&serial, sizeof(serial), TRUE);
-        snprintf(name + pos, width_of_serial + 1, "%.*" PRIx64, width_of_serial, serial);
+        fill_random_name(name + pos);
 
         DEBUG_PAUSE("creating %s\n", pipe_name);
         RUBY_CRITICAL {
@@ -6999,7 +7055,7 @@ rb_w32_pipe(int fds[2])
         }
         if (hRead == INVALID_HANDLE_VALUE) {
             DWORD err = GetLastError();
-            DEBUG_PAUSE("!failed to create %s: %u\n", pipe_name, err);
+            DEBUG_PRINT("failed to create %s: %lu\n", pipe_name, err);
             switch (err) {
               case ERROR_PIPE_BUSY:
                 errno = EMFILE;
@@ -7023,7 +7079,7 @@ rb_w32_pipe(int fds[2])
             /* the pipe was stolen? */
             DWORD err = GetLastError();
             CloseHandle(hRead);
-            DEBUG_PAUSE("!failed to connect %s: %u\n", pipe_name, err);
+            DEBUG_PRINT("failed to connect %s: %lu\n", pipe_name, err);
             if (--retry > 0) continue;
             errno = map_errno(err);
             return -1;
