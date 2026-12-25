@@ -1,8 +1,6 @@
 # frozen_string_literal: true
 
 RSpec.describe "bundle check" do
-  include Spec::InProcess
-
   it "returns success when the Gemfile is satisfied" do
     install_gemfile <<-G
       source "https://gem.repo1"

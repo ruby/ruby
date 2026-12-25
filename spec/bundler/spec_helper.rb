@@ -82,6 +82,7 @@ RSpec.configure do |config|
   config.include Spec::Checksums
   config.include Spec::ContentAddressable
   config.include Spec::Helpers
+  config.include Spec::InProcess
   config.include Spec::Indexes
   config.include Spec::Matchers
   config.include Spec::Path

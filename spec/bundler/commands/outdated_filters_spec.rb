@@ -1,8 +1,6 @@
 # frozen_string_literal: true
 
 RSpec.describe "bundle outdated" do
-  include Spec::InProcess
-
   it "performs an automatic bundle install" do
     gemfile <<-G
       source "https://gem.repo1"
