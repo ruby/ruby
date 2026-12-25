@@ -3,6 +3,8 @@
 require "json"
 
 RSpec.describe "bundle list" do
+  include Spec::InProcess
+
   def find_gem_name(json:, name:)
     parse_json(json)["gems"].detect {|h| h["name"] == name }
   end

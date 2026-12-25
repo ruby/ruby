@@ -1,6 +1,8 @@
 # frozen_string_literal: true
 
 RSpec.describe "bundle outdated" do
+  include Spec::InProcess
+
   describe "with no arguments" do
     before do
       build_repo2 do

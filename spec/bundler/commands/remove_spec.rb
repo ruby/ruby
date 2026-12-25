@@ -1,6 +1,8 @@
 # frozen_string_literal: true
 
 RSpec.describe "bundle remove" do
+  include Spec::InProcess
+
   context "when no gems are specified" do
     it "throws error" do
       gemfile <<-G
