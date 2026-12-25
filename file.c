@@ -4458,9 +4458,9 @@ unlink_recursive_internal(const char *path, void *arg)
 typedef struct statx unlink_statbuf_t;
 
 struct rb_file_id {
-    __u32 dev[2];
-    __u64 ino;
-    __u64 mnt_id;
+    uint32_t dev[2];
+    uint64_t ino;
+    uint64_t mnt_id;
     bool has_mnt_id;
 };
 
