@@ -5042,8 +5042,8 @@ unlink_failed(int e, VALUE path, void *uarg)
  *  :markup: markdown
  *
  *  call-seq:
- *    File.delete(*paths, recursive: false) -> integer
- *    File.unlink(*paths, recursive: false) -> integer
+ *    File.delete(*paths, recursive: false, one_file_system: true) -> integer
+ *    File.unlink(*paths, recursive: false, one_file_system: true) -> integer
  *
  *  Removes the entry ([hard link](rdoc-ref:file/hard_links.md)) at each path in `paths`;
  *  returns the count of removed entries:
@@ -5101,7 +5101,13 @@ unlink_failed(int e, VALUE path, void *uarg)
  *  is bounded independently of depth.
  *  Concurrent changes can cause an exception after partial removal.
  *  The root directory and paths ending in `.` or `..` are rejected.
- *  On non-Windows platforms, mounted filesystems within a tree are traversed.
+ *
+ *  With `one_file_system: true` (the default), recursive removal does not
+ *  descend into a directory within a tree that is on a different file system
+ *  (a mount point); its contents are left as they are, and removing the
+ *  directory that contains it fails.
+ *  With `one_file_system: false`, mounted file systems within a tree are
+ *  traversed and their contents are removed too.
  *
  *  On Windows, directories are opened with sharing disabled and are removed
  *  through their handles. Ancestor directories are also kept open; reparse
