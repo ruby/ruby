@@ -4283,6 +4283,9 @@ escape_asis:
                                                              has_property, err,
                                                              local_options, 1);
                                 if (ret < 0) return ret;
+                                /* The recursive call consumed this group's ')';
+                                 * undo the increment above. */
+                                if (recurse) parens--;
                                 goto begin_scan;
                             }
                             else {

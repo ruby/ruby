@@ -252,6 +252,25 @@ class TestRegexp < Test::Unit::TestCase
     end
   end
 
+  def test_extended_comment_after_nested_option_group
+    r = Regexp.new('(?x:a(?-x:b))#Z')
+    assert_equal('ab#Z', r.match('ab#Z')[0])
+    assert_nil(r.match('ab'))
+
+    # The fix is in regexp preprocessing, not Regexp#to_s; verify that the
+    # existing to_s output recompiles correctly.
+    r2 = Regexp.new(r.to_s)
+    assert_equal('ab#Z', r2.match('ab#Z')[0])
+    assert_nil(r2.match('ab'))
+    assert_nothing_raised { Regexp.union(r, /Z/) }
+
+    r = Regexp.new('(?-x)a(?x:(?-x:))#', Regexp::EXTENDED)
+    r2 = Regexp.new(r.to_s)
+    assert_equal('a#', r2.match('a#')[0])
+    assert_nil(r2.match('a'))
+    assert_nothing_raised { Regexp.union(r, /b/) }
+  end
+
   def test_nonextended_section_of_extended_regexp_bug_19379
     assert_separately([], <<-'RUBY')
       re = /(?-x:#)/x
