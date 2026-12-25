@@ -14399,7 +14399,7 @@ argf_read(int argc, VALUE *argv, VALUE argf)
         return str;
     }
     if (ARGF_GENERIC_INPUT_P()) {
-        tmp = argf_forward(argc, argv, argf);
+        tmp = rb_funcallv_public(ARGF.current_file, rb_frame_this_func(), argc, argv);
     }
     else {
         tmp = io_read(argc, argv, ARGF.current_file);
