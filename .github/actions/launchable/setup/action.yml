@@ -100,7 +100,7 @@ runs:
         python-version: "3.x"
       if: >-
         ${{ steps.enable-launchable.outputs.enable-launchable
-        && !endsWith(inputs.os, 'ppc64le') && !endsWith(inputs.os, 's390x') }}
+        && !contains(inputs.os, 'ppc64le') && !endsWith(inputs.os, 's390x') }}
 
     - name: Set up Java
       uses: actions/setup-java@be666c2fcd27ec809703dec50e508c2fdc7f6654 # v5.2.0
@@ -109,7 +109,7 @@ runs:
         java-version: '17'
       if: >-
         ${{ steps.enable-launchable.outputs.enable-launchable
-        && !endsWith(inputs.os, 'ppc64le') && !endsWith(inputs.os, 's390x') }}
+        && !contains(inputs.os, 'ppc64le') && !endsWith(inputs.os, 's390x') }}
 
     - name: Set up Java ppc64le
       uses: actions/setup-java@be666c2fcd27ec809703dec50e508c2fdc7f6654 # v5.2.0
@@ -119,7 +119,7 @@ runs:
         java-version: '17'
       if: >-
         ${{ steps.enable-launchable.outputs.enable-launchable
-        && endsWith(inputs.os, 'ppc64le') }}
+        && contains(inputs.os, 'ppc64le') }}
 
     - name: Set up Java s390x
       uses: actions/setup-java@be666c2fcd27ec809703dec50e508c2fdc7f6654 # v5.2.0
@@ -182,7 +182,7 @@ runs:
         ${{
         steps.enable-launchable.outputs.enable-launchable
         && (runner.os == 'macOS'
-          || endsWith(inputs.os, 'ppc64le')
+          || contains(inputs.os, 'ppc64le')
           || endsWith(inputs.os, 's390x'))
         }}
 
