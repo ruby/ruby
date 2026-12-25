@@ -13767,10 +13767,14 @@ mod hir_opt_tests {
           PatchPoint NoEPEscape(test)
           PatchPoint MethodRedefined(Integer@0x1070, +@0x1078, cme:0x1080)
           v66:Fixnum = GuardType v63, Fixnum recompile
-          v67:BasicObject = CCallWithFrame v66, :Integer#+@0x10a8, v13
+          v67:CDouble = FixnumToF64 v66
+          v68:Flonum = GuardType v13, Flonum recompile
+          v69:CDouble = UnboxFloat v68
+          v70:CDouble = F64BinOp::Add v67, v69
+          v71:Float = BoxFloat v70
           PatchPoint NoEPEscape(test)
           CheckInterrupts
-          Return v67
+          Return v71
         ");
     }
 
@@ -23912,7 +23916,7 @@ mod hir_opt_tests {
         bb3(v9:BasicObject, v10:BasicObject):
           PatchPoint MethodRedefined(Float@0x1008, dup@0x1010, cme:0x1018)
           PatchPoint NoEPEscape(test)
-          v24:HeapFloat = GuardType v10, HeapFloat recompile
+          v24:Float = GuardType v10, Float recompile
           CheckInterrupts
           Return v24
         ");
@@ -26273,26 +26277,12 @@ mod hir_opt_tests {
           v7:BasicObject = LoadArg :x@1
           Jump bb3(v6, v7)
         bb3(v9:BasicObject, v10:BasicObject):
-          CondBranchHasType v10, Flonum, bb6(), bb7()
-        bb6():
-          v18:Flonum = RefineType v10, Flonum
           PatchPoint MethodRedefined(Float@0x1008, to_s@0x1010, cme:0x1018)
-          v38:BasicObject = CCallWithFrame v18, :Float#to_s@0x1040
-          Jump bb4(v38)
-        bb7():
-          CondBranchHasType v10, HeapFloat, bb8(), bb5()
-        bb8():
-          v23:HeapFloat = RefineType v10, HeapFloat
-          PatchPoint MethodRedefined(Float@0x1008, to_s@0x1010, cme:0x1018)
-          v42:BasicObject = CCallWithFrame v23, :Float#to_s@0x1040
-          Jump bb4(v42)
-        bb5():
-          v26:BasicObject = Send v10, :to_s # SendFallbackReason: Send: polymorphic fallback
-          Jump bb4(v26)
-        bb4(v15:BasicObject):
+          v25:Float = GuardType v10, Float recompile
+          v26:BasicObject = CCallWithFrame v25, :Float#to_s@0x1040
           PatchPoint NoEPEscape(test)
           CheckInterrupts
-          Return v15
+          Return v26
         ");
     }
 
@@ -27817,11 +27807,13 @@ mod hir_opt_tests {
           Jump bb3(v6, v7)
         bb3(v9:BasicObject, v10:BasicObject):
           PatchPoint MethodRedefined(Float@0x1008, zero?@0x1010, cme:0x1018)
-          v24:Flonum = GuardType v10, Flonum recompile
-          v25:BoolExact = InvokeBuiltin leaf <inline_expr>, v24
           PatchPoint NoEPEscape(test)
+          v24:Flonum = GuardType v10, Flonum recompile
+          v25:CDouble = UnboxFloat v24
+          v26:CDouble[0] = Const CDouble(0.0)
+          v27:BoolExact = F64BoolCmp::Eq v25, v26
           CheckInterrupts
-          Return v25
+          Return v27
         ");
     }
 
@@ -27846,11 +27838,13 @@ mod hir_opt_tests {
           Jump bb3(v6, v7)
         bb3(v9:BasicObject, v10:BasicObject):
           PatchPoint MethodRedefined(Float@0x1008, positive?@0x1010, cme:0x1018)
-          v24:Flonum = GuardType v10, Flonum recompile
-          v25:BoolExact = InvokeBuiltin leaf <inline_expr>, v24
           PatchPoint NoEPEscape(test)
+          v24:Flonum = GuardType v10, Flonum recompile
+          v25:CDouble = UnboxFloat v24
+          v26:CDouble[0] = Const CDouble(0.0)
+          v27:BoolExact = F64BoolCmp::Gt v25, v26
           CheckInterrupts
-          Return v25
+          Return v27
         ");
     }
 
@@ -27875,11 +27869,13 @@ mod hir_opt_tests {
           Jump bb3(v6, v7)
         bb3(v9:BasicObject, v10:BasicObject):
           PatchPoint MethodRedefined(Float@0x1008, negative?@0x1010, cme:0x1018)
-          v24:Flonum = GuardType v10, Flonum recompile
-          v25:BoolExact = InvokeBuiltin leaf <inline_expr>, v24
           PatchPoint NoEPEscape(test)
+          v24:Flonum = GuardType v10, Flonum recompile
+          v25:CDouble = UnboxFloat v24
+          v26:CDouble[0] = Const CDouble(0.0)
+          v27:BoolExact = F64BoolCmp::Lt v25, v26
           CheckInterrupts
-          Return v25
+          Return v27
         ");
     }
     #[test]
@@ -27906,11 +27902,14 @@ mod hir_opt_tests {
         bb3(v11:BasicObject, v12:BasicObject, v13:BasicObject):
           PatchPoint MethodRedefined(Float@0x1008, +@0x1010, cme:0x1018)
           v30:Flonum = GuardType v12, Flonum recompile
-          v31:Flonum = GuardType v13, Flonum recompile
-          v32:Float = FloatAdd v30, v31
+          v31:CDouble = UnboxFloat v30
+          v32:Flonum = GuardType v13, Flonum recompile
+          v33:CDouble = UnboxFloat v32
+          v34:CDouble = F64BinOp::Add v31, v33
+          v35:Float = BoxFloat v34
           PatchPoint NoEPEscape(test)
           CheckInterrupts
-          Return v32
+          Return v35
         ");
     }
 
@@ -27938,11 +27937,14 @@ mod hir_opt_tests {
         bb3(v11:BasicObject, v12:BasicObject, v13:BasicObject):
           PatchPoint MethodRedefined(Float@0x1008, *@0x1010, cme:0x1018)
           v30:Flonum = GuardType v12, Flonum recompile
-          v31:Flonum = GuardType v13, Flonum recompile
-          v32:Float = FloatMul v30, v31
+          v31:CDouble = UnboxFloat v30
+          v32:Flonum = GuardType v13, Flonum recompile
+          v33:CDouble = UnboxFloat v32
+          v34:CDouble = F64BinOp::Mul v31, v33
+          v35:Float = BoxFloat v34
           PatchPoint NoEPEscape(test)
           CheckInterrupts
-          Return v32
+          Return v35
         ");
     }
 
@@ -27970,11 +27972,14 @@ mod hir_opt_tests {
         bb3(v11:BasicObject, v12:BasicObject, v13:BasicObject):
           PatchPoint MethodRedefined(Float@0x1008, -@0x1010, cme:0x1018)
           v30:Flonum = GuardType v12, Flonum recompile
-          v31:Flonum = GuardType v13, Flonum recompile
-          v32:Float = FloatSub v30, v31
+          v31:CDouble = UnboxFloat v30
+          v32:Flonum = GuardType v13, Flonum recompile
+          v33:CDouble = UnboxFloat v32
+          v34:CDouble = F64BinOp::Sub v31, v33
+          v35:Float = BoxFloat v34
           PatchPoint NoEPEscape(test)
           CheckInterrupts
-          Return v32
+          Return v35
         ");
     }
 
@@ -28002,11 +28007,14 @@ mod hir_opt_tests {
         bb3(v11:BasicObject, v12:BasicObject, v13:BasicObject):
           PatchPoint MethodRedefined(Float@0x1008, /@0x1010, cme:0x1018)
           v30:Flonum = GuardType v12, Flonum recompile
-          v31:Flonum = GuardType v13, Flonum recompile
-          v32:Float = FloatDiv v30, v31
+          v31:CDouble = UnboxFloat v30
+          v32:Flonum = GuardType v13, Flonum recompile
+          v33:CDouble = UnboxFloat v32
+          v34:CDouble = F64BinOp::Div v31, v33
+          v35:Float = BoxFloat v34
           PatchPoint NoEPEscape(test)
           CheckInterrupts
-          Return v32
+          Return v35
         ");
     }
 
@@ -28031,11 +28039,12 @@ mod hir_opt_tests {
           Jump bb3(v6, v7)
         bb3(v9:BasicObject, v10:BasicObject):
           PatchPoint MethodRedefined(Float@0x1008, to_i@0x1010, cme:0x1018)
-          v25:Flonum = GuardType v10, Flonum recompile
-          v26:Integer = FloatToInt v25
           PatchPoint NoEPEscape(test)
+          v25:Flonum = GuardType v10, Flonum recompile
+          v26:CDouble = UnboxFloat v25
+          v27:Fixnum = F64ToFixnum v26
           CheckInterrupts
-          Return v26
+          Return v27
         ");
     }
 
@@ -28063,11 +28072,14 @@ mod hir_opt_tests {
         bb3(v11:BasicObject, v12:BasicObject, v13:BasicObject):
           PatchPoint MethodRedefined(Float@0x1008, *@0x1010, cme:0x1018)
           v30:Flonum = GuardType v12, Flonum recompile
-          v31:Fixnum = GuardType v13, Fixnum recompile
-          v32:Float = FloatMul v30, v31
+          v31:CDouble = UnboxFloat v30
+          v32:Fixnum = GuardType v13, Fixnum recompile
+          v33:CDouble = FixnumToF64 v32
+          v34:CDouble = F64BinOp::Mul v31, v33
+          v35:Float = BoxFloat v34
           PatchPoint NoEPEscape(test)
           CheckInterrupts
-          Return v32
+          Return v35
         ");
     }
 
@@ -28081,15 +28093,15 @@ mod hir_opt_tests {
         "#);
 
         let intermediate_hir = hir_string("test_float_mul_recompile");
-        assert!(intermediate_hir.contains("FloatMul"), "{intermediate_hir}");
+        assert!(intermediate_hir.contains("F64BinOp::Mul"), "{intermediate_hir}");
 
         eval(r#"
             30.times { test_float_mul_recompile(1.5, -0.0) }
         "#);
 
         let final_hir = hir_string("test_float_mul_recompile");
-        assert!(final_hir.contains("CCallWithFrame"), "{final_hir}");
-        assert!(!final_hir.contains("FloatMul"), "{final_hir}");
+        assert!(final_hir.contains("UnboxRubyFloat"), "{final_hir}");
+        assert!(final_hir.contains("F64BinOp::Mul"), "{final_hir}");
         assert_snapshot!(format!("{intermediate_hir}\n{final_hir}"), @"
         fn test_float_mul_recompile@<compiled>:2:
         bb1():
@@ -28108,11 +28120,14 @@ mod hir_opt_tests {
         bb3(v11:BasicObject, v12:BasicObject, v13:BasicObject):
           PatchPoint MethodRedefined(Float@0x1008, *@0x1010, cme:0x1018)
           v30:Flonum = GuardType v12, Flonum recompile
-          v31:Flonum = GuardType v13, Flonum recompile
-          v32:Float = FloatMul v30, v31
+          v31:CDouble = UnboxFloat v30
+          v32:Flonum = GuardType v13, Flonum recompile
+          v33:CDouble = UnboxFloat v32
+          v34:CDouble = F64BinOp::Mul v31, v33
+          v35:Float = BoxFloat v34
           PatchPoint NoEPEscape(test_float_mul_recompile)
           CheckInterrupts
-          Return v32
+          Return v35
 
         fn test_float_mul_recompile@<compiled>:2:
         bb1():
@@ -28131,10 +28146,14 @@ mod hir_opt_tests {
         bb3(v11:BasicObject, v12:BasicObject, v13:BasicObject):
           PatchPoint MethodRedefined(Float@0x1008, *@0x1010, cme:0x1018)
           v30:Flonum = GuardType v12, Flonum recompile
-          v31:BasicObject = CCallWithFrame v30, :Float#*@0x1040, v13
+          v31:CDouble = UnboxFloat v30
+          v32:Float = GuardType v13, Float recompile
+          v33:CDouble = UnboxRubyFloat v32
+          v34:CDouble = F64BinOp::Mul v31, v33
+          v35:Float = BoxFloat v34
           PatchPoint NoEPEscape(test_float_mul_recompile)
           CheckInterrupts
-          Return v31
+          Return v35
         ");
     }
 
@@ -28148,17 +28167,18 @@ mod hir_opt_tests {
         "#);
 
         let intermediate_hir = hir_string("test_float_mul_recompile");
-        assert!(intermediate_hir.contains("FloatMul"), "{intermediate_hir}");
+        assert!(intermediate_hir.contains("F64BinOp::Mul"), "{intermediate_hir}");
 
         eval(r#"
             30.times { test_float_mul_recompile(-0.0, 1.5) }
         "#);
 
-        // After recompiling, the HeapFloat arm of the polymorphic dispatch must
-        // not speculate on Flonum; it falls back to CCallWithFrame. The Flonum
-        // arm still inlines FloatMul, guarded on the Flonum-profiled argument.
+        // After recompiling with both Flonum and HeapFloat receivers, we guard on
+        // types::Float and unbox via UnboxRubyFloat so both stay inlined without
+        // polymorphic splitting or CCallWithFrame fallback.
         let final_hir = hir_string("test_float_mul_recompile");
-        assert!(final_hir.contains("CCallWithFrame"), "{final_hir}");
+        assert!(final_hir.contains("UnboxRubyFloat"), "{final_hir}");
+        assert!(final_hir.contains("F64BinOp::Mul"), "{final_hir}");
         assert_snapshot!(format!("{intermediate_hir}\n{final_hir}"), @"
         fn test_float_mul_recompile@<compiled>:2:
         bb1():
@@ -28177,11 +28197,14 @@ mod hir_opt_tests {
         bb3(v11:BasicObject, v12:BasicObject, v13:BasicObject):
           PatchPoint MethodRedefined(Float@0x1008, *@0x1010, cme:0x1018)
           v30:Flonum = GuardType v12, Flonum recompile
-          v31:Flonum = GuardType v13, Flonum recompile
-          v32:Float = FloatMul v30, v31
+          v31:CDouble = UnboxFloat v30
+          v32:Flonum = GuardType v13, Flonum recompile
+          v33:CDouble = UnboxFloat v32
+          v34:CDouble = F64BinOp::Mul v31, v33
+          v35:Float = BoxFloat v34
           PatchPoint NoEPEscape(test_float_mul_recompile)
           CheckInterrupts
-          Return v32
+          Return v35
 
         fn test_float_mul_recompile@<compiled>:2:
         bb1():
@@ -28198,27 +28221,16 @@ mod hir_opt_tests {
           v9:BasicObject = LoadArg :b@2
           Jump bb3(v7, v8, v9)
         bb3(v11:BasicObject, v12:BasicObject, v13:BasicObject):
-          CondBranchHasType v12, HeapFloat, bb6(), bb7()
-        bb6():
-          v23:HeapFloat = RefineType v12, HeapFloat
           PatchPoint MethodRedefined(Float@0x1008, *@0x1010, cme:0x1018)
-          v43:BasicObject = CCallWithFrame v23, :Float#*@0x1040, v13
-          Jump bb4(v43)
-        bb7():
-          CondBranchHasType v12, Flonum, bb8(), bb5()
-        bb8():
-          v28:Flonum = RefineType v12, Flonum
-          PatchPoint MethodRedefined(Float@0x1008, *@0x1010, cme:0x1018)
-          v47:Flonum = GuardType v13, Flonum recompile
-          v48:Float = FloatMul v28, v47
-          Jump bb4(v48)
-        bb5():
-          v31:BasicObject = Send v12, :*, v13 # SendFallbackReason: Send: polymorphic fallback
-          Jump bb4(v31)
-        bb4(v20:BasicObject):
+          v30:Float = GuardType v12, Float recompile
+          v31:CDouble = UnboxRubyFloat v30
+          v32:Flonum = GuardType v13, Flonum recompile
+          v33:CDouble = UnboxFloat v32
+          v34:CDouble = F64BinOp::Mul v31, v33
+          v35:Float = BoxFloat v34
           PatchPoint NoEPEscape(test_float_mul_recompile)
           CheckInterrupts
-          Return v20
+          Return v35
         ");
     }
 
@@ -28572,7 +28584,7 @@ mod hir_opt_tests {
           v8:BasicObject = LoadArg :x@1
           Jump bb3(v7, v8)
         bb3(v11:HeapBasicObject, v12:BasicObject):
-          v92:NilClass = Const Value(nil)
+          v94:NilClass = Const Value(nil)
           v17:Fixnum[1] = Const Value(1)
           v20:CShape = LoadField v11, :shape_id@0x1001
           v21:CShape[0x1002] = Const CShape(0x1002)
@@ -28607,8 +28619,11 @@ mod hir_opt_tests {
         bb13():
           v54:Flonum = RefineType v12, Flonum
           PatchPoint MethodRedefined(Float@0x1040, +@0x1010, cme:0x1048)
-          v91:Float = FloatAdd v54, v43
-          Jump bb9(v91)
+          v90:CDouble = UnboxFloat v54
+          v95:CDouble[1] = Const CDouble(1.0)
+          v92:CDouble = F64BinOp::Add v90, v95
+          v93:Float = BoxFloat v92
+          Jump bb9(v93)
         bb10():
           v57:BasicObject = Send v12, :+, v43 # SendFallbackReason: Send: polymorphic fallback
           Jump bb9(v57)
@@ -30236,8 +30251,8 @@ mod hir_opt_tests {
           v255:Fixnum = GuardType v194, Fixnum recompile
           v257:BoolExact = FixnumEq v255, v47
           v209:FalseClass = RefineType v257, Falsy
-          CondBranchTest v257, bb19(), bb18(v209)
-        bb19():
+          CondBranchTest v257, bb17(), bb16(v209)
+        bb17():
           v215:CShape = LoadField v85, :shape_id@0x1090
           v216:CShape[0x1095] = GuardBitEquals v215, CShape(0x1095) recompile
           v217:BasicObject = LoadField v85, :@y@0x1094
@@ -30251,8 +30266,8 @@ mod hir_opt_tests {
           v267:Fixnum = GuardType v217, Fixnum recompile
           v268:Fixnum = GuardType v264, Fixnum recompile
           v269:BoolExact = FixnumEq v267, v268
-          Jump bb18(v269)
-        bb18(v233:BoolExact):
+          Jump bb16(v269)
+        bb16(v233:BoolExact):
           PopInlineFrame
           CheckInterrupts
           Return v233
@@ -32630,5 +32645,108 @@ mod hir_opt_tests {
           CheckInterrupts
           Return v30
         ");
+    }
+
+    #[test]
+    fn test_f64_loop_param_unboxing() {
+        eval(r"
+            def sum_loop(n)
+              acc = 0.0
+              x = 1.5
+              i = 0
+              while i < n
+                acc = acc + x * 2.0
+                x = x + 0.25
+                i += 1
+              end
+              acc
+            end
+            sum_loop(10)
+        ");
+        let hir = hir_string("sum_loop");
+        assert!(hir.contains(":CDouble"), "expected unboxed CDouble loop params:\n{hir}");
+        assert!(hir.contains("F64BinOp::Add"), "expected F64BinOp::Add:\n{hir}");
+        assert!(hir.contains("F64BinOp::Mul"), "expected F64BinOp::Mul:\n{hir}");
+    }
+
+    #[test]
+    fn test_f64_math_and_pow_specializations() {
+        eval(r"
+            def f_ops(x)
+              Math.sqrt(x * x) + Math.sin(x) + Math.cos(x) + (x ** 2) + (x ** -1) + (-x).abs
+            end
+            f_ops(2.5)
+        ");
+        let hir = hir_string("f_ops");
+        assert!(hir.contains("F64UnaryOp::Sqrt"), "{hir}");
+        assert!(hir.contains("F64Sin"), "{hir}");
+        assert!(hir.contains("F64Cos"), "{hir}");
+        assert!(hir.contains("F64UnaryOp::Neg"), "{hir}");
+        assert!(hir.contains("F64UnaryOp::Abs"), "{hir}");
+        assert!(!hir.contains("F64Pow"), "constant exponents 2 and -1 should specialize:\n{hir}");
+    }
+
+    #[test]
+    fn test_f64_side_exit_and_edge_cases() {
+        eval(r#"
+            def fadd(a, b) = a + b
+            def fcmp_all(a, b) = [a == b, a < b, a <= b, a > b, a >= b]
+            def fpow_half(a) = a ** 0.5
+            def msqrt(a) = Math.sqrt(a)
+            def loop_with_exit(n, do_exit)
+              acc = 0.0
+              x = 1.5
+              i = 0
+              while i < n
+                acc = acc + x * 2.0
+                x = x + 0.25
+                if do_exit && i == 5
+                  GC.compact
+                  return [acc, x]
+                end
+                i += 1
+              end
+              [acc, x]
+            end
+
+            5.times do
+              raise "add" unless fadd(1.5, -0.0) == 1.5
+              raise "-0.0" unless fadd(-0.0, -0.0).to_s == "-0.0"
+              raise "nan" unless fadd(Float::NAN, 1.0).nan?
+              raise "nan cmp" unless fcmp_all(Float::NAN, 1.0) == [false, false, false, false, false]
+              raise "big fixnum" unless fcmp_all((1 << 53).to_f, (1 << 53) + 1) == [false, true, true, false, false]
+              raise "pow half" unless fpow_half(9.0) == 3.0
+              raise "sqrt" unless msqrt(9.0) == 3.0
+              raise "loop" unless loop_with_exit(10, false) == [52.5, 4.0]
+            end
+            raise "complex" unless fpow_half(-1.0) == Complex(0, 1)
+            raise "side exit" unless loop_with_exit(10, true) == [25.5, 3.0]
+            begin
+              msqrt(-1.0)
+              raise "expected DomainError"
+            rescue Math::DomainError
+            end
+            begin
+              fcmp_all(1.0, "a")
+              raise "expected ArgumentError"
+            rescue ArgumentError
+            end
+
+            def ftoi(x) = x.to_i
+            5.times do
+              raise "to_i pos" unless ftoi(3.9) == 3
+              raise "to_i neg" unless ftoi(-3.9) == -3
+              raise "to_i -0.0" unless ftoi(-0.0) == 0
+              raise "to_i min_fix" unless ftoi(-4611686018427387904.0) == -(1 << 62)
+            end
+            raise "to_i bignum" unless ftoi(4611686018427387904.0) == (1 << 62)
+            [Float::NAN, Float::INFINITY, -Float::INFINITY].each do |bad|
+              begin
+                ftoi(bad)
+                raise "expected FloatDomainError for #{bad}"
+              rescue FloatDomainError
+              end
+            end
+        "#);
     }
 }

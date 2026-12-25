@@ -27,7 +27,7 @@ use crate::stats::{counter_ptr, with_compile_time_stat, trace_compile_phase, tra
 use crate::{asm::CodeBlock, cruby::*, options::debug, virtualmem::CodePtr};
 use crate::backend::lir::{self, Assembler, CArgLocation, C_ARG_OPNDS, C_RET_OPND, CFP, EC, NATIVE_BASE_PTR, NATIVE_STACK_PTR, Opnd, SP, SideExit, SideExitRecompile, SideExitStackMap, SideExitTarget, StackMapEntry, Target, asm_ccall, asm_comment};
 use crate::hir::{self, iseq_to_hir, BlockId, Invariant, RangeType, SideExitReason::{self, *}, SpecialBackrefSymbol, SpecialObjectType};
-use crate::hir::{BlockHandler, CCallVariadicData, CCallWithFrameData, CondBranchHasTypeData, Const, FieldName, FrameState, Function, Insn, InsnId, Recompile, SendDirectData, SendFallbackReason, qualified_method_name};
+use crate::hir::{BlockHandler, CCallVariadicData, CCallWithFrameData, CondBranchHasTypeData, Const, F64BinOp, F64BoolCmpOp, F64UnaryOp, FieldName, FrameState, Function, Insn, InsnId, Recompile, SendDirectData, SendFallbackReason, qualified_method_name};
 use crate::hir_type::{types, Type};
 use crate::options::{get_option, InlineDepth, TraceExits, DEFAULT_MAX_VERSIONS};
 use crate::cast::IntoUsize;
@@ -166,8 +166,10 @@ macro_rules! define_split_jumps {
 }
 
 define_split_jumps! {
+    ja_split => Ja,
     jbe => Jbe,
     je => Je,
+    jg_split => Jg,
     jge => Jge,
     jl => Jl,
     jne => Jne,
@@ -517,7 +519,8 @@ fn gen_function(cb: &mut CodeBlock, iseq: IseqPtr, version: IseqVersionRef, func
                 // Param does not have operands, so fake a ResolvedInsnId.
                 match crate::hir::ResolvedInsnId(insn_id).insn(function) {
                     Insn::Param => {
-                        jit.opnds[insn_id] = Some(gen_param(&mut asm, idx));
+                        let ty = function.type_of(insn_id);
+                        jit.opnds[insn_id] = Some(gen_param_for_type(&mut asm, idx, ty));
                     },
                     insn => unreachable!("Non-param insn found in block.params: {insn:?}"),
                 }
@@ -585,8 +588,6 @@ fn gen_function(cb: &mut CodeBlock, iseq: IseqPtr, version: IseqVersionRef, func
                         Ok(())
                     }
                     Insn::CondBranchTest { val, if_true, if_false } => {
-                        let val_opnd = jit.get_opnd(*val);
-
                         let true_branch = lir::BranchEdge {
                             target: hir_to_lir[if_true.target].unwrap(),
                             args: if_true.args.iter().map(|insn_id| jit.get_opnd(*insn_id)).collect()
@@ -597,10 +598,29 @@ fn gen_function(cb: &mut CodeBlock, iseq: IseqPtr, version: IseqVersionRef, func
                             args: if_false.args.iter().map(|insn_id| jit.get_opnd(*insn_id)).collect()
                         };
 
-                        gen_cond_branch_test(&mut asm, val_opnd, true_branch, false_branch);
-
-                        assert!(asm.current_block().insns.last().unwrap().is_terminator());
-                        Ok(())
+                        // Fuse F64BoolCmp + CondBranchTest into a direct FP compare + branch.
+                        // On AArch64 all 5 ops fuse; on x86-64 Gt/Ge/Lt/Le fuse directly via
+                        // ucomisd + ja/jae (which are false on NaN). Eq on x86-64 needs a parity
+                        // check so it uses the regular F64BoolCmp path.
+                        let can_fuse_f64_cmp = match function.find_ref(*val) {
+                            &Insn::F64BoolCmp { op, .. } => {
+                                cfg!(target_arch = "aarch64") || op != F64BoolCmpOp::Eq
+                            }
+                            _ => false,
+                        };
+                        if can_fuse_f64_cmp {
+                            let &Insn::F64BoolCmp { op, left, right } = function.find_ref(*val) else { unreachable!() };
+                            let left = gen_f64_opnd(&mut asm, jit.get_opnd(left));
+                            let right = gen_f64_opnd(&mut asm, jit.get_opnd(right));
+                            gen_f64_cond_branch(&mut asm, op, left, right, true_branch, false_branch);
+                            assert!(asm.current_block().insns.last().unwrap().is_terminator());
+                            Ok(())
+                        } else {
+                            let val_opnd = jit.get_opnd(*val);
+                            gen_cond_branch_test(&mut asm, val_opnd, true_branch, false_branch);
+                            assert!(asm.current_block().insns.last().unwrap().is_terminator());
+                            Ok(())
+                        }
                     }
                     Insn::Jump(target) => {
                         let lir_target = hir_to_lir[target.target].unwrap();
@@ -713,6 +733,7 @@ fn gen_insn(cb: &mut CodeBlock, jit: &mut JITState, asm: &mut Assembler, functio
         &Insn::Const { val: Const::CUInt16(val) } => gen_const_uint16(val),
         &Insn::Const { val: Const::CUInt32(val) } => gen_const_uint32(val),
         &Insn::Const { val: Const::CUInt64(val) } => Opnd::UImm(val),
+        &Insn::Const { val: Const::CDouble(val) } => asm.load_f64(Opnd::UImm(val.to_bits())),
         &Insn::Const { val: Const::CAttrIndex(val) } => gen_const_attr_index_t(val),
         &Insn::Const { val: Const::CShape(val) } => {
             assert_eq!(SHAPE_ID_NUM_BITS, 32);
@@ -790,11 +811,19 @@ fn gen_insn(cb: &mut CodeBlock, jit: &mut JITState, asm: &mut Assembler, functio
         Insn::FixnumSub { left, right, state } => gen_fixnum_sub(jit, asm, function, opnd!(left), opnd!(right), &function.frame_state(*state)),
         Insn::FixnumMult { left, right, state } => gen_fixnum_mult(jit, asm, function, opnd!(left), opnd!(right), &function.frame_state(*state)),
         Insn::FixnumDiv { left, right, state } => gen_fixnum_div(jit, asm, function, opnd!(left), opnd!(right), &function.frame_state(*state)),
-        Insn::FloatAdd { recv, other, state } => gen_float_add(asm, opnd!(recv), opnd!(other), &function.frame_state(*state)),
-        Insn::FloatSub { recv, other, state } => gen_float_sub(asm, opnd!(recv), opnd!(other), &function.frame_state(*state)),
-        Insn::FloatMul { recv, other, state } => gen_float_mul(asm, opnd!(recv), opnd!(other), &function.frame_state(*state)),
-        Insn::FloatDiv { recv, other, state } => gen_float_div(asm, opnd!(recv), opnd!(other), &function.frame_state(*state)),
-        Insn::FloatToInt { recv, state } => gen_float_to_int(asm, opnd!(recv), &function.frame_state(*state)),
+        Insn::UnboxFloat { val } => gen_unbox_float(asm, opnd!(val)),
+        Insn::UnboxRubyFloat { val } => gen_unbox_ruby_float(jit, asm, opnd!(val)),
+        Insn::FixnumToF64 { val } => asm.fixnum_to_f64(opnd!(val)),
+        Insn::BoxFloat { val, state } => gen_box_float(jit, asm, opnd!(val), &function.frame_state(*state)),
+        Insn::F64BinOp { op, left, right } => gen_f64_binop(asm, *op, opnd!(left), opnd!(right)),
+        Insn::F64UnaryOp { op, val } => gen_f64_unary_op(asm, *op, opnd!(val)),
+        Insn::F64Sin { val } => gen_f64_sin(asm, opnd!(val)),
+        Insn::F64Cos { val } => gen_f64_cos(asm, opnd!(val)),
+        Insn::F64Pow { left, right } => gen_f64_pow(asm, opnd!(left), opnd!(right)),
+        Insn::F64GuardNonnegative { val, state } => no_output!(gen_f64_guard_nonnegative(jit, asm, function, opnd!(val), &function.frame_state(*state))),
+        Insn::F64BoolCmp { op, left, right } => gen_f64_bool_cmp(asm, *op, opnd!(left), opnd!(right)),
+        Insn::F64FixnumBoolCmp { op, left, right } => gen_f64_fixnum_bool_cmp(asm, *op, opnd!(left), opnd!(right)),
+        Insn::F64ToFixnum { val, state } => gen_f64_to_fixnum(jit, asm, function, opnd!(val), &function.frame_state(*state)),
         Insn::FixnumEq { left, right } => gen_fixnum_eq(asm, opnd!(left), opnd!(right)),
         Insn::FixnumLt { left, right } => gen_fixnum_lt(asm, opnd!(left), opnd!(right)),
         Insn::FixnumLe { left, right } => gen_fixnum_le(asm, opnd!(left), opnd!(right)),
@@ -1655,7 +1684,16 @@ fn gen_const_attr_index_t(val: attr_index_t) -> lir::Opnd {
 
 /// Compile a basic block argument
 fn gen_param(asm: &mut Assembler, idx: usize) -> lir::Opnd {
-    let vreg = asm.new_block_param(VALUE_BITS);
+    gen_param_for_type(asm, idx, types::BasicObject)
+}
+
+/// Compile a typed basic block argument
+fn gen_param_for_type(asm: &mut Assembler, idx: usize, ty: Type) -> lir::Opnd {
+    let vreg = if ty.is_cdouble() {
+        asm.new_fp_vreg(64)
+    } else {
+        asm.new_block_param(VALUE_BITS)
+    };
     let block = asm.current_block();
 
     // The backend locates a parameter by its position in the block and never looks at `idx`.
@@ -3076,34 +3114,281 @@ fn gen_fixnum_div(jit: &mut JITState, asm: &mut Assembler, function: &Function, 
     asm_ccall!(asm, rb_jit_fix_div_fix, left, right)
 }
 
-/// Compile Float + Float
-fn gen_float_add(asm: &mut Assembler, recv: lir::Opnd, other: lir::Opnd, state: &FrameState) -> lir::Opnd {
-    gen_prepare_leaf_call_with_gc(asm, state);
-    asm_ccall!(asm, rb_float_plus, recv, other)
+unsafe extern "C" {
+    fn sin(x: f64) -> f64;
+    fn cos(x: f64) -> f64;
+    fn pow(x: f64, y: f64) -> f64;
 }
 
-/// Compile Float - Float
-fn gen_float_sub(asm: &mut Assembler, recv: lir::Opnd, other: lir::Opnd, state: &FrameState) -> lir::Opnd {
-    gen_prepare_leaf_call_with_gc(asm, state);
-    asm_ccall!(asm, rb_float_minus, recv, other)
+fn gen_f64_opnd(asm: &mut Assembler, opnd: lir::Opnd) -> lir::Opnd {
+    match opnd {
+        lir::Opnd::UImm(_) | lir::Opnd::Imm(_) => asm.load_f64(opnd),
+        _ => opnd,
+    }
 }
 
-/// Compile Float * Float
-fn gen_float_mul(asm: &mut Assembler, recv: lir::Opnd, other: lir::Opnd, state: &FrameState) -> lir::Opnd {
-    gen_prepare_leaf_call_with_gc(asm, state);
-    asm_ccall!(asm, rb_float_mul, recv, other)
+fn gen_unbox_flonum_bits(asm: &mut Assembler, val: lir::Opnd) -> lir::Opnd {
+    let sign_bit = asm.urshift(val, lir::Opnd::UImm(63));
+    let exponent_prefix = asm.sub(lir::Opnd::UImm(2), sign_bit);
+    let payload = asm.and(val, lir::Opnd::UImm(FLONUM_CLEAR_TAG_MASK));
+    let encoded = asm.or(exponent_prefix, payload);
+    let decoded = asm.ror(encoded, lir::Opnd::UImm(3));
+
+    asm.cmp(val, lir::Opnd::UImm(FLONUM_ZERO_VALUE));
+    asm.csel_e(lir::Opnd::UImm(0), decoded)
 }
 
-/// Compile Float / Float
-fn gen_float_div(asm: &mut Assembler, recv: lir::Opnd, other: lir::Opnd, state: &FrameState) -> lir::Opnd {
-    gen_prepare_leaf_call_with_gc(asm, state);
-    asm_ccall!(asm, rb_float_div, recv, other)
+/// Unbox a Flonum VALUE into an unboxed f64 FP register.
+fn gen_unbox_float(asm: &mut Assembler, val: lir::Opnd) -> lir::Opnd {
+    let bits = gen_unbox_flonum_bits(asm, val);
+    asm.bits_to_f64(bits)
 }
 
-/// Compile Float#to_i (truncate to integer)
-fn gen_float_to_int(asm: &mut Assembler, recv: lir::Opnd, state: &FrameState) -> lir::Opnd {
+/// Unbox any Ruby Float (Flonum or heap RFloat) directly into an FP register.
+fn gen_unbox_ruby_float(jit: &mut JITState, asm: &mut Assembler, val: lir::Opnd) -> lir::Opnd {
+    let val = asm.load_mem(val);
+    let hir_block_id = asm.current_block().hir_block_id;
+    let rpo_idx = asm.current_block().rpo_index;
+    let flonum_block = asm.new_block(hir_block_id, false, rpo_idx);
+    let result_block = asm.new_block(hir_block_id, false, rpo_idx);
+    let flonum_edge = Target::Block(Box::new(lir::BranchEdge { target: flonum_block, args: vec![] }));
+    let result_edge = |fp| Target::Block(Box::new(lir::BranchEdge { target: result_block, args: vec![fp] }));
+
+    let masked = asm.and(val, lir::Opnd::UImm(RUBY_FLONUM_MASK as u64));
+    asm.cmp(masked, lir::Opnd::UImm(RUBY_FLONUM_FLAG as u64));
+    asm.je(jit, flonum_edge);
+
+    // Heap RFloat: load double directly into an FP register without touching GP!
+    let heap_f64 = asm.load_f64(Opnd::mem(64, val, RUBY_OFFSET_RFLOAT_VALUE));
+    asm.jmp(result_edge(heap_f64));
+
+    asm.set_current_block(flonum_block);
+    let flonum_label = jit.get_label(asm, flonum_block, hir_block_id);
+    asm.write_label(flonum_label);
+    let flonum_f64 = gen_unbox_float(asm, val);
+    asm.jmp(result_edge(flonum_f64));
+
+    asm.set_current_block(result_block);
+    let result_label = jit.get_label(asm, result_block, hir_block_id);
+    asm.write_label(result_label);
+    let result = asm.new_fp_vreg(64);
+    asm.current_block().add_parameter(result);
+    result
+}
+
+/// Box an unboxed f64 FP register into a Ruby Float VALUE (Flonum fast path + rb_float_new fallback).
+fn gen_box_float(jit: &mut JITState, asm: &mut Assembler, val: lir::Opnd, state: &FrameState) -> lir::Opnd {
+    let val = gen_f64_opnd(asm, val);
+    let bits = asm.f64_to_bits(val);
+
+    let hir_block_id = asm.current_block().hir_block_id;
+    let rpo_idx = asm.current_block().rpo_index;
+    let fallback_block = asm.new_block(hir_block_id, false, rpo_idx);
+    let result_block = asm.new_block(hir_block_id, false, rpo_idx);
+    let fallback_edge = Target::Block(Box::new(lir::BranchEdge { target: fallback_block, args: vec![] }));
+    let result_edge = |v| Target::Block(Box::new(lir::BranchEdge { target: result_block, args: vec![v] }));
+
+    asm.cmp(bits, lir::Opnd::UImm(0));
+    asm.je(jit, result_edge(lir::Opnd::UImm(FLONUM_ZERO_VALUE)));
+
+    asm.cmp(bits, lir::Opnd::UImm(FLONUM_MAGIC_EXCLUDED_BITS));
+    asm.je(jit, fallback_edge.clone());
+
+    let shifted_high_bits = asm.urshift(bits, lir::Opnd::UImm(60));
+    let high_bits = asm.and(shifted_high_bits, lir::Opnd::UImm(0x7));
+    let high_bits_minus_three = asm.sub(high_bits, lir::Opnd::UImm(3));
+    let high_bits_invalid = asm.and(high_bits_minus_three, lir::Opnd::UImm(!0x1));
+    asm.cmp(high_bits_invalid, lir::Opnd::UImm(0));
+    asm.jne(jit, fallback_edge);
+
+    let encoded_rotl = asm.ror(bits, lir::Opnd::UImm(61));
+    let encoded_without_low_bit = asm.and(encoded_rotl, lir::Opnd::UImm(FLONUM_CLEAR_LOW_BIT_MASK));
+    let encoded = asm.or(encoded_without_low_bit, lir::Opnd::UImm(FLONUM_TAG));
+    asm.jmp(result_edge(encoded));
+
+    asm.set_current_block(fallback_block);
+    let fallback_label = jit.get_label(asm, fallback_block, hir_block_id);
+    asm.write_label(fallback_label);
     gen_prepare_leaf_call_with_gc(asm, state);
-    asm_ccall!(asm, rb_flo_to_i, recv)
+    // Call rb_float_new(double) directly via FP ABI!
+    let fallback = asm.ccall(rb_float_new as *const u8, vec![val]);
+    asm.jmp(result_edge(fallback));
+
+    asm.set_current_block(result_block);
+    let result_label = jit.get_label(asm, result_block, hir_block_id);
+    asm.write_label(result_label);
+    let param = asm.new_block_param(VALUE_BITS);
+    asm.current_block().add_parameter(param);
+    param
+}
+
+fn gen_f64_binop(asm: &mut Assembler, op: F64BinOp, left: lir::Opnd, right: lir::Opnd) -> lir::Opnd {
+    let left = gen_f64_opnd(asm, left);
+    let right = gen_f64_opnd(asm, right);
+    asm.f64_binop(op, left, right)
+}
+
+fn gen_f64_unary_op(asm: &mut Assembler, op: F64UnaryOp, val: lir::Opnd) -> lir::Opnd {
+    let val = gen_f64_opnd(asm, val);
+    asm.f64_unary_op(op, val)
+}
+
+fn gen_f64_sin(asm: &mut Assembler, val: lir::Opnd) -> lir::Opnd {
+    let val = gen_f64_opnd(asm, val);
+    asm.ccall_f64(sin as *const u8, vec![val])
+}
+
+fn gen_f64_cos(asm: &mut Assembler, val: lir::Opnd) -> lir::Opnd {
+    let val = gen_f64_opnd(asm, val);
+    asm.ccall_f64(cos as *const u8, vec![val])
+}
+
+fn gen_f64_pow(asm: &mut Assembler, left: lir::Opnd, right: lir::Opnd) -> lir::Opnd {
+    let left = gen_f64_opnd(asm, left);
+    let right = gen_f64_opnd(asm, right);
+    asm.ccall_f64(pow as *const u8, vec![left, right])
+}
+
+fn gen_f64_guard_nonnegative(jit: &mut JITState, asm: &mut Assembler, function: &Function, val: lir::Opnd, state: &FrameState) {
+    let val = gen_f64_opnd(asm, val);
+    let zero = asm.load_f64(lir::Opnd::UImm(0));
+    // 0.0 > val iff val < 0.0 (false on NaN on both AArch64 FCMP/GT and x86-64 UCOMISD/JA).
+    asm.f64_cmp(zero, val);
+    #[cfg(target_arch = "aarch64")]
+    asm.jg_split(jit, side_exit(jit, function, state, SideExitReason::GuardGreaterEq));
+    #[cfg(not(target_arch = "aarch64"))]
+    asm.ja_split(jit, side_exit(jit, function, state, SideExitReason::GuardGreaterEq));
+}
+
+fn gen_f64_cond_branch(
+    asm: &mut Assembler,
+    op: F64BoolCmpOp,
+    left: lir::Opnd,
+    right: lir::Opnd,
+    true_branch: lir::BranchEdge,
+    false_branch: lir::BranchEdge,
+) {
+    // AArch64 FCMP sets (N=0, Z=0, C=1, V=1) on NaN => EQ, GT, GE are all false on NaN.
+    // x86-64 UCOMISD sets (CF=1, ZF=1, PF=1) on NaN => JA, JAE are both false on NaN.
+    // Swapping operands for Lt/Le maps them directly to GT/GE (AArch64) or JA/JAE (x86-64).
+    let true_target = Target::Block(Box::new(true_branch));
+    #[cfg(target_arch = "aarch64")]
+    match op {
+        F64BoolCmpOp::Eq => {
+            asm.f64_cmp(left, right);
+            asm.push_insn(lir::Insn::Je(true_target));
+        }
+        F64BoolCmpOp::Gt => {
+            asm.f64_cmp(left, right);
+            asm.push_insn(lir::Insn::Jg(true_target));
+        }
+        F64BoolCmpOp::Ge => {
+            asm.f64_cmp(left, right);
+            asm.push_insn(lir::Insn::Jge(true_target));
+        }
+        F64BoolCmpOp::Lt => {
+            asm.f64_cmp(right, left);
+            asm.push_insn(lir::Insn::Jg(true_target));
+        }
+        F64BoolCmpOp::Le => {
+            asm.f64_cmp(right, left);
+            asm.push_insn(lir::Insn::Jge(true_target));
+        }
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    match op {
+        F64BoolCmpOp::Gt => {
+            asm.f64_cmp(left, right);
+            asm.push_insn(lir::Insn::Ja(true_target));
+        }
+        F64BoolCmpOp::Ge => {
+            asm.f64_cmp(left, right);
+            asm.push_insn(lir::Insn::Jae(true_target));
+        }
+        F64BoolCmpOp::Lt => {
+            asm.f64_cmp(right, left);
+            asm.push_insn(lir::Insn::Ja(true_target));
+        }
+        F64BoolCmpOp::Le => {
+            asm.f64_cmp(right, left);
+            asm.push_insn(lir::Insn::Jae(true_target));
+        }
+        F64BoolCmpOp::Eq => unreachable!("x86-64 Eq uses F64BoolCmp"),
+    }
+    asm.jmp(Target::Block(Box::new(false_branch)));
+}
+
+fn gen_f64_bool_cmp(asm: &mut Assembler, op: F64BoolCmpOp, left: lir::Opnd, right: lir::Opnd) -> lir::Opnd {
+    let left = gen_f64_opnd(asm, left);
+    let right = gen_f64_opnd(asm, right);
+    asm.f64_bool_cmp(op, left, right)
+}
+
+fn fixnum_opnd_exact_as_f64(opnd: lir::Opnd) -> bool {
+    const MAX_EXACT_I64_IN_F64: i64 = 1_i64 << 53;
+    let lir::Opnd::Value(value) = opnd else { return false; };
+    value.fixnum_p() && value.as_fixnum().abs() <= MAX_EXACT_I64_IN_F64
+}
+
+fn gen_f64_fixnum_bool_cmp(asm: &mut Assembler, op: F64BoolCmpOp, left: lir::Opnd, right: lir::Opnd) -> lir::Opnd {
+    let left = gen_f64_opnd(asm, left);
+    if fixnum_opnd_exact_as_f64(right) {
+        let right = asm.fixnum_to_f64(right);
+        return asm.f64_bool_cmp(op, left, right);
+    }
+
+    // Direct FP-ABI call: double in D0/XMM0, VALUE in X0/RDI!
+    let rel = asm.ccall(rb_jit_f64_fixnum_cmp as *const u8, vec![left, right]);
+    let minus_one = VALUE::fixnum_from_isize(-1);
+    let zero = VALUE::fixnum_from_usize(0);
+    let one = VALUE::fixnum_from_usize(1);
+
+    match op {
+        F64BoolCmpOp::Eq => {
+            asm.cmp(rel, zero.into());
+            asm.csel_e(Qtrue.into(), Qfalse.into())
+        }
+        F64BoolCmpOp::Lt => {
+            asm.cmp(rel, minus_one.into());
+            asm.csel_e(Qtrue.into(), Qfalse.into())
+        }
+        F64BoolCmpOp::Le => {
+            asm.cmp(rel, minus_one.into());
+            let less = asm.csel_e(Qtrue.into(), Qfalse.into());
+            asm.cmp(rel, zero.into());
+            asm.csel_e(Qtrue.into(), less)
+        }
+        F64BoolCmpOp::Gt => {
+            asm.cmp(rel, one.into());
+            asm.csel_e(Qtrue.into(), Qfalse.into())
+        }
+        F64BoolCmpOp::Ge => {
+            asm.cmp(rel, one.into());
+            let greater = asm.csel_e(Qtrue.into(), Qfalse.into());
+            asm.cmp(rel, zero.into());
+            asm.csel_e(Qtrue.into(), greater)
+        }
+    }
+}
+
+/// Compile Float#to_i / Float#to_int on an unboxed f64 via native fcvtzs / cvttsd2si.
+/// Side-exits to CRuby on NaN (FloatDomainError), +/-Inf (FloatDomainError), or Bignum range.
+fn gen_f64_to_fixnum(jit: &mut JITState, asm: &mut Assembler, function: &Function, val: lir::Opnd, state: &FrameState) -> lir::Opnd {
+    let val = gen_f64_opnd(asm, val);
+    let exit = side_exit(jit, function, state, SideExitReason::GuardType(types::Fixnum));
+    #[cfg(target_arch = "aarch64")]
+    {
+        // On AArch64, fcvtzs maps NaN to 0; check for NaN via fcmp (V=1 iff unordered).
+        asm.f64_cmp(val, val);
+        asm.jo(jit, exit.clone());
+    }
+    // On x86-64, cvttsd2si maps NaN, +/-Inf, and out-of-i64-range to i64::MIN,
+    // which overflows `raw + raw` below. On AArch64, +/-Inf saturates to i64::MIN/MAX,
+    // which also overflows `raw + raw`.
+    let raw = asm.f64_to_int64(val);
+    let doubled = asm.add(raw, raw);
+    asm.jo(jit, exit);
+    asm.or(doubled, Opnd::UImm(1))
 }
 
 /// Compile Fixnum == Fixnum
@@ -3361,6 +3646,33 @@ fn gen_guard_type(jit: &mut JITState, asm: &mut Assembler, function: &Function, 
         let masked = asm.and(val, Opnd::UImm(RUBY_FLONUM_MASK as u64));
         asm.cmp(masked, Opnd::UImm(RUBY_FLONUM_FLAG as u64));
         asm.jne(jit, side_exit_with_recompile(jit, function, state, GuardType(guard_type), recompile));
+    } else if guard_type.is_subtype(types::Float) && !guard_type.is_subtype(types::HeapFloat) {
+        // Float = Flonum | HeapFloat. Fast path accepts Flonum immediately; slow path checks
+        // non-immediate heap object with klass == rb_cFloat.
+        let val = asm.load_mem(val);
+        let hir_block_id = asm.current_block().hir_block_id;
+        let rpo_idx = asm.current_block().rpo_index;
+        let done_block = asm.new_block(hir_block_id, false, rpo_idx);
+        let done_edge = Target::Block(Box::new(lir::BranchEdge { target: done_block, args: vec![] }));
+
+        let masked = asm.and(val, Opnd::UImm(RUBY_FLONUM_MASK as u64));
+        asm.cmp(masked, Opnd::UImm(RUBY_FLONUM_FLAG as u64));
+        asm.je(jit, done_edge.clone());
+
+        let side_exit = side_exit_with_recompile(jit, function, state, GuardType(guard_type), recompile);
+        if !is_known_heap_basic_object {
+            asm.test(val, (RUBY_IMMEDIATE_MASK as u64).into());
+            asm.jnz(jit, side_exit.clone());
+            asm.cmp(val, Qfalse.into());
+            asm.je(jit, side_exit.clone());
+        }
+        asm.cmp(Opnd::mem(64, val, RUBY_OFFSET_RBASIC_KLASS), Opnd::Value(unsafe { rb_cFloat }));
+        asm.jne(jit, side_exit);
+        asm.jmp(done_edge);
+
+        asm.set_current_block(done_block);
+        let done_label = jit.get_label(asm, done_block, hir_block_id);
+        asm.write_label(done_label);
     } else if guard_type.is_subtype(types::StaticSymbol) {
         // Static symbols have (val & 0xff) == RUBY_SYMBOL_FLAG
         // Use 8-bit comparison like YJIT does.
@@ -3765,8 +4077,7 @@ fn build_stack_map(jit: &JITState, function: &Function, state: &FrameState) -> V
     loop {
         let to_entry = |insn_id| {
             let opnd = jit.get_opnd(insn_id);
-            let ty = function.type_of(insn_id);
-            if !ty.bit_equal(types::Empty) && ty.is_subtype(types::CDouble) {
+            if function.type_of(insn_id).is_cdouble() {
                 assert!(
                     matches!(opnd, Opnd::UImm(_) | Opnd::Imm(_) | Opnd::VReg { .. }),
                     "raw F64 FrameState should reference CDouble bits or FP VReg, but got: {opnd:?}",

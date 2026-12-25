@@ -15,8 +15,9 @@ use crate::hir_type::{types, Type};
 use crate::hir::{self, FieldName};
 use crate::vm_frame::EnvField;
 
-// Core library builtin functions (defined in array.c and object.c)
+// Core library globals and builtin functions
 unsafe extern "C" {
+    static mut rb_mMath: VALUE;
     fn rb_builtin_ary_at_end(ec: EcPtr, self_: VALUE, index: VALUE) -> VALUE;
     fn rb_builtin_ary_at(ec: EcPtr, self_: VALUE, index: VALUE) -> VALUE;
     fn rb_builtin_ary_first(ec: EcPtr, self_: VALUE) -> VALUE;
@@ -292,14 +293,24 @@ pub fn init() -> Annotations {
     annotate!(rb_cInteger, ">>", inline_integer_rshift);
     annotate!(rb_cInteger, "[]", inline_integer_aref);
     annotate!(rb_cInteger, "to_s", types::StringExact);
+    annotate!(rb_cInteger, "to_f", inline_integer_to_f, types::Float);
     annotate!(rb_cRegexp, "to_s", types::StringExact);
     annotate!(rb_cFloat, "+", inline_float_plus);
     annotate!(rb_cFloat, "-", inline_float_minus);
     annotate!(rb_cFloat, "*", inline_float_mul);
     annotate!(rb_cFloat, "/", inline_float_div);
+    annotate!(rb_cFloat, "**", inline_float_pow);
     annotate!(rb_cFloat, "to_i", inline_float_to_i);
     annotate!(rb_cFloat, "to_int", inline_float_to_i);
     annotate!(rb_cFloat, "==", inline_float_eq);
+    annotate!(rb_cFloat, ">", inline_float_gt);
+    annotate!(rb_cFloat, ">=", inline_float_ge);
+    annotate!(rb_cFloat, "<", inline_float_lt);
+    annotate!(rb_cFloat, "<=", inline_float_le);
+    let math_singleton = unsafe { rb_singleton_class(rb_mMath) };
+    annotate!(math_singleton, "sqrt", inline_math_sqrt, types::Float);
+    annotate!(math_singleton, "sin", inline_math_sin, types::Float);
+    annotate!(math_singleton, "cos", inline_math_cos, types::Float);
     annotate!(rb_cString, "to_s", inline_string_to_s, types::StringExact);
     annotate!(rb_cString, "to_sym", inline_string_to_sym, types::Symbol);
     annotate!(rb_cString, "freeze", inline_freeze);
@@ -319,9 +330,11 @@ pub fn init() -> Annotations {
     annotate_builtin!(rb_cInteger, "zero?", types::BoolExact);
     annotate_builtin!(rb_cInteger, "even?", types::BoolExact);
     annotate_builtin!(rb_cInteger, "odd?", types::BoolExact);
-    annotate_builtin!(rb_cFloat, "zero?", types::BoolExact);
-    annotate_builtin!(rb_cFloat, "positive?", types::BoolExact);
-    annotate_builtin!(rb_cFloat, "negative?", types::BoolExact);
+    annotate_builtin!(rb_cFloat, "-@", inline_float_uminus, types::Float, leaf, elidable);
+    annotate_builtin!(rb_cFloat, "abs", inline_float_abs, types::Float, leaf, elidable);
+    annotate_builtin!(rb_cFloat, "zero?", inline_float_zero_p, types::BoolExact, no_gc, leaf, elidable);
+    annotate_builtin!(rb_cFloat, "positive?", inline_float_positive_p, types::BoolExact, no_gc, leaf, elidable);
+    annotate_builtin!(rb_cFloat, "negative?", inline_float_negative_p, types::BoolExact, no_gc, leaf, elidable);
     annotate_builtin!(rb_mKernel, "Float", types::Float.union(types::NilClass));
     annotate_builtin!(rb_mKernel, "Integer", types::Integer.union(types::NilClass));
     annotate_builtin!(rb_mKernel, "class", inline_kernel_class, types::Class, leaf);
@@ -840,21 +853,57 @@ fn inline_integer_xor(fun: &mut hir::Function, block: hir::BlockId, recv: hir::I
     None
 }
 
-fn try_inline_float_op(fun: &mut hir::Function, block: hir::BlockId, f: &dyn Fn(hir::InsnId, hir::InsnId) -> hir::Insn, bop: u32, recv: hir::InsnId, other: hir::InsnId, state: hir::InsnId) -> Option<hir::InsnId> {
-    if !unsafe { rb_BASIC_OP_UNREDEFINED_P(bop, FLOAT_REDEFINED_OP_FLAG) } {
+fn basic_op_unredefined(bop: u32, redefined_flag: u32) -> bool {
+    unsafe { rb_BASIC_OP_UNREDEFINED_P(bop, redefined_flag) }
+}
+
+fn box_f64_result(fun: &mut hir::Function, block: hir::BlockId, val: hir::InsnId, state: hir::InsnId) -> hir::InsnId {
+    fun.push_insn(block, hir::Insn::BoxFloat { val, state })
+}
+
+fn can_float_compare_operand(fun: &hir::Function, val: hir::InsnId, state: hir::InsnId) -> bool {
+    matches!(fun.find_ref(val), hir::Insn::BoxFloat { .. })
+        || fun.type_of(val).is_cdouble()
+        || fun.likely_a(val, types::Flonum, state)
+        || fun.likely_a(val, types::Float, state)
+}
+
+fn can_float_op_operand(fun: &hir::Function, val: hir::InsnId, is_recv: bool, state: hir::InsnId) -> bool {
+    can_float_compare_operand(fun, val, state)
+        || (!is_recv && fun.likely_a(val, types::Fixnum, state))
+}
+
+fn float_op_operand_f64(fun: &mut hir::Function, block: hir::BlockId, val: hir::InsnId, is_recv: bool, state: hir::InsnId) -> Option<hir::InsnId> {
+    if fun.type_of(val).is_cdouble() {
+        return Some(val);
+    }
+    if let &hir::Insn::BoxFloat { val: f64_val, .. } = fun.find_ref(val) {
+        return Some(f64_val);
+    }
+    if !fun.has_mixed_float_profile(val, state) && fun.likely_a(val, types::Flonum, state) {
+        let val = coerce_float_op_operand(fun, block, val, types::Flonum, state);
+        return Some(fun.push_insn(block, hir::Insn::UnboxFloat { val }));
+    }
+    if !is_recv && fun.likely_a(val, types::Fixnum, state) {
+        let val = coerce_float_op_operand(fun, block, val, types::Fixnum, state);
+        return Some(fun.push_insn(block, hir::Insn::FixnumToF64 { val }));
+    }
+    if fun.likely_a(val, types::Float, state) {
+        let val = coerce_float_op_operand(fun, block, val, types::Float, state);
+        return Some(fun.push_insn(block, hir::Insn::UnboxRubyFloat { val }));
+    }
+    None
+}
+
+fn try_inline_float_op(fun: &mut hir::Function, block: hir::BlockId, op: hir::F64BinOp, bop: u32, recv: hir::InsnId, other: hir::InsnId, state: hir::InsnId) -> Option<hir::InsnId> {
+    if !basic_op_unredefined(bop, FLOAT_REDEFINED_OP_FLAG) {
         return None;
     }
-    // Receiver must be Flonum (cheap tag check: (val & 3) == 2).
-    // The other operand can be Flonum or Fixnum since rb_float_plus/minus/mul/div
-    // handle both via fast paths (FIXNUM_P check + cast to double).
-    // HeapFloat falls back to CCallWithFrame via the default Send path.
-    if fun.likely_a(recv, types::Flonum, state)
-        && (fun.likely_a(other, types::Flonum, state) || fun.likely_a(other, types::Fixnum, state))
-    {
-        let recv = coerce_float_op_operand(fun, block, recv, types::Flonum, state);
-        let other_type = if fun.likely_a(other, types::Flonum, state) { types::Flonum } else { types::Fixnum };
-        let other = coerce_float_op_operand(fun, block, other, other_type, state);
-        return Some(fun.push_insn(block, f(recv, other)));
+    if can_float_op_operand(fun, recv, true, state) && can_float_op_operand(fun, other, false, state) {
+        let recv = float_op_operand_f64(fun, block, recv, true, state)?;
+        let other = float_op_operand_f64(fun, block, other, false, state)?;
+        let result = fun.push_insn(block, hir::Insn::F64BinOp { op, left: recv, right: other });
+        return Some(box_f64_result(fun, block, result, state));
     }
     None
 }
@@ -869,35 +918,219 @@ fn coerce_float_op_operand(fun: &mut hir::Function, block: hir::BlockId, val: hi
 
 fn inline_float_plus(fun: &mut hir::Function, block: hir::BlockId, recv: hir::InsnId, args: &[hir::InsnId], state: hir::InsnId) -> Option<hir::InsnId> {
     let &[other] = args else { return None; };
-    try_inline_float_op(fun, block, &|recv, other| hir::Insn::FloatAdd { recv, other, state }, BOP_PLUS, recv, other, state)
+    try_inline_float_op(fun, block, hir::F64BinOp::Add, BOP_PLUS, recv, other, state)
 }
 
 fn inline_float_minus(fun: &mut hir::Function, block: hir::BlockId, recv: hir::InsnId, args: &[hir::InsnId], state: hir::InsnId) -> Option<hir::InsnId> {
     let &[other] = args else { return None; };
-    try_inline_float_op(fun, block, &|recv, other| hir::Insn::FloatSub { recv, other, state }, BOP_MINUS, recv, other, state)
+    try_inline_float_op(fun, block, hir::F64BinOp::Sub, BOP_MINUS, recv, other, state)
 }
 
 fn inline_float_mul(fun: &mut hir::Function, block: hir::BlockId, recv: hir::InsnId, args: &[hir::InsnId], state: hir::InsnId) -> Option<hir::InsnId> {
     let &[other] = args else { return None; };
-    try_inline_float_op(fun, block, &|recv, other| hir::Insn::FloatMul { recv, other, state }, BOP_MULT, recv, other, state)
+    try_inline_float_op(fun, block, hir::F64BinOp::Mul, BOP_MULT, recv, other, state)
 }
 
 fn inline_float_div(fun: &mut hir::Function, block: hir::BlockId, recv: hir::InsnId, args: &[hir::InsnId], state: hir::InsnId) -> Option<hir::InsnId> {
     let &[other] = args else { return None; };
-    try_inline_float_op(fun, block, &|recv, other| hir::Insn::FloatDiv { recv, other, state }, BOP_DIV, recv, other, state)
+    try_inline_float_op(fun, block, hir::F64BinOp::Div, BOP_DIV, recv, other, state)
 }
 
-fn inline_float_to_i(fun: &mut hir::Function, block: hir::BlockId, recv: hir::InsnId, args: &[hir::InsnId], state: hir::InsnId) -> Option<hir::InsnId> {
+fn inline_float_uminus(fun: &mut hir::Function, block: hir::BlockId, _recv: hir::InsnId, args: &[hir::InsnId], state: hir::InsnId) -> Option<hir::InsnId> {
+    let &[recv] = args else { return None; };
+    let val = float_op_operand_f64(fun, block, recv, true, state)?;
+    let res = fun.push_insn(block, hir::Insn::F64UnaryOp { op: hir::F64UnaryOp::Neg, val });
+    Some(box_f64_result(fun, block, res, state))
+}
+
+fn inline_float_abs(fun: &mut hir::Function, block: hir::BlockId, _recv: hir::InsnId, args: &[hir::InsnId], state: hir::InsnId) -> Option<hir::InsnId> {
+    let &[recv] = args else { return None; };
+    let val = float_op_operand_f64(fun, block, recv, true, state)?;
+    let res = fun.push_insn(block, hir::Insn::F64UnaryOp { op: hir::F64UnaryOp::Abs, val });
+    Some(box_f64_result(fun, block, res, state))
+}
+
+fn inline_integer_to_f(fun: &mut hir::Function, block: hir::BlockId, recv: hir::InsnId, args: &[hir::InsnId], state: hir::InsnId) -> Option<hir::InsnId> {
     let &[] = args else { return None; };
-    if fun.likely_a(recv, types::Flonum, state) {
-        let recv = fun.coerce_to(block, recv, types::Flonum, state);
-        return Some(fun.push_insn(block, hir::Insn::FloatToInt { recv, state }));
+    if fun.likely_a(recv, types::Fixnum, state) {
+        let recv = fun.coerce_to(block, recv, types::Fixnum, state);
+        let f64_val = fun.push_insn(block, hir::Insn::FixnumToF64 { val: recv });
+        return Some(box_f64_result(fun, block, f64_val, state));
     }
     None
 }
 
-fn inline_float_eq(fun: &mut hir::Function, block: hir::BlockId, _recv: hir::InsnId, args: &[hir::InsnId], state: hir::InsnId) -> Option<hir::InsnId> {
+fn constant_f64_value(fun: &hir::Function, val: hir::InsnId) -> Option<f64> {
+    if let Some(d) = fun.type_of(val).cdouble_value() {
+        return Some(d);
+    }
+    if let Some(n) = fun.type_of(val).fixnum_value() {
+        return Some(n as f64);
+    }
+    fun.type_of(val).ruby_object().filter(|v| v.flonum_p()).map(|v| v.as_flonum_f64())
+}
+
+fn inline_float_pow(fun: &mut hir::Function, block: hir::BlockId, recv: hir::InsnId, args: &[hir::InsnId], state: hir::InsnId) -> Option<hir::InsnId> {
     let &[other] = args else { return None; };
+    if !can_float_op_operand(fun, recv, true, state) || !can_float_op_operand(fun, other, false, state) {
+        return None;
+    }
+
+    // Fast specializations for common constant exponents (valid for all floats):
+    if let Some(exp) = constant_f64_value(fun, other) {
+        if exp == 2.0 {
+            let x = float_op_operand_f64(fun, block, recv, true, state)?;
+            let res = fun.push_insn(block, hir::Insn::F64BinOp { op: hir::F64BinOp::Mul, left: x, right: x });
+            return Some(box_f64_result(fun, block, res, state));
+        }
+        if exp == -1.0 {
+            let x = float_op_operand_f64(fun, block, recv, true, state)?;
+            let one = fun.push_insn(block, hir::Insn::Const { val: hir::Const::CDouble(1.0) });
+            let res = fun.push_insn(block, hir::Insn::F64BinOp { op: hir::F64BinOp::Div, left: one, right: x });
+            return Some(box_f64_result(fun, block, res, state));
+        }
+        if exp == 0.5 || exp == -0.5 {
+            let x = float_op_operand_f64(fun, block, recv, true, state)?;
+            if !is_nonnegative_f64(fun, x, 0) {
+                fun.push_insn(block, hir::Insn::F64GuardNonnegative { val: x, state });
+            }
+            let root = fun.push_insn(block, hir::Insn::F64UnaryOp { op: hir::F64UnaryOp::Sqrt, val: x });
+            let res = if exp == 0.5 {
+                root
+            } else {
+                let one = fun.push_insn(block, hir::Insn::Const { val: hir::Const::CDouble(1.0) });
+                fun.push_insn(block, hir::Insn::F64BinOp { op: hir::F64BinOp::Div, left: one, right: root })
+            };
+            return Some(box_f64_result(fun, block, res, state));
+        }
+    }
+
+    let recv = float_op_operand_f64(fun, block, recv, true, state)?;
+    if !is_nonnegative_f64(fun, recv, 0) {
+        return None;
+    }
+    let other = float_op_operand_f64(fun, block, other, false, state)?;
+    let result = fun.push_insn(block, hir::Insn::F64Pow { left: recv, right: other });
+    Some(box_f64_result(fun, block, result, state))
+}
+
+fn inline_math_sqrt(fun: &mut hir::Function, block: hir::BlockId, _recv: hir::InsnId, args: &[hir::InsnId], state: hir::InsnId) -> Option<hir::InsnId> {
+    let &[arg] = args else { return None; };
+    let arg = float_op_operand_f64(fun, block, arg, false, state)?;
+    if !is_nonnegative_f64(fun, arg, 0) {
+        fun.push_insn(block, hir::Insn::F64GuardNonnegative { val: arg, state });
+    }
+    let result = fun.push_insn(block, hir::Insn::F64UnaryOp { op: hir::F64UnaryOp::Sqrt, val: arg });
+    Some(box_f64_result(fun, block, result, state))
+}
+
+fn inline_math_sin(fun: &mut hir::Function, block: hir::BlockId, _recv: hir::InsnId, args: &[hir::InsnId], state: hir::InsnId) -> Option<hir::InsnId> {
+    let &[arg] = args else { return None; };
+    let arg = float_op_operand_f64(fun, block, arg, false, state)?;
+    let result = fun.push_insn(block, hir::Insn::F64Sin { val: arg });
+    Some(box_f64_result(fun, block, result, state))
+}
+
+fn inline_math_cos(fun: &mut hir::Function, block: hir::BlockId, _recv: hir::InsnId, args: &[hir::InsnId], state: hir::InsnId) -> Option<hir::InsnId> {
+    let &[arg] = args else { return None; };
+    let arg = float_op_operand_f64(fun, block, arg, false, state)?;
+    let result = fun.push_insn(block, hir::Insn::F64Cos { val: arg });
+    Some(box_f64_result(fun, block, result, state))
+}
+
+fn is_nonnegative_f64(fun: &hir::Function, val: hir::InsnId, depth: usize) -> bool {
+    if depth > 8 {
+        return false;
+    }
+    match fun.find_ref(val) {
+        &hir::Insn::Const { val: hir::Const::CDouble(val) } => val >= 0.0 || val.is_nan(),
+        &hir::Insn::Const { val: hir::Const::Value(val) } if val.flonum_p() => {
+            let val = val.as_flonum_f64();
+            val >= 0.0 || val.is_nan()
+        }
+        &hir::Insn::Const { val: hir::Const::Value(val) } if val.fixnum_p() => val.as_fixnum() >= 0,
+        &hir::Insn::UnboxFloat { val } | &hir::Insn::UnboxRubyFloat { val } | &hir::Insn::FixnumToF64 { val } => {
+            is_nonnegative_f64(fun, val, depth + 1)
+        }
+        &hir::Insn::F64UnaryOp { op: hir::F64UnaryOp::Abs | hir::F64UnaryOp::Sqrt, .. } => true,
+        &hir::Insn::F64BinOp { op: hir::F64BinOp::Mul, left, right } if left == right => true,
+        &hir::Insn::F64BinOp { op: hir::F64BinOp::Div, left, right } => {
+            is_nonnegative_f64(fun, left, depth + 1) && is_positive_f64(fun, right, depth + 1)
+        }
+        &hir::Insn::F64BinOp { op: hir::F64BinOp::Add, left, right } => {
+            is_nonnegative_f64(fun, left, depth + 1) && is_nonnegative_f64(fun, right, depth + 1)
+        }
+        _ => false,
+    }
+}
+
+fn is_positive_f64(fun: &hir::Function, val: hir::InsnId, depth: usize) -> bool {
+    if depth > 8 {
+        return false;
+    }
+    match fun.find_ref(val) {
+        &hir::Insn::Const { val: hir::Const::CDouble(val) } => val > 0.0 || val.is_nan(),
+        &hir::Insn::Const { val: hir::Const::Value(val) } if val.flonum_p() => {
+            let val = val.as_flonum_f64();
+            val > 0.0 || val.is_nan()
+        }
+        &hir::Insn::Const { val: hir::Const::Value(val) } if val.fixnum_p() => val.as_fixnum() > 0,
+        &hir::Insn::UnboxFloat { val } | &hir::Insn::UnboxRubyFloat { val } | &hir::Insn::FixnumToF64 { val } => {
+            is_positive_f64(fun, val, depth + 1)
+        }
+        _ => false,
+    }
+}
+
+fn inline_float_zero_p(fun: &mut hir::Function, block: hir::BlockId, _recv: hir::InsnId, args: &[hir::InsnId], state: hir::InsnId) -> Option<hir::InsnId> {
+    let &[recv] = args else { return None; };
+    let val = float_op_operand_f64(fun, block, recv, true, state)?;
+    let zero = fun.push_insn(block, hir::Insn::Const { val: hir::Const::CDouble(0.0) });
+    Some(fun.push_insn(block, hir::Insn::F64BoolCmp { op: hir::F64BoolCmpOp::Eq, left: val, right: zero }))
+}
+
+fn inline_float_positive_p(fun: &mut hir::Function, block: hir::BlockId, _recv: hir::InsnId, args: &[hir::InsnId], state: hir::InsnId) -> Option<hir::InsnId> {
+    let &[recv] = args else { return None; };
+    let val = float_op_operand_f64(fun, block, recv, true, state)?;
+    let zero = fun.push_insn(block, hir::Insn::Const { val: hir::Const::CDouble(0.0) });
+    Some(fun.push_insn(block, hir::Insn::F64BoolCmp { op: hir::F64BoolCmpOp::Gt, left: val, right: zero }))
+}
+
+fn inline_float_negative_p(fun: &mut hir::Function, block: hir::BlockId, _recv: hir::InsnId, args: &[hir::InsnId], state: hir::InsnId) -> Option<hir::InsnId> {
+    let &[recv] = args else { return None; };
+    let val = float_op_operand_f64(fun, block, recv, true, state)?;
+    let zero = fun.push_insn(block, hir::Insn::Const { val: hir::Const::CDouble(0.0) });
+    Some(fun.push_insn(block, hir::Insn::F64BoolCmp { op: hir::F64BoolCmpOp::Lt, left: val, right: zero }))
+}
+
+fn inline_float_to_i(fun: &mut hir::Function, block: hir::BlockId, recv: hir::InsnId, args: &[hir::InsnId], state: hir::InsnId) -> Option<hir::InsnId> {
+    let &[] = args else { return None; };
+    let val = float_op_operand_f64(fun, block, recv, true, state)?;
+    Some(fun.push_insn(block, hir::Insn::F64ToFixnum { val, state }))
+}
+
+fn try_inline_float_bool_cmp(fun: &mut hir::Function, block: hir::BlockId, op: hir::F64BoolCmpOp, bop: u32, recv: hir::InsnId, other: hir::InsnId, state: hir::InsnId) -> Option<hir::InsnId> {
+    if !basic_op_unredefined(bop, FLOAT_REDEFINED_OP_FLAG) {
+        return None;
+    }
+    if can_float_compare_operand(fun, recv, state) && fun.likely_a(other, types::Fixnum, state) {
+        let recv = float_op_operand_f64(fun, block, recv, true, state)?;
+        let other = coerce_float_op_operand(fun, block, other, types::Fixnum, state);
+        return Some(fun.push_insn(block, hir::Insn::F64FixnumBoolCmp { op, left: recv, right: other }));
+    }
+    if can_float_compare_operand(fun, recv, state) && can_float_compare_operand(fun, other, state) {
+        let recv = float_op_operand_f64(fun, block, recv, true, state)?;
+        let other = float_op_operand_f64(fun, block, other, true, state)?;
+        return Some(fun.push_insn(block, hir::Insn::F64BoolCmp { op, left: recv, right: other }));
+    }
+    None
+}
+
+fn inline_float_eq(fun: &mut hir::Function, block: hir::BlockId, recv: hir::InsnId, args: &[hir::InsnId], state: hir::InsnId) -> Option<hir::InsnId> {
+    let &[other] = args else { return None; };
+    if let Some(res) = try_inline_float_bool_cmp(fun, block, hir::F64BoolCmpOp::Eq, BOP_EQ, recv, other, state) {
+        return Some(res);
+    }
     // Heuristic: Objects get compared to nil a lot, so we can optimize that case:
     // * `Float#==` (`rb_float_equal`) checks if the other object is not `Integer`/`Float`, and, if not,
     //   dispatches to `#==` on the other object. If the other object is `nil` and `NilClass#==`
@@ -915,6 +1148,52 @@ fn inline_float_eq(fun: &mut hir::Function, block: hir::BlockId, _recv: hir::Ins
     if fun.is_a(other, types::FalseClass)
         && fun.assume_expected_cfunc(block, unsafe { rb_cFalseClass }, ID!(eq), rb_obj_equal as _, state) {
         return Some(fun.push_insn(block, hir::Insn::Const { val: hir::Const::Value(Qfalse) }));
+    }
+    None
+}
+
+fn inline_float_gt(fun: &mut hir::Function, block: hir::BlockId, recv: hir::InsnId, args: &[hir::InsnId], state: hir::InsnId) -> Option<hir::InsnId> {
+    let &[other] = args else { return None; };
+    try_inline_float_bool_cmp(fun, block, hir::F64BoolCmpOp::Gt, BOP_GT, recv, other, state)
+}
+
+fn inline_float_ge(fun: &mut hir::Function, block: hir::BlockId, recv: hir::InsnId, args: &[hir::InsnId], state: hir::InsnId) -> Option<hir::InsnId> {
+    let &[other] = args else { return None; };
+    try_inline_float_bool_cmp(fun, block, hir::F64BoolCmpOp::Ge, BOP_GE, recv, other, state)
+}
+
+fn inline_float_lt(fun: &mut hir::Function, block: hir::BlockId, recv: hir::InsnId, args: &[hir::InsnId], state: hir::InsnId) -> Option<hir::InsnId> {
+    let &[other] = args else { return None; };
+    try_inline_float_bool_cmp(fun, block, hir::F64BoolCmpOp::Lt, BOP_LT, recv, other, state)
+}
+
+fn inline_float_le(fun: &mut hir::Function, block: hir::BlockId, recv: hir::InsnId, args: &[hir::InsnId], state: hir::InsnId) -> Option<hir::InsnId> {
+    let &[other] = args else { return None; };
+    try_inline_float_bool_cmp(fun, block, hir::F64BoolCmpOp::Le, BOP_LE, recv, other, state)
+}
+
+fn try_inline_fixnum_float_op(fun: &mut hir::Function, block: hir::BlockId, op: hir::F64BinOp, bop: u32, left: hir::InsnId, right: hir::InsnId, state: hir::InsnId) -> Option<hir::InsnId> {
+    if !basic_op_unredefined(bop, INTEGER_REDEFINED_OP_FLAG) {
+        return None;
+    }
+    if fun.likely_a(left, types::Fixnum, state) && can_float_compare_operand(fun, right, state) {
+        let left = fun.coerce_to(block, left, types::Fixnum, state);
+        let left = fun.push_insn(block, hir::Insn::FixnumToF64 { val: left });
+        let right = float_op_operand_f64(fun, block, right, false, state)?;
+        let result = fun.push_insn(block, hir::Insn::F64BinOp { op, left, right });
+        return Some(box_f64_result(fun, block, result, state));
+    }
+    None
+}
+
+fn try_inline_fixnum_float_compare(fun: &mut hir::Function, block: hir::BlockId, op: hir::F64BoolCmpOp, bop: u32, left: hir::InsnId, right: hir::InsnId, state: hir::InsnId) -> Option<hir::InsnId> {
+    if !basic_op_unredefined(bop, INTEGER_REDEFINED_OP_FLAG) {
+        return None;
+    }
+    if fun.likely_a(left, types::Fixnum, state) && can_float_compare_operand(fun, right, state) {
+        let left = fun.coerce_to(block, left, types::Fixnum, state);
+        let right = float_op_operand_f64(fun, block, right, false, state)?;
+        return Some(fun.push_insn(block, hir::Insn::F64FixnumBoolCmp { op, left: right, right: left }));
     }
     None
 }
@@ -954,6 +1233,9 @@ fn inline_integer_eq(fun: &mut hir::Function, block: hir::BlockId, recv: hir::In
     if let Some(result) = try_inline_fixnum_op(fun, block, &|left, right| hir::Insn::FixnumEq { left, right }, BOP_EQ, recv, other, state) {
         return Some(result);
     }
+    if let Some(result) = try_inline_fixnum_float_compare(fun, block, hir::F64BoolCmpOp::Eq, BOP_EQ, recv, other, state) {
+        return Some(result);
+    }
     // Heuristic: Objects get compared to nil a lot, so we can optimize that case:
     // * `Integer#==` (`num_equal`) checks if the other object is not `Integer`/`Float`, and, if not,
     //   dispatches to `#==` on the other object. If the other object is `nil` and `NilClass#==`
@@ -978,21 +1260,25 @@ fn inline_integer_eq(fun: &mut hir::Function, block: hir::BlockId, recv: hir::In
 fn inline_integer_plus(fun: &mut hir::Function, block: hir::BlockId, recv: hir::InsnId, args: &[hir::InsnId], state: hir::InsnId) -> Option<hir::InsnId> {
     let &[other] = args else { return None; };
     try_inline_fixnum_op(fun, block, &|left, right| hir::Insn::FixnumAdd { left, right, state }, BOP_PLUS, recv, other, state)
+        .or_else(|| try_inline_fixnum_float_op(fun, block, hir::F64BinOp::Add, BOP_PLUS, recv, other, state))
 }
 
 fn inline_integer_minus(fun: &mut hir::Function, block: hir::BlockId, recv: hir::InsnId, args: &[hir::InsnId], state: hir::InsnId) -> Option<hir::InsnId> {
     let &[other] = args else { return None; };
     try_inline_fixnum_op(fun, block, &|left, right| hir::Insn::FixnumSub { left, right, state }, BOP_MINUS, recv, other, state)
+        .or_else(|| try_inline_fixnum_float_op(fun, block, hir::F64BinOp::Sub, BOP_MINUS, recv, other, state))
 }
 
 fn inline_integer_mult(fun: &mut hir::Function, block: hir::BlockId, recv: hir::InsnId, args: &[hir::InsnId], state: hir::InsnId) -> Option<hir::InsnId> {
     let &[other] = args else { return None; };
     try_inline_fixnum_op(fun, block, &|left, right| hir::Insn::FixnumMult { left, right, state }, BOP_MULT, recv, other, state)
+        .or_else(|| try_inline_fixnum_float_op(fun, block, hir::F64BinOp::Mul, BOP_MULT, recv, other, state))
 }
 
 fn inline_integer_div(fun: &mut hir::Function, block: hir::BlockId, recv: hir::InsnId, args: &[hir::InsnId], state: hir::InsnId) -> Option<hir::InsnId> {
     let &[other] = args else { return None; };
     try_inline_fixnum_op(fun, block, &|left, right| hir::Insn::FixnumDiv { left, right, state }, BOP_DIV, recv, other, state)
+        .or_else(|| try_inline_fixnum_float_op(fun, block, hir::F64BinOp::Div, BOP_DIV, recv, other, state))
 }
 
 fn inline_integer_mod(fun: &mut hir::Function, block: hir::BlockId, recv: hir::InsnId, args: &[hir::InsnId], state: hir::InsnId) -> Option<hir::InsnId> {
@@ -1028,21 +1314,25 @@ fn inline_integer_anybits_p(fun: &mut hir::Function, block: hir::BlockId, recv: 
 fn inline_integer_gt(fun: &mut hir::Function, block: hir::BlockId, recv: hir::InsnId, args: &[hir::InsnId], state: hir::InsnId) -> Option<hir::InsnId> {
     let &[other] = args else { return None; };
     try_inline_fixnum_op(fun, block, &|left, right| hir::Insn::FixnumGt { left, right }, BOP_GT, recv, other, state)
+        .or_else(|| try_inline_fixnum_float_compare(fun, block, hir::F64BoolCmpOp::Lt, BOP_GT, recv, other, state))
 }
 
 fn inline_integer_ge(fun: &mut hir::Function, block: hir::BlockId, recv: hir::InsnId, args: &[hir::InsnId], state: hir::InsnId) -> Option<hir::InsnId> {
     let &[other] = args else { return None; };
     try_inline_fixnum_op(fun, block, &|left, right| hir::Insn::FixnumGe { left, right }, BOP_GE, recv, other, state)
+        .or_else(|| try_inline_fixnum_float_compare(fun, block, hir::F64BoolCmpOp::Le, BOP_GE, recv, other, state))
 }
 
 fn inline_integer_lt(fun: &mut hir::Function, block: hir::BlockId, recv: hir::InsnId, args: &[hir::InsnId], state: hir::InsnId) -> Option<hir::InsnId> {
     let &[other] = args else { return None; };
     try_inline_fixnum_op(fun, block, &|left, right| hir::Insn::FixnumLt { left, right }, BOP_LT, recv, other, state)
+        .or_else(|| try_inline_fixnum_float_compare(fun, block, hir::F64BoolCmpOp::Gt, BOP_LT, recv, other, state))
 }
 
 fn inline_integer_le(fun: &mut hir::Function, block: hir::BlockId, recv: hir::InsnId, args: &[hir::InsnId], state: hir::InsnId) -> Option<hir::InsnId> {
     let &[other] = args else { return None; };
     try_inline_fixnum_op(fun, block, &|left, right| hir::Insn::FixnumLe { left, right }, BOP_LE, recv, other, state)
+        .or_else(|| try_inline_fixnum_float_compare(fun, block, hir::F64BoolCmpOp::Ge, BOP_LE, recv, other, state))
 }
 
 fn inline_integer_lshift(fun: &mut hir::Function, block: hir::BlockId, recv: hir::InsnId, args: &[hir::InsnId], state: hir::InsnId) -> Option<hir::InsnId> {

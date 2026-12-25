@@ -19,6 +19,7 @@ use crate::bitset::BitSet;
 use crate::profile::{ProfiledType, SplatLength, TypeDistributionSummary};
 use crate::stats::{Counter, incr_counter};
 use SendFallbackReason::*;
+pub use crate::backend::lir::{F64BinOp, F64BoolCmpOp, F64UnaryOp};
 
 pub(crate) mod tests;
 mod opt_tests;
@@ -1446,13 +1447,30 @@ pub enum Insn {
     /// Arithmetic shift of a Fixnum right by a compile-time constant amount in [0, 63].
     FixnumRShift { left: InsnId, shift_amount: u8 },
 
-    /// Float arithmetic: delegates to rb_float_plus/minus/mul/div with GC preparation
-    FloatAdd  { recv: InsnId, other: InsnId, state: InsnId },
-    FloatSub  { recv: InsnId, other: InsnId, state: InsnId },
-    FloatMul  { recv: InsnId, other: InsnId, state: InsnId },
-    FloatDiv  { recv: InsnId, other: InsnId, state: InsnId },
-    /// Float#to_i: truncate float to integer via rb_jit_flo_to_i
-    FloatToInt { recv: InsnId, state: InsnId },
+    /// Convert a Flonum VALUE to an unboxed C double.
+    UnboxFloat { val: InsnId },
+    /// Convert any Ruby Float VALUE (Flonum or heap RFloat) to an unboxed C double.
+    UnboxRubyFloat { val: InsnId },
+    /// Convert a Ruby Fixnum VALUE to an unboxed C double.
+    FixnumToF64 { val: InsnId },
+    /// Convert an unboxed C double to a Ruby Float VALUE.
+    BoxFloat { val: InsnId, state: InsnId },
+    /// Unboxed C double arithmetic (+, -, *, /).
+    F64BinOp { op: F64BinOp, left: InsnId, right: InsnId },
+    /// Unboxed C double unary ops (sqrt, neg, abs).
+    F64UnaryOp { op: F64UnaryOp, val: InsnId },
+    /// libm sin/cos/pow on unboxed C doubles via FP ABI.
+    F64Sin { val: InsnId },
+    F64Cos { val: InsnId },
+    F64Pow { left: InsnId, right: InsnId },
+    /// Guard that an unboxed C double is not strictly negative (side-exits on val < 0.0; NaN passes).
+    F64GuardNonnegative { val: InsnId, state: InsnId },
+    /// Unboxed C double comparisons (unordered => false).
+    F64BoolCmp { op: F64BoolCmpOp, left: InsnId, right: InsnId },
+    /// Exact Float-vs-Fixnum comparison preserving CRuby's >53-bit integer ordering.
+    F64FixnumBoolCmp { op: F64BoolCmpOp, left: InsnId, right: InsnId },
+    /// Truncate an unboxed C double to a Fixnum; side-exits on NaN, Infinity, or out-of-Fixnum-range.
+    F64ToFixnum { val: InsnId, state: InsnId },
 
     AnyToString { val: InsnId, state: InsnId },
     /// Convert a Fixnum to a String with rb_fix_to_s(), which shares frozen strings for 0..9
@@ -1672,16 +1690,28 @@ macro_rules! for_each_operand_impl {
             Insn::FixnumRShift { left, shift_amount: _ } => {
                 $visit_one!(*left);
             }
-            Insn::FloatAdd { recv, other, state }
-            | Insn::FloatSub { recv, other, state }
-            | Insn::FloatMul { recv, other, state }
-            | Insn::FloatDiv { recv, other, state } => {
-                $visit_one!(*recv);
-                $visit_one!(*other);
+            Insn::UnboxFloat { val }
+            | Insn::UnboxRubyFloat { val }
+            | Insn::FixnumToF64 { val }
+            | Insn::F64UnaryOp { val, .. }
+            | Insn::F64Sin { val }
+            | Insn::F64Cos { val } => {
+                $visit_one!(*val);
+            }
+            Insn::BoxFloat { val, state }
+            | Insn::F64GuardNonnegative { val, state } => {
+                $visit_one!(*val);
                 $visit_one!(*state);
             }
-            Insn::FloatToInt { recv, state } => {
-                $visit_one!(*recv);
+            Insn::F64BinOp { left, right, .. }
+            | Insn::F64Pow { left, right }
+            | Insn::F64BoolCmp { left, right, .. }
+            | Insn::F64FixnumBoolCmp { left, right, .. } => {
+                $visit_one!(*left);
+                $visit_one!(*right);
+            }
+            Insn::F64ToFixnum { val, state } => {
+                $visit_one!(*val);
                 $visit_one!(*state);
             }
             Insn::FixnumLt { left, right }
@@ -1900,6 +1930,7 @@ impl Insn {
             | Insn::CheckInterrupts { .. } | Insn::BreakPoint | Insn::Unreachable
             | Insn::StoreField { .. } | Insn::WriteBarrier { .. } | Insn::HashAset { .. }
             | Insn::ArrayStore { .. }
+            | Insn::F64GuardNonnegative { .. }
             | Insn::PushInlineFrame { .. } | Insn::PopInlineFrame { .. } => false,
             _ => true,
         }
@@ -2123,11 +2154,19 @@ impl Insn {
             Insn::FixnumMult { .. } => effects::Empty,
             Insn::FixnumDiv { .. } => effects::Any,
             Insn::FixnumMod { .. } => effects::Any,
-            Insn::FloatAdd { .. } => effects::Any,
-            Insn::FloatSub { .. } => effects::Any,
-            Insn::FloatMul { .. } => effects::Any,
-            Insn::FloatDiv { .. } => effects::Any,
-            Insn::FloatToInt { .. } => effects::Any,
+            Insn::UnboxFloat { .. }
+            | Insn::UnboxRubyFloat { .. }
+            | Insn::FixnumToF64 { .. }
+            | Insn::F64BinOp { .. }
+            | Insn::F64UnaryOp { .. }
+            | Insn::F64Sin { .. }
+            | Insn::F64Cos { .. }
+            | Insn::F64Pow { .. }
+            | Insn::F64BoolCmp { .. }
+            | Insn::F64FixnumBoolCmp { .. } => effects::Empty,
+            Insn::BoxFloat { .. } => allocates,
+            Insn::F64GuardNonnegative { .. }
+            | Insn::F64ToFixnum { .. } => Effect::read_write(abstract_heaps::Empty, abstract_heaps::Control),
             Insn::FixnumEq { .. } => effects::Empty,
             Insn::FixnumLt { .. } => effects::Empty,
             Insn::FixnumLe { .. } => effects::Empty,
@@ -2554,11 +2593,19 @@ impl<'a> std::fmt::Display for InsnPrinter<'a> {
             Insn::FixnumMult { left, right, .. } => { write!(f, "FixnumMult {left}, {right}") },
             Insn::FixnumDiv  { left, right, .. } => { write!(f, "FixnumDiv {left}, {right}") },
             Insn::FixnumMod  { left, right, .. } => { write!(f, "FixnumMod {left}, {right}") },
-            Insn::FloatAdd   { recv, other, .. } => { write!(f, "FloatAdd {recv}, {other}") },
-            Insn::FloatSub   { recv, other, .. } => { write!(f, "FloatSub {recv}, {other}") },
-            Insn::FloatMul   { recv, other, .. } => { write!(f, "FloatMul {recv}, {other}") },
-            Insn::FloatDiv   { recv, other, .. } => { write!(f, "FloatDiv {recv}, {other}") },
-            Insn::FloatToInt { recv, .. } => { write!(f, "FloatToInt {recv}") },
+            Insn::UnboxFloat { val } => { write!(f, "UnboxFloat {val}") },
+            Insn::UnboxRubyFloat { val } => { write!(f, "UnboxRubyFloat {val}") },
+            Insn::FixnumToF64 { val } => { write!(f, "FixnumToF64 {val}") },
+            Insn::BoxFloat { val, .. } => { write!(f, "BoxFloat {val}") },
+            Insn::F64BinOp { op, left, right } => { write!(f, "F64BinOp::{op:?} {left}, {right}") },
+            Insn::F64UnaryOp { op, val } => { write!(f, "F64UnaryOp::{op:?} {val}") },
+            Insn::F64Sin { val } => { write!(f, "F64Sin {val}") },
+            Insn::F64Cos { val } => { write!(f, "F64Cos {val}") },
+            Insn::F64Pow { left, right } => { write!(f, "F64Pow {left}, {right}") },
+            Insn::F64GuardNonnegative { val, .. } => { write!(f, "F64GuardNonnegative {val}") },
+            Insn::F64BoolCmp { op, left, right } => { write!(f, "F64BoolCmp::{op:?} {left}, {right}") },
+            Insn::F64FixnumBoolCmp { op, left, right } => { write!(f, "F64FixnumBoolCmp::{op:?} {left}, {right}") },
+            Insn::F64ToFixnum { val, .. } => { write!(f, "F64ToFixnum {val}") },
             Insn::FixnumEq   { left, right, .. } => { write!(f, "FixnumEq {left}, {right}") },
             Insn::FixnumLt   { left, right, .. } => { write!(f, "FixnumLt {left}, {right}") },
             Insn::FixnumLe   { left, right, .. } => { write!(f, "FixnumLe {left}, {right}") },
@@ -3994,6 +4041,7 @@ impl Function {
             | Insn::IncrCounter(_) | Insn::IncrCounterPtr { .. }
             | Insn::CheckInterrupts { .. } | Insn::BreakPoint | Insn::Unreachable
             | Insn::StoreField { .. } | Insn::WriteBarrier { .. } | Insn::HashAset { .. } | Insn::ArrayStore { .. }
+            | Insn::F64GuardNonnegative { .. }
             | Insn::PushInlineFrame { .. } | Insn::PopInlineFrame { .. } =>
                 panic!("Cannot infer type of instruction with no output: {}. See Insn::has_output().", self.insns[insn]),
             Insn::Const { val: Const::Value(val) } => Type::from_value(*val),
@@ -4082,11 +4130,22 @@ impl Function {
                 }
             }
             Insn::FixnumMod  { .. } => types::Fixnum,
-            Insn::FloatAdd   { .. } => types::Float,
-            Insn::FloatSub   { .. } => types::Float,
-            Insn::FloatMul   { .. } => types::Float,
-            Insn::FloatDiv   { .. } => types::Float,
-            Insn::FloatToInt { .. } => types::Integer,
+            Insn::UnboxFloat { .. }
+            | Insn::UnboxRubyFloat { .. }
+            | Insn::FixnumToF64 { .. }
+            | Insn::F64BinOp { .. }
+            | Insn::F64UnaryOp { .. }
+            | Insn::F64Sin { .. }
+            | Insn::F64Cos { .. }
+            | Insn::F64Pow { .. } => types::CDouble,
+            Insn::BoxFloat { val, .. } => self
+                .type_of(*val)
+                .cdouble_value()
+                .and_then(VALUE::flonum_from_f64)
+                .map_or(types::Float, Type::from_value),
+            Insn::F64BoolCmp { .. }
+            | Insn::F64FixnumBoolCmp { .. } => types::BoolExact,
+            Insn::F64ToFixnum { .. } => types::Fixnum,
             Insn::FixnumEq   { .. } => types::BoolExact,
             Insn::FixnumLt   { .. } => types::BoolExact,
             Insn::FixnumLe   { .. } => types::BoolExact,
@@ -4899,6 +4958,12 @@ impl Function {
     /// - `StaticallyKnown` if the receiver's exact class is known at compile-time
     /// - Result of [`Self::resolve_receiver_type_from_profile`] if we need to check profile data
     fn resolve_receiver_type(&self, recv: InsnId, recv_type: Type, state: InsnId) -> ReceiverTypeResolution {
+        // Float has no subclasses and no shapes; method lookup depends solely on rb_cFloat.
+        // Avoid narrowing a statically known Float (e.g. BoxFloat) to Flonum via the profile,
+        // which would side-exit on HeapFloat (-0.0, subnormals) and keep intermediate BoxFloats live.
+        if !recv_type.bit_equal(types::Empty) && recv_type.is_subtype(types::Float) {
+            return ReceiverTypeResolution::StaticallyKnown { class: unsafe { rb_cFloat } };
+        }
         match self.resolve_receiver_type_from_profile(recv, state) {
             resolution@(ReceiverTypeResolution::NoProfile
                 | ReceiverTypeResolution::Polymorphic
@@ -4937,7 +5002,8 @@ impl Function {
             if self.chase_insn(*entry_insn) == recv {
                 // Don't split a send by receiver types that resolve methods by the same class
                 if (entry_type_summary.is_polymorphic() || entry_type_summary.is_skewed_polymorphic())
-                    && Self::single_class_ignoring_slot_size(entry_type_summary.buckets()).is_none() {
+                    && Self::single_class_ignoring_slot_size(entry_type_summary.buckets()).is_none()
+                    && !Self::buckets_are_all_float(entry_type_summary.buckets()) {
                     return Some(entry_type_summary.clone());
                 }
                 return None;
@@ -5026,6 +5092,11 @@ impl Function {
                 if entry_type_summary.is_polymorphic() || entry_type_summary.is_skewed_polymorphic() {
                     if let Some(profiled_type) = Self::single_class_ignoring_slot_size(entry_type_summary.buckets()) {
                         return ReceiverTypeResolution::Monomorphic { profiled_type };
+                    }
+                    // Flonum and HeapFloat share rb_cFloat for method dispatch; treat a mix of
+                    // both as monomorphic so guard_send_receiver can guard on types::Float.
+                    if Self::buckets_are_all_float(entry_type_summary.buckets()) {
+                        return ReceiverTypeResolution::Monomorphic { profiled_type: entry_type_summary.bucket(0) };
                     }
                 }
                 if entry_type_summary.is_monomorphic() {
@@ -5116,7 +5187,7 @@ impl Function {
     }
 
     /// Union of the types in `insn`'s profile at `state`, if the profile has a complete record of all types observed (i.e. not megamorphic).
-    fn profiled_type_union_at(&self, insn: InsnId, state: InsnId) -> Option<Type> {
+    pub fn profiled_type_union_at(&self, insn: InsnId, state: InsnId) -> Option<Type> {
         let summary = self.profile_summary(self.profiles.as_ref()?, insn, state);
         // A megamorphic profile counts some of its types only in `other`, not in the buckets
         if summary.is_megamorphic() || summary.is_skewed_megamorphic() {
@@ -5347,10 +5418,28 @@ impl Function {
         }
     }
 
+    fn buckets_are_all_float(buckets: &[ProfiledType]) -> bool {
+        !buckets.is_empty() && buckets.iter().all(|&pt| Type::from_profiled_type(pt).is_subtype(types::Float))
+    }
+
+    /// True if profiling for `insn` at `state` saw Float values that include HeapFloat (not just Flonum).
+    pub fn has_mixed_float_profile(&self, insn: InsnId, state: InsnId) -> bool {
+        self.profiled_type_union_at(insn, state)
+            .is_some_and(|u| u.is_subtype(types::Float) && !u.is_subtype(types::Flonum))
+    }
+
     /// Guard the receiver's profiled type if we don't know it already.
     fn guard_send_receiver(&mut self, block: BlockId, send: &SendSpecialization) -> InsnId {
         match send.profiled_type {
-            Some(profiled_type) => self.guard_type_recompile(block, send.recv, Type::from_profiled_type(profiled_type), send.state, Recompile),
+            Some(profiled_type) => {
+                let mut guard_type = Type::from_profiled_type(profiled_type);
+                // If profiling saw both Flonum and HeapFloat, guard on Float instead of Flonum
+                // so HeapFloats (-0.0, subnormals) don't trigger repeated side exits.
+                if guard_type.is_subtype(types::Float) && self.has_mixed_float_profile(send.recv, send.state) {
+                    guard_type = types::Float;
+                }
+                self.guard_type_recompile(block, send.recv, guard_type, send.state, Recompile)
+            }
             None => send.recv,
         }
     }
@@ -6009,20 +6098,30 @@ impl Function {
     /// If we have an HIR intrinsic registered for this C method, emit the HIR
     /// into `block` and return the replacement value. Otherwise, return None
     /// and leave `block` unchanged.
+    fn infer_type_if_any(&mut self, insn: InsnId) {
+        if !self.insns[insn].has_output() {
+            return;
+        }
+        if self.type_of(insn).bit_equal(types::Any) {
+            self.insn_types[insn] = self.infer_type(insn);
+        }
+    }
+
     fn try_inline_cfunc(&mut self, block: BlockId, props: &crate::cruby_methods::FnProperties, recv: InsnId, args: &[InsnId], state: InsnId) -> Option<InsnId> {
         let tmp_block = self.new_block(u32::MAX);
         let Some(replacement) = (props.inline)(self, tmp_block, recv, args, state) else {
+            self.remove_block(tmp_block);
             return None;
         };
         // Copy contents of tmp_block to block
         assert_ne!(block, tmp_block);
         let insns = std::mem::take(&mut self.blocks[tmp_block].insns);
+        for &insn in &insns {
+            self.infer_type_if_any(insn);
+        }
         self.blocks[block].insns.extend(insns);
         self.count(block, Counter::inline_cfunc_optimized_send_count);
-        if self.type_of(replacement).bit_equal(types::Any) {
-            // Not set yet; infer type
-            self.insn_types[replacement] = self.infer_type(replacement);
-        }
+        self.infer_type_if_any(replacement);
         self.remove_block(tmp_block);
         Some(replacement)
     }
@@ -7808,6 +7907,7 @@ impl Function {
         for block in self.reverse_post_order() {
             let old_insns = std::mem::take(&mut self.blocks[block].insns);
             let mut new_insns = Vec::with_capacity(old_insns.len());
+            let mut unboxed_float_for_value: HashMap<InsnId, InsnId> = HashMap::new();
             for insn_id in old_insns {
                 let replacement_id = match self.resolve(insn_id).insn(self) {
                     &Insn::GuardType { val, guard_type, .. } if self.is_a(val, guard_type) => {
@@ -7819,6 +7919,98 @@ impl Function {
                         self.make_equal_to(insn_id, val);
                         // Don't bother re-inferring the type of val; we already know it.
                         continue;
+                    }
+                    &Insn::UnboxFloat { val } | &Insn::UnboxRubyFloat { val } => {
+                        let val = self.chase_insn(val);
+                        if self.type_of(val).is_cdouble() {
+                            self.make_equal_to(insn_id, val);
+                            continue;
+                        } else if let Some(float_value) = self.type_of(val).ruby_object().filter(|value| value.flonum_p()) {
+                            self.new_insn(Insn::Const { val: Const::CDouble(float_value.as_flonum_f64()) })
+                        } else {
+                            let boxed_float = match self.resolve(val).insn(self) {
+                                &Insn::BoxFloat { val: float_val, .. } => Some(float_val),
+                                &Insn::GuardType { val: guarded_val, .. }
+                                | &Insn::RefineType { val: guarded_val, .. } => match self.resolve(guarded_val).insn(self) {
+                                    &Insn::BoxFloat { val: float_val, .. } => Some(float_val),
+                                    _ => None,
+                                },
+                                _ => None,
+                            };
+
+                            if let Some(float_val) = boxed_float {
+                                self.make_equal_to(insn_id, float_val);
+                                continue;
+                            } else if let Some(cached_unbox) = unboxed_float_for_value.get(&val).copied() {
+                                self.make_equal_to(insn_id, cached_unbox);
+                                continue;
+                            } else {
+                                unboxed_float_for_value.insert(val, insn_id);
+                                insn_id
+                            }
+                        }
+                    }
+                    &Insn::FixnumToF64 { val } => {
+                        match self.type_of(val).fixnum_value() {
+                            Some(n) => self.new_insn(Insn::Const { val: Const::CDouble(n as f64) }),
+                            None => insn_id,
+                        }
+                    }
+                    &Insn::BoxFloat { val, .. } => {
+                        match self.type_of(val).cdouble_value().and_then(VALUE::flonum_from_f64) {
+                            Some(float_value) => self.new_insn(Insn::Const { val: Const::Value(float_value) }),
+                            None => insn_id,
+                        }
+                    }
+                    &Insn::F64BinOp { op, left, right } => {
+                        match (self.type_of(left).cdouble_value(), self.type_of(right).cdouble_value()) {
+                            (Some(l), Some(r)) => {
+                                let res = match op {
+                                    F64BinOp::Add => l + r,
+                                    F64BinOp::Sub => l - r,
+                                    F64BinOp::Mul => l * r,
+                                    F64BinOp::Div => l / r,
+                                };
+                                self.new_insn(Insn::Const { val: Const::CDouble(res) })
+                            }
+                            _ => insn_id,
+                        }
+                    }
+                    &Insn::F64UnaryOp { op, val } => {
+                        match self.type_of(val).cdouble_value() {
+                            Some(v) => match op {
+                                F64UnaryOp::Neg => self.new_insn(Insn::Const { val: Const::CDouble(-v) }),
+                                F64UnaryOp::Abs => self.new_insn(Insn::Const { val: Const::CDouble(v.abs()) }),
+                                F64UnaryOp::Sqrt if v >= 0.0 || v.is_nan() => {
+                                    self.new_insn(Insn::Const { val: Const::CDouble(v.sqrt()) })
+                                }
+                                F64UnaryOp::Sqrt => insn_id,
+                            },
+                            None => insn_id,
+                        }
+                    }
+                    &Insn::F64BoolCmp { op, left, right } => {
+                        match (self.type_of(left).cdouble_value(), self.type_of(right).cdouble_value()) {
+                            (Some(l), Some(r)) => {
+                                let res = match op {
+                                    F64BoolCmpOp::Eq => l == r,
+                                    F64BoolCmpOp::Lt => l < r,
+                                    F64BoolCmpOp::Le => l <= r,
+                                    F64BoolCmpOp::Gt => l > r,
+                                    F64BoolCmpOp::Ge => l >= r,
+                                };
+                                self.new_insn(Insn::Const { val: Const::Value(if res { Qtrue } else { Qfalse }) })
+                            }
+                            _ => insn_id,
+                        }
+                    }
+                    &Insn::F64GuardNonnegative { val, .. } => {
+                        if let Some(v) = self.type_of(val).cdouble_value() {
+                            if v >= 0.0 || v.is_nan() {
+                                continue;
+                            }
+                        }
+                        insn_id
                     }
                     &Insn::LoadField { recv, offset, return_type, .. } if return_type.is_subtype(types::CShape) &&
                             u32::try_from(offset).is_ok() => {
@@ -8185,10 +8377,400 @@ impl Function {
         }
     }
 
+    /// Unbox loop-carried Float block parameters into raw `CDouble` parameters so
+    /// Float-heavy loops avoid boxing/unboxing across loop backedges.
+    fn unbox_loop_float_params(&mut self) {
+        let rpo = self.reverse_post_order();
+        let rpo_pos: HashMap<BlockId, usize> = rpo.iter().enumerate().map(|(idx, &block)| (block, idx)).collect();
+        let mut incoming_by_target: HashMap<BlockId, Vec<(BlockId, Vec<InsnId>)>> = HashMap::new();
+        let mut uses_by_value: HashMap<InsnId, Vec<InsnId>> = HashMap::new();
+
+        for &source in &rpo {
+            let Some(&terminator_id) = self.blocks[source].insns.last() else { continue };
+            match self.resolve(terminator_id).insn(self) {
+                Insn::Jump(BranchEdge { target, args }) => {
+                    incoming_by_target.entry(*target).or_default().push((source, args.clone()));
+                }
+                Insn::CondBranch { if_true, if_false, .. }
+                | Insn::CondBranchTest { if_true, if_false, .. } => {
+                    for edge in [if_true, if_false] {
+                        incoming_by_target.entry(edge.target).or_default().push((source, edge.args.clone()));
+                    }
+                }
+                Insn::CondBranchHasType(data) => {
+                    for edge in [&data.if_true, &data.if_false] {
+                        incoming_by_target.entry(edge.target).or_default().push((source, edge.args.clone()));
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        // Index all live uses (only instructions reachable in RPO blocks).
+        let mut insn_block: HashMap<InsnId, BlockId> = HashMap::new();
+        let mut has_dominating_snapshot: HashSet<InsnId> = HashSet::new();
+        for &block in &rpo {
+            let mut saw_snapshot = false;
+            for &id in &self.blocks[block].insns {
+                insn_block.insert(id, block);
+                if matches!(self.find_ref(id), Insn::Snapshot { .. }) {
+                    saw_snapshot = true;
+                }
+                if saw_snapshot {
+                    has_dominating_snapshot.insert(id);
+                }
+                self.find_ref(id).for_each_operand(|operand| {
+                    uses_by_value.entry(self.chase_insn(operand)).or_default().push(id);
+                });
+            }
+        }
+
+        let can_be_raw_on_edge = |this: &Function, arg: InsnId, is_backedge: bool, candidate_set: &HashSet<InsnId>| -> bool {
+            let arg = this.chase_insn(arg);
+            if candidate_set.contains(&arg) {
+                return true;
+            }
+            if this.type_of(arg).is_cdouble() {
+                return true;
+            }
+            match this.find_ref(arg) {
+                Insn::BoxFloat { .. } => true,
+                Insn::Const { val: Const::CDouble(_) } => true,
+                Insn::Const { val: Const::Value(v) } if v.flonum_p() => true,
+                _ if !is_backedge => {
+                    // On loop preheader edges we can hoist UnboxFloat / UnboxRubyFloat out of the loop!
+                    this.type_of(arg).is_subtype(types::Float)
+                }
+                _ => false,
+            }
+        };
+
+        let mut candidate_set = HashSet::new();
+        let mut candidates = Vec::new();
+
+        loop {
+            let mut changed = false;
+
+            for &target in &rpo {
+                let params = self.blocks[target].params.clone();
+                for (idx, param) in params.into_iter().enumerate() {
+                    if candidate_set.contains(&param) || self.type_of(param).is_cdouble() {
+                        continue;
+                    }
+
+                    let mut saw_incoming = false;
+                    let mut saw_backedge = false;
+                    let mut all_incoming_raw = true;
+                    for (source, args) in incoming_by_target.get(&target).into_iter().flatten() {
+                        saw_incoming = true;
+                        let is_backedge = rpo_pos[source] >= rpo_pos[&target];
+                        saw_backedge |= is_backedge;
+                        all_incoming_raw &= can_be_raw_on_edge(self, args[idx], is_backedge, &candidate_set);
+                    }
+
+                    if !saw_incoming || !saw_backedge || !all_incoming_raw {
+                        continue;
+                    }
+
+                    // Check all uses of `param` (recursively through Flonum/Float GuardType & RefineType).
+                    let mut worklist = vec![param];
+                    let mut visited = HashSet::new();
+                    let mut supported_uses = true;
+                    while let Some(val) = worklist.pop() {
+                        if !visited.insert(val) {
+                            continue;
+                        }
+                        for &use_id in uses_by_value.get(&val).into_iter().flatten() {
+                            match self.resolve(use_id).insn(self) {
+                                Insn::Snapshot { .. } => {}
+                                Insn::UnboxFloat { val: v } | Insn::UnboxRubyFloat { val: v } if self.chase_insn(*v) == val => {}
+                                Insn::GuardType { val: v, guard_type, .. }
+                                    if self.chase_insn(*v) == val && guard_type.is_subtype(types::Float) =>
+                                {
+                                    worklist.push(use_id);
+                                }
+                                Insn::RefineType { val: v, new_type }
+                                    if self.chase_insn(*v) == val && new_type.is_subtype(types::Float) =>
+                                {
+                                    worklist.push(use_id);
+                                }
+                                Insn::Return { val: v } if self.chase_insn(*v) == val => {
+                                    if !has_dominating_snapshot.contains(&use_id) {
+                                        supported_uses = false;
+                                    }
+                                }
+                                Insn::Jump(_)
+                                | Insn::CondBranch { .. }
+                                | Insn::CondBranchHasType { .. }
+                                | Insn::CondBranchTest { .. } => {
+                                    // If passed to a non-raw param, we'll need a dominating snapshot to box it.
+                                    // Check lazily: allow if this terminator has a dominating snapshot OR
+                                    // the target param is also a candidate (verified at rewrite time; be safe
+                                    // and require dominating snapshot if not self-looping).
+                                    if !has_dominating_snapshot.contains(&use_id) {
+                                        // Only safe without a snapshot if every edge using `val` goes to a candidate.
+                                        let mut all_to_candidates = true;
+                                        match self.resolve(use_id).insn(self) {
+                                            Insn::Jump(edge) => {
+                                                for (i, &a) in edge.args.iter().enumerate() {
+                                                    if self.chase_insn(a) == val {
+                                                        let tp = self.blocks[edge.target].params[i];
+                                                        all_to_candidates &= tp == param || candidate_set.contains(&tp);
+                                                    }
+                                                }
+                                            }
+                                            Insn::CondBranch { if_true, if_false, .. }
+                                            | Insn::CondBranchTest { if_true, if_false, .. } => {
+                                                for edge in [if_true, if_false] {
+                                                    for (i, &a) in edge.args.iter().enumerate() {
+                                                        if self.chase_insn(a) == val {
+                                                            let tp = self.blocks[edge.target].params[i];
+                                                            all_to_candidates &= tp == param || candidate_set.contains(&tp);
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            Insn::CondBranchHasType(data) => {
+                                                for edge in [&data.if_true, &data.if_false] {
+                                                    for (i, &a) in edge.args.iter().enumerate() {
+                                                        if self.chase_insn(a) == val {
+                                                            let tp = self.blocks[edge.target].params[i];
+                                                            all_to_candidates &= tp == param || candidate_set.contains(&tp);
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            _ => {}
+                                        }
+                                        if !all_to_candidates {
+                                            supported_uses = false;
+                                        }
+                                    }
+                                }
+                                _ => supported_uses = false,
+                            }
+                            if !supported_uses {
+                                break;
+                            }
+                        }
+                        if !supported_uses {
+                            break;
+                        }
+                    }
+
+                    if supported_uses {
+                        candidate_set.insert(param);
+                        candidates.push((target, idx, param));
+                        changed = true;
+                    }
+                }
+            }
+
+            if !changed {
+                break;
+            }
+        }
+
+        if candidates.is_empty() {
+            return;
+        }
+
+        let mut raw_params: HashMap<InsnId, InsnId> = HashMap::new();
+        let mut raw_param_set: HashSet<InsnId> = HashSet::new();
+        for (block, idx, old_param) in candidates {
+            let raw_param = self.new_insn(Insn::Param);
+            self.blocks[block].params[idx] = raw_param;
+            raw_params.insert(old_param, raw_param);
+            raw_params.insert(raw_param, raw_param);
+            raw_param_set.insert(raw_param);
+        }
+
+        // Rewrite branch edges: unbox preheader inputs and box values flowing to non-raw params.
+        for &block in &rpo {
+            let Some(term_idx) = self.blocks[block].insns.len().checked_sub(1) else { continue };
+            let last_snapshot = self.blocks[block].insns[..term_idx].iter().rev()
+                .find(|&&id| matches!(self.find_ref(id), Insn::Snapshot { .. }))
+                .copied();
+            let term_id = self.blocks[block].insns[term_idx];
+            let mut insertions = Vec::new();
+            let mut terminator = self.resolve(term_id).insn(self).clone();
+
+            let rewrite_edge = |this: &mut Function, edge: &mut BranchEdge, insertions: &mut Vec<InsnId>| {
+                for (idx, arg) in edge.args.iter_mut().enumerate() {
+                    let target_param = this.blocks[edge.target].params[idx];
+                    let target_is_raw = raw_param_set.contains(&target_param)
+                        || this.type_of(target_param).is_cdouble();
+
+                    if let Some(raw) = this.raw_float_replacement(*arg, &raw_params) {
+                        if target_is_raw {
+                            *arg = raw;
+                        } else {
+                            let state = last_snapshot.expect("boxing raw float on edge requires dominating Snapshot");
+                            let boxed = this.new_insn(Insn::BoxFloat { val: raw, state });
+                            insertions.push(boxed);
+                            *arg = boxed;
+                        }
+                        continue;
+                    }
+
+                    if !target_is_raw {
+                        continue;
+                    }
+
+                    let chased = this.chase_insn(*arg);
+                    if this.type_of(chased).is_cdouble() {
+                        *arg = chased;
+                        continue;
+                    }
+                    match this.resolve(chased).insn(this) {
+                        &Insn::BoxFloat { val, .. } => {
+                            *arg = val;
+                        }
+                        &Insn::Const { val: Const::Value(value) } if value.flonum_p() => {
+                            let raw_const = this.new_insn(Insn::Const { val: Const::CDouble(value.as_flonum_f64()) });
+                            insertions.push(raw_const);
+                            *arg = raw_const;
+                        }
+                        _ => {
+                            let unbox = if this.type_of(chased).is_subtype(types::Flonum) {
+                                this.new_insn(Insn::UnboxFloat { val: chased })
+                            } else {
+                                this.new_insn(Insn::UnboxRubyFloat { val: chased })
+                            };
+                            insertions.push(unbox);
+                            *arg = unbox;
+                        }
+                    }
+                }
+            };
+
+            match &mut terminator {
+                Insn::Jump(edge) => rewrite_edge(self, edge, &mut insertions),
+                Insn::CondBranch { if_true, if_false, .. }
+                | Insn::CondBranchTest { if_true, if_false, .. } => {
+                    rewrite_edge(self, if_true, &mut insertions);
+                    rewrite_edge(self, if_false, &mut insertions);
+                }
+                Insn::CondBranchHasType(data) => {
+                    rewrite_edge(self, &mut data.if_true, &mut insertions);
+                    rewrite_edge(self, &mut data.if_false, &mut insertions);
+                }
+                _ => {}
+            }
+            self.blocks[block].insns.splice(term_idx..term_idx, insertions);
+            self.insns[term_id] = terminator;
+        }
+
+        // Rewrite uses of unboxed params across all blocks.
+        for &block in &rpo {
+            let mut last_snapshot = None;
+            let old_insns = std::mem::take(&mut self.blocks[block].insns);
+            let mut new_insns = Vec::with_capacity(old_insns.len());
+
+            for insn_id in old_insns {
+                let insn = self.resolve(insn_id).insn(self).clone();
+                let replacement = match insn {
+                    Insn::Snapshot { mut state } => {
+                        for val in state.stack.iter_mut().chain(state.locals.iter_mut()) {
+                            if let Some(raw) = self.raw_float_replacement(*val, &raw_params) {
+                                *val = raw;
+                            }
+                        }
+                        self.insns[insn_id] = Insn::Snapshot { state };
+                        last_snapshot = Some(insn_id);
+                        None
+                    }
+                    Insn::GuardType { val, guard_type, .. } if guard_type.is_subtype(types::Float) => {
+                        self.raw_float_replacement(val, &raw_params)
+                    }
+                    Insn::RefineType { val, new_type } if new_type.is_subtype(types::Float) => {
+                        self.raw_float_replacement(val, &raw_params)
+                    }
+                    Insn::UnboxFloat { val } | Insn::UnboxRubyFloat { val } => {
+                        self.raw_float_replacement(val, &raw_params)
+                    }
+                    Insn::Return { val } => {
+                        if let Some(raw) = self.raw_float_replacement(val, &raw_params) {
+                            let state = last_snapshot.expect("Return of raw float param should have a dominating Snapshot");
+                            let boxed = self.new_insn(Insn::BoxFloat { val: raw, state });
+                            new_insns.push(boxed);
+                            self.insns[insn_id] = Insn::Return { val: boxed };
+                        }
+                        None
+                    }
+                    _ => None,
+                };
+
+                if let Some(raw) = replacement {
+                    self.make_equal_to(insn_id, raw);
+                } else {
+                    new_insns.push(insn_id);
+                }
+            }
+
+            self.blocks[block].insns = new_insns;
+        }
+
+        // Re-infer types so raw `Insn::Param` instructions automatically get `types::CDouble`.
+        self.infer_types();
+    }
+
+    fn raw_float_replacement(&self, val: InsnId, raw_params: &HashMap<InsnId, InsnId>) -> Option<InsnId> {
+        let chased = self.chase_insn(val);
+        raw_params.get(&val).copied()
+            .or_else(|| raw_params.get(&chased).copied())
+            .or_else(|| match self.find_ref(chased) {
+                &Insn::GuardType { val, guard_type, .. } if guard_type.is_subtype(types::Float) => {
+                    self.raw_float_replacement(val, raw_params)
+                }
+                &Insn::RefineType { val, new_type } if new_type.is_subtype(types::Float) => {
+                    self.raw_float_replacement(val, raw_params)
+                }
+                _ => None,
+            })
+    }
+
     /// Remove instructions that do not have side effects and are not referenced by any other
     /// instruction.
     fn eliminate_dead_code(&mut self) {
         let rpo = self.reverse_post_order();
+        // Sink BoxFloat out of Snapshot FrameStates: side exits and lazy stack maps can
+        // materialize raw CDouble values via StackMapEntry::F64, allowing DCE to delete
+        // intermediate BoxFloats that are only kept alive by FrameStates.
+        for &block_id in &rpo {
+            let block_insns = self.blocks[block_id].insns.clone();
+            for insn_id in block_insns {
+                if !matches!(self.insns[insn_id], Insn::Snapshot { .. }) {
+                    continue;
+                }
+                let mut new_stack = None;
+                let mut new_locals = None;
+                if let Insn::Snapshot { ref state } = self.insns[insn_id] {
+                    for (idx, &slot) in state.stack.iter().enumerate() {
+                        if let &Insn::BoxFloat { val, .. } = self.find_ref(slot) {
+                            let vec = new_stack.get_or_insert_with(|| state.stack.clone());
+                            vec[idx] = val;
+                        }
+                    }
+                    for (idx, &slot) in state.locals.iter().enumerate() {
+                        if let &Insn::BoxFloat { val, .. } = self.find_ref(slot) {
+                            let vec = new_locals.get_or_insert_with(|| state.locals.clone());
+                            vec[idx] = val;
+                        }
+                    }
+                }
+                if new_stack.is_some() || new_locals.is_some() {
+                    if let Insn::Snapshot { ref mut state } = self.insns[insn_id] {
+                        if let Some(stack) = new_stack {
+                            state.stack = stack;
+                        }
+                        if let Some(locals) = new_locals {
+                            state.locals = locals;
+                        }
+                    }
+                }
+            }
+        }
         let mut worklist = VecDeque::new();
         // Find all of the instructions that have side effects, are control instructions, or are
         // otherwise necessary to keep around
@@ -8787,6 +9369,7 @@ impl Function {
             // Bucket all strength reduction together
             (type_specialize) => { Counter::compile_hir_strength_reduce_time_ns };
             (convert_no_profile_sends) => { Counter::compile_hir_strength_reduce_time_ns };
+            (unbox_loop_float_params) => { Counter::compile_hir_strength_reduce_time_ns };
             // End strength reduction bucket
             (inline_methods) => { Counter::compile_hir_inline_methods_time_ns };
             (remove_trivial_block_params) => { Counter::compile_hir_remove_trivial_block_params_time_ns };
@@ -8850,6 +9433,7 @@ impl Function {
             run_pass!(clean_cfg);
             run_pass!(optimize_patch_points);
             run_pass!(remove_duplicate_check_interrupts);
+            run_pass!(unbox_loop_float_params);
             if has_ever_inlined {
                 run_pass!(eliminate_empty_inline_frames);
             }
@@ -9382,17 +9966,38 @@ impl Function {
                 self.assert_subtype(insn_id, low, fixnum_or_nil)?;
                 self.assert_subtype(insn_id, high, fixnum_or_nil)
             }
-            Insn::FloatAdd { recv, other, .. }
-            | Insn::FloatSub { recv, other, .. }
-            | Insn::FloatMul { recv, other, .. }
-            | Insn::FloatDiv { recv, other, .. }
-            => {
-                self.assert_subtype(insn_id, recv, types::Flonum)?;
-                // other can be Flonum or Fixnum (rb_float_plus etc. handle both)
-                self.assert_subtype(insn_id, other, types::Flonum.union(types::Fixnum))
+            Insn::UnboxFloat { val } => {
+                self.assert_subtype(insn_id, val, types::Flonum)
             }
-            Insn::FloatToInt { recv, .. } => {
-                self.assert_subtype(insn_id, recv, types::Flonum)
+            Insn::UnboxRubyFloat { val } => {
+                self.assert_subtype(insn_id, val, types::Float)
+            }
+            Insn::FixnumToF64 { val } => {
+                self.assert_subtype(insn_id, val, types::Fixnum)
+            }
+            Insn::BoxFloat { val, .. } => {
+                self.assert_subtype(insn_id, val, types::CDouble)
+            }
+            Insn::F64GuardNonnegative { val, .. } => {
+                self.assert_subtype(insn_id, val, types::CDouble)
+            }
+            Insn::F64BinOp { left, right, .. }
+            | Insn::F64Pow { left, right }
+            | Insn::F64BoolCmp { left, right, .. } => {
+                self.assert_subtype(insn_id, left, types::CDouble)?;
+                self.assert_subtype(insn_id, right, types::CDouble)
+            }
+            Insn::F64UnaryOp { val, .. }
+            | Insn::F64Sin { val }
+            | Insn::F64Cos { val } => {
+                self.assert_subtype(insn_id, val, types::CDouble)
+            }
+            Insn::F64FixnumBoolCmp { left, right, .. } => {
+                self.assert_subtype(insn_id, left, types::CDouble)?;
+                self.assert_subtype(insn_id, right, types::Fixnum)
+            }
+            Insn::F64ToFixnum { val, .. } => {
+                self.assert_subtype(insn_id, val, types::CDouble)
             }
             Insn::FixnumLShift { left, shift_amount, .. }
             | Insn::FixnumRShift { left, shift_amount } => {

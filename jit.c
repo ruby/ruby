@@ -25,6 +25,10 @@
 #include "ruby/internal/core/rtypeddata.h"
 #include "zjit.h"
 
+#include <float.h>
+#include <limits.h>
+#include <math.h>
+
 #ifndef _WIN32
 #include <sys/mman.h>
 #endif
@@ -1093,6 +1097,57 @@ VALUE
 rb_jit_fix_div_fix(VALUE recv, VALUE obj)
 {
     return rb_fix_div_fix(recv, obj);
+}
+
+static VALUE
+rb_jit_fixnum_f64_cmp(VALUE fixnum, double yd)
+{
+    double yi, yf;
+
+    if (isnan(yd))
+        return Qnil;
+    if (isinf(yd)) {
+        if (yd > 0.0) return INT2FIX(-1);
+        else return INT2FIX(1);
+    }
+    yf = modf(yd, &yi);
+#if SIZEOF_LONG * CHAR_BIT < DBL_MANT_DIG /* assume FLT_RADIX == 2 */
+    double xd = (double)FIX2LONG(fixnum);
+    if (xd < yd)
+        return INT2FIX(-1);
+    if (xd > yd)
+        return INT2FIX(1);
+    return INT2FIX(0);
+#else
+    long xn, yn;
+    if (yi < FIXNUM_MIN)
+        return INT2FIX(1);
+    if (FIXNUM_MAX+1 <= yi)
+        return INT2FIX(-1);
+    xn = FIX2LONG(fixnum);
+    yn = (long)yi;
+    if (xn < yn)
+        return INT2FIX(-1);
+    if (xn > yn)
+        return INT2FIX(1);
+    if (yf < 0.0)
+        return INT2FIX(1);
+    if (0.0 < yf)
+        return INT2FIX(-1);
+    return INT2FIX(0);
+#endif
+}
+
+VALUE
+rb_jit_f64_fixnum_cmp(double left, VALUE right)
+{
+    VALUE rel = rb_jit_fixnum_f64_cmp(right, left);
+
+    if (FIXNUM_P(rel)) {
+        return LONG2FIX(-FIX2LONG(rel));
+    }
+
+    return rel;
 }
 
 // YJIT/ZJIT need this function to never allocate and never raise
