@@ -1,5 +1,6 @@
 #!/bin/bash
 # Bash version 3.2+ is required for regexp
+set -e
 
 usage() {
   cat <<EOS
