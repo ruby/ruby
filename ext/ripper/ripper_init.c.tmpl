@@ -502,9 +502,10 @@ ripper_state(VALUE self)
 
 /*
  *  call-seq:
- *    ripper.token   -> String
+ *    ripper.token   -> String or nil
  *
- *  Return the current token string.
+ *  Return the current token string, or +nil+ if no parse is running
+ *  or the token's byte range falls outside the current line.
  */
 static VALUE
 ripper_token(VALUE self)
@@ -517,6 +518,8 @@ ripper_token(VALUE self)
     pos = rb_ruby_ripper_column(p);
     len = rb_ruby_ripper_token_len(p);
     str = rb_str_new_parser_string(rb_ruby_ripper_lex_lastline(p));
+    /* a delayed token may have begun on an earlier, longer line */
+    if (pos < 0 || len < 0 || pos + len > RSTRING_LEN(str)) return Qnil;
     return rb_str_subseq(str, pos, len);
 }
 

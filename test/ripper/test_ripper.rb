@@ -218,6 +218,15 @@ end
     };
   end
 
+  def test_token_in_delayed_token_event
+    # [Bug #22824]
+    tokens = []
+    Class.new(Ripper) {
+      define_method(:on_tstring_content) {|tok| tokens << token; tok}
+    }.new("#{' ' * 200}\"\n#{'b' * 60}").parse
+    assert_equal([nil], tokens)
+  end
+
   def test_unclosed_class_no_memory_leak
     # [Bug #19835]
     assert_no_memory_leak(%w(-rripper), "", "#{<<-"{#"}\n#{<<-'};'}", rss: true, samples: 2..100)
