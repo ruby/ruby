@@ -2236,7 +2236,6 @@ class TestHashOnly < Test::Unit::TestCase
       delete.call(h)
       assert_equal 10, h.size, name
       assert_operator ObjectSpace.memsize_of(h), :<, big/10, name
-      # the table still works after it was replaced
       expected = name == :shift ? (990...1000).to_a : (0...10).to_a
       assert_equal expected, h.keys, name
       1000.times {|i| h[i] = i}
