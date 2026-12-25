@@ -2009,7 +2009,7 @@ r_object_for(struct load_arg *arg, bool partial, int *ivp, VALUE klass, VALUE ex
             if (RB_TYPE_P(m, T_CLASS)) { /* prepended */
                 VALUE c;
 
-                v = r_object0(arg, true, 0, Qnil);
+                v = r_object0(arg, true, ivp, Qnil);
                 c = CLASS_OF(v);
                 if (c != m || FL_TEST(c, FL_SINGLETON)) {
                     rb_raise(rb_eArgError,
@@ -2026,7 +2026,7 @@ r_object_for(struct load_arg *arg, bool partial, int *ivp, VALUE klass, VALUE ex
                 must_be_module(m, path);
                 rb_ary_push(extmod, m);
 
-                v = r_object0(arg, true, 0, extmod);
+                v = r_object0(arg, true, ivp, extmod);
                 while (RARRAY_LEN(extmod) > 0) {
                     m = rb_ary_pop(extmod);
                     rb_extend_object(v, m);
@@ -2053,8 +2053,10 @@ r_object_for(struct load_arg *arg, bool partial, int *ivp, VALUE klass, VALUE ex
             /* Load as a partial and run r_leave() only after the class is set
              * below: interning a bare frozen String returns the shared global
              * fstring, and retagging that shared object would corrupt every
-             * other reference to it. */
-            v = r_object_for(arg, true, 0, c, extmod, type);
+             * other reference to it.
+             * Pass ivp through: a Regexp needs the instance variables of an
+             * enclosing TYPE_IVAR record to know its encoding. */
+            v = r_object_for(arg, true, ivp, c, extmod, type);
             if (RB_SPECIAL_CONST_P(v) || RB_TYPE_P(v, T_OBJECT) || RB_TYPE_P(v, T_CLASS) || RB_TYPE_P(v, T_MODULE)) {
                 goto format_error;
             }
