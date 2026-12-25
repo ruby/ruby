@@ -6,6 +6,7 @@ require "fileutils"
 require "rubygems/package"
 
 require_relative "build_metadata"
+require_relative "repo_index"
 
 module Spec
   module Builders
@@ -180,36 +181,36 @@ module Spec
       end
     end
 
-    def build_repo2(**kwargs, &blk)
+    def build_repo2(&blk)
       FileUtils.cp_r gem_repo1, gem_repo2, remove_destination: true
-      update_repo2(**kwargs, &blk) if block_given?
+      update_repo2(&blk) if block_given?
     end
 
     # A repo that has no pre-installed gems included. (The caller completely
     # determines the contents with the block.)
     #
     # If the repo already exists, `#update_repo` will be called.
-    def build_repo3(**kwargs, &blk)
+    def build_repo3(&blk)
       if File.exist?(gem_repo3)
         update_repo(gem_repo3, &blk)
       else
-        build_repo gem_repo3, **kwargs, &blk
+        build_repo gem_repo3, &blk
       end
     end
 
     # Like build_repo3, this is a repo that has no pre-installed gems included.
     #
     # If the repo already exists, `#udpate_repo` will be called
-    def build_repo4(**kwargs, &blk)
+    def build_repo4(&blk)
       if File.exist?(gem_repo4)
         update_repo gem_repo4, &blk
       else
-        build_repo gem_repo4, **kwargs, &blk
+        build_repo gem_repo4, &blk
       end
     end
 
-    def update_repo2(**kwargs, &blk)
-      update_repo(gem_repo2, **kwargs, &blk)
+    def update_repo2(&blk)
+      update_repo(gem_repo2, &blk)
     end
 
     def update_repo3(&blk)
@@ -278,15 +279,15 @@ module Spec
       end
     end
 
-    def build_repo(path, **kwargs, &blk)
+    def build_repo(path, &blk)
       return if File.directory?(path)
 
       FileUtils.mkdir_p("#{path}/gems")
 
-      update_repo(path,**kwargs, &blk)
+      update_repo(path, &blk)
     end
 
-    def update_repo(path, build_compact_index: true)
+    def update_repo(path)
       exempted_caller = Gem.ruby_version >= Gem::Version.new("3.4.0.dev") && RUBY_ENGINE != "jruby" ? "#{Module.nesting.first}#build_repo" : "build_repo"
       if path == gem_repo1 && caller_locations(1, 1).first.label != exempted_caller
         raise "Updating gem_repo1 is unsupported -- use gem_repo2 instead"
@@ -295,8 +296,7 @@ module Spec
       @_build_path = "#{path}/gems"
       @_build_repo = File.basename(path)
       yield
-      options = { build_compact: build_compact_index }
-      Gem::Indexer.new(path, options).generate_index
+      RepoIndex.write(path)
     ensure
       @_build_path = nil
       @_build_repo = nil
