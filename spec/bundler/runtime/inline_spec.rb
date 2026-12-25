@@ -721,6 +721,8 @@ RSpec.describe "bundler/inline#gemfile" do
     end
 
     script <<-RUBY, env: { "BUNDLER_SPEC_GEM_REPO" => gem_repo4.to_s }
+      require "securerandom"
+
       gemfile(true) do
         source "https://gem.repo4"
         gem "securerandom"
@@ -733,6 +735,7 @@ RSpec.describe "bundler/inline#gemfile" do
     expect(out).to include("Installing securerandom 999")
     expect(out).to include("Installing myrack 1.0.0")
     expect(out).to include("1.0.0")
+    expect(out).to include("The securerandom gem was resolved to 999, but") unless ruby_core?
     expect(err).to be_empty
   end
 
@@ -754,6 +757,8 @@ RSpec.describe "bundler/inline#gemfile" do
         undef_method :fork
       end
 
+      require "securerandom"
+
       gemfile(true) do
         source "https://gem.repo4"
         gem "securerandom"
@@ -765,6 +770,7 @@ RSpec.describe "bundler/inline#gemfile" do
 
     expect(out).to include("Installing unusual_paths 1.0.0")
     expect(out).to include("loaded")
+    expect(out).to include("The securerandom gem was resolved to 999, but") unless ruby_core?
     expect(err).to be_empty
   end
 
@@ -776,6 +782,8 @@ RSpec.describe "bundler/inline#gemfile" do
     build_git "foo", "1.0.0"
 
     script <<-RUBY, env: { "BUNDLER_SPEC_GEM_REPO" => gem_repo4.to_s }
+      require "securerandom"
+
       gemfile(true) do
         source "https://gem.repo4"
         gem "securerandom"
@@ -787,6 +795,7 @@ RSpec.describe "bundler/inline#gemfile" do
 
     expect(out).to include("Installing securerandom 999")
     expect(out).to include("1.0.0")
+    expect(out).to include("The securerandom gem was resolved to 999, but") unless ruby_core?
     expect(err).to be_empty
   end
 
