@@ -3121,7 +3121,7 @@ enum_each_with_index(int argc, VALUE *argv, VALUE obj)
  *
  *    a = []
  *    {foo: 0, bar: 1, baz: 2}.reverse_each {|element| a.push(element) }
- *    # => {:foo=>0, :bar=>1, :baz=>2}
+ *    # => {foo: 0, bar: 1, baz: 2}
  *    a # => [[:baz, 2], [:bar, 1], [:foo, 0]]
  *
  *  With no block given, returns an Enumerator.
