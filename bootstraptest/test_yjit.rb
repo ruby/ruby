@@ -680,6 +680,78 @@ assert_equal 'false', %q{
   less_than 2
 }
 
+# BOP redefinition works on Hash#[]= and Array#[]=
+assert_equal '[{a: [:new, 1]}, [[:new, 1]]]', %q{
+  def aset(recv, key, val)
+    recv[key] = val
+  end
+  def ary_aset(recv, val)
+    recv[0] = val
+  end
+
+  i = 0
+  while i < 31
+    aset({}, :a, 1)
+    ary_aset([0], 1)
+    i += 1
+  end
+
+  class Hash
+    alias old_aset []=
+    def []=(key, val)
+      old_aset(key, [:new, val])
+    end
+  end
+  class Array
+    alias old_aset []=
+    def []=(key, val)
+      old_aset(key, [:new, val])
+    end
+  end
+
+  hash = {}
+  ary = [0]
+  aset(hash, :a, 1)
+  ary_aset(ary, 1)
+  [hash, ary]
+}
+
+# Hash#[]= and Array#[]= redefined before the caller is compiled
+assert_equal '[{a: [:new, 1]}, [[:new, 1]]]', %q{
+  class Hash
+    alias old_aset []=
+    def []=(key, val)
+      old_aset(key, [:new, val])
+    end
+  end
+  class Array
+    alias old_aset []=
+    def []=(key, val)
+      old_aset(key, [:new, val])
+    end
+  end
+
+  def aset(recv, key, val)
+    recv[key] = val
+  end
+  def ary_aset(recv, val)
+    recv[0] = val
+  end
+
+  i = 0
+  while i < 31
+    aset({}, :a, 1)
+    ary_aset([0], 1)
+    i += 1
+  end
+
+  hash = {}
+  ary = [0]
+  aset(hash, :a, 1)
+  ary_aset(ary, 1)
+  [hash, ary]
+}
+
 # BOP redefinition works on Integer#<=
 assert_equal 'false', %q{
   def le(x, y) = x <= y
