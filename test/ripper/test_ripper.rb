@@ -257,6 +257,13 @@ end
     };
   end
 
+  def test_parse_after_invalid_gets
+    # [Bug #22822]
+    ripper = Ripper.new(TestInput::Input.new(["1\n", 0]))
+    assert_raise(TypeError) {ripper.parse}
+    assert_nil ripper.parse
+  end
+
   class TestInput < self
     Input = Struct.new(:lines) do
       def gets

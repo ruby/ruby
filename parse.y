@@ -16347,6 +16347,10 @@ rb_ruby_parser_lex_state(rb_parser_t *p)
 void
 rb_ruby_ripper_parse0(rb_parser_t *p)
 {
+    /* the previous parse may have been aborted by an exception from a callback */
+    p->cmdarg_lexing = FALSE;
+    p->cmdarg_effect.type = CMDARG_EFFECT_NONE;
+    p->cmdarg_effect_recovery = FALSE;
     parser_prepare(p);
     p->ast = rb_ast_new();
     ripper_yyparse((void*)p);
