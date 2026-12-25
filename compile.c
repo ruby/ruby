@@ -3148,8 +3148,29 @@ iseq_set_exception_table(rb_iseq_t *iseq)
             int sp = 0;
             if (start < 0 || end < 0) {
                 if (type != CATCH_TYPE_ENSURE) continue;
-                if (start < 0) start = 0;
-                if (end < 0) end = 0;
+                if (start < 0) {
+                    /*
+                     * Dead-code elimination can remove a split ensure range's
+                     * start boundary together with the unreachable chunk that
+                     * created it.  Do not widen the range to PC 0: reuse the
+                     * earliest placed start of a sibling range belonging to
+                     * the same ensure handler instead.  If there is none, the
+                     * protected body is unreachable and the entry is dropped.
+                     */
+                    int alt = -1;
+                    unsigned int j;
+                    for (j = 0; j < tlen; j++) {
+                        const VALUE *q = RARRAY_CONST_PTR(tptr[j]);
+                        int pos;
+                        if ((q[0] & 0xffff) != CATCH_TYPE_ENSURE) continue;
+                        if (q[3] != ptr[3] || q[4] != ptr[4]) continue;
+                        pos = label_get_position((LABEL *)(q[1] & ~1));
+                        if (pos >= 0 && (alt < 0 || pos < alt)) alt = pos;
+                    }
+                    if (alt < 0 || alt >= end) continue;
+                    start = alt;
+                }
+                if (end < 0) continue;
             }
             if (ptr[4]) {
                 LABEL *cont_label = (LABEL *)(ptr[4] & ~1);
