@@ -92,10 +92,6 @@ RUBY_EXTERN double asinh(double);
 RUBY_EXTERN double atanh(double);
 #endif
 
-#ifndef HAVE_CRYPT
-RUBY_EXTERN char *crypt(const char *, const char *);
-#endif
-
 #ifndef HAVE_EACCESS
 RUBY_EXTERN int eaccess(const char*, int);
 #endif
@@ -181,6 +177,10 @@ RUBY_EXTERN int memcmp(const void *, const void *, size_t);
 
 #ifndef HAVE_MEMMOVE
 RUBY_EXTERN void *memmove(void *, const void *, size_t);
+#endif
+
+#ifndef HAVE_MEMRCHR
+RUBY_EXTERN void *memrchr(const void *, int, size_t);
 #endif
 
 /*

@@ -47,6 +47,10 @@ class Gem::RemoteFetcher
   end
   deprecate_constant(:UnknownHostError)
 
+  # Schemes fetched over the network, as opposed to copied from a local path.
+  REMOTE_SCHEMES = %w[http https s3].freeze
+  private_constant :REMOTE_SCHEMES
+
   @fetcher = nil
 
   ##
@@ -82,6 +86,7 @@ class Gem::RemoteFetcher
     @proxy = proxy
     @pools = {}
     @pool_lock = Thread::Mutex.new
+    @pool_size = 1
     @cert_files = Gem::Request.get_cert_files
 
     @headers = headers
@@ -108,19 +113,35 @@ class Gem::RemoteFetcher
   # Moves the gem +spec+ from +source_uri+ to the cache dir unless it is
   # already there.  If the source_uri is local the gem cache dir copy is
   # always replaced.
+  #
+  # A cached copy whose SHA256 digest differs from +checksum+, the one the
+  # source publishes for the gem, is downloaded again, and a download that
+  # differs from it raises Gem::RemoteFetcher::FetchError.
 
-  def download(spec, source_uri, install_dir = Gem.dir)
+  def download(spec, source_uri, install_dir = Gem.dir, checksum: nil)
+    gem_file_name = File.basename spec.cache_file
+
+    source_uri = Gem::Uri.new(source_uri)
+
+    scheme = source_uri.scheme
+
+    # Gem::URI.parse gets confused by MS Windows paths with forward slashes.
+    scheme = nil if /^[a-z]$/i.match?(scheme)
+
+    remote_source = REMOTE_SCHEMES.include?(scheme)
+
     install_cache_dir = File.join install_dir, "cache"
     cache_dir =
-      if Dir.pwd == install_dir # see fetch_command
+      if File.identical?(".", install_dir) # gem fetch asks for it this way
         install_dir
+      elsif Gem.configuration.global_gem_cache && remote_source && ensure_writable_cache_dir(Gem.global_gem_cache_path)
+        Gem.global_gem_cache_path
       elsif File.writable?(install_cache_dir) || (File.writable?(install_dir) && !File.exist?(install_cache_dir))
         install_cache_dir
       else
         File.join Gem.user_dir, "cache"
       end
 
-    gem_file_name = File.basename spec.cache_file
     local_gem_path = File.join cache_dir, gem_file_name
 
     require "fileutils"
@@ -130,35 +151,42 @@ class Gem::RemoteFetcher
       nil
     end unless File.exist? cache_dir
 
-    source_uri = Gem::Uri.new(source_uri)
-
-    scheme = source_uri.scheme
-
-    # Gem::URI.parse gets confused by MS Windows paths with forward slashes.
-    scheme = nil if /^[a-z]$/i.match?(scheme)
-
     # REFACTOR: split this up and dispatch on scheme (eg download_http)
     # REFACTOR: be sure to clean up fake fetcher when you do this... cleaner
     case scheme
-    when "http", "https", "s3" then
-      unless File.exist? local_gem_path
+    when *REMOTE_SCHEMES then
+      require "digest" if checksum
+
+      if File.exist?(local_gem_path) && (checksum.nil? || Digest::SHA256.file(local_gem_path).hexdigest == checksum)
+        verbose "Using local gem #{local_gem_path}"
+      else
+        # Not cache_update_path, which would send the mtime of a mismatched
+        # copy as If-Modified-Since and keep it on a 304. Verifying before
+        # writing also leaves that copy in place when the download is bad.
         begin
-          verbose "Downloading gem #{gem_file_name}"
+          verbose "Downloading gem #{gem_file_name} to #{cache_dir}"
 
           remote_gem_path = source_uri + "gems/#{gem_file_name}"
 
-          cache_update_path remote_gem_path, local_gem_path
+          data = fetch_path remote_gem_path
         rescue FetchError
-          raise if spec.original_platform == spec.platform
+          raise if Gem::ContentAddress.content_addressed?(spec, validate_ruby_abi: false)
+          raise if spec.original_platform.to_s == spec.platform.to_s
 
           alternate_name = "#{spec.original_name}.gem"
 
-          verbose "Failed, downloading gem #{alternate_name}"
+          verbose "Failed, downloading gem #{alternate_name} to #{cache_dir}"
 
           remote_gem_path = source_uri + "gems/#{alternate_name}"
 
-          cache_update_path remote_gem_path, local_gem_path
+          data = fetch_path remote_gem_path
         end
+
+        if checksum && Digest::SHA256.hexdigest(data) != checksum
+          raise FetchError.new("SHA256 checksum mismatch for #{gem_file_name}", remote_gem_path)
+        end
+
+        Gem.write_binary local_gem_path, data
       end
     when "file" then
       begin
@@ -167,13 +195,13 @@ class Gem::RemoteFetcher
 
         remote_gem_path = Gem::Util.correct_for_windows_path(File.join(path, "gems", gem_file_name))
 
-        FileUtils.cp(remote_gem_path, local_gem_path)
+        atomic_copy(remote_gem_path, local_gem_path)
       rescue Errno::EACCES
         local_gem_path = source_uri.to_s
       end
 
       verbose "Using local gem #{local_gem_path}"
-    when nil then # TODO: test for local overriding cache
+    when nil then
       source_path = if Gem.win_platform? && source_uri.scheme &&
                        !source_uri.path.include?(":")
         "#{source_uri.scheme}:#{source_uri.path}"
@@ -184,7 +212,7 @@ class Gem::RemoteFetcher
       source_path = Gem::UriFormatter.new(source_path).unescape
 
       begin
-        FileUtils.cp source_path, local_gem_path unless
+        atomic_copy(source_path, local_gem_path) unless
           File.identical?(source_path, local_gem_path)
       rescue Errno::EACCES
         local_gem_path = source_uri.to_s
@@ -208,7 +236,7 @@ class Gem::RemoteFetcher
   ##
   # HTTP Fetcher. Dispatched by +fetch_path+. Use it instead.
 
-  def fetch_http(uri, last_modified = nil, head = false, depth = 0)
+  def fetch_http(uri, last_modified = nil, head = false, depth = 0, headers = self.headers)
     fetch_type = head ? Gem::Net::HTTP::Head : Gem::Net::HTTP::Get
     response   = request uri, fetch_type, last_modified do |req|
       headers.each {|k,v| req.add_field(k,v) }
@@ -219,21 +247,29 @@ class Gem::RemoteFetcher
       response.uri = uri
       head ? response : response.body
     when Gem::Net::HTTPMovedPermanently, Gem::Net::HTTPFound, Gem::Net::HTTPSeeOther,
-         Gem::Net::HTTPTemporaryRedirect then
+         Gem::Net::HTTPTemporaryRedirect, Gem::Net::HTTPPermanentRedirect then
       raise FetchError.new("too many redirects", uri) if depth > 10
 
       unless location = response["Location"]
         raise FetchError.new("redirecting but no redirect location was given", uri)
       end
-      location = Gem::Uri.new location
+      location = uri + location
 
       if https?(uri) && !https?(location)
-        raise FetchError.new("redirecting to non-https resource: #{location}", uri)
+        raise FetchError.new("redirecting to non-https resource: #{Gem::Uri.redact(location)}", uri)
       end
+      # see Gem::CompactIndexClient::HTTPFetcher#fetch
+      same_origin = [location.scheme, location.host, location.port] == [uri.scheme, uri.host, uri.port]
+      location.userinfo = uri.userinfo if same_origin && !location.userinfo
+      # X-Gemfile-Source carries the source URI that Bundler mirrors,
+      # credentials included, and is meant for the mirror's origin only.
+      headers = headers.except("X-Gemfile-Source") unless same_origin
 
-      fetch_http(location, last_modified, head, depth + 1)
+      fetch_http(location, last_modified, head, depth + 1, headers)
     else
-      raise FetchError.new("bad response #{response.message} #{response.code}", uri)
+      custom_error = response["X-Error-Message"]
+      error_detail = clean_text(custom_error || response.message)
+      raise FetchError.new("Bad response #{error_detail} #{response.code}", uri)
     end
   end
 
@@ -332,13 +368,47 @@ class Gem::RemoteFetcher
 
   private
 
+  # Creates +cache_dir+ so its writability can be probed, since File.writable?
+  # is false for a path that does not exist yet.
+
+  def ensure_writable_cache_dir(cache_dir)
+    require "fileutils"
+    begin
+      FileUtils.mkdir_p cache_dir
+    rescue SystemCallError
+      return false
+    end
+
+    File.writable?(cache_dir)
+  end
+
+  def atomic_copy(source_path, destination_path)
+    File.open(source_path, "rb") do |source|
+      # FileUtils.cp passed the source mode to File.open, so it only reached a
+      # file being created and the umask still applied to it. The writer
+      # already carries over the mode of a file it replaces.
+      mode = source.stat.mode & 0o777 & ~File.umask
+      replacing = File.exist?(destination_path)
+
+      Gem::AtomicFileWriter.open(destination_path) do |io|
+        IO.copy_stream(source, io)
+
+        begin
+          io.chmod(mode) unless replacing
+        rescue Errno::EPERM, Errno::EACCES
+          # the filesystem does not carry permissions
+        end
+      end
+    end
+  end
+
   def proxy_for(proxy, uri)
     Gem::Request.proxy_uri(proxy || Gem::Request.get_proxy_from_env(uri.scheme))
   end
 
   def pools_for(proxy)
     @pool_lock.synchronize do
-      @pools[proxy] ||= Gem::Request::ConnectionPools.new proxy, @cert_files
+      @pools[proxy] ||= Gem::Request::ConnectionPools.new proxy, @cert_files, @pool_size
     end
   end
 end

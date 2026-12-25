@@ -23,6 +23,23 @@ class TestGemCommandsWhichCommand < Gem::TestCase
     assert_equal "", @ui.error
   end
 
+  def test_execute_all_with_activated_gem
+    util_foo_bar
+    @foo_bar.activate
+    other = File.join(@tempdir, "foo_bar.rb")
+    FileUtils.touch other
+    $LOAD_PATH.unshift @tempdir
+
+    @cmd.handle_options %w[--all foo_bar]
+
+    use_ui @ui do
+      @cmd.execute
+    end
+
+    assert_equal [other, "#{@foo_bar.full_gem_path}/lib/foo_bar.rb"], @ui.output.lines(chomp: true)
+    assert_equal "", @ui.error
+  end
+
   def test_execute_directory
     @cmd.handle_options %w[directory]
 
@@ -38,8 +55,6 @@ class TestGemCommandsWhichCommand < Gem::TestCase
   end
 
   def test_execute_one_missing
-    # TODO: this test fails in isolation
-
     util_foo_bar
 
     @cmd.handle_options %w[foo_bar missinglib]

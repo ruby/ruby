@@ -11,16 +11,24 @@
 #include "ruby/ruby.h"          /* for VALUE */
 #include "ruby/encoding.h"      /* for rb_encoding */
 #include "internal/compilers.h" /* for __has_builtin */
+#include "internal.h"           /* for overwritten rb_sym_intern_ascii_cstr */
 
 #ifdef rb_sym_intern_ascii_cstr
 # undef rb_sym_intern_ascii_cstr
 #endif
 
+typedef uint32_t rb_id_serial_t;
+
+RUBY_SYMBOL_EXPORT_BEGIN
+ID rb_id_serial_to_id(rb_id_serial_t num);
+RUBY_SYMBOL_EXPORT_END
+
 /* symbol.c */
 void rb_sym_global_symbols_mark_and_move(void);
 VALUE rb_to_symbol_type(VALUE obj);
-VALUE rb_sym_intern(const char *ptr, long len, rb_encoding *enc);
-VALUE rb_sym_intern_ascii(const char *ptr, long len);
+VALUE rb_sym_intern(const char *ptr, rb_len_t len, rb_encoding *enc);
+ID rb_intern3_cr(const char *name, rb_len_t len, rb_encoding *enc, int cr);
+VALUE rb_sym_intern_ascii(const char *ptr, rb_len_t len);
 VALUE rb_sym_intern_ascii_cstr(const char *ptr);
 int rb_is_const_name(VALUE name);
 int rb_is_class_name(VALUE name);
@@ -39,7 +47,7 @@ void rb_free_global_symbol_table(void);
 #if __has_builtin(__builtin_constant_p)
 #define rb_sym_intern_ascii_cstr(ptr) \
     (__builtin_constant_p(ptr) ? \
-        rb_sym_intern_ascii((ptr), (long)strlen(ptr)) : \
+        rb_sym_intern_ascii((ptr), (rb_len_t)strlen(ptr)) :  \
         rb_sym_intern_ascii_cstr(ptr))
 #endif
 

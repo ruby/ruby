@@ -142,6 +142,23 @@ class TestSocket_BasicSocket < Test::Unit::TestCase
     end
   end
 
+  def test_close_write_flushes_buffered_data
+    socks do |sserv, ssock, csock|
+      ssock.sync = false
+      ssock.write("buffered")
+
+      # close_write must flush the buffered bytes to the peer instead of
+      # silently dropping them and leaving them to be re-sent (and fail)
+      # on the subsequent #close.
+      ssock.close_write
+      assert_equal "buffered", csock.read(8)
+
+      # #close after #close_write must not raise Errno::EPIPE from trying
+      # to flush an orphaned write buffer into the shutdown socket.
+      assert_nothing_raised { ssock.close }
+    end
+  end
+
   def test_for_fd
     assert_raise(Errno::EBADF, '[ruby-core:72418] [Bug #11854]') do
       BasicSocket.for_fd(-1)
@@ -224,5 +241,77 @@ class TestSocket_BasicSocket < Test::Unit::TestCase
       ssock.close
       assert_equal "hello", csock.read(5)
     end
+  end
+
+  def test_recv_chilled_buffer_encoding_changed_by_warning
+    buf = eval('""')
+    EnvUtil.with_chilled_string_warning(proc {buf.force_encoding(Encoding::UTF_32BE)}) do
+      r = UDPSocket.new
+      r.bind("127.0.0.1", 0)
+      s = UDPSocket.new
+      s.send("D" * 4096, 0, "127.0.0.1", r.addr[1])
+      r.recv(4096, 0, buf)
+      assert_equal(Encoding::UTF_32BE, buf.encoding)
+      assert_equal(4096, buf.bytesize)
+    ensure
+      r&.close
+      s&.close
+    end
+  end
+
+  def test_recv_gc_compact
+    omit "UNIXSocket is not supported" unless defined?(UNIXSocket)
+    omit "fork is not supported" unless Process.respond_to?(:fork)
+    omit "compaction not supported" unless GC.respond_to?(:compact)
+
+    assert_separately(["-rsocket", "-rio/nonblock"], <<~RUBY, timeout: 60)
+      begin
+        pairs = Array.new(32) { UNIXSocket.pair }
+        pairs.each {|socket, _| socket.nonblock = false }
+        start, start_in = IO.pipe
+        done_out, done = IO.pipe
+        # The data must come from another process: no thread in this one runs
+        # while it compacts.
+        writer = fork do
+          loop do
+            start.read(1)
+            pairs.each {|_, peer| peer.write('x'); sleep 0.001 }
+            done.write('x')
+          end
+        end
+
+        buffers = pairs.map { Queue.new }
+        readers = pairs.zip(buffers).map do |(socket, _), queue|
+          Thread.new { loop { socket.recv(500, 0, queue.pop) } }
+        end
+        readers.each {|reader| reader.report_on_exception = false }
+
+        assert_nothing_raised do
+          5.times do
+            strings = Array.new(200_000) { 'y' * 500 }
+            pinned = {}.compare_by_identity
+            _movable = strings.each_slice(20).map {|slice| pinned[slice[0]] = true; slice[10] }
+            buffers.each_with_index {|queue, i| queue << strings[60_000 + i * 2_000] }
+            strings = nil
+            sleep 0.01
+            start_in.write('x')
+            GC.compact
+            done_out.read(1)
+            readers.each {|reader| reader.join(0) }
+          end
+        end
+      ensure
+        if writer
+          begin
+            Process.kill(:KILL, writer)
+            Process.waitpid(writer)
+          rescue Errno::ESRCH, Errno::ECHILD
+          end
+        end
+        readers&.each {|reader| reader.kill; reader.join }
+        pairs&.each {|socks| socks.each(&:close) }
+        [start, start_in, done_out, done].each {|io| io&.close }
+      end
+    RUBY
   end
 end if defined?(BasicSocket)

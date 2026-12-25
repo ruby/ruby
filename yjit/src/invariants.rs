@@ -53,8 +53,8 @@ pub struct Invariants {
 
     /// A map from a class to a set of blocks that assume objects of the class
     /// will have no singleton class. When the set is empty, it means that
-    /// there has been a singleton class for the class after boot, so you cannot
-    /// assume no singleton class going forward.
+    /// a singleton class of the class invalidated blocks making the assumption,
+    /// so you cannot assume no singleton class going forward.
     /// For now, the key can be only Array, Hash, or String. Consider making
     /// an inverted HashMap if we start using this for user-defined classes
     /// to maintain the performance of block_assumptions_free().
@@ -144,6 +144,8 @@ pub fn track_method_lookup_stability_assumption(
 
 /// Track that a block will assume that `klass` objects will have no singleton class.
 pub fn track_no_singleton_class_assumption(uninit_block: BlockRef, klass: VALUE) {
+    // Compilation holds the VM barrier, which this flag requires
+    set_jit_singleton_class_tracked(klass, true);
     Invariants::get_instance()
         .no_singleton_classes
         .entry(klass)
@@ -151,7 +153,9 @@ pub fn track_no_singleton_class_assumption(uninit_block: BlockRef, klass: VALUE)
         .insert(uninit_block);
 }
 
-/// Returns true if we've seen a singleton class of a given class since boot.
+/// Returns true if JIT code assuming `klass` has no singleton class was invalidated
+/// because one was created.
+/// Singleton classes made before any such assumption aren't recorded.
 pub fn has_singleton_class_of(klass: VALUE) -> bool {
     Invariants::get_instance()
         .no_singleton_classes
@@ -168,12 +172,9 @@ pub fn track_no_ep_escape_assumption(uninit_block: BlockRef, iseq: IseqPtr) {
         .insert(uninit_block);
 }
 
-/// Returns true if a given ISEQ has previously escaped an environment.
-pub fn iseq_escapes_ep(iseq: IseqPtr) -> bool {
-    Invariants::get_instance()
-        .no_ep_escape_iseqs
-        .get(&iseq)
-        .map_or(false, |blocks| blocks.is_empty())
+/// Returns true if a given ISEQ has escaped an environment since YJIT boot.
+pub fn seen_escaped_env(iseq: IseqPtr) -> bool {
+    unsafe { rb_jit_iseq_ep_escape_recorded_p(iseq) }
 }
 
 /// Forget an ISEQ remembered in invariants
@@ -227,17 +228,9 @@ pub fn track_single_ractor_assumption(uninit_block: BlockRef) {
 
 /// Track that a block will assume that the name components of a constant path expression
 /// has not changed since the block's full initialization.
-pub fn track_stable_constant_names_assumption(uninit_block: BlockRef, idlist: *const ID) {
-    fn assume_stable_constant_name(
-        uninit_block: BlockRef,
-        id: ID,
-    ) {
-        if id == ID!(NULL) {
-            // Used for :: prefix
-            return;
-        }
-
-        let invariants = Invariants::get_instance();
+pub fn track_stable_constant_names_assumption(uninit_block: BlockRef, const_path: rb_const_path_t) {
+    let invariants = Invariants::get_instance();
+    for id in const_path_ids(const_path) {
         invariants
             .constant_state_blocks
             .entry(id)
@@ -248,14 +241,6 @@ pub fn track_stable_constant_names_assumption(uninit_block: BlockRef, idlist: *c
             .entry(uninit_block)
             .or_default()
             .insert(id);
-    }
-
-
-    for i in 0.. {
-        match unsafe { *idlist.offset(i) } {
-            0 => break, // End of NULL terminated list
-            id => assume_stable_constant_name(uninit_block, id),
-        }
     }
 }
 
@@ -293,7 +278,13 @@ pub extern "C" fn rb_yjit_cme_invalidate(callee_cme: *const rb_callable_method_e
         return;
     }
 
-    with_vm_lock(src_loc!(), || {
+    // Most invalidated CMEs have no YJIT code depending on them, so only stop every Ractor
+    // when there is code to invalidate.
+    with_vm_lock_lazy_barrier(src_loc!(), |lock| {
+        if !Invariants::get_instance().cme_validity.contains_key(&callee_cme) {
+            return;
+        }
+        lock.take_barrier();
         if let Some(blocks) = Invariants::get_instance().cme_validity.remove(&callee_cme) {
             for block in blocks.iter() {
                 invalidate_block_version(block);
@@ -303,10 +294,11 @@ pub extern "C" fn rb_yjit_cme_invalidate(callee_cme: *const rb_callable_method_e
     });
 }
 
-/// Callback for when Ruby is about to spawn a ractor. In that case we need to
-/// invalidate every block that is assuming single ractor mode.
+/// Invalidate every block that assumes single-ractor mode. Called when Ruby
+/// transitions from single-ractor to multi-ractor mode (i.e. a second ractor
+/// is spawned).
 #[no_mangle]
-pub extern "C" fn rb_yjit_before_ractor_spawn() {
+pub extern "C" fn rb_yjit_invalidate_single_ractor() {
     // If YJIT isn't enabled, do nothing
     if !yjit_enabled_p() {
         return;
@@ -465,9 +457,17 @@ pub fn block_assumptions_free(blockref: BlockRef) {
     // Remove tracking for blocks assuming no singleton class
     // NOTE: no_singleton_class has up to 3 keys (Array, Hash, or String) for now.
     // This is effectively an O(1) access unless we start using it for more classes.
-    for (_, blocks) in invariants.no_singleton_classes.iter_mut() {
-        blocks.remove(&blockref);
-    }
+    // Once the last block is gone, nothing assumes the class has no singleton class, so stop
+    // tracking it instead of leaving an empty set that has_singleton_class_of() would report.
+    invariants.no_singleton_classes.retain(|&klass, blocks| {
+        if blocks.remove(&blockref) && blocks.is_empty() {
+            // Callers hold the VM barrier or run in GC, which the flag requires
+            set_jit_singleton_class_tracked(klass, false);
+            false
+        } else {
+            true
+        }
+    });
 
     // Remove tracking for blocks assuming EP doesn't escape
     let iseq = unsafe { blockref.as_ref() }.get_blockid().iseq;
@@ -495,7 +495,9 @@ pub extern "C" fn rb_yjit_constant_ic_update(iseq: *const rb_iseq_t, ic: IC, ins
         return;
     };
 
-    if !unsafe { (*(*ic).entry).ic_cref }.is_null() || unsafe { rb_jit_multi_ractor_p() } {
+    // Check for other Ractors before reading ic->entry: one of them may have cleared it
+    // since vm_ic_update set it, as the IC is filled without the VM lock.
+    if unsafe { rb_jit_multi_ractor_p() } || !unsafe { (*(*ic).entry).ic_cref }.is_null() {
         // We can't generate code in these situations, so no need to invalidate.
         // See gen_opt_getinlinecache.
         return;
@@ -506,7 +508,7 @@ pub extern "C" fn rb_yjit_constant_ic_update(iseq: *const rb_iseq_t, ic: IC, ins
 
         // This should come from a running iseq, so direct threading translation
         // should have been done
-        assert!(unsafe { FL_TEST(iseq.into(), VALUE(ISEQ_TRANSLATED)) } != VALUE(0));
+        assert!(unsafe { FL_TEST(iseq.into(), VALUE(YJIT_ISEQ_TRANSLATED as usize)) } != VALUE(0));
         assert!(u32::from(insn_idx) < unsafe { get_iseq_encoded_size(iseq) });
 
         // Ensure that the instruction the insn_idx is pointing to is in
@@ -557,6 +559,7 @@ pub extern "C" fn rb_yjit_invalidate_no_singleton_class(klass: VALUE) {
                 Some(blocks) => {
                     // Invalidate existing blocks and let has_singleton_class_of()
                     // return true when they are compiled again
+                    set_jit_singleton_class_tracked(klass, false);
                     for block in mem::take(blocks) {
                         invalidate_block_version(&block);
                         incr_counter!(invalidate_no_singleton_class);
@@ -575,28 +578,18 @@ pub extern "C" fn rb_yjit_invalidate_no_singleton_class(klass: VALUE) {
 /// equal to base pointer.
 #[no_mangle]
 pub extern "C" fn rb_yjit_invalidate_ep_is_bp(iseq: IseqPtr) {
-    // Skip tracking EP escapes on boot. We don't need to invalidate anything during boot.
-    if unsafe { INVARIANTS.is_none() } {
-        return;
-    }
-
     with_vm_lock(src_loc!(), || {
         // If an EP escape for this ISEQ is detected for the first time, invalidate all blocks
-        // associated to the ISEQ.
-        let no_ep_escape_iseqs = &mut Invariants::get_instance().no_ep_escape_iseqs;
-        match no_ep_escape_iseqs.get_mut(&iseq) {
-            Some(blocks) => {
-                // Invalidate existing blocks and make jit.ep_is_bp() return false
-                for block in mem::take(blocks) {
-                    invalidate_block_version(&block);
-                    incr_counter!(invalidate_ep_escape);
-                }
-            }
-            None => {
-                // Let jit.ep_is_bp() return false for this ISEQ
-                no_ep_escape_iseqs.insert(iseq, HashSet::new());
+        // associated to the ISEQ. The iseq flag records the escape, so the map keeps only
+        // iseqs with live assumptions.
+        if let Some(blocks) = Invariants::get_instance().no_ep_escape_iseqs.remove(&iseq) {
+            for block in blocks {
+                invalidate_block_version(&block);
+                incr_counter!(invalidate_ep_escape);
             }
         }
+
+        unsafe { rb_jit_iseq_mark_ep_escape_recorded(iseq) };
     });
 }
 
@@ -642,7 +635,7 @@ pub extern "C" fn rb_yjit_tracing_invalidate_all() {
                 if on_stack_iseqs.contains(&iseq) {
                     // This ISEQ is running, so we can't free blocks immediately
                     for block in blocks {
-                        delayed_deallocation(block);
+                        payload.delayed_deallocation(block);
                     }
                     payload.dead_blocks.shrink_to_fit();
                 } else {

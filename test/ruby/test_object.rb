@@ -123,6 +123,14 @@ class TestObject < Test::Unit::TestCase
     assert_throw(:initialize_dup) {obj.dup}
   end
 
+  def test_dupclone_allocated_type_mismatch
+    assert_separately([], <<~'RUBY')
+      assert_raise(TypeError) { Kernel.instance_method(:dup).bind_call(ENV) }
+      assert_raise(TypeError) { Kernel.instance_method(:clone).bind_call(ENV) }
+      GC.start
+    RUBY
+  end
+
   def test_instance_of
     assert_raise(TypeError) { 1.instance_of?(1) }
   end
@@ -356,38 +364,43 @@ class TestObject < Test::Unit::TestCase
   end
 
   def test_remove_instance_variable_re_embed
-    require "objspace"
+    assert_separately(%w[-robjspace], "#{<<~"begin;"}\n#{<<~'end;'}")
+    begin;
+      # Determine the RVALUE pool's embed capacity from GC constants.
+      rvalue_size = GC::INTERNAL_CONSTANTS[:RVALUE_SIZE]
+      rbasic_size = GC::INTERNAL_CONSTANTS[:RBASIC_SIZE]
+      embed_cap = (rvalue_size - rbasic_size) / RbConfig::SIZEOF["void*"]
 
-    c = Class.new do
-      def a = @a
+      # Build a class whose initialize sets embed_cap ivars so objects
+      # are allocated in the RVALUE pool with embedded storage.
+      init_body = embed_cap.times.map { |i| "@v#{i} = nil" }.join("; ")
+      c = Class.new { class_eval("def initialize; #{init_body}; end") }
 
-      def b = @b
+      o1 = c.new
+      o2 = c.new
 
-      def c = @c
-    end
+      # All embed_cap ivars fit - should be embedded
+      embed_cap.times { |i| o1.instance_variable_set(:"@v#{i}", i) }
+      assert_include ObjectSpace.dump(o1), '"embedded":true'
 
-    o1 = c.new
-    o2 = c.new
+      # One more ivar overflows embed capacity
+      o1.instance_variable_set(:@overflow, 99)
+      refute_includes ObjectSpace.dump(o1), '"embedded":true'
 
-    o1.instance_variable_set(:@foo, 5)
-    o1.instance_variable_set(:@a, 0)
-    o1.instance_variable_set(:@b, 1)
-    o1.instance_variable_set(:@c, 2)
-    refute_includes ObjectSpace.dump(o1), '"embedded":true'
-    o1.remove_instance_variable(:@foo)
-    assert_includes ObjectSpace.dump(o1), '"embedded":true'
+      # Remove the overflow ivar - should re-embed
+      o1.remove_instance_variable(:@overflow)
+      assert_include ObjectSpace.dump(o1), '"embedded":true'
 
-    o2.instance_variable_set(:@a, 0)
-    o2.instance_variable_set(:@b, 1)
-    o2.instance_variable_set(:@c, 2)
-    assert_includes ObjectSpace.dump(o2), '"embedded":true'
+      # An object that never overflowed is also embedded
+      embed_cap.times { |i| o2.instance_variable_set(:"@v#{i}", i) }
+      assert_include ObjectSpace.dump(o2), '"embedded":true'
 
-    assert_equal(0, o1.a)
-    assert_equal(1, o1.b)
-    assert_equal(2, o1.c)
-    assert_equal(0, o2.a)
-    assert_equal(1, o2.b)
-    assert_equal(2, o2.c)
+      # Verify values survived re-embedding
+      embed_cap.times do |i|
+        assert_equal(i, o1.instance_variable_get(:"@v#{i}"))
+        assert_equal(i, o2.instance_variable_get(:"@v#{i}"))
+      end
+    end;
   end
 
   def test_convert_string
@@ -795,6 +808,13 @@ class TestObject < Test::Unit::TestCase
     assert_equal(:ok, x)
   end
 
+  def test_send_without_caller_frame
+    assert_equal("1", Thread.new(1, :to_s, &:send).value)
+    assert_equal("1", Thread.new(1, :to_s, &:__send__).value)
+    assert_equal("1", Thread.new(1, :to_s, &:public_send).value)
+    assert_equal("1", Fiber.new(&:send).resume(1, :to_s))
+  end
+
   def test_public_send
     c = Class.new do
       def pub
@@ -884,6 +904,81 @@ class TestObject < Test::Unit::TestCase
     end
   end
 
+  # [Bug #22465] Extending an object that has no singleton class skips method
+  # cache invalidation. Call sites that saw the object before still find the
+  # module's methods, because the object's class changes.
+  def test_extend_without_singleton_class_with_warm_call_sites
+    inner = Module.new { def fetch(*) = [:inner, super] }
+    outer = Module.new do
+      include inner
+      def fetch(*) = [:outer, super]
+      def outer_only = :outer_only
+    end
+    lookup = ->(h) { h.fetch(0, :default) }
+    call_outer_only = ->(o) { o.outer_only rescue :no_method }
+
+    h = {0 => :zero}
+    3.times do
+      assert_equal(:zero, lookup.(h))
+      assert_equal(:no_method, call_outer_only.(h))
+    end
+
+    h.extend(outer)
+    assert_equal([h.singleton_class, outer, inner, Hash], h.singleton_class.ancestors.first(4))
+    assert_equal([:outer, [:inner, :zero]], lookup.(h))
+    assert_equal(:outer_only, call_outer_only.(h))
+    assert_equal(:default, lookup.({}))
+  end
+
+  def test_extend_without_singleton_class_then_modify_module
+    m = Module.new
+    call = ->(o) { o.added_later rescue :no_method }
+    o = Object.new
+    o.extend(m)
+    assert_equal(:no_method, call.(o))
+    m.define_method(:added_later) { :added_later }
+    assert_equal(:added_later, call.(o))
+    m.remove_method(:added_later)
+    assert_equal(:no_method, call.(o))
+  end
+
+  def test_extend_chilled_string_with_warning_hook
+    # Extending a chilled string runs Warning.warn before extend checks for a
+    # singleton class. The hook makes one and caches a lookup through it, so
+    # extend has to take the path that invalidates.
+    assert_separately([], <<~'RUBY')
+      str = "chilled literal"
+      omit "string literals are frozen" if str.frozen?
+      call_upcase = ->(s) { s.upcase }
+      m = Module.new { def upcase = :extended }
+      Warning[:deprecated] = true
+      def Warning.warn(*)
+        $hook.()
+      end
+      $hook = -> do
+        str.singleton_class
+        call_upcase.(str)
+      end
+      str.extend(m)
+      assert_equal(:extended, call_upcase.(str))
+    RUBY
+  end
+
+  def test_extend_multiple_modules_with_extended_hook
+    call = ->(o) { o.which }
+    a = Module.new { def which = :a }
+    b = Module.new do
+      def which = :b
+      def self.extended(obj)
+        @seen = obj.which
+      end
+    end
+    o = Object.new
+    o.extend(a, b) # extends with b first, then a
+    assert_equal(:b, b.instance_variable_get(:@seen))
+    assert_equal(:a, call.(o))
+  end
+
   def test_to_s
     x = eval(<<-EOS)
       class ToS\u{3042}
@@ -965,6 +1060,69 @@ class TestObject < Test::Unit::TestCase
     assert_not_include(s, "@password=")
   end
 
+  def test_inspect_mutating_ivar
+    obj = Object.new
+    evil = Object.new
+    evil.define_singleton_method(:inspect) do
+      obj.instance_variables.each { |v| obj.remove_instance_variable(v) }
+      "evil"
+    end
+    obj.instance_variable_set(:@evil, evil)
+    10.times { |i| obj.instance_variable_set(:"@v#{i}", 0) }
+    # Buffered iteration: inspect sees a snapshot of the original ivars
+    result = obj.inspect
+    assert_include result, "@evil=evil"
+    10.times { |i| assert_include result, "@v#{i}=0" }
+  end
+
+  def test_inspect_mutating_ivar_complex
+    # Force complex by creating many shape variations on the same class
+    c = Class.new
+    50.times do |i|
+      o = c.new
+      o.instance_variable_set(:"@unique_#{i}", 0)
+    end
+
+    obj = c.new
+    evil = Object.new
+    evil.define_singleton_method(:inspect) do
+      obj.instance_variables.each { |v| obj.remove_instance_variable(v) }
+      ""
+    end
+    obj.instance_variable_set(:@evil, evil)
+    10.times { |i| obj.instance_variable_set(:"@v#{i}", 0) }
+    # complex objects use st_foreach which handles mutation gracefully
+    obj.inspect
+  end
+
+  def test_inspect_complex
+    kernel_inspect = Kernel.instance_method(:inspect)
+
+    klasses = [
+      Class.new,
+      Class.new(String),
+      Class.new(Array),
+      Class.new(Hash),
+      Struct.new(:x),
+      Class.new(Thread::Mutex),
+      # It's very difficult to get a complex T_CLASS, so that isn't tested here
+    ]
+
+    klasses.each_with_index do |klass, idx|
+      8.times do |i|
+        klass.new.instance_variable_set(:"@sib_#{rand(999999)}", 1)
+      end
+
+      obj = klass.new
+      obj.instance_variable_set(:@a, 1)
+      obj.instance_variable_set(:@b, 2)
+
+      s = kernel_inspect.bind_call(obj)
+      assert_include(s, "@a=1")
+      assert_include(s, "@b=2")
+    end
+  end
+
   def test_singleton_methods
     assert_equal([], Object.new.singleton_methods)
     assert_equal([], Object.new.singleton_methods(false))
@@ -1020,6 +1178,47 @@ class TestObject < Test::Unit::TestCase
     ys.prepend(Module.new)
     y.freeze
     assert_predicate(ys, :frozen?, '[Bug #19169]')
+  end
+
+  def test_singleton_class_of_singleton_class_freeze
+    x = Object.new
+    xs = x.singleton_class
+    xxs = xs.singleton_class
+    xxxs = xxs.singleton_class
+    x.freeze
+    assert_predicate(xs, :frozen?, '[Bug #20319]')
+    assert_predicate(xxs, :frozen?, '[Bug #20319]')
+    assert_predicate(xxxs, :frozen?, '[Bug #20319]')
+
+    y = Object.new
+    ys = y.singleton_class
+    ys.prepend(Module.new)
+    yys = ys.singleton_class
+    yys.prepend(Module.new)
+    yyys = yys.singleton_class
+    yyys.prepend(Module.new)
+    y.freeze
+    assert_predicate(ys, :frozen?, '[Bug #20319]')
+    assert_predicate(yys, :frozen?, '[Bug #20319]')
+    assert_predicate(yyys, :frozen?, '[Bug #20319]')
+
+    c = Class.new
+    cs = c.singleton_class
+    ccs = cs.singleton_class
+    cccs = ccs.singleton_class
+    d = Class.new(c)
+    ds = d.singleton_class
+    dds = ds.singleton_class
+    ddds = dds.singleton_class
+    d.freeze
+    assert_predicate(d, :frozen?, '[Bug #20319]')
+    assert_predicate(ds, :frozen?, '[Bug #20319]')
+    assert_predicate(dds, :frozen?, '[Bug #20319]')
+    assert_predicate(ddds, :frozen?, '[Bug #20319]')
+    assert_not_predicate(c, :frozen?, '[Bug #20319]')
+    assert_not_predicate(cs, :frozen?, '[Bug #20319]')
+    assert_not_predicate(ccs, :frozen?, '[Bug #20319]')
+    assert_not_predicate(cccs, :frozen?, '[Bug #20319]')
   end
 
   def test_redef_method_missing

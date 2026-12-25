@@ -157,6 +157,12 @@ bsock_close_write(VALUE sock)
     if (!(fptr->mode & FMODE_READABLE)) {
         return rb_io_close(sock);
     }
+    /* Flush any buffered (sync == false) data before shutting down the
+     * write side. Otherwise the buffered bytes are silently dropped here,
+     * and a subsequent #close would try to flush them into the now
+     * shutdown(SHUT_WR) socket and fail with EPIPE. This matches the
+     * write-only branch above, which flushes via rb_io_close(). */
+    rb_io_flush(sock);
     shutdown(fptr->fd, SHUT_WR);
     fptr->mode &= ~FMODE_WRITABLE;
 
@@ -172,7 +178,8 @@ bsock_close_write(VALUE sock)
  * Sets a socket option. These are protocol and system specific, see your
  * local system documentation for details.
  *
- * === Parameters
+ * **Parameters**
+ *
  * * +level+ is an integer, usually one of the SOL_ constants such as
  *   Socket::SOL_SOCKET, or a protocol level.
  *   A string or symbol of the name, possibly without prefix, is also
@@ -192,7 +199,7 @@ bsock_close_write(VALUE sock)
  *   - String: the string's data and length is passed to the socket.
  * * +socketoption+ is an instance of Socket::Option
  *
- * === Examples
+ * **Examples**
  *
  * Some socket options are integers with boolean values, in this case
  * #setsockopt could be called like this:
@@ -279,7 +286,8 @@ bsock_setsockopt(int argc, VALUE *argv, VALUE sock)
  * local system documentation for details. The option is returned as
  * a Socket::Option object.
  *
- * === Parameters
+ * **Parameters**
+ *
  * * +level+ is an integer, usually one of the SOL_ constants such as
  *   Socket::SOL_SOCKET, or a protocol level.
  *   A string or symbol of the name, possibly without prefix, is also
@@ -289,7 +297,7 @@ bsock_setsockopt(int argc, VALUE *argv, VALUE sock)
  *   A string or symbol of the name, possibly without prefix, is also
  *   accepted.
  *
- * === Examples
+ * **Examples**
  *
  * Some socket options are integers with boolean values, in this case
  * #getsockopt could be called like this:
@@ -364,7 +372,7 @@ bsock_getsockopt(VALUE sock, VALUE lev, VALUE optname)
 
 /*
  * call-seq:
- *   basicsocket.getsockname => sockaddr
+ *   basicsocket.getsockname -> sockaddr
  *
  * Returns the local address of the socket as a sockaddr string.
  *
@@ -566,19 +574,19 @@ VALUE
 rsock_bsock_send(int argc, VALUE *argv, VALUE socket)
 {
     struct rsock_send_arg arg;
-    VALUE flags, to;
+    VALUE mesg, flags, to, tmp_to = Qnil;
     rb_io_t *fptr;
     rb_blocking_function_t *func;
     const char *funcname;
 
-    rb_scan_args(argc, argv, "21", &arg.mesg, &flags, &to);
+    rb_scan_args(argc, argv, "21", &mesg, &flags, &to);
 
-    StringValue(arg.mesg);
+    StringValue(mesg);
     if (!NIL_P(to)) {
         SockAddrStringValue(to);
-        to = rb_str_new4(to);
-        arg.to = (struct sockaddr *)RSTRING_PTR(to);
-        arg.tolen = RSTRING_SOCKLEN(to);
+        tmp_to = rb_str_no_gvl_safe_acquire(to);
+        arg.to = (struct sockaddr *)RSTRING_PTR(tmp_to);
+        arg.tolen = RSTRING_SOCKLEN(tmp_to);
         func = rsock_sendto_blocking;
         funcname = "sendto(2)";
     }
@@ -591,6 +599,7 @@ rsock_bsock_send(int argc, VALUE *argv, VALUE socket)
 
     arg.fd = fptr->fd;
     arg.flags = NUM2INT(flags);
+    arg.mesg = rb_str_no_gvl_safe_acquire(mesg);
 
     while (true) {
 #ifdef RSOCK_WAIT_BEFORE_BLOCKING
@@ -599,7 +608,11 @@ rsock_bsock_send(int argc, VALUE *argv, VALUE socket)
 
         ssize_t n = (ssize_t)rb_io_blocking_region(fptr, func, &arg);
 
-        if (n >= 0) return SSIZET2NUM(n);
+        if (n >= 0) {
+            rb_str_no_gvl_safe_release(mesg, arg.mesg);
+            if (!NIL_P(tmp_to)) rb_str_no_gvl_safe_release(to, tmp_to);
+            return SSIZET2NUM(n);
+        }
 
         if (rb_io_maybe_wait_writable(errno, socket, RUBY_IO_TIMEOUT_DEFAULT)) {
             continue;

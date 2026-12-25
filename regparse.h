@@ -5,7 +5,7 @@
 **********************************************************************/
 /*-
  * Copyright (c) 2002-2007  K.Kosako  <sndgk393 AT ybb DOT ne DOT jp>
- * Copyright (c) 2011-2016  K.Takata  <kentkt AT csc DOT jp>
+ * Copyright (c) 2011-2019  K.Takata  <kentkt AT csc DOT jp>
  * All rights reserved.
  *
  * Redistribution and use in source and binary forms, with or without
@@ -140,6 +140,7 @@ RUBY_SYMBOL_EXPORT_BEGIN
 #define NST_IN_REPEAT             (1<<12) /* STK_REPEAT is nested in stack. */
 #define NST_NEST_LEVEL            (1<<13)
 #define NST_BY_NUMBER             (1<<14) /* {n,m} */
+#define NST_FOLD_VARLEN           (1<<15)
 
 #define SET_ENCLOSE_STATUS(node,f)      (node)->u.enclose.state |=  (f)
 #define CLEAR_ENCLOSE_STATUS(node,f)    (node)->u.enclose.state &= ~(f)
@@ -162,6 +163,7 @@ RUBY_SYMBOL_EXPORT_BEGIN
 #define IS_CALL_NAME_REF(cn)           (((cn)->state & NST_NAME_REF)   != 0)
 #define IS_BACKREF_NAME_REF(bn)        (((bn)->state & NST_NAME_REF)   != 0)
 #define IS_BACKREF_NEST_LEVEL(bn)      (((bn)->state & NST_NEST_LEVEL) != 0)
+#define IS_BACKREF_FOLD_VARLEN(bn)     (((bn)->state & NST_FOLD_VARLEN) != 0)
 #define IS_QUANTIFIER_IN_REPEAT(qn)    (((qn)->state & NST_IN_REPEAT)  != 0)
 #define IS_QUANTIFIER_BY_NUMBER(qn)    (((qn)->state & NST_BY_NUMBER)  != 0)
 
@@ -319,10 +321,12 @@ typedef struct {
   int has_recursion;
 #endif
   unsigned int parse_depth;
+  OnigDistance cclass_size; /* total size of the multi-byte ranges in classes */
   int warnings_flag;
 #ifdef RUBY
   const char* sourcefile;
   int sourceline;
+  VALUE* warnings; /* the caller's Array for rb_reg_warn(), or NULL */
 #endif
 } ScanEnv;
 

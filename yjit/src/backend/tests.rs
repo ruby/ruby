@@ -203,6 +203,35 @@ fn test_alloc_ccall_regs() {
 }
 
 #[test]
+fn test_reorder_reg_moves_mem_base() {
+    let arg0 = C_ARG_OPNDS[0].unwrap_reg();
+    let arg1 = C_ARG_OPNDS[1].unwrap_reg();
+    let load = Opnd::mem(64, C_ARG_OPNDS[0], 8);
+
+    assert_eq!(
+        Assembler::reorder_reg_moves(&vec![(arg0, C_ARG_OPNDS[2]), (arg1, load)]),
+        vec![(arg1, load), (arg0, C_ARG_OPNDS[2])],
+    );
+    assert_eq!(
+        Assembler::reorder_reg_moves(&vec![(arg0, C_ARG_OPNDS[1]), (arg1, load)]),
+        vec![(Assembler::SCRATCH_REG, C_ARG_OPNDS[1]), (arg1, load), (arg0, Opnd::Reg(Assembler::SCRATCH_REG))],
+    );
+    assert_eq!(Assembler::reorder_reg_moves(&vec![(arg0, load)]), vec![(arg0, load)]);
+}
+
+#[test]
+fn test_reorder_reg_moves_narrow_reg() {
+    let arg0 = C_ARG_OPNDS[0].unwrap_reg();
+    let arg1 = C_ARG_OPNDS[1].unwrap_reg();
+    let arg0_32 = C_ARG_OPNDS[0].with_num_bits(32).unwrap();
+
+    assert_eq!(
+        Assembler::reorder_reg_moves(&vec![(arg0, C_ARG_OPNDS[2]), (arg1, arg0_32)]),
+        vec![(arg1, arg0_32), (arg0, C_ARG_OPNDS[2])],
+    );
+}
+
+#[test]
 fn test_lea_ret()
 {
     let (mut asm, mut cb) = setup_asm();
@@ -232,9 +261,9 @@ fn test_jcc_ptr()
     let (mut asm, mut cb) = setup_asm();
 
     let side_exit = Target::CodePtr(cb.get_write_ptr().add_bytes(4));
-    let not_mask = asm.not(Opnd::mem(32, EC, RUBY_OFFSET_EC_INTERRUPT_MASK));
+    let not_mask = asm.not(Opnd::mem(32, EC, RUBY_OFFSET_EC_INTERRUPT_MASK as i32));
     asm.test(
-        Opnd::mem(32, EC, RUBY_OFFSET_EC_INTERRUPT_FLAG),
+        Opnd::mem(32, EC, RUBY_OFFSET_EC_INTERRUPT_FLAG as i32),
         not_mask,
     );
     asm.jnz(side_exit);
@@ -252,6 +281,24 @@ fn test_jmp_ptr()
     asm.jmp(stub);
 
     asm.compile_with_num_regs(&mut cb, 0);
+}
+
+/// Padding for invalidation patching brings the code up to the size of a
+/// jump, so asking for it more than once should not make the code any larger.
+#[test]
+fn test_pad_inval_patch_idempotent() {
+    fn padded_size(num_pads: usize) -> usize {
+        let (mut asm, mut cb) = setup_asm();
+        for _ in 0..num_pads {
+            asm.pad_inval_patch();
+        }
+        asm.compile_with_num_regs(&mut cb, 0);
+        cb.get_write_pos()
+    }
+
+    // Repeating the pad gives the same size as padding once
+    assert_eq!(padded_size(1), padded_size(2));
+    assert_eq!(padded_size(1), padded_size(5));
 }
 
 #[test]
@@ -308,6 +355,16 @@ fn test_cmp_8_bit() {
     asm.cmp(Opnd::Reg(reg).with_num_bits(8).unwrap(), Opnd::UImm(RUBY_SYMBOL_FLAG as u64));
 
     asm.compile_with_num_regs(&mut cb, 1);
+}
+
+#[test]
+fn test_load_sext_insn_out() {
+    let (mut asm, mut cb) = setup_asm();
+    let val = asm.load(Opnd::mem(64, SP, 0));
+    let sext = asm.load_sext(val.with_num_bits(32).unwrap());
+    asm.cmp(sext, val);
+
+    asm.compile_with_num_regs(&mut cb, 2);
 }
 
 #[test]

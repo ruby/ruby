@@ -1,4 +1,5 @@
 #include "ruby.h"
+#include "ruby/vm.h"
 #include "rubyspec.h"
 
 #include <errno.h>
@@ -113,13 +114,33 @@ VALUE kernel_spec_rb_catch_obj(VALUE self, VALUE obj, VALUE main_proc) {
   return rb_catch_obj(obj, kernel_spec_call_proc_with_catch_obj, main_proc);
 }
 
+struct rb_catch_obj_pointer_data {
+  int magic;
+};
+
+VALUE kernel_spec_catch_obj_pointer(RB_BLOCK_CALL_FUNC_ARGLIST(arg, data)) {
+  struct rb_catch_obj_pointer_data *pointer_data = (struct rb_catch_obj_pointer_data *)data;
+  if (pointer_data->magic != 0x1234) {
+    rb_raise(rb_eRuntimeError, "invalid catch pointer");
+  }
+
+  return Qtrue;
+}
+
+VALUE kernel_spec_rb_catch_obj_with_pointer(VALUE self, VALUE obj) {
+  struct rb_catch_obj_pointer_data data = { 0x1234 };
+  return rb_catch_obj(obj, kernel_spec_catch_obj_pointer, (VALUE)&data);
+}
+
 VALUE kernel_spec_rb_eval_string(VALUE self, VALUE str) {
   return rb_eval_string(RSTRING_PTR(str));
 }
 
+#ifndef RUBY_VERSION_IS_4_0
 VALUE kernel_spec_rb_eval_cmd_kw(VALUE self, VALUE cmd, VALUE args, VALUE kw_splat) {
   return rb_eval_cmd_kw(cmd, args, NUM2INT(kw_splat));
 }
+#endif
 
 VALUE kernel_spec_rb_raise(VALUE self, VALUE hash) {
   rb_hash_aset(hash, ID2SYM(rb_intern("stage")), ID2SYM(rb_intern("before")));
@@ -326,6 +347,28 @@ static VALUE kernel_spec_rb_exec_recursive(VALUE self, VALUE obj) {
   return rb_exec_recursive(do_rec, obj, Qtrue);
 }
 
+struct rb_exec_recursive_pointer_data {
+  int magic;
+};
+
+static VALUE do_rec_pointer(VALUE obj, VALUE arg, int is_rec) {
+  struct rb_exec_recursive_pointer_data *arg_data = (struct rb_exec_recursive_pointer_data *)arg;
+  if (arg_data->magic != 0x1234) {
+    rb_raise(rb_eRuntimeError, "invalid recursive pointer");
+  }
+
+  if (is_rec) {
+    return Qtrue;
+  } else {
+    return rb_exec_recursive(do_rec_pointer, obj, arg);
+  }
+}
+
+static VALUE kernel_spec_rb_exec_recursive_with_pointer(VALUE self) {
+  struct rb_exec_recursive_pointer_data data = { 0x1234 };
+  return rb_exec_recursive(do_rec_pointer, self, (VALUE)&data);
+}
+
 static void write_io(VALUE io) {
   rb_funcall(io, rb_intern("write"), 1, rb_str_new2("in write_io"));
 }
@@ -333,6 +376,15 @@ static void write_io(VALUE io) {
 static VALUE kernel_spec_rb_set_end_proc(VALUE self, VALUE io) {
   rb_set_end_proc(write_io, io);
   return Qnil;
+}
+
+static void at_exit_hook(ruby_vm_t *vm) {
+  puts("ruby_vm_at_exit hook ran");
+}
+
+static VALUE kernel_spec_ruby_vm_at_exit(VALUE self) {
+  ruby_vm_at_exit(at_exit_hook);
+  return self;
 }
 
 static VALUE kernel_spec_rb_f_sprintf(VALUE self, VALUE ary) {
@@ -403,7 +455,9 @@ void Init_kernel_spec(void) {
   rb_define_method(cls, "rb_category_warn_deprecated_with_integer_extra_value", kernel_spec_rb_category_warn_deprecated_with_integer_extra_value, 1);
   rb_define_method(cls, "rb_ensure", kernel_spec_rb_ensure, 4);
   rb_define_method(cls, "rb_eval_string", kernel_spec_rb_eval_string, 1);
+#ifndef RUBY_VERSION_IS_4_0
   rb_define_method(cls, "rb_eval_cmd_kw", kernel_spec_rb_eval_cmd_kw, 3);
+#endif
   rb_define_method(cls, "rb_raise", kernel_spec_rb_raise, 1);
   rb_define_method(cls, "rb_throw", kernel_spec_rb_throw, 1);
   rb_define_method(cls, "rb_throw_obj", kernel_spec_rb_throw_obj, 2);
@@ -418,6 +472,7 @@ void Init_kernel_spec(void) {
   rb_define_method(cls, "rb_eval_string_protect", kernel_spec_rb_eval_string_protect, 2);
   rb_define_method(cls, "rb_catch", kernel_spec_rb_catch, 2);
   rb_define_method(cls, "rb_catch_obj", kernel_spec_rb_catch_obj, 2);
+  rb_define_method(cls, "rb_catch_obj_with_pointer", kernel_spec_rb_catch_obj_with_pointer, 1);
   rb_define_method(cls, "rb_sys_fail", kernel_spec_rb_sys_fail, 1);
   rb_define_method(cls, "rb_syserr_fail", kernel_spec_rb_syserr_fail, 2);
   rb_define_method(cls, "rb_syserr_fail_str", kernel_spec_rb_syserr_fail_str, 2);
@@ -429,7 +484,9 @@ void Init_kernel_spec(void) {
   rb_define_method(cls, "rb_yield_values2", kernel_spec_rb_yield_values2, 1);
   rb_define_method(cls, "rb_yield_splat", kernel_spec_rb_yield_splat, 1);
   rb_define_method(cls, "rb_exec_recursive", kernel_spec_rb_exec_recursive, 1);
+  rb_define_method(cls, "rb_exec_recursive_with_pointer", kernel_spec_rb_exec_recursive_with_pointer, 0);
   rb_define_method(cls, "rb_set_end_proc", kernel_spec_rb_set_end_proc, 1);
+  rb_define_method(cls, "ruby_vm_at_exit", kernel_spec_ruby_vm_at_exit, 0);
   rb_define_method(cls, "rb_f_sprintf", kernel_spec_rb_f_sprintf, 1);
   rb_define_method(cls, "rb_str_format", kernel_spec_rb_str_format, 3);
   rb_define_method(cls, "rb_make_backtrace", kernel_spec_rb_make_backtrace, 0);

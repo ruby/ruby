@@ -28,15 +28,15 @@
 #include "ruby/internal/config.h"
 #include <limits.h>             /* for CHAR_BITS */
 #include <stdint.h>             /* for uintptr_t */
-#include "internal/compilers.h" /* for MSC_VERSION_SINCE */
+#include "internal/compilers.h" /* for __has_builtin */
 
-#if MSC_VERSION_SINCE(1310)
+#ifdef _MSC_VER
 # include <stdlib.h>            /* for _byteswap_uint64 */
 #endif
 
 #if defined(HAVE_X86INTRIN_H)
 # include <x86intrin.h>         /* for _lzcnt_u64 */
-#elif MSC_VERSION_SINCE(1310)
+#elif defined(_MSC_VER)
 # include <intrin.h>            /* for the following intrinsics */
 #endif
 
@@ -50,16 +50,13 @@
 # pragma intrinsic(__lzcnt64)
 #endif
 
-#if MSC_VERSION_SINCE(1310)
+#if defined(_MSC_VER)
 # pragma intrinsic(_rotl)
 # pragma intrinsic(_rotr)
 # ifdef _WIN64
 #  pragma intrinsic(_rotl64)
 #  pragma intrinsic(_rotr64)
 # endif
-#endif
-
-#if MSC_VERSION_SINCE(1400)
 # pragma intrinsic(_BitScanForward)
 # pragma intrinsic(_BitScanReverse)
 # ifdef _WIN64
@@ -106,6 +103,8 @@
       ((b) > 0 ? (max) / (a) < (b) : (min) / (a) > (b)) : \
       ((b) > 0 ? (min) / (a) < (b) : (max) / (a) > (b)))
 
+#define MUL_OVERFLOW_UNSIGNED_INTEGER_P(a, b, max) ((a) > 0 && ((b) > (max) / (a)))
+
 #if __has_builtin(__builtin_mul_overflow_p)
 /* __builtin_mul_overflow_p can take bitfield */
 /* and GCC permits bitfields for integers other than int */
@@ -132,6 +131,16 @@
 # define MUL_OVERFLOW_LONG_P(a, b)      MUL_OVERFLOW_SIGNED_INTEGER_P(a, b, LONG_MIN, LONG_MAX)
 # define MUL_OVERFLOW_INT_P(a, b)       MUL_OVERFLOW_SIGNED_INTEGER_P(a, b, INT_MIN, INT_MAX)
 #endif
+
+#if SIZEOF_RB_LEN_T > SIZEOF_LONG
+# define MUL_OVERFLOW_LEN_P(a, b)       MUL_OVERFLOW_LONG_LONG_P(a, b)
+#elif SIZEOF_RB_LEN_T > SIZEOF_INT
+# define MUL_OVERFLOW_LEN_P(a, b)       MUL_OVERFLOW_LONG_P(a, b)
+#else
+# define MUL_OVERFLOW_LEN_P(a, b)       MUL_OVERFLOW_INT_P(a, b)
+#endif
+
+#define MUL_OVERFLOW_SIZE_P(a, b)      MUL_OVERFLOW_UNSIGNED_INTEGER_P(a, b, SIZE_MAX)
 #endif
 
 #ifndef ADD_OVERFLOW_SIGNED_INTEGER_P
@@ -145,6 +154,8 @@
 
 #define ADD_OVERFLOW_SIGNED_INTEGER_P(a, b, min, max) ( \
     (a) > 0 ? (b) > (max) - (a) : (b) < (min) - (a))
+
+#define ADD_OVERFLOW_UNSIGNED_INTEGER_P(a, b, max) ((b) > (max) - (a))
 
 #if __has_builtin(__builtin_add_overflow_p)
 /* __builtin_add_overflow_p can take bitfield */
@@ -172,6 +183,16 @@
 # define ADD_OVERFLOW_LONG_P(a, b)      ADD_OVERFLOW_SIGNED_INTEGER_P(a, b, LONG_MIN, LONG_MAX)
 # define ADD_OVERFLOW_INT_P(a, b)       ADD_OVERFLOW_SIGNED_INTEGER_P(a, b, INT_MIN, INT_MAX)
 #endif
+
+#if SIZEOF_RB_LEN_T > SIZEOF_LONG
+# define ADD_OVERFLOW_LEN_P(a, b)       ADD_OVERFLOW_LONG_LONG_P(a, b)
+#elif SIZEOF_RB_LEN_T > SIZEOF_INT
+# define ADD_OVERFLOW_LEN_P(a, b)       ADD_OVERFLOW_LONG_P(a, b)
+#else
+# define ADD_OVERFLOW_LEN_P(a, b)       ADD_OVERFLOW_INT_P(a, b)
+#endif
+
+#define ADD_OVERFLOW_SIZE_P(a, b)       ADD_OVERFLOW_UNSIGNED_INTEGER_P(a, b, SIZE_MAX)
 #endif
 
 #ifndef SUB_OVERFLOW_SIGNED_INTEGER_P
@@ -185,6 +206,8 @@
 
 #define SUB_OVERFLOW_SIGNED_INTEGER_P(a, b, min, max) ( \
         (b) > 0 ? (a) < (min) + (b) : (a) > (max) + (b))
+
+#define SUB_OVERFLOW_UNSIGNED_INTEGER_P(a, b) ((a) < (b))
 
 #if __has_builtin(__builtin_sub_overflow_p)
 /* __builtin_sub_overflow_p can take bitfield */
@@ -212,6 +235,16 @@
 # define SUB_OVERFLOW_LONG_P(a, b)      SUB_OVERFLOW_SIGNED_INTEGER_P(a, b, LONG_MIN, LONG_MAX)
 # define SUB_OVERFLOW_INT_P(a, b)       SUB_OVERFLOW_SIGNED_INTEGER_P(a, b, INT_MIN, INT_MAX)
 #endif
+
+#if SIZEOF_RB_LEN_T > SIZEOF_LONG
+# define SUB_OVERFLOW_LEN_P(a, b)       SUB_OVERFLOW_LONG_LONG_P(a, b)
+#elif SIZEOF_RB_LEN_T > SIZEOF_INT
+# define SUB_OVERFLOW_LEN_P(a, b)       SUB_OVERFLOW_LONG_P(a, b)
+#else
+# define SUB_OVERFLOW_LEN_P(a, b)       SUB_OVERFLOW_INT_P(a, b)
+#endif
+
+#define SUB_OVERFLOW_SIZE_P(a, b)       SUB_OVERFLOW_UNSIGNED_INTEGER_P(a, b)
 #endif
 
 #ifdef HAVE_UINT128_T
@@ -266,7 +299,7 @@ ruby_swap16(uint16_t x)
 #if __has_builtin(__builtin_bswap16)
     return __builtin_bswap16(x);
 
-#elif MSC_VERSION_SINCE(1310)
+#elif defined(_MSC_VER)
     return _byteswap_ushort(x);
 
 #else
@@ -281,7 +314,7 @@ ruby_swap32(uint32_t x)
 #if __has_builtin(__builtin_bswap32)
     return __builtin_bswap32(x);
 
-#elif MSC_VERSION_SINCE(1310)
+#elif defined(_MSC_VER)
     return _byteswap_ulong(x);
 
 #else
@@ -298,7 +331,7 @@ ruby_swap64(uint64_t x)
 #if __has_builtin(__builtin_bswap64)
     return __builtin_bswap64(x);
 
-#elif MSC_VERSION_SINCE(1310)
+#elif defined(_MSC_VER)
     return _byteswap_uint64(x);
 
 #else
@@ -323,7 +356,7 @@ nlz_int32(uint32_t x)
 #elif defined(__x86_64__) && defined(__LZCNT__)
     return (unsigned int)_lzcnt_u32(x);
 
-#elif MSC_VERSION_SINCE(1400) /* &&! defined(__AVX2__) */
+#elif defined(_MSC_VER) /* &&! defined(__AVX2__) */
     unsigned long r;
     return _BitScanReverse(&r, x) ? (31 - (int)r) : 32;
 
@@ -352,7 +385,7 @@ nlz_int64(uint64_t x)
 #elif defined(__x86_64__) && defined(__LZCNT__)
     return (unsigned int)_lzcnt_u64(x);
 
-#elif defined(_WIN64) && MSC_VERSION_SINCE(1400) /* &&! defined(__AVX2__) */
+#elif defined(_WIN64) && defined(_MSC_VER) /* &&! defined(__AVX2__) */
     unsigned long r;
     return _BitScanReverse64(&r, x) ? (63u - (unsigned int)r) : 64;
 
@@ -538,7 +571,7 @@ ntz_int32(uint32_t x)
 #if defined(__x86_64__) && defined(__BMI__)
     return (unsigned)_tzcnt_u32(x);
 
-#elif MSC_VERSION_SINCE(1400)
+#elif defined(_MSC_VER)
     /* :FIXME: Is there any way to issue TZCNT instead of BSF, apart from using
      *         assembly?  Because issuing LZCNT seems possible (see nlz.h). */
     unsigned long r;
@@ -560,7 +593,7 @@ ntz_int64(uint64_t x)
 #if defined(__x86_64__) && defined(__BMI__)
     return (unsigned)_tzcnt_u64(x);
 
-#elif defined(_WIN64) && MSC_VERSION_SINCE(1400)
+#elif defined(_WIN64) && defined(_MSC_VER)
     unsigned long r;
     return _BitScanForward64(&r, x) ? (int)r : 64;
 
@@ -608,10 +641,10 @@ RUBY_BIT_ROTL(VALUE v, int n)
 #elif __has_builtin(__builtin_rotateleft64) && (SIZEOF_VALUE * CHAR_BIT == 64)
     return __builtin_rotateleft64(v, n);
 
-#elif MSC_VERSION_SINCE(1310) && (SIZEOF_VALUE * CHAR_BIT == 32)
+#elif defined(_MSC_VER) && (SIZEOF_VALUE * CHAR_BIT == 32)
     return _rotl(v, n);
 
-#elif MSC_VERSION_SINCE(1310) && (SIZEOF_VALUE * CHAR_BIT == 64)
+#elif defined(_MSC_VER) && (SIZEOF_VALUE * CHAR_BIT == 64)
     return _rotl64(v, n);
 
 #elif defined(_lrotl) && (SIZEOF_VALUE == SIZEOF_LONG)
@@ -632,10 +665,10 @@ RUBY_BIT_ROTR(VALUE v, int n)
 #elif __has_builtin(__builtin_rotateright64) && (SIZEOF_VALUE * CHAR_BIT == 64)
     return __builtin_rotateright64(v, n);
 
-#elif MSC_VERSION_SINCE(1310) && (SIZEOF_VALUE * CHAR_BIT == 32)
+#elif defined(_MSC_VER) && (SIZEOF_VALUE * CHAR_BIT == 32)
     return _rotr(v, n);
 
-#elif MSC_VERSION_SINCE(1310) && (SIZEOF_VALUE * CHAR_BIT == 64)
+#elif defined(_MSC_VER) && (SIZEOF_VALUE * CHAR_BIT == 64)
     return _rotr64(v, n);
 
 #elif defined(_lrotr) && (SIZEOF_VALUE == SIZEOF_LONG)

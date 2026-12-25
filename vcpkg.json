@@ -7,5 +7,17 @@
     "openssl",
     "zlib"
   ],
-  "builtin-baseline": "74e6536215718009aae747d86d84b78376bf9e09"
+  "features": {
+    "mimalloc": {
+      "description": "Allocate memory for the GC with mimalloc",
+      "dependencies": [
+        "mimalloc"
+      ]
+    }
+  },
+  "builtin-baseline": "e456309491fd875487bf02b8a0dca76c1b1b00cc",
+  "vcpkg-configuration": {
+    "overlay-ports": ["win32/vcpkg-ports"],
+    "overlay-triplets": [".github/vcpkg-triplets"]
+  }
 }

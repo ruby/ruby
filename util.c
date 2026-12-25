@@ -25,10 +25,6 @@
 #include <math.h>
 #include <stdio.h>
 
-#ifdef _WIN32
-# include "missing/file.h"
-#endif
-
 #include "internal.h"
 #include "internal/sanitizers.h"
 #include "internal/imemo.h"
@@ -529,45 +525,43 @@ ruby_strdup(const char *str)
 char *
 ruby_getcwd(void)
 {
-    VALUE guard = rb_imemo_tmpbuf_new();
     int size = 200;
     char *buf = xmalloc(size);
 
     while (!getcwd(buf, size)) {
         int e = errno;
         if (e != ERANGE) {
-            rb_free_tmp_buffer(&guard);
+            xfree(buf);
             rb_syserr_fail(e, "getcwd");
         }
         size *= 2;
-        rb_imemo_tmpbuf_set_ptr(guard, buf);
-        buf = xrealloc(buf, size);
+        xfree(buf);
+        buf = xmalloc(size);
     }
-    rb_imemo_tmpbuf_set_ptr(guard, NULL);
     return buf;
 }
 
 # else
 
-static const rb_data_type_t getcwd_buffer_guard_type = {
-    .wrap_struct_name = "ruby_getcwd_guard",
-    .function = {
-        .dfree = free // not xfree.
-    },
-    .flags = RUBY_TYPED_FREE_IMMEDIATELY | RUBY_TYPED_WB_PROTECTED
-};
+static VALUE
+getcwd_strdup(VALUE arg)
+{
+    return (VALUE)ruby_strdup((const char *)arg);
+}
+
+static VALUE
+getcwd_free(VALUE arg)
+{
+    free((void *)arg);
+    return Qnil;
+}
 
 char *
 ruby_getcwd(void)
 {
-    VALUE guard = TypedData_Wrap_Struct((VALUE)0, &getcwd_buffer_guard_type, NULL);
-    char *buf, *cwd = getcwd(NULL, 0);
-    RTYPEDDATA_DATA(guard) = cwd;
+    char *cwd = getcwd(NULL, 0);
     if (!cwd) rb_sys_fail("getcwd");
-    buf = ruby_strdup(cwd);	/* allocate by xmalloc */
-    free(cwd);
-    RTYPEDDATA_DATA(RB_GC_GUARD(guard)) = NULL;
-    return buf;
+    return (char *)rb_ensure(getcwd_strdup, (VALUE)cwd, getcwd_free, (VALUE)cwd);
 }
 
 # endif
@@ -607,6 +601,56 @@ ruby_each_words(const char *str, void (*func)(const char*, int, void*), void *ar
         len = (int)(end - str);	/* assume no string exceeds INT_MAX */
         (*func)(str, len, arg);
     }
+}
+
+double
+ruby_scan_float(const char *str, ssize_t len, size_t *retlen)
+{
+    const char *p = str, *end, *mark;
+    char stackbuf[128], *buf = stackbuf;
+    size_t n;
+    int saved_errno;
+    double d;
+
+    if (len < 0) len = strlen(str);
+    end = str + len;
+
+    if (p < end && (*p == '+' || *p == '-')) p++;
+    mark = p;
+    while (p < end && ISDIGIT(*p)) p++;
+    if (p == mark) {
+        *retlen = 0;
+        return 0.0;
+    }
+
+    if (end - p >= 2 && p[0] == '.' && ISDIGIT(p[1])) {
+        p += 2;
+        while (p < end && ISDIGIT(*p)) p++;
+    }
+
+    if (p < end && (*p == 'e' || *p == 'E')) {
+        mark = p++;
+        if (p < end && (*p == '+' || *p == '-')) p++;
+        if (p < end && ISDIGIT(*p)) {
+            while (p < end && ISDIGIT(*p)) p++;
+        }
+        else {
+            p = mark;
+        }
+    }
+
+    /* ruby_strtod() reads up to the NUL terminator */
+    *retlen = n = p - str;
+    saved_errno = errno;
+    if (n >= sizeof(stackbuf)) buf = ALLOC_N(char, n + 1);
+    memcpy(buf, str, n);
+    buf[n] = '\0';
+
+    d = ruby_strtod(buf, NULL);
+
+    if (buf != stackbuf) xfree(buf);
+    errno = saved_errno;
+    return d;
 }
 
 #undef strtod

@@ -220,9 +220,37 @@ class RubyVM::BareInstruction
     end
   end
 
+  # IBF dumps opcodes below 64 in a single byte, so ensuring that the most frequent instructions
+  # have a low index keep the iseq binary format tighter. Not a huge deal if this goes out of sync.
+  HOT = %w[
+    opt_send_without_block
+    putobject
+    putself
+    pop
+    leave
+    opt_getconstant_path
+    dupchilledstring
+    dupstring
+    putnil
+    branchunless
+    putspecialobject
+    definemethod
+    dup
+    opt_aref
+    defineclass
+    branchif
+    getinstancevariable
+    jump
+    setinstancevariable
+    send
+    newhash
+  ]
+
   @instances = RubyVM::InsnsDef.map {|h|
     new h.merge(:template => h)
   }
+  hot = HOT.map { |name| @instances.find { |insn| insn.name == name } or raise IndexError, "hot instruction not found: #{name}" }
+  @instances = hot + (@instances - hot)
 
   def self.find(name)
     @instances.find do |insn|

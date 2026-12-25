@@ -12,9 +12,13 @@ module Psych
     ###
     # This class walks a YAML AST, converting each node to Ruby
     class ToRuby < Psych::Visitors::Visitor
-      def self.create(symbolize_names: false, freeze: false, strict_integer: false)
+      unless RUBY_VERSION < "3.2"
+        DATA_INITIALIZE = Data.instance_method(:initialize)
+      end
+
+      def self.create(symbolize_names: false, freeze: false, strict_integer: false, parse_symbols: true)
         class_loader = ClassLoader.new
-        scanner      = ScalarScanner.new class_loader, strict_integer: strict_integer
+        scanner      = ScalarScanner.new class_loader, strict_integer: strict_integer, parse_symbols: parse_symbols
         new(scanner, class_loader, symbolize_names: symbolize_names, freeze: freeze)
       end
 
@@ -44,7 +48,9 @@ module Psych
           end
         end
 
-        result = deduplicate(result).freeze if @freeze
+        # Classes and modules named by !ruby/class and !ruby/module are shared
+        # by the whole process, not created by this load, so leave them alone.
+        result = deduplicate(result).freeze if @freeze && !(Module === result)
         result
       end
 
@@ -68,7 +74,7 @@ module Psych
         when '!binary', 'tag:yaml.org,2002:binary'
           o.value.unpack('m').first
         when /^!(?:str|ruby\/string)(?::(.*))?$/, 'tag:yaml.org,2002:str'
-          klass = resolve_class($1)
+          klass = resolve_subclass($1, String)
           if klass
             klass.allocate.replace o.value
           else
@@ -83,6 +89,7 @@ module Psych
           DateTime.civil(*t.to_a[0, 6].reverse, Rational(t.utc_offset, 86400)) +
             (t.subsec/86400)
         when '!ruby/encoding'
+          class_loader.encoding
           ::Encoding.find o.value
         when "!ruby/object:Complex"
           class_loader.complex
@@ -146,13 +153,18 @@ module Psych
         when nil
           register_empty(o)
         when '!omap', 'tag:yaml.org,2002:omap'
-          map = register(o, Psych::Omap.new)
+          map = register(o, class_loader.psych_omap.new)
           o.children.each { |a|
+            # An entry with a single child would be built twice, as key and
+            # as value, which is exponential when such entries are nested.
+            unless a.children&.length == 2
+              raise TypeError, "Invalid !omap entry: expected a single key/value pair"
+            end
             map[accept(a.children.first)] = accept a.children.last
           }
           map
         when /^!(?:seq|ruby\/array):(.*)$/
-          klass = resolve_class($1)
+          klass = resolve_subclass($1, Array)
           list  = register(o, klass.allocate)
           o.children.each { |c| list.push accept c }
           list
@@ -169,7 +181,7 @@ module Psych
 
         case o.tag
         when /^!ruby\/struct:?(.*)?$/
-          klass = resolve_class($1) if $1
+          klass = resolve_subclass($1, Struct) if $1
 
           if klass
             s = register(o, klass.allocate)
@@ -212,6 +224,7 @@ module Psych
                 revive_hash(ivars, vars)
               end
             end
+            data ||= allocate_anon_data(o, members)
             ivars.each do |ivar, v|
               data.instance_variable_set ivar, v
             end
@@ -219,7 +232,7 @@ module Psych
             revive_data_members(members, o)
           end
           data ||= allocate_anon_data(o, members)
-          init_struct(data, **members)
+          DATA_INITIALIZE.bind_call(data, **members)
           data.freeze
           data
 
@@ -242,7 +255,7 @@ module Psych
           end
 
         when /^!(?:str|ruby\/string)(?::(.*))?$/, 'tag:yaml.org,2002:str'
-          klass   = resolve_class($1)
+          klass   = resolve_subclass($1, String)
           members = {}
           string  = nil
 
@@ -254,6 +267,12 @@ module Psych
               if klass
                 string = klass.allocate.replace value
               else
+                # The value node can carry any tag, for example !ruby/class.
+                # Without this check the instance variables below would be
+                # set on whatever shared object that tag resolved to.
+                unless value.is_a?(String)
+                  raise TypeError, "Invalid tag: expected a String for str, got #{value.class}"
+                end
                 string = value
               end
               register(o, string)
@@ -261,15 +280,18 @@ module Psych
               members[key] = value
             end
           end
+          raise TypeError, "Invalid tag: missing str" if string.nil? && !members.empty?
           init_with(string, members.map { |k,v| [k.to_s.sub(/^@/, ''),v] }, o)
         when /^!ruby\/array:(.*)$/
-          klass = resolve_class($1)
+          klass = resolve_subclass($1, Array)
           list  = register(o, klass.allocate)
 
           members = Hash[o.children.map { |c| accept c }.each_slice(2).to_a]
           list.replace members['internal']
 
-          members['ivars'].each do |ivar, v|
+          ivars = members['ivars']
+          class_loader.check_ivars(list) unless ivars.empty?
+          ivars.each do |ivar, v|
             list.instance_variable_set ivar, v
           end
           list
@@ -297,13 +319,14 @@ module Psych
           set
 
         when /^!ruby\/hash-with-ivars(?::(.*))?$/
-          hash = $1 ? resolve_class($1).allocate : {}
+          hash = $1 ? resolve_subclass($1, Hash).allocate : {}
           register o, hash
           o.children.each_slice(2) do |key, value|
             case key.value
             when 'elements'
               revive_hash hash, value
             when 'ivars'
+              class_loader.check_ivars(hash) unless value.children.empty?
               value.children.each_slice(2) do |k,v|
                 hash.instance_variable_set accept(k), accept(v)
               end
@@ -312,7 +335,7 @@ module Psych
           hash
 
         when /^!map:(.*)$/, /^!ruby\/hash:(.*)$/
-          revive_hash register(o, resolve_class($1).allocate), o
+          revive_hash register(o, resolve_subclass($1, Hash).allocate), o
 
         when '!omap', 'tag:yaml.org,2002:omap'
           map = register(o, class_loader.psych_omap.new)
@@ -385,7 +408,7 @@ module Psych
           key = accept(k)
           val = accept(v)
 
-          if key == '<<' && k.tag != "tag:yaml.org,2002:str"
+          if key == '<<' && merge_key?(k)
             case v
             when Nodes::Alias, Nodes::Mapping
               begin
@@ -420,6 +443,11 @@ module Psych
         hash
       end
 
+      def merge_key? node
+        node.is_a?(Nodes::Scalar) && !node.quoted &&
+          (node.tag.nil? || node.tag == "tag:yaml.org,2002:merge")
+      end
+
       if RUBY_VERSION < '2.7'
         def deduplicate key
           if key.is_a?(String)
@@ -440,9 +468,6 @@ module Psych
         end
       end
 
-      def merge_key hash, key, val
-      end
-
       def revive klass, node
         s = register(node, klass.allocate)
         init_with(s, revive_hash({}, node, true), node)
@@ -455,6 +480,7 @@ module Psych
         if o.respond_to?(:init_with)
           o.init_with c
         else
+          class_loader.check_ivars(o) unless h.empty?
           h.each { |k,v| o.instance_variable_set(:"@#{k}", v) }
         end
         o
@@ -463,6 +489,19 @@ module Psych
       # Convert +klassname+ to a Class
       def resolve_class klassname
         class_loader.load klassname
+      end
+
+      # Resolve +klassname+ and ensure it is +parent+ or one of its
+      # subclasses. Tags such as !ruby/hash-with-ivars are only ever emitted
+      # for subclasses of a specific core class; without this check a crafted
+      # document could name an unrelated (but permitted) class and have its
+      # state populated directly, bypassing the class's own init_with.
+      def resolve_subclass klassname, parent
+        klass = resolve_class(klassname)
+        if klass && !(klass <= parent)
+          raise ArgumentError, "Invalid tag: expected a subclass of #{parent}, got #{klass}"
+        end
+        klass
       end
     end
 

@@ -18,7 +18,7 @@ class TestYJIT < Test::Unit::TestCase
   running_with_yjit = defined?(RubyVM::YJIT) && RubyVM::YJIT.enabled?
 
   def test_yjit_in_ruby_description
-    assert_includes(RUBY_DESCRIPTION, '+YJIT')
+    assert_include(RUBY_DESCRIPTION, '+YJIT')
   end if running_with_yjit
 
   # Check that YJIT is in the version string
@@ -49,9 +49,34 @@ class TestYJIT < Test::Unit::TestCase
   def test_command_line_switches
     assert_in_out_err('--yjit-', '', [], /invalid option --yjit-/)
     assert_in_out_err('--yjithello', '', [], /invalid option --yjithello/)
+    limit = /x64-mswin/ =~ RUBY_PLATFORM ? 3 : 5
+    assert_in_out_err("--yjit-temp-regs=#{limit + 1}", '', [], /--yjit-temp-regs must be <= #{limit}\n.*invalid YJIT option 'temp-regs=#{limit + 1}'/m)
     #assert_in_out_err('--yjit-call-threshold', '', [], /--yjit-call-threshold needs an argument/)
     #assert_in_out_err('--yjit-call-threshold=', '', [], /--yjit-call-threshold needs an argument/)
   end
+
+  def test_exec_mem_size_rejects_sizes_that_overflow_u32
+    # 4095 MiB is the largest size whose byte count fits in u32.
+    assert_in_out_err(%w[--yjit --yjit-exec-mem-size=4095 -e] + ['p RubyVM::YJIT.enabled?'], '', ['true'], [])
+    assert_in_out_err(%w[--yjit-exec-mem-size=4096 -e] + [''], '', [], /invalid YJIT option 'exec-mem-size=4096'/)
+  end
+
+  def test_perf_map_on_windows
+    warning = ['WARNING: --yjit-perf does not write a perf map on Windows']
+    assert_in_out_err(%w[--yjit-perf --yjit-call-threshold=1], 'def foo = 1; foo; p :ok', [':ok'], warning, success: true)
+    assert_in_out_err(%w[--yjit-perf=fp --yjit-call-threshold=1], 'def foo = 1; foo; p :ok', [':ok'], [], success: true)
+  end if /mswin/ =~ RUBY_PLATFORM
+
+  def test_rel32_calls_on_windows
+    stats = assert_compiles(<<~'RUBY', exits: :any)
+      def foo = [1, 2].sum
+      foo
+    RUBY
+    if stats[:num_send_x86_rel32] == 0 && stats[:num_send_x86_reg] > 0
+      omit "the JIT region was reserved out of rel32 range of the C functions"
+    end
+    assert_operator stats[:num_send_x86_rel32], :>, 0
+  end if /x64-mswin/ =~ RUBY_PLATFORM
 
   def test_yjit_enable
     args = []
@@ -63,7 +88,7 @@ class TestYJIT < Test::Unit::TestCase
       RubyVM::YJIT.enable
 
       assert_predicate RubyVM::YJIT, :enabled?
-      assert_includes RUBY_DESCRIPTION, "+YJIT"
+      assert_include RUBY_DESCRIPTION, "+YJIT"
     RUBY
   end
 
@@ -75,7 +100,7 @@ class TestYJIT < Test::Unit::TestCase
       RubyVM::YJIT.enable
 
       assert_predicate RubyVM::YJIT, :enabled?
-      assert_includes RUBY_DESCRIPTION, "+YJIT"
+      assert_include RUBY_DESCRIPTION, "+YJIT"
     RUBY
   end
 
@@ -133,7 +158,7 @@ class TestYJIT < Test::Unit::TestCase
   end
 
   def test_yjit_enable_with_monkey_patch
-    assert_separately(%w[--yjit-disable], <<~RUBY)
+    assert_ruby_status(%w[--yjit-disable], <<~RUBY)
       # This lets rb_method_entry_at(rb_mKernel, ...) return NULL
       Kernel.prepend(Module.new)
 
@@ -151,7 +176,7 @@ class TestYJIT < Test::Unit::TestCase
   end
 
   def test_yjit_enable_with_invalid_runtime_call_threshold_option
-    assert_in_out_err(['--yjit-disable', '-e', 'RubyVM::YJIT.enable(mem_size: 0)']) do |stdout, stderr, status|
+    assert_in_out_err(['--yjit-disable', '-e', 'RubyVM::YJIT.enable(call_threshold: 0)']) do |stdout, stderr, status|
       assert_not_empty stderr
       assert_match(/ArgumentError/, stderr.join)
       assert_equal 1, status.exitstatus
@@ -547,7 +572,7 @@ class TestYJIT < Test::Unit::TestCase
   end
 
   def test_opt_getconstant_path_slowpath
-    assert_compiles(<<~RUBY, exits: { opt_getconstant_path: 1 }, result: [42, 42, 1, 1], call_threshold: 2)
+    assert_compiles(<<~RUBY, result: [42, 42, 1, 1], call_threshold: 2)
       class A
         FOO = 42
         class << self
@@ -644,6 +669,39 @@ class TestYJIT < Test::Unit::TestCase
     RUBY
   end
 
+  def test_spilled_struct_aref
+    omit("FIXME: https://github.com/Shopify/ruby/issues/977")
+    struct_max_embedded_members = (
+        GC::INTERNAL_CONSTANTS[:RVARGC_MAX_ALLOCATE_SIZE] -
+        GC::INTERNAL_CONSTANTS[:RBASIC_SIZE] -
+        GC::INTERNAL_CONSTANTS[:RVALUE_OVERHEAD]
+      ) / RbConfig::SIZEOF["void*"]
+    assert_compiles(<<~RUBY)
+      LargeStruct = Struct.new(:foo, :bar, *(#{struct_max_embedded_members} - 2).times.map { :"m_\#{it}" })
+
+      def foo(obj)
+        foo = obj.foo
+        raise "Expected 1, got: \#{foo}" unless foo == 1
+        bar = obj.bar
+        raise "Expected 2, got: \#{bar}" unless bar == 2
+      end
+
+      embedded_struct = LargeStruct.new(1, 2)
+      # Bump RCLASS_MAX_IV_COUNT for LargeStruct
+      embedded_struct.instance_variable_set(:@test, 1)
+
+      # Next allocation reserves space for the imemo/fields reference.
+      heap_struct = LargeStruct.new(1, 2)
+
+      RubyVM::YJIT.reset_stats!
+
+      foo(embedded_struct)
+      foo(embedded_struct)
+      foo(heap_struct)
+      foo(heap_struct)
+    RUBY
+  end
+
   def test_struct_aset
     assert_compiles(<<~RUBY)
       def foo(obj)
@@ -654,6 +712,26 @@ class TestYJIT < Test::Unit::TestCase
       Foo = Struct.new(:foo, :bar)
       foo(Foo.new(123))
       foo(Foo.new(123))
+    RUBY
+  end
+
+  def test_struct_aset_guards_recv_is_not_frozen
+    assert_compiles(<<~RUBY, result: :ok, exits: { opt_send_without_block: 1 })
+      def foo(obj)
+        obj.foo = 123
+      end
+
+      Foo = Struct.new(:foo)
+      obj = Foo.new(123)
+      100.times do
+        foo(obj)
+      end
+      obj.freeze
+      begin
+        foo(obj)
+      rescue FrozenError
+        :ok
+      end
     RUBY
   end
 
@@ -798,6 +876,27 @@ class TestYJIT < Test::Unit::TestCase
       end
       jit_method
     RUBY
+  end
+
+  def test_forwarding_callee_does_not_map_arguments_to_locals
+    assert_compiles(
+      <<~'RUBY', call_threshold: 1, code_gc: true, result: [:ok, :ok], verify_ctx: true
+      class ForwardingReceiver
+        def foo(...) = :ok
+      end
+
+      def delegate(...)
+        receiver = ForwardingReceiver.new
+        if defined?(receiver.foo)
+          receiver.foo(...)
+        else
+          receiver.__send__(:foo, ...)
+        end
+      end
+
+      2.times.map { delegate(nil, "string") }
+      RUBY
+    )
   end
 
   def test_send_block
@@ -953,6 +1052,154 @@ class TestYJIT < Test::Unit::TestCase
     RUBY
   end
 
+  def test_super_with_nil_block_arg_and_receiver_like_arg
+    # [Bug #22712]
+    # The first argument is an instance of the class with the method
+    assert_compiles(<<~'RUBY', insns: %i[invokesuper], result: %i[no_block no_block])
+      class A
+        def foo(x) = block_given? ? yield : :no_block
+      end
+
+      class B < A
+        def foo(x) = super(x, &nil)
+      end
+
+      b = B.new
+      [b.foo(b) { :from_caller }, b.foo(1) { :from_caller }]
+    RUBY
+  end
+
+  def test_super_with_block_arg_checks_self_not_first_arg
+    # [Bug #22712]
+    # With a block argument, the first argument used to be checked in place
+    # of `self`, running Array#include? on an Integer.
+    assert_compiles(<<~'RUBY', result: "Integer (expected Sub)")
+      class Sub < Array
+        def include?(x) = 0x6f56.instance_exec { super(x, &nil) }
+      end
+
+      sub = Sub.new
+      begin
+        sub.include?(sub)
+      rescue TypeError => e
+        e.message[/\w+ \(expected \w+\)/]
+      end
+    RUBY
+  end
+
+  def test_super_bmethod
+    # Bmethod defined at class scope
+    assert_compiles(<<~'RUBY', insns: %i[invokesuper], result: true, exits: {})
+      class SuperItself
+        define_method(:itself) { super() }
+      end
+
+      obj = SuperItself.new
+      obj.itself
+      obj.itself == obj
+    RUBY
+
+    # Bmethod defined inside a method (the block's local_iseq is ISEQ_TYPE_METHOD
+    # but the CME is at the bmethod frame, not the enclosing method's frame)
+    assert_compiles(<<~'RUBY', insns: %i[invokesuper], result: "Base#foo via bmethod", exits: {})
+      class Base
+        def foo = "Base#foo"
+      end
+
+      class SetupHelper
+        def add_bmethod_to(klass)
+          klass.define_method(:foo) { super() + " via bmethod" }
+        end
+      end
+
+      class Target < Base; end
+
+      SetupHelper.new.add_bmethod_to(Target)
+      obj = Target.new
+      obj.foo
+      obj.foo
+    RUBY
+  end
+
+  def test_super_in_block_self_switch
+    # [Bug #22562] Compile `super` in a block with a `self` that passes the
+    # is-a check, then run the same code with `self` switched to an Integer.
+    test_src = <<~'RUBY'
+      module SelfSwitchFirst
+        def first(new_self) = new_self.instance_exec { super() }
+      end
+
+      class SuperSelfSwitch < Array
+        include SelfSwitchFirst
+      end
+
+      obj = SuperSelfSwitch.new.push(:elem)
+      obj.first(obj)
+      result = [obj.first(obj)]
+      begin
+        obj.first(0)
+      rescue TypeError => e
+        result << e.message[/\w+ \(expected \w+\)/]
+      end
+      result
+    RUBY
+    stats = assert_compiles(
+      test_src,
+      result: [:elem, "Integer (expected Array)"],
+      exits: { invokesuper: 1 }
+    )
+    assert_equal(1, stats[:guard_invokesuper_self_not_kind_of])
+  end
+
+  def test_bmethod_super_block_forwarding
+    # super() in a block method forwards the block handler of environment
+    # it is in. In this test, the block is in a class, which never has
+    # a block handler, so Parent#foo gets no block.
+    assert_compiles(<<~RUBY, result: nil)
+      class Parent
+        def foo = defined?(yield)
+      end
+
+      class BmethodSuper < Parent
+        define_method(:foo) { super() }
+      end
+
+      BmethodSuper.new.foo {}
+    RUBY
+
+    # For contrast, the super() here forwards the block passed to add_then_override
+    # because block with super() is rooted in add_then_override, a "def" method.
+    assert_compiles(<<~RUBY, result: [1, 2])
+      def add_then_override(object)
+        object.define_singleton_method(:then) { super() }
+      end
+
+      add_then_override(one = Object.new) { 1 }
+      add_then_override(two = Object.new) { 2 }
+      [one.then {}, two.then {}]
+    RUBY
+  end
+
+  def test_bug_22116
+    # Regression test from report which used to crash during environment escape
+    # to pass block to Hash.new
+    assert_compiles(<<~RUBY, call_threshold: 1)
+      class C
+        def foo
+          Hash.new {|h, k| h[k] = [] }
+        end
+      end
+
+      class D < C
+        define_method(:foo) do
+          super()
+        end
+      end
+
+      D.new.foo
+    RUBY
+  end
+
   # Tests calling a variadic cfunc with many args
   def test_build_large_struct
     assert_compiles(<<~RUBY, insns: %i[opt_send_without_block], call_threshold: 2)
@@ -1005,6 +1252,31 @@ class TestYJIT < Test::Unit::TestCase
 
       foo(nil)
       foo("example.com")
+    RUBY
+  end
+
+  def test_no_method_lookup_invalidation_on_extend_without_singleton_class
+    # [Bug #22465]
+    assert_compiles(<<~'RUBY', exits: :any, result: [0, true])
+      def lookup(hash) = hash.fetch(0, nil)
+      lookup({})
+      invalidations = -> { RubyVM::YJIT.runtime_stats(:invalidate_method_lookup) }
+      m = Module.new { def fetch(*) = :unused }
+
+      # Nothing could have cached a lookup through the new singleton class
+      before = invalidations.()
+      {}.extend(m)
+      fresh = invalidations.() - before
+
+      # A method lookup could have gone through the existing singleton class
+      h = {}
+      h.singleton_class
+      lookup({})
+      before = invalidations.()
+      h.extend(m)
+      existing = invalidations.() - before
+
+      [fresh, existing > 0]
     RUBY
   end
 
@@ -1063,6 +1335,72 @@ class TestYJIT < Test::Unit::TestCase
       end
 
       [case_dispatch(1), case_dispatch(2), case_dispatch(3)]
+    RUBY
+  end
+
+  def test_opt_case_dispatch_all_byte_values
+    branches = 256.times.map { |value| "when #{value} then #{value}" }.join("\n")
+    assert_compiles(<<~RUBY, exits: :any, result: :ok)
+      def case_dispatch(value)
+        case value
+        #{branches}
+        end
+      end
+
+      values = (0...256).to_a
+      return :wrong_result unless values.map { |value| case_dispatch(value) } == values
+
+      stats = RubyVM::YJIT.runtime_stats
+      return :early_fallback if stats[:all_stats] && !stats[:num_opt_case_dispatch_megamorphic].zero?
+      return :wrong_else unless 2.times.map { case_dispatch(256) } == [nil, nil]
+      return :ok unless stats[:all_stats]
+      RubyVM::YJIT.runtime_stats[:num_opt_case_dispatch_megamorphic].positive? ? :ok : :missing_fallback
+    RUBY
+  end
+
+  def test_max_compile_time
+    assert_compiles(code_gc_helpers + <<~'RUBY', exits: :any, result: :ok)
+      def compile_for(ns)
+        total = RubyVM::YJIT.total_compile_time_ns
+        target = total + ns
+        while true
+          return unless eval('compiled_iseq? { nil.to_i }')
+          return if RubyVM::YJIT.total_compile_time_ns > target
+        end
+      end
+
+      return :not_compiled1 unless eval('compiled_iseq? { nil.to_i }')
+
+      # Compilation between reading the total and setting the budget eats into it, so be generous here
+      RubyVM::YJIT.max_compile_time_ns = RubyVM::YJIT.total_compile_time_ns + 1_000_000_000
+
+      return :not_compiled2 unless eval('compiled_iseq? { nil.to_i }')
+
+      RubyVM::YJIT.max_compile_time_ns = RubyVM::YJIT.total_compile_time_ns + 1_000_000
+      compile_for(2_000_000)
+
+      return :not_over unless RubyVM::YJIT.total_compile_time_ns >= RubyVM::YJIT.max_compile_time_ns
+
+      return :did_compile1 if eval('compiled_iseq? { nil.to_i }')
+
+      RubyVM::YJIT.max_compile_time_ns = RubyVM::YJIT.total_compile_time_ns + 1_000_000_000
+      return :not_compiled3 unless eval('compiled_iseq? { nil.to_i }')
+
+      RubyVM::YJIT.max_compile_time_ns = 1
+      return :did_compile2 if eval('compiled_iseq? { nil.to_i }')
+
+      RubyVM::YJIT.max_compile_time_ns = 0
+      return :not_compiled4 unless eval('compiled_iseq? { nil.to_i }')
+
+      :ok
+    RUBY
+  end
+
+  def test_max_compile_time_when_not_enabled
+    assert_separately(["--disable-all", "--yjit-disable"], <<~'RUBY')
+      assert_equal false, RubyVM::YJIT.enabled?
+      RubyVM::YJIT.max_compile_time_ns = 42
+      assert_equal 42, RubyVM::YJIT.max_compile_time_ns
     RUBY
   end
 
@@ -1293,6 +1631,22 @@ class TestYJIT < Test::Unit::TestCase
     RUBY
   end
 
+  def test_invokeblock_ifunc_keywords
+    assert_compiles(<<~'RUBY', result: [[[[], {key: 1}], [[], {key: 2}]], [[[], {key: 3}]]])
+      class Items
+        include Enumerable
+        def each
+          i = 1
+          while i <= 3
+            yield [], key: i
+            i += 1
+          end
+        end
+      end
+      Items.new.each_slice(2).to_a
+    RUBY
+  end
+
   def test_bug_19316
     n = 2 ** 64
     # foo's extra param and the splats are relevant
@@ -1324,6 +1678,23 @@ class TestYJIT < Test::Unit::TestCase
       foo
       GC.compact
       foo
+    RUBY
+  end
+
+  def test_gc_compact_read_barrier_under_jit_frame
+    omit "compaction is not supported on this platform" unless GC.respond_to?(:compact)
+
+    # Sweeping the dropped fstrings reads the fstring table on a locked page
+    assert_compiles(<<~'RUBY', exits: :any, result: :ok)
+      def churn(n) = n.times.map { |i| -"str#{i}" }
+
+      def compact_in_jit
+        churn(20_000)
+        GC.compact
+      end
+
+      20.times { compact_in_jit }
+      :ok
     RUBY
   end
 
@@ -1522,6 +1893,82 @@ class TestYJIT < Test::Unit::TestCase
     RUBY
   end
 
+  # [Bug #22551]
+  def test_str_concat_keeps_coderange
+    # String#valid_encoding? and such can't tell whether the code range is
+    # cached since they scan the string when it isn't, so look at the flags.
+    assert_compiles(<<~'RUBY', insns: %i[opt_ltlt], result: %w[7bit valid valid valid valid broken unknown unknown], exits: :any)
+      require 'objspace'
+
+      # The script runs in the C locale, so say which encoding every string is in.
+      def coderange(str) = ObjectSpace.dump(str)[/"coderange":"(\w+)"/, 1]
+      def scanned(str) = str.dup.force_encoding("UTF-8").tap(&:valid_encoding?)
+      def unscanned(str) = [str].pack("a*").force_encoding("UTF-8")
+      def append(a, b) = a << b
+
+      [
+        append(scanned("abc"), scanned("def")),
+        append(scanned("abc"), scanned("\u00e9")),
+        append(scanned("\u00e9"), scanned("abc")),
+        append(scanned("\u00e9"), scanned("\u00e9")),
+        append(scanned("\u00e9"), unscanned("\u00e9")),
+        append(scanned("\u00e9"), scanned("\xE3")),
+        # A receiver that hasn't been scanned might be broken, so it stays unscanned.
+        append(unscanned("\u00e9"), scanned("\u00e9")),
+        append(unscanned("\xE3"), scanned("\u00e9")),
+      ].map { |str| coderange(str) }
+    RUBY
+  end
+
+  def test_str_concat_encodings_with_same_inline_bits
+    # Every encoding with an index of 127 or more has the same encoding bits in
+    # the flags of its strings, so those bits can't tell two of them apart.
+    assert_compiles(<<~'RUBY', insns: %i[opt_ltlt], result: :compatibility_error)
+      def append(a, b) = a << b
+
+      require "-test-/string"
+
+      padding = [127 - Encoding.list.size, 0].max
+      enc1, enc2 = Array.new(padding + 2) { |i| Bug::String.rb_define_dummy_encoding("YJIT_DUMMY_#{i}") }.last(2)
+
+      append(+"a", "b")
+      begin
+        append("a".dup.force_encoding(enc1), "b".dup.force_encoding(enc2).tap(&:valid_encoding?))
+        :no_error
+      rescue Encoding::CompatibilityError
+        :compatibility_error
+      end
+    RUBY
+  end
+
+  def test_str_concat_broken_strings_into_valid
+    # Two halves of one character. The result must not be left marked broken.
+    assert_compiles(<<~'RUBY', insns: %i[opt_ltlt], result: [false, false, true, "\u3042"])
+      def append(a, b) = a << b
+
+      head = "\xE3".dup.force_encoding("UTF-8")
+      tail = "\x81\x82".dup.force_encoding("UTF-8")
+      head_valid = head.valid_encoding?
+      tail_valid = tail.valid_encoding?
+      append(head, tail)
+      [head_valid, tail_valid, head.valid_encoding?, head]
+    RUBY
+  end
+
+  def test_str_concat_empty_string_to_frozen
+    assert_compiles(<<~'RUBY', insns: %i[opt_ltlt], result: :frozen_error)
+      def append(a, b) = a << b
+
+      append(+"a", "b")
+      begin
+        append("a".freeze, "")
+        :no_error
+      rescue FrozenError
+        :frozen_error
+      end
+    RUBY
+  end
+
   def test_io_reopen_clobbering_singleton_class
     assert_compiles(<<~RUBY, result: [:ok, :ok], exits: { definesmethod: 1, opt_eq: 2 })
       def $stderr.to_i = :i
@@ -1546,6 +1993,7 @@ class TestYJIT < Test::Unit::TestCase
 
   def test_opt_mult_overflow
     assert_no_exits('0xfff_ffff_ffff_ffff * 0x10')
+    assert_no_exits('0x10_0000 * 0x10_0000')
   end
 
   def test_disable_stats
@@ -1611,6 +2059,17 @@ class TestYJIT < Test::Unit::TestCase
     RUBY
   end
 
+  def test_many_keywords
+    # More keyword parameters than fit in the packed parameter word.
+    assert_compiles(<<~'RUBY', exits: :any, result: [[127, {}], [127, {x: 1}], [255, 2], [:o, :x]])
+      eval("def req(#{Array.new(128) {|i| "r#{i}:" }.join(", ")}, **kw) = [r127, kw]")
+      eval("def opt(#{Array.new(256) {|i| "o#{i}: #{i}" }.join(", ")}, o256: 1.succ) = [o255, o256]")
+      def use(kw) = [req(**kw), req(**kw, x: 1), opt, opt(o255: :o, o256: :x)]
+
+      use(Array.new(128) {|i| [:"r#{i}", i] }.to_h)
+    RUBY
+  end
+
   def test_kw_splat_nil
     assert_compiles(<<~'RUBY', result: %i[ok ok], no_send_fallbacks: true)
       def id(x) = x
@@ -1627,6 +2086,129 @@ class TestYJIT < Test::Unit::TestCase
       def use(empty) = foo(*empty)
 
       use([])
+    RUBY
+  end
+
+  def test_cfunc_splat_mixed_with_positional_args
+    # [Bug #22785]
+    # The SysV x86-64 ABI passes 6 integer arguments in registers and AAPCS64
+    # passes 8. Cover C methods up to arity 8.
+    assert_cfunc_splat_mixed_with_positional_args(0..5, no_send_fallbacks: true)
+    assert_cfunc_splat_mixed_with_positional_args(6..8, no_send_fallbacks: false)
+  end
+
+  private def assert_cfunc_splat_mixed_with_positional_args(arities, no_send_fallbacks:)
+    defs = []
+    calls = []
+    expected = []
+    arities.each do |arity|
+      args = (1..arity).to_a
+      (0..arity).each do |positional|
+        # Use a parameter for the array so compile.c can't fold the splat away.
+        head, tail = args.take(positional), args.drop(positional)
+        defs << "def splat_last_#{arity}_#{positional}(rest) = " \
+          "Bug::Method.cfunc_arity#{arity}(#{[*head, "*rest"].join(", ")})"
+        calls << "splat_last_#{arity}_#{positional}(#{tail.inspect})"
+
+        head, tail = args.take(arity - positional), args.drop(arity - positional)
+        defs << "def splat_first_#{arity}_#{positional}(rest) = " \
+          "Bug::Method.cfunc_arity#{arity}(#{["*rest", *tail].join(", ")})"
+        calls << "splat_first_#{arity}_#{positional}(#{head.inspect})"
+
+        expected << args << args
+      end
+    end
+
+    # Define methods before the require because defining Bug::Method
+    # invalidates the code right after the require.
+    assert_compiles(<<~RUBY, insns: %i[opt_send_without_block], result: expected, no_send_fallbacks:)
+      #{defs.join("\n")}
+
+      require "-test-/method"
+
+      [
+        #{calls.join(",\n")}
+      ]
+    RUBY
+  end
+
+  def test_cfunc_splat_with_too_many_positional_args
+    # [Bug #22785]
+    # More positional arguments than the arity is an ArgumentError even when
+    # the splat is empty.
+    assert_compiles(<<~'RUBY', result: [ArgumentError] * 3)
+      def splat_0(rest) = Bug::Method.cfunc_arity0(1, *rest)
+      def splat_1(rest) = Bug::Method.cfunc_arity1(1, 2, *rest)
+      def splat_5(rest) = Bug::Method.cfunc_arity5(1, 2, 3, 4, 5, 6, *rest)
+
+      require "-test-/method"
+
+      [:splat_0, :splat_1, :splat_5].map do |name|
+        send(name, [])
+      rescue ArgumentError => e
+        e.class
+      end
+    RUBY
+  end
+
+  def test_cfunc_splat_with_wrong_length
+    assert_compiles(<<~'RUBY', result: [ArgumentError] * 4 + [[1, 2, 3]] * 2, exits: { opt_send_without_block: 4 }, no_send_fallbacks: true)
+      def splat_last(rest) = Bug::Method.cfunc_arity3(1, *rest)
+      def splat_first(rest) = Bug::Method.cfunc_arity3(*rest, 3)
+
+      require "-test-/method"
+
+      def error_class
+        yield
+      rescue ArgumentError => e
+        e.class
+      end
+
+      [
+        error_class { splat_last([2]) },
+        error_class { splat_last([2, 3, 4]) },
+        error_class { splat_first([1]) },
+        error_class { splat_first([0, 1, 2]) },
+        splat_last([2, 3]),
+        splat_first([1, 2]),
+      ]
+    RUBY
+  end
+
+  def test_cfunc_splat_at_vm_stack_limit
+    # A splat into a variadic C function right below the VM stack limit must
+    # side-exit and raise SystemStackError instead of writing the array over
+    # the control frames.
+    assert_separately(["--yjit", "--yjit-call-threshold=1"], <<~'RUBY')
+      class SplatArray < Array
+        def rec(depth, args) = depth == 0 ? push(*args) : rec(depth - 1, args)
+      end
+      ary = SplatArray.new
+      overflows = ->(depth) do
+        ary.rec(depth, [])
+        false
+      rescue SystemStackError
+        true
+      end
+
+      # Find the depth at which the recursion itself overflows the VM stack
+      hi = 1
+      hi *= 2 until overflows[hi]
+      lo = hi / 2
+      while hi - lo > 1
+        mid = (lo + hi) / 2
+        overflows[mid] ? hi = mid : lo = mid
+      end
+
+      # Splat the largest array that stays on the stack at every depth near the limit
+      raised = false
+      args = Array.new(126, nil)
+      (hi - 100).upto(hi + 10) do |depth|
+        ary.rec(depth, args)
+      rescue SystemStackError
+        raised = true
+      end
+      assert_true(raised)
     RUBY
   end
 
@@ -1714,6 +2296,7 @@ class TestYJIT < Test::Unit::TestCase
   end
 
   def test_yjit_enable_replaces_array_each
+    pend "the with_jit hooks run in the master box [Bug #22306]" if defined?(Ruby::Box) && Ruby::Box.enabled?
     assert_separately([*("--disable=yjit" if RubyVM::YJIT.enabled?)], <<~'RUBY')
       # Array#each should be implemented in C for the interpreter
       assert_nil Array.instance_method(:each).source_location
@@ -1772,7 +2355,267 @@ class TestYJIT < Test::Unit::TestCase
     RUBY
   end
 
+  def test_proc_block_with_kwrest
+    # When the bug was present this required --yjit-stats to trigger.
+    assert_compiles(<<~RUBY, result: {extra: 5})
+      def foo = bar(w: 1, x: 2, y: 3, z: 4, extra: 5, &proc { _1 })
+      def bar(w:, x:, y:, z:, **kwrest) = yield kwrest
+
+      GC.stress = true
+      foo
+      foo
+    RUBY
+  end
+
+  def test_yjit_dump_insns
+    # Testing that this undocumented debugging feature doesn't crash
+    args = [
+      '--yjit-call-threshold=1',
+      '--yjit-dump-insns',
+      '-e def foo(case:) = {case:}[:case]',
+      '-e foo(case:0)',
+    ]
+    _out, _err, status = invoke_ruby(args, '', true, true)
+    assert_not_predicate(status, :signaled?)
+  end
+
+  def test_yjit_prelude_kernel_prepend
+    # Simulate what bundler/setup can do: prepend a module to Kernel during
+    # the prelude via the BUNDLER_SETUP mechanism in rubygems.rb:
+    #   require ENV["BUNDLER_SETUP"] if ENV["BUNDLER_SETUP"] && !defined?(Bundler)
+    Tempfile.create(["kernel_prepend", ".rb"]) do |f|
+      f.write("Kernel.prepend(Module.new)\n")
+      f.flush
+      assert_separately([{ "BUNDLER_SETUP" => f.path }, "--enable=gems", "--yjit"], "", ignore_stderr: true)
+    end
+  end
+
+  def test_exceptional_entry_into_env_escaped_before_yjit_enablement
+    threshold = 2
+    assert_separately(["--disable-all", "--yjit-disable", "--yjit-call-threshold=#{threshold}"], <<~RUBY)
+      def run
+        @captured_env = ->{}
+        RubyVM::YJIT.enable
+
+        i = 0
+        while i < #{threshold}
+          next_i = i + 1
+          from_break = tap { break i + 1 } # break from the block generates an exceptional entry
+          assert_equal(from_break, next_i, '[Bug #21941]')
+          i = next_i
+        end
+      end
+
+      run
+      assert_equal(#{threshold}, @captured_env.binding.local_variable_get(:i))
+    RUBY
+  end
+
+  # Redefining dep frees the only block assuming Strings have no singleton class. That must not
+  # leave behind the empty set that means a singleton class was seen, or the recompiled block
+  # stops assuming and the later singleton class invalidates nothing.
+  def test_freeing_last_no_singleton_class_block_allows_reassuming
+    stats = assert_compiles(<<~'RUBY', result: ["bar", "bar", "foo"], exits: :any)
+      def define_singleton(str, define)
+        if define
+          # Wrap a C method frame to avoid exiting JIT code on defineclass
+          [nil].reverse_each do
+            class << str
+              def +(_) = "foo"
+            end
+          end
+        end
+        "bar"
+      end
+
+      def dep = nil
+
+      def entry(define)
+        str = ""
+        ret = str + define_singleton(str, define)
+        dep
+        ret
+      end
+
+      result = [entry(false)]
+      def dep = nil
+      result << entry(false) << entry(true)
+    RUBY
+    assert_equal 1, stats[:invalidate_no_singleton_class]
+  end
+
+  # Invalidated blocks must not keep the method entries they assumed alive [Bug #22618]
+  def test_invalidated_block_does_not_keep_method_entry
+    assert_compiles(<<~RUBY, result: true, exits: :any)
+      class Captured; end
+      class Foo; end
+      100.times do
+        captured = Captured.new
+        Foo.define_method(:bar) { 1 }
+        Foo.new.bar
+      end
+      GC.start
+      ObjectSpace.each_object(Captured).count < 10
+    RUBY
+  end
+
+  def test_stack_temps_beyond_temp_regs
+    assert_separately(%w[--yjit-call-threshold=1 --yjit-temp-regs=3], <<~RUBY)
+      def foo(a) = [a, a, a, a]
+      assert_equal([1, 1, 1, 1], foo(1))
+    RUBY
+  end
+
+  def test_invalidate_after_failed_block_series
+    assert_ruby_status(%w[--disable-all --yjit --yjit-call-threshold=2 --yjit-exec-mem-size=1], <<~'RUBY')
+      class A; def m(esc) = esc ? 2 : 1; end
+      class B; eval "def m(esc); a = b = 1; #{'b = a; a = b; ' * 2000}binding if esc; a; end"; end
+      B.new.m(true)
+
+      def call_site(o, esc)
+        v = o.m(false)
+        binding if esc
+        v
+      end
+
+      call_site(A.new, false)
+      call_site(A.new, false)
+
+      i = 0
+      eval "def f#{i += 1}(a) = a + 1; f#{i}(1); f#{i}(1)" while RubyVM::YJIT.runtime_stats[:code_region_size] < 1024 * 1024 - 32 * 1024
+
+      call_site(B.new, false)
+      call_site(A.new, true)
+    RUBY
+  end
+
+  def test_invalidate_block_shrunk_by_fallthrough
+    # [Bug #22617]
+    # --yjit-stats masks this bug due to layout change.
+    assert_ruby_status(%w[--disable-all --yjit-call-threshold=2], <<~RUBY)
+      # This is a regression test; the following commentary
+      # is about what happened on a buggy version on x86-64.
+      A = 1
+
+      def run(x, switch)
+        binding if switch == :escape
+        (if switch
+           x #  true-arm: getlocal x; jump
+         else
+           x # false-arm: getlocal x
+         end) + A       # opt_getconstant_path; opt_plus
+      end
+
+      3.times { run(1, true) }
+      run(1, false)
+      # At this point, we have for machine code:
+      #            +--------------------------------------------+
+      #            v                                            ^
+      # true-arm   opt_getconstant_path  ...  leave  [false-arm jump]
+
+      Object.send(:remove_const, :A)
+      def Object.const_missing(_) = 2
+      # The block for opt_getconstant_path was invalidated, and the false-arm
+      # jump now targets a stub.
+
+      run(1, false)
+      # The false-arm jump shrunk to zero bytes because it sits where the write
+      # cursor was when its stub was hit. The false-arm block is now too small
+      # to house a jump for invalidation.
+
+      run(1, :escape) # invalidate the false-arm block, inducing a panic
+
+      raise "wrong result" unless run(1, false) == 3
+    RUBY
+  end
+
+  def test_invlidation_relinking_after_hitting_empty_defer_stub
+    # [Bug #22617]
+    assert_compiles(<<~RUBY, result: [1, 1, 1, 2, 2, 2, 2], exits: {})
+      class String
+        def foo = 1
+      end
+
+      class Obj
+        def to_s = "obj"
+      end
+
+      a = [Obj.new]
+
+      def run(a) = a.join.foo
+
+      # Array#join calls to_s, and we end up with the following code layout:
+      #
+      #     send-to-join  defer-compilation  Obj#to_s-body  send-to-foo
+      #
+      # At one point, delete_empty_defer_block() made a bookkeeping error
+      # which prevented the proper relinking to `def foo = 2` below. The
+      # test took a side-exit every iteration.
+
+      results = []
+      i = 0
+      while i < 7
+        if i == 3
+          class String
+            def foo = 2 # invalidates the block for `foo`
+          end
+        end
+        results << run(a)
+        i += 1
+      end
+      results
+    RUBY
+  end
+
+  # make_singleton_class() only calls into YJIT once YJIT has assumed String instances have
+  # no singleton class, so a singleton class made before that must not disable the assumption.
+  def test_singleton_class_before_assumption_does_not_disable_it
+    stats = assert_compiles(<<~RUBY, result: ["bar", "foo"], exits: :any)
+      String.new("pre").singleton_class
+      #{singleton_plus_helpers}
+      [entry(false), entry(true)]
+    RUBY
+    assert_equal 1, stats[:invalidate_no_singleton_class]
+  end
+
+  # One singleton class clears jit_singleton_class_tracked, so it must invalidate every block
+  # assuming no singleton class, or a later singleton class never invalidates entry2().
+  def test_singleton_class_invalidation_covers_every_assuming_iseq
+    stats = assert_compiles(<<~RUBY, result: ["bar", "bar", "foo", "foo"], exits: :any)
+      #{singleton_plus_helpers}
+      def entry2(define)
+        str = ""
+        str + define_singleton(str, define)
+      end
+      [entry(false), entry2(false), entry(true), entry2(true)]
+    RUBY
+    assert_equal 2, stats[:invalidate_no_singleton_class]
+  end
+
   private
+
+  # entry(false) compiles `str + ...` to rb_str_plus() without a class guard by assuming
+  # Strings have no singleton class; entry(true) gives `str` a singleton class with its own #+.
+  def singleton_plus_helpers
+    <<~'RUBY'
+      def define_singleton(str, define)
+        if define
+          # Wrap a C method frame to avoid exiting JIT code on defineclass
+          [nil].reverse_each do
+            class << str
+              def +(_) = "foo"
+            end
+          end
+        end
+        "bar"
+      end
+
+      def entry(define)
+        str = ""
+        str + define_singleton(str, define)
+      end
+    RUBY
+  end
 
   def code_gc_helpers
     <<~'RUBY'
@@ -1782,10 +2625,24 @@ class TestYJIT < Test::Unit::TestCase
         failures == RubyVM::YJIT.runtime_stats[:compilation_failure]
       end
 
+      def compiled_iseq?
+        count = RubyVM::YJIT.runtime_stats(:compiled_iseq_count)
+        yield
+        RubyVM::YJIT.runtime_stats(:compiled_iseq_count) > count
+      end
+
       def add_pages(num_jits)
         pages = RubyVM::YJIT.runtime_stats[:live_page_count]
         num_jits.times { return false unless eval('compiles { nil.to_i }') }
         pages.nil? || pages < RubyVM::YJIT.runtime_stats[:live_page_count]
+      end
+
+      def compiles_for_ns(ns)
+        target = RubyVM::YJIT.total_compile_time_ns + ns
+        while RubyVM::YJIT.total_compile_time_ns < target
+          return false unless eval('compiles { nil.to_i }')
+        end
+        true
       end
     RUBY
   end
@@ -1804,8 +2661,16 @@ class TestYJIT < Test::Unit::TestCase
     frozen_string_literal: nil,
     mem_size: nil,
     code_gc: false,
-    no_send_fallbacks: false
+    no_send_fallbacks: false,
+    verify_ctx: false
   )
+    # [Bug #22228] Run a major GC to collect objects registered during
+    # initialization that would otherwise cause unexpected YJIT side
+    # exits when GC.stress is enabled.
+    run_gc = <<~RUBY
+      GC.start
+    RUBY
+
     reset_stats = <<~RUBY
       RubyVM::YJIT.runtime_stats
       RubyVM::YJIT.reset_stats!
@@ -1821,7 +2686,7 @@ class TestYJIT < Test::Unit::TestCase
       end
 
       iseq = RubyVM::InstructionSequence.of(_test_proc)
-      IO.open(3).write Marshal.dump({
+      File.binwrite ENV["YJIT_TEST_STATS"], Marshal.dump({
         result: #{result == ANY ? "nil" : "result"},
         stats: stats,
         insns: collect_insns(iseq),
@@ -1834,12 +2699,13 @@ class TestYJIT < Test::Unit::TestCase
       _test_proc = -> {
         #{test_script}
       }
+      #{run_gc}
       #{reset_stats}
       result = _test_proc.call
       #{write_results}
     RUBY
 
-    status, out, err, stats = eval_with_jit(script, call_threshold:, mem_size:, code_gc:)
+    status, out, err, stats = eval_with_jit(script, call_threshold:, mem_size:, code_gc:, verify_ctx:)
 
     assert status.success?, "exited with status #{status.to_i}, stderr:\n#{err}"
 
@@ -1897,6 +2763,8 @@ class TestYJIT < Test::Unit::TestCase
         flunk "Expected to compile instructions #{missed_insns.join(", ")} but didn't.\niseq:\n#{disasm}"
       end
     end
+
+    runtime_stats
   end
 
   def script_shell_encode(s)
@@ -1904,7 +2772,9 @@ class TestYJIT < Test::Unit::TestCase
     s.chars.map { |c| c.ascii_only? ? c : "\\u%x" % c.codepoints[0] }.join
   end
 
-  def eval_with_jit(script, call_threshold: 1, timeout: 1000, mem_size: nil, code_gc: false)
+  def eval_with_jit(
+    script, call_threshold: 1, timeout: 1000, mem_size: nil, code_gc: false, verify_ctx: false
+  )
     args = [
       "--disable-gems",
       "--yjit-call-threshold=#{call_threshold}",
@@ -1912,25 +2782,15 @@ class TestYJIT < Test::Unit::TestCase
     ]
     args << "--yjit-exec-mem-size=#{mem_size}" if mem_size
     args << "--yjit-code-gc" if code_gc
+    args << "--yjit-verify-ctx" if verify_ctx
     args << "-e" << script_shell_encode(script)
-    stats_r, stats_w = IO.pipe
-    # Separate thread so we don't deadlock when
-    # the child ruby blocks writing the stats to fd 3
-    stats = ''
-    stats_reader = Thread.new do
-      stats = stats_r.read
-      stats_r.close
+    # Not through fd 3, which spawn cannot pass on Windows
+    Dir.mktmpdir("yjit-stats") do |dir|
+      stats_path = File.join(dir, "stats")
+      out, err, status = invoke_ruby([{"YJIT_TEST_STATS" => stats_path}, *args], '', true, true, timeout: timeout)
+      stats = File.size?(stats_path) ? Marshal.load(File.binread(stats_path)) : ''
+      [status, out, err, stats]
     end
-    out, err, status = invoke_ruby(args, '', true, true, timeout: timeout, ios: { 3 => stats_w })
-    stats_w.close
-    stats_reader.join(timeout)
-    stats = Marshal.load(stats) if !stats.empty?
-    [status, out, err, stats]
-  ensure
-    stats_reader&.kill
-    stats_reader&.join(timeout)
-    stats_r&.close
-    stats_w&.close
   end
 
   # A wrapper of EnvUtil.invoke_ruby that uses RbConfig.ruby instead of EnvUtil.ruby

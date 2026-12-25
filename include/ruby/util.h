@@ -15,6 +15,9 @@
  */
 #include "ruby/internal/config.h"
 
+#include <float.h>
+#include <limits.h>
+
 #ifdef STDC_HEADERS
 # include <stddef.h>                       /* size_t */
 #endif
@@ -33,7 +36,7 @@
 
 RBIMPL_SYMBOL_EXPORT_BEGIN()
 
-/** an approximation of ceil(n * log10(2)), up to 1,048,576 (1<<20)
+/** an approximation of ceil(n * log10(2)), for n=1..4756
  * without overflow within 32-bit calculation
  */
 #define DECIMAL_SIZE_OF_BITS(n) (((n) * 3010 + 9998) / 9999)
@@ -221,6 +224,111 @@ double ruby_strtod(const char *str, char **endptr);
 #undef strtod
 /** @alias{ruby_strtod} */
 #define strtod(s,e) ruby_strtod((s),(e))
+
+RBIMPL_ATTR_NONNULL(())
+/**
+ * Scans a decimal floating point number at the start of `str`.  Scanning stops
+ * at the  first byte that cannot  be part of  a number.  The result  is locale
+ * independent:  the  decimal  separator is always `.`.  `str` is read as ASCII
+ * bytes:  text  in  an  ASCII-incompatible  encoding,  such as UTF-16, must be
+ * converted  first.  The  accepted  syntax  is  an  optional  sign, digits, an
+ * optional fraction, and an optional exponent:
+ *
+ * ```
+ * [+-]?[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?
+ * ```
+ *
+ * @param[in]  str     String to scan.
+ * @param[in]  len     Length of `str`, or -1 if it is `NUL`-terminated.
+ * @param[out] retlen  Set to the  number of bytes scanned, or 0  if `str` does
+ *                     not start with a number.
+ * @return     The scanned number,  rounded to the nearest `double`,  or 0.0 if
+ *             nothing was scanned.
+ * @note       To detect  a failure, check `retlen`,  not the return  value, as
+ *             `"0"` also  scans as  0.0.  `retlen`  is 0  when `str`  does not
+ *             start with  a number, and  less than  `len` when bytes  are left
+ *             after the number.
+ * @note       Unless `len` is -1, `str` does  not need to be `NUL`-terminated,
+ *             and no byte past `str + len` is read.
+ * @note       Leading  spaces, underscores,  hexadecimal  notation, `inf`  and
+ *             `nan` are rejected.
+ * @note       Returns infinity for numbers too large  for a `double`, and zero
+ *             for numbers too small.  Unlike  ruby_strtod(), this does not set
+ *             `errno`.
+ */
+double ruby_scan_float(const char *str, ssize_t len, size_t *retlen);
+
+#ifdef DBL_DECIMAL_DIG
+# define RBIMPL_FLOAT_DECIMAL_DIG DBL_DECIMAL_DIG
+#elif defined(DECIMAL_DIG)
+# define RBIMPL_FLOAT_DECIMAL_DIG DECIMAL_DIG
+#elif defined(__DBL_DECIMAL_DIG__)
+# define RBIMPL_FLOAT_DECIMAL_DIG __DBL_DECIMAL_DIG__
+#else
+/* C++98 need not provide either macro.  Allow for one extra radix
+ * digit (FLT_RADIX fits in int) and rounding in both directions. */
+# define RBIMPL_FLOAT_DECIMAL_DIG (DBL_DIG + DECIMAL_SIZE_OF_BYTES(SIZEOF_INT) + 2)
+#endif
+
+/* Subnormals can extend the exponent range below DBL_MIN_10_EXP
+ * by up to RBIMPL_FLOAT_DECIMAL_DIG decimal places. */
+#define RBIMPL_FLOAT_EXP_FITS(limit) \
+    (DBL_MAX_10_EXP < (limit) && DBL_MIN_10_EXP - RBIMPL_FLOAT_DECIMAL_DIG > -(limit))
+#if RBIMPL_FLOAT_EXP_FITS(100)
+# define RBIMPL_FLOAT_EXP_DIGITS 2
+#elif RBIMPL_FLOAT_EXP_FITS(1000)
+# define RBIMPL_FLOAT_EXP_DIGITS 3
+#elif RBIMPL_FLOAT_EXP_FITS(10000)
+# define RBIMPL_FLOAT_EXP_DIGITS 4
+#elif RBIMPL_FLOAT_EXP_FITS(100000)
+# define RBIMPL_FLOAT_EXP_DIGITS 5
+#elif RBIMPL_FLOAT_EXP_FITS(1000000)
+# define RBIMPL_FLOAT_EXP_DIGITS 6
+#elif RBIMPL_FLOAT_EXP_FITS(10000000)
+# define RBIMPL_FLOAT_EXP_DIGITS 7
+#elif RBIMPL_FLOAT_EXP_FITS(100000000)
+# define RBIMPL_FLOAT_EXP_DIGITS 8
+#else
+# define RBIMPL_FLOAT_EXP_DIGITS DECIMAL_SIZE_OF(int)
+#endif
+#undef RBIMPL_FLOAT_EXP_FITS
+
+/**
+ * Buffer size sufficient for any output of ruby_format_float(), excluding
+ * the terminating NUL.  The same bound applies to Marshal decimal strings.
+ *
+ * @internal
+ * In addition to the significant digits, allow for a
+ * sign, a decimal point, "e+" or "e-", and at least two exponent digits.
+ *
+ * Both formats use exponential notation if the first significant digit
+ * would appear beyond the fourth decimal place.  The longest fixed-point
+ * prefix is therefore "-0.000", which fits in the six extra characters
+ * reserved above.
+ */
+#define RUBY_FLOAT_FORMAT_MAXLEN \
+    (1 + RBIMPL_FLOAT_DECIMAL_DIG + 1 + 2 + RBIMPL_FLOAT_EXP_DIGITS)
+
+RBIMPL_ATTR_NONNULL((2))
+/**
+ * Formats `value` the same way as  `Float#to_s`: the shortest digits that scan
+ * back to  `value`, as in  `"1.5"` or `"0.0001"`.   Very large and  very small
+ * numbers use an exponent,  written with a lowercase `e`, a  sign and at least
+ * two digits,  as in  `"1.0e+20"` or `"1.0e-05"`.   Infinities are  written as
+ * `"Infinity"` and  `"-Infinity"`, and NaN as  `"NaN"`.  The result  is locale
+ * independent:  the  decimal  separator  is  always  `.`.  The output is plain
+ * ASCII, so it is valid as is in any ASCII-compatible encoding.
+ *
+ * @param[in]  value      Number to format.
+ * @param[out] buf        Buffer to write to.
+ * @param[in]  size       Number of bytes available in  `buf`.  It should be at
+ *                        least  ::RUBY_FLOAT_FORMAT_MAXLEN,  which  is  always
+ *                        enough.
+ * @retval     0          `buf` is too small.  Nothing was written.
+ * @retval     otherwise  The number of bytes written to `buf`.
+ * @note       No terminating `NUL` is written.
+ */
+size_t ruby_format_float(double value, char *buf, size_t size);
 
 RBIMPL_ATTR_NONNULL((2))
 /**

@@ -13,11 +13,12 @@ use std::panic::PanicHookInfo;
 use std::sync::Mutex;
 use std::thread::ThreadId;
 
-use abi::RubyUpcalls;
-use binding::{RubyBinding, RubyBindingFast, RubyConfiguration};
-use mmtk::vm::slot::{SimpleSlot, UnimplementedMemorySlice};
-use mmtk::vm::VMBinding;
+use binding::RubyBinding;
+use binding::RubyBindingFast;
 use mmtk::MMTK;
+use mmtk::vm::VMBinding;
+use mmtk::vm::slot::SimpleSlot;
+use mmtk::vm::slot::UnimplementedMemorySlice;
 use once_cell::sync::OnceCell;
 
 pub mod abi;
@@ -25,9 +26,13 @@ pub mod active_plan;
 pub mod api;
 pub mod binding;
 pub mod collection;
+pub mod gc_disable;
+pub mod heap;
 pub mod object_model;
+pub mod pinning_registry;
 pub mod reference_glue;
 pub mod scanning;
+pub mod upcalls;
 pub mod utils;
 pub mod weak_proc;
 
@@ -36,7 +41,7 @@ pub struct Ruby;
 
 /// Ruby slot type, i.e. a slot that holds a VALUE.
 /// Currently we use SimpleSlot.
-/// It doesn't matter, becaues we have not started using slot-enqueuing, yet.
+/// It doesn't matter, because we have not started using slot-enqueuing, yet.
 pub type RubySlot = SimpleSlot;
 
 /// Ruby memory slice, i.e. an array of VALUEs.
@@ -62,9 +67,6 @@ pub static BINDING: OnceCell<RubyBinding> = OnceCell::new();
 /// We sacrifice safety for speed using unsynchronized global variables.
 pub static mut BINDING_FAST: RubyBindingFast = RubyBindingFast::new();
 
-/// Some data needs to be accessed fast.
-pub static CONFIGURATION: RubyConfiguration = RubyConfiguration::new();
-
 pub fn binding<'b>() -> &'b RubyBinding {
     BINDING
         .get()
@@ -73,10 +75,6 @@ pub fn binding<'b>() -> &'b RubyBinding {
 
 pub fn mmtk() -> &'static MMTK<Ruby> {
     binding().mmtk
-}
-
-pub fn upcalls() -> &'static RubyUpcalls {
-    binding().upcalls()
 }
 
 pub static GC_THREADS: OnceCell<Mutex<HashSet<ThreadId>>> = OnceCell::new();
@@ -116,8 +114,6 @@ fn handle_gc_thread_panic(panic_info: &PanicHookInfo) {
             eprintln!("Unknown backtrace status: {s:?}");
         }
     }
-
-    std::process::abort();
 }
 
 pub(crate) fn set_panic_hook() {
@@ -130,8 +126,11 @@ pub(crate) fn set_panic_hook() {
     std::panic::set_hook(Box::new(move |panic_info| {
         if is_gc_thread(std::thread::current().id()) {
             handle_gc_thread_panic(panic_info);
+
+            upcalls::gc_thread_panic_handler();
         } else {
             old_hook(panic_info);
+            upcalls::mutator_thread_panic_handler();
         }
     }));
 }

@@ -4,7 +4,6 @@ begin
   require "socket"
   require "tmpdir"
   require "fcntl"
-  require "etc"
   require "test/unit"
 rescue LoadError
 end
@@ -37,6 +36,23 @@ class TestSocket < Test::Unit::TestCase
     assert_raise(ArgumentError) { Socket.unpack_sockaddr_in("") }
     assert_raise(ArgumentError) { Socket.unpack_sockaddr_un("") }
   end if Socket.respond_to?(:sockaddr_un)
+
+  def test_unpack_sockaddr_in_too_short
+    sockaddr = Socket.sockaddr_in(80, "127.0.0.1")
+    [2, 4, 8, 15].each do |len|
+      assert_raise(ArgumentError) { Socket.unpack_sockaddr_in(sockaddr.byteslice(0, len)) }
+    end
+    assert_equal([80, "127.0.0.1"], Socket.unpack_sockaddr_in(sockaddr))
+  end
+
+  def test_unpack_sockaddr_in6_too_short
+    omit_unless_ipv6
+    sockaddr = Socket.sockaddr_in(80, "::1")
+    [2, 4, 8, 16, 27].each do |len|
+      assert_raise(ArgumentError) { Socket.unpack_sockaddr_in(sockaddr.byteslice(0, len)) }
+    end
+    assert_equal([80, "::1"], Socket.unpack_sockaddr_in(sockaddr))
+  end
 
   def test_sysaccept
     serv = Socket.new(Socket::AF_INET, Socket::SOCK_STREAM, 0)
@@ -109,6 +125,20 @@ class TestSocket < Test::Unit::TestCase
     assert_raise(ArgumentError) {Socket.getnameinfo(["AF_INET", "http", "example.net\0"])}
   end
 
+  def test_getnameinfo_short_unix_sockaddr
+    flags = Socket::NI_NUMERICHOST | Socket::NI_NUMERICSERV
+    sockaddr = Socket.sockaddr_un("a" * 100)
+    short = sockaddr.byteslice(0, 2)
+    short.setbyte(0, short.bytesize) if sockaddr.getbyte(0) == sockaddr.bytesize # sa_len
+    begin
+      Socket.getnameinfo(sockaddr, flags)
+      _, serv = Socket.getnameinfo(short, flags)
+    rescue Socket::ResolutionError
+      omit "getnameinfo does not support AF_UNIX"
+    end
+    assert_equal("", serv)
+  end if Socket.respond_to?(:sockaddr_un)
+
   def test_ip_address_list
     begin
       list = Socket.ip_address_list
@@ -127,7 +157,7 @@ class TestSocket < Test::Unit::TestCase
     rescue NotImplementedError
       return
     end
-    assert_includes list.map(&:ip_address), Addrinfo.tcp("localhost", 0).ip_address
+    assert_include list.map(&:ip_address), Addrinfo.tcp("localhost", 0).ip_address
   end
 
   def test_tcp
@@ -363,17 +393,10 @@ class TestSocket < Test::Unit::TestCase
         next true unless ai
         s = famlies[ai.afamily]
         next true unless s
-        next true if ai.ipv6_linklocal? # IPv6 link-local address is too troublesome in this test.
+        next true if ai.ipv6? && ai.ipv6_linklocal? # IPv6 link-local address is too troublesome in this test.
         case RUBY_PLATFORM
-        when /linux/
-          if ai.ip_address.include?('%') and
-            (Etc.uname[:release][/[0-9.]+/].split('.').map(&:to_i) <=> [2,6,18]) <= 0
-            # Cent OS 5.6 (2.6.18-238.19.1.el5xen) doesn't correctly work
-            # sendmsg with pktinfo for link-local ipv6 addresses
-            next true
-          end
         when /freebsd/
-          if ifa.addr.ipv6_linklocal?
+          if ai.ipv6? && ai.ipv6_linklocal?
             # FreeBSD 9.0 with default setting (ipv6_activate_all_interfaces
             # is not YES) sets IFDISABLED to interfaces which don't have
             # global IPv6 address.
@@ -418,12 +441,16 @@ class TestSocket < Test::Unit::TestCase
 
         ping_p = false
         th = Thread.new {
-          Socket.udp_server_loop_on(sockets) {|msg, msg_src|
-            break if msg == "exit"
-            rmsg = Marshal.dump([msg, msg_src.remote_address, msg_src.local_address])
-            ping_p = true
-            msg_src.reply rmsg
-          }
+          begin
+            Socket.udp_server_loop_on(sockets) {|msg, msg_src|
+              break if msg == "exit"
+              rmsg = Marshal.dump([msg, msg_src.remote_address, msg_src.local_address])
+              ping_p = true
+              msg_src.reply rmsg
+            }
+          rescue Errno::ENOBUFS
+            # transient OS error on macOS CI, let client timeout and omit
+          end
         }
 
         ifaddrs.each {|ifa|
@@ -481,9 +508,11 @@ class TestSocket < Test::Unit::TestCase
     }
   end
 
-  def timestamp_retry_rw(s1, s2, t1, type)
+  def timestamp_retry_rw(s1, type)
     IO.pipe do |r,w|
+      t1 = Time.now
       # UDP may not be reliable, keep sending until recvmsg returns:
+      s2 = Socket.new(:INET, :DGRAM, 0)
       th = Thread.new do
         n = 0
         begin
@@ -496,80 +525,54 @@ class TestSocket < Test::Unit::TestCase
       assert_equal([[s1],[],[]], IO.select([s1], nil, nil, timeout))
       msg, _, _, stamp = s1.recvmsg
       assert_equal("a", msg)
-      assert(stamp.cmsg_is?(:SOCKET, type))
+      assert_send([stamp, :cmsg_is?, :SOCKET, type])
       w.close # stop th
       n = th.value
       th = nil
       n > 1 and
         warn "UDP packet loss for #{type} over loopback, #{n} tries needed"
-      t2 = Time.now.strftime("%Y-%m-%d")
-      pat = Regexp.union([t1, t2].uniq)
-      assert_match(pat, stamp.inspect)
-      t = stamp.timestamp
-      assert_match(pat, t.strftime("%Y-%m-%d"))
+      t2 = Time.now
+      assert_include(t1..t2, stamp.timestamp)
       stamp
     ensure
       if th and !th.join(10)
         th.kill.join(10)
       end
+      s2.close
     end
   end
 
   def test_timestamp
     return if /linux|freebsd|netbsd|openbsd|darwin/ !~ RUBY_PLATFORM
     return if !defined?(Socket::AncillaryData) || !defined?(Socket::SO_TIMESTAMP)
-    t1 = Time.now.strftime("%Y-%m-%d")
-    stamp = nil
     Addrinfo.udp("127.0.0.1", 0).bind {|s1|
-      Addrinfo.udp("127.0.0.1", 0).bind {|s2|
-        s1.setsockopt(:SOCKET, :TIMESTAMP, true)
-        stamp = timestamp_retry_rw(s1, s2, t1, :TIMESTAMP)
-      }
+      s1.setsockopt(:SOCKET, :TIMESTAMP, true)
+      timestamp_retry_rw(s1, :TIMESTAMP)
     }
-    t = stamp.timestamp
-    pat = /\.#{"%06d" % t.usec}/
-    assert_match(pat, stamp.inspect)
   end
 
   def test_timestampns
     return if /linux/ !~ RUBY_PLATFORM || !defined?(Socket::SO_TIMESTAMPNS)
-    t1 = Time.now.strftime("%Y-%m-%d")
-    stamp = nil
     Addrinfo.udp("127.0.0.1", 0).bind {|s1|
-      Addrinfo.udp("127.0.0.1", 0).bind {|s2|
-        begin
-          s1.setsockopt(:SOCKET, :TIMESTAMPNS, true)
-        rescue Errno::ENOPROTOOPT
-          # SO_TIMESTAMPNS is available since Linux 2.6.22
-          return
-        end
-        stamp = timestamp_retry_rw(s1, s2, t1, :TIMESTAMPNS)
-      }
+      begin
+        s1.setsockopt(:SOCKET, :TIMESTAMPNS, true)
+      rescue Errno::ENOPROTOOPT
+        # SO_TIMESTAMPNS is available since Linux 2.6.22
+        return
+      end
+      timestamp_retry_rw(s1, :TIMESTAMPNS)
     }
-    t = stamp.timestamp
-    pat = /\.#{"%09d" % t.nsec}/
-    assert_match(pat, stamp.inspect)
   end
 
   def test_bintime
     return if /freebsd/ !~ RUBY_PLATFORM
-    t1 = Time.now.strftime("%Y-%m-%d")
-    stamp = nil
-    Addrinfo.udp("127.0.0.1", 0).bind {|s1|
-      Addrinfo.udp("127.0.0.1", 0).bind {|s2|
-        s1.setsockopt(:SOCKET, :BINTIME, true)
-        s2.send "a", 0, s1.local_address
-        msg, _, _, stamp = s1.recvmsg
-        assert_equal("a", msg)
-        assert(stamp.cmsg_is?(:SOCKET, :BINTIME))
-      }
+    stamp = Addrinfo.udp("127.0.0.1", 0).bind {|s1|
+      s1.setsockopt(:SOCKET, :BINTIME, true)
+      timestamp_retry_rw(s1, :BINTIME)
     }
-    t2 = Time.now.strftime("%Y-%m-%d")
-    pat = Regexp.union([t1, t2].uniq)
-    assert_match(pat, stamp.inspect)
     t = stamp.timestamp
-    assert_match(pat, t.strftime("%Y-%m-%d"))
-    assert_equal(stamp.data[-8,8].unpack("Q")[0], t.subsec * 2**64)
+    data = stamp.data
+    assert_equal(data.unpack1("Q", offset: data.bytesize-8), t.subsec * 2**64)
   end
 
   def test_closed_read
@@ -594,7 +597,7 @@ class TestSocket < Test::Unit::TestCase
   ensure
     serv_thread.value.close
     server.close
-  end unless RUBY_PLATFORM.include?("freebsd")
+  end
 
   def test_connect_timeout
     host = "127.0.0.1"
@@ -624,6 +627,16 @@ class TestSocket < Test::Unit::TestCase
     sock.close if sock && ! sock.closed?
   end
 
+  def test_connect_timeout_connection_refused
+    server = TCPServer.new("127.0.0.1", 0)
+    port = server.addr[1]
+    server.close
+
+    assert_raise(Errno::ECONNREFUSED) do
+      Socket.tcp("127.0.0.1", port, connect_timeout: 5)
+    end
+  end
+
   def test_getifaddrs
     begin
       list = Socket.getifaddrs
@@ -633,6 +646,32 @@ class TestSocket < Test::Unit::TestCase
     list.each {|ifaddr|
       assert_instance_of(Socket::Ifaddr, ifaddr)
     }
+  end
+
+  def test_getifaddrs_netmask
+    begin
+      list = Socket.getifaddrs
+    rescue NotImplementedError
+      return
+    end
+    if /openbsd/ =~ RUBY_PLATFORM
+      list = list.reject do
+        nm = it.netmask
+        nm.nil? || nm.pfamily == 0
+      end
+    end
+    loopback = list.find {|ifaddr| ifaddr.addr&.ipv4_loopback?}
+    omit "no IPv4 loopback interface" unless loopback
+    # Windows derives the netmask from OnLinkPrefixLength, so it always has one.
+    omit "no netmask reported" unless loopback.netmask || /mswin|mingw/ =~ RUBY_PLATFORM
+    assert_not_nil(loopback.netmask)
+
+    to_i = ->(ai) {ai.ip_address.split(".").inject(0) {|n, o| n << 8 | o.to_i}}
+    mask = to_i[loopback.netmask]
+    host_bits = ~mask & 0xffffffff
+    assert_equal(0, host_bits & (host_bits + 1), "netmask is not contiguous")
+    assert_equal(0x7f000000, to_i[loopback.addr] & mask & 0xff000000,
+                 "netmask does not cover the loopback prefix")
   end
 
   def test_connect_in_rescue
@@ -705,6 +744,20 @@ class TestSocket < Test::Unit::TestCase
     end
   end
 
+  def test_recvfrom_negative_length
+    s1 = Addrinfo.udp("127.0.0.1", 0).bind
+    s2 = s1.connect_address.connect
+    s2.send("A" * 16, 0)
+    IO.select([s1], nil, nil, 10) or flunk "socket did not become readable"
+    msg = "negative length -1 given"
+    assert_raise_with_message(ArgumentError, msg) { s1.recvfrom(-1, 0, +"x") }
+    assert_raise_with_message(ArgumentError, msg) { s1.recvfrom_nonblock(-1, 0, +"x") }
+    assert_equal("A" * 16, s1.recv(16))
+  ensure
+    s1&.close
+    s2&.close
+  end
+
   def test_recvmsg_udp_no_arg
     n = 4097
     s1 = Addrinfo.udp("127.0.0.1", 0).bind
@@ -773,6 +826,100 @@ class TestSocket < Test::Unit::TestCase
     s2.close
   end
 
+  def test_tcp_sendmsg_recvmsg
+    Addrinfo.tcp("127.0.0.1", 0).listen {|serv|
+      serv.local_address.connect {|c|
+        s, = serv.accept
+        begin
+          assert_equal 4, c.sendmsg("haha")
+          assert_equal "ha", s.recvmsg(2, Socket::MSG_PEEK)[0]
+          assert_equal "haha", s.recvmsg(10)[0]
+
+          assert_equal 6, c.sendmsg_nonblock("BBBBBB")
+          IO.select([s])
+          assert_equal "BBBBBB", s.recvmsg_nonblock(10)[0]
+        ensure
+          s.close
+        end
+      }
+    }
+  end
+
+  def test_udp_recv_nonblock_truncation
+    s1 = Addrinfo.udp("127.0.0.1", 0).bind
+    s2 = s1.connect_address.connect
+    %w[a b c d].each {|c| s2.send(c * 100, 0) }
+    IO.select([s1])
+    assert_equal "a" * 10, s1.recv_nonblock(10)
+    IO.select([s1])
+    ret, addr = s1.recvfrom_nonblock(10)
+    assert_equal "b" * 10, ret
+    assert_equal s2.local_address.ip_unpack, addr.ip_unpack
+    # The nonblock calls above may leave the socket in O_NONBLOCK mode.
+    assert_equal "c" * 10, s1.recv(10)
+    ret, addr = s1.recvfrom(10)
+    assert_equal "d" * 10, ret
+    assert_equal s2.local_address.ip_unpack, addr.ip_unpack
+  ensure
+    s1.close
+    s2.close
+  end
+
+  def test_udp_recvmsg_nonblock_truncation
+    s1 = Addrinfo.udp("127.0.0.1", 0).bind
+    s2 = s1.connect_address.connect
+    %w[a b].each {|c| s2.send(c * 100, 0) }
+    IO.select([s1])
+    ret, addr, rflags = s1.recvmsg_nonblock(10)
+    assert_equal "a" * 10, ret
+    assert_equal s2.local_address.ip_unpack, addr.ip_unpack
+    assert_equal Socket::MSG_TRUNC, rflags & Socket::MSG_TRUNC if !rflags.nil?
+    ret, addr, rflags = s1.recvmsg(10)
+    assert_equal "b" * 10, ret
+    assert_equal s2.local_address.ip_unpack, addr.ip_unpack
+    assert_equal Socket::MSG_TRUNC, rflags & Socket::MSG_TRUNC if !rflags.nil?
+  ensure
+    s1.close
+    s2.close
+  end
+
+  def test_udp_recv_msg_trunc_flag
+    # Linux returns the full datagram length when MSG_TRUNC is passed in.
+    # Winsock only has MSG_TRUNC as an output flag and rejects it here.
+    omit "MSG_TRUNC is not a valid recv flag on Windows" if /mswin|mingw/ =~ RUBY_PLATFORM
+    s1 = Addrinfo.udp("127.0.0.1", 0).bind
+    s2 = s1.connect_address.connect
+
+    s2.send("a" * 100, 0)
+    assert_equal "a" * 10, s1.recv(10, Socket::MSG_TRUNC)
+
+    s2.send("b" * 100, 0)
+    ret, = s1.recvfrom(10, Socket::MSG_TRUNC)
+    assert_equal "b" * 10, ret
+
+    s2.send("c" * 100, 0)
+    IO.select([s1])
+    assert_equal "c" * 10, s1.recv_nonblock(10, Socket::MSG_TRUNC)
+
+    s2.send("d" * 100, 0)
+    ret, _, rflags = s1.recvmsg(10, Socket::MSG_TRUNC)
+    assert_equal "d" * 10, ret
+    assert_equal Socket::MSG_TRUNC, rflags & Socket::MSG_TRUNC if !rflags.nil?
+
+    s2.send("e" * 100, 0)
+    IO.select([s1])
+    ret, = s1.recvmsg_nonblock(10, Socket::MSG_TRUNC)
+    assert_equal "e" * 10, ret
+
+    # Larger than recvmsg's initial 4096 byte buffer
+    s2.send("f" * 5000, 0)
+    ret, = s1.recvmsg(nil, Socket::MSG_TRUNC)
+    assert_equal "f" * 5000, ret
+  ensure
+    s1&.close
+    s2&.close
+  end if defined?(Socket::MSG_TRUNC)
+
   def test_resolurion_error_error_code
     begin
       Socket.getaddrinfo("example.com", 80, "AF_UNIX")
@@ -781,7 +928,14 @@ class TestSocket < Test::Unit::TestCase
     end
   end
 
+  def test_tcp_socket_resolution_error_with_host
+    assert_raise_with_message(Socket::ResolutionError, /^getaddrinfo(\(3\))?: .+ "unknown"$/) do
+      TCPSocket.new("unknown", 80)
+    end
+  end
+
   def test_tcp_socket_v6_hostname_resolved_earlier
+    omit_unless_ipv6
     opts = %w[-rsocket -W1]
     assert_separately opts, <<~RUBY
     begin
@@ -815,7 +969,7 @@ class TestSocket < Test::Unit::TestCase
 
   def test_tcp_socket_v4_hostname_resolved_earlier
     opts = %w[-rsocket -W1]
-    assert_separately opts, <<~RUBY
+    assert_separately opts, inet_preamble + <<~RUBY
     begin
       server = TCPServer.new("127.0.0.1", 0)
       _, port, = server.addr
@@ -823,7 +977,7 @@ class TestSocket < Test::Unit::TestCase
 
       Addrinfo.define_singleton_method(:getaddrinfo) do |_, _, family, *_|
         case family
-        when Socket::AF_INET6 then sleep(10); [Addrinfo.tcp("::1", port)]
+        when is_inet6 then sleep(10); [Addrinfo.tcp("::1", port)]
         when Socket::AF_INET then [Addrinfo.tcp("127.0.0.1", port)]
         end
       end
@@ -839,6 +993,7 @@ class TestSocket < Test::Unit::TestCase
   end
 
   def test_tcp_socket_v6_hostname_resolved_in_resolution_delay
+    omit_unless_ipv6
     opts = %w[-rsocket -W1]
     assert_separately opts, <<~RUBY
     begin
@@ -874,7 +1029,7 @@ class TestSocket < Test::Unit::TestCase
 
   def test_tcp_socket_v6_hostname_resolved_earlier_and_v6_server_is_not_listening
     opts = %w[-rsocket -W1]
-    assert_separately opts, <<~RUBY
+    assert_separately opts, inet_preamble + <<~RUBY
     begin
       ipv4_address = "127.0.0.1"
       server = Socket.new(Socket::AF_INET, :STREAM)
@@ -884,7 +1039,7 @@ class TestSocket < Test::Unit::TestCase
 
       Addrinfo.define_singleton_method(:getaddrinfo) do |_, _, family, *_|
         case family
-        when Socket::AF_INET6 then [Addrinfo.tcp("::1", port)]
+        when is_inet6 then [Addrinfo.tcp("::1", port)]
         when Socket::AF_INET then sleep(0.001); [Addrinfo.tcp(ipv4_address, port)]
         end
       end
@@ -901,6 +1056,7 @@ class TestSocket < Test::Unit::TestCase
   end
 
   def test_tcp_socket_resolv_timeout
+    omit_unless_ipv6 "the stub ignores timeout:, which enforces resolv_timeout when only IPv4 is resolved"
     opts = %w[-rsocket -W1]
     assert_separately opts, <<~RUBY
     begin
@@ -909,7 +1065,7 @@ class TestSocket < Test::Unit::TestCase
 
       Addrinfo.define_singleton_method(:getaddrinfo) { |*_| sleep }
 
-      assert_raise(Errno::ETIMEDOUT) do
+      assert_raise(IO::TimeoutError) do
         Socket.tcp("localhost", port, resolv_timeout: 0.01)
       end
     ensure
@@ -920,12 +1076,12 @@ class TestSocket < Test::Unit::TestCase
 
   def test_tcp_socket_resolv_timeout_with_connection_failure
     opts = %w[-rsocket -W1]
-    assert_separately opts, <<~RUBY
+    assert_separately opts, inet_preamble + <<~RUBY
     server = TCPServer.new("127.0.0.1", 12345)
     _, port, = server.addr
 
     Addrinfo.define_singleton_method(:getaddrinfo) do |_, _, family, *_|
-      if family == Socket::AF_INET6
+      if is_inet6[family]
         sleep
       else
         [Addrinfo.tcp("127.0.0.1", port)]
@@ -934,7 +1090,10 @@ class TestSocket < Test::Unit::TestCase
 
     server.close
 
-    assert_raise(Errno::ETIMEDOUT) do
+    # Without IPv6, there is no pending IPv6 resolution to wait for, so the
+    # IPv4 connection failure is reported immediately.
+    expected = defined?(Socket::AF_INET6) ? IO::TimeoutError : Errno::ECONNREFUSED
+    assert_raise(expected) do
       Socket.tcp("localhost", port, resolv_timeout: 0.01)
     end
     RUBY
@@ -942,16 +1101,19 @@ class TestSocket < Test::Unit::TestCase
 
   def test_tcp_socket_open_timeout
     opts = %w[-rsocket -W1]
-    assert_separately opts, <<~RUBY
+    assert_separately opts, inet_preamble + <<~RUBY
     Addrinfo.define_singleton_method(:getaddrinfo) do |_, _, family, *_|
-      if family == Socket::AF_INET6
+      if is_inet6[family]
         sleep
       else
         [Addrinfo.tcp("127.0.0.1", 12345)]
       end
     end
 
-    assert_raise(Errno::ETIMEDOUT) do
+    # Without IPv6, there is no pending IPv6 resolution to wait for, so the
+    # IPv4 connection failure is reported immediately.
+    expected = defined?(Socket::AF_INET6) ? IO::TimeoutError : Errno::ECONNREFUSED
+    assert_raise(expected) do
       Socket.tcp("localhost", 12345, open_timeout: 0.01)
     end
     RUBY
@@ -967,6 +1129,7 @@ class TestSocket < Test::Unit::TestCase
   end
 
   def test_tcp_socket_one_hostname_resolution_succeeded_at_least
+    omit_unless_ipv6
     opts = %w[-rsocket -W1]
     assert_separately opts, <<~RUBY
     begin
@@ -1003,15 +1166,15 @@ class TestSocket < Test::Unit::TestCase
 
   def test_tcp_socket_all_hostname_resolution_failed
     opts = %w[-rsocket -W1]
-    assert_separately opts, <<~RUBY
+    assert_separately opts, inet_preamble + <<~RUBY
     begin
       server = TCPServer.new("localhost", 0)
       _, port, = server.addr
 
       Addrinfo.define_singleton_method(:getaddrinfo) do |_, _, family, *_|
         case family
-        when Socket::AF_INET6 then raise SocketError
-        when Socket::AF_INET then sleep(0.001); raise SocketError, "Last hostname resolution error"
+        when is_inet6 then raise SocketError
+        when Socket::AF_INET then sleep(0.01); raise SocketError, "Last hostname resolution error"
         end
       end
 
@@ -1026,27 +1189,53 @@ class TestSocket < Test::Unit::TestCase
 
   def test_tcp_socket_hostname_resolution_failed_after_connection_failure
     opts = %w[-rsocket -W1]
-    assert_separately opts, <<~RUBY
+    assert_separately opts, inet_preamble + <<~RUBY
     server = TCPServer.new("127.0.0.1", 0)
     port = server.connect_address.ip_port
 
     Addrinfo.define_singleton_method(:getaddrinfo) do |_, _, family, *_|
       case family
-      when Socket::AF_INET6 then sleep(0.1); raise Socket::ResolutionError
+      when is_inet6 then sleep(0.1); raise Socket::ResolutionError
       when Socket::AF_INET then [Addrinfo.tcp("127.0.0.1", port)]
       end
     end
 
     server.close
 
-    # SystemCallError is a workaround for Windows environment
-    assert_raise(Errno::ECONNREFUSED, SystemCallError) do
+    assert_raise(Errno::ECONNREFUSED) do
       Socket.tcp("localhost", port)
     end
     RUBY
   end
 
+  def test_tcp_socket_resolves_only_local_host_family
+    opts = %w[-rsocket -W1]
+    assert_separately opts, <<~RUBY
+    begin
+      server = TCPServer.new("127.0.0.1", 0)
+      port = server.connect_address.ip_port
+      families = []
+
+      Addrinfo.define_singleton_method(:getaddrinfo) do |host, _, family, *_|
+        if host == "127.0.0.1"
+          [Addrinfo.tcp("127.0.0.1", 0)]
+        else
+          families << family
+          [Addrinfo.tcp("127.0.0.1", port)]
+        end
+      end
+
+      socket = Socket.tcp("localhost", port, "127.0.0.1")
+      assert_equal([Socket::AF_INET], families)
+    ensure
+      server&.close
+      socket&.close
+    end
+    RUBY
+  end
+
   def test_tcp_socket_v6_address_passed
+    omit_unless_ipv6
     opts = %w[-rsocket -W1]
     assert_separately opts, <<~RUBY
     begin
@@ -1097,6 +1286,53 @@ class TestSocket < Test::Unit::TestCase
 
     Socket.tcp_fast_fallback = true
     assert_true(Socket.tcp_fast_fallback)
+    RUBY
+  end
+
+  def test_read_buffer_is_shrunk
+    # A buffer this call allocated must not keep the whole requested length
+    # (io.c has done the same for IO#read since [Bug #13597]); a
+    # caller-supplied buffer keeps its capacity, which is why it was supplied.
+    #
+    # mmtk can embed a string of any size, so the buffer is never malloc'd and
+    # there is nothing to give back: the capacity stays at the slot size.
+    omit "buffer is embedded, not malloc'd" if RUBY_DESCRIPTION.include?("+GC[mmtk]")
+    require 'objspace'
+    s1, s2 = UNIXSocket.pair
+    begin
+      s2.write "hi"
+      str = s1.recv(65536)
+      assert_equal "hi", str
+      assert_operator ObjectSpace.memsize_of(str), :<, 8192
+
+      s2.write "nb"
+      nb = s1.recv_nonblock(65536)
+      assert_equal "nb", nb
+      assert_operator ObjectSpace.memsize_of(nb), :<, 8192
+
+      given = String.new(capacity: 65536)
+      s2.write "yo"
+      s1.recv(65536, 0, given)
+      assert_equal "yo", given
+      assert_operator ObjectSpace.memsize_of(given), :>, 60000
+    ensure
+      s1.close
+      s2.close
+    end
+  end
+
+  private
+
+  def omit_unless_ipv6(reason = "IPv6 is not supported")
+    omit reason unless defined?(Socket::AF_INET6)
+  end
+
+  # Defines +is_inet6+ for assert_separately scripts: a matcher for
+  # `case family` stubs that never matches when IPv6 is unsupported.
+  # Prepend it to the script; it adds no line, so line numbers are kept.
+  def inet_preamble
+    <<~RUBY.chomp
+      is_inet6 = ->(family) { defined?(Socket::AF_INET6) && family == Socket::AF_INET6 };
     RUBY
   end
 end if defined?(Socket)

@@ -132,12 +132,14 @@ The directive can specify special treatment for values assigned to constants:
 No special treatment in this mode (as in Ruby 2.x): no automatic freezing and no checks.
 
 It has always been a good idea to deep-freeze constants; Ractor makes this
-an even better idea as only the main ractor can access non-shareable constants:
+an even better idea as a non-shareable constant can only be accessed by the
+ractor which owns the class/module it is defined in (the main ractor, unless
+another ractor created that class/module):
 
   # shareable_constant_value: none
   A = {foo: []}
   A.frozen? # => false
-  Ractor.new { puts A } # => can not access non-shareable objects by non-main Ractor.
+  Ractor.new { puts A } # => can not access non-shareable objects in constant Object::A of a class/module created by another Ractor. (Ractor::IsolationError)
 
 ==== Mode +literal+
 
@@ -170,7 +172,7 @@ In this mode, all values assigned to constants are made shareable.
 
   # shareable_constant_value: experimental_everything
   FOO = Set[1, 2, {foo: []}]
-  # same as FOO = Ractor.make_sharable(...)
+  # same as FOO = Ractor.make_shareable(...)
   # OR same as `FOO = Set[1, 2, {foo: [].freeze}.freeze].freeze`
 
   var = [{foo: []}]
@@ -217,7 +219,7 @@ This directive can be used multiple times in the same file:
   # shareable_constant_value: none
   A = {foo: []}
   A.frozen? # => false
-  Ractor.new { puts A } # => can not access non-shareable objects by non-main Ractor.
+  Ractor.new { puts A } # => can not access non-shareable objects in constant Object::A of a class/module created by another Ractor. (Ractor::IsolationError)
 
   # shareable_constant_value: literal
   B = {foo: []}

@@ -1,6 +1,6 @@
 require_relative '../../../spec_helper'
 
-ruby_version_is ""..."3.5" do
+ruby_version_is ""..."4.0" do
   require 'cgi'
   require "stringio"
 
@@ -37,7 +37,7 @@ EOS
     end
 
     it "returns true if the current Request is a multipart request" do
-      @cgi.multipart?.should be_true
+      @cgi.multipart?.should == true
     end
   end
 end

@@ -31,12 +31,14 @@
 #  endif
 #  define RUBY_REVISION_STR " "RUBY_BRANCH_NAME" "RUBY_REVISION
 # else
-#  define RUBY_API_VERSION_NAME RUBY_API_VERSION_STR
 #  define RUBY_REVISION_STR " revision "RUBY_REVISION
 # endif
 #else
 # define RUBY_REVISION "HEAD"
 # define RUBY_REVISION_STR ""
+#endif
+#ifndef RUBY_API_VERSION_NAME
+# define RUBY_API_VERSION_NAME RUBY_API_VERSION_STR
 #endif
 #if !defined RUBY_RELEASE_DATETIME || RUBY_PATCHLEVEL != -1
 # undef RUBY_RELEASE_DATETIME
@@ -49,8 +51,7 @@
 
 #define RUBY_API_VERSION_STR \
     STRINGIZE(RUBY_API_VERSION_MAJOR) "." \
-    STRINGIZE(RUBY_API_VERSION_MINOR) "." \
-    ""
+    STRINGIZE(RUBY_API_VERSION_MINOR)
 const int ruby_api_version[] = {
     RUBY_API_VERSION_MAJOR,
     RUBY_API_VERSION_MINOR,
@@ -130,7 +131,7 @@ Init_version(void)
      * The constants defined here are aliased in the toplevel with
      * +RUBY_+ prefix.
      */
-    VALUE mRuby = rb_path2class("Ruby");
+    VALUE mRuby = rb_define_module("Ruby");
 
     enum {ruby_patchlevel = RUBY_PATCHLEVEL};
     VALUE version = MKSTR(version);
@@ -221,7 +222,7 @@ define_ruby_description(const char *const jit_opt)
         // Assume the active GC name can not be longer than 20 chars
         // so that we don't have to use strlen and remove the static
         // qualifier from desc.
-        + RB_GC_MAX_NAME_LEN + 3
+        + RB_GC_MAX_NAME_LEN + 2
 #endif
 
     ];
@@ -272,6 +273,15 @@ ruby_set_yjit_description(void)
     rb_const_remove(rb_cObject, rb_intern("RUBY_DESCRIPTION"));
     rb_const_remove(mRuby, rb_intern("DESCRIPTION"));
     define_ruby_description(YJIT_DESCRIPTION);
+}
+
+void
+ruby_set_zjit_description(void)
+{
+    VALUE mRuby = rb_path2class("Ruby");
+    rb_const_remove(rb_cObject, rb_intern("RUBY_DESCRIPTION"));
+    rb_const_remove(mRuby, rb_intern("DESCRIPTION"));
+    define_ruby_description(ZJIT_DESCRIPTION);
 }
 
 void

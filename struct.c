@@ -32,48 +32,72 @@ enum {
    on the C level, but is unrelated on the Ruby level. */
 VALUE rb_cStruct;
 static VALUE rb_cData;
-static ID id_members, id_back_members, id_keyword_init;
+
+// The classes that Struct.new, Data.define and the C API make have one inline
+// field, holding a hidden object that wraps this. Their subclasses share it.
+struct struct_info {
+    VALUE members;      // frozen hidden Array of the member names
+    VALUE back_members; // what struct_member_pos() searches
+    VALUE keyword_init; // the keyword_init option of Struct.new
+};
+
+RUBY_REFERENCES(struct_info_refs) = {
+    RUBY_REF_EDGE(struct struct_info, members),
+    RUBY_REF_EDGE(struct struct_info, back_members),
+    RUBY_REF_EDGE(struct struct_info, keyword_init),
+    RUBY_REF_END
+};
+
+static const rb_data_type_t struct_info_type = {
+    "struct/info",
+    {
+        RUBY_REFS_LIST_PTR(struct_info_refs),
+        RUBY_TYPED_DEFAULT_FREE,
+        NULL, // Nothing allocated outside of the object
+    },
+    0, 0, RUBY_TYPED_FREE_IMMEDIATELY | RUBY_TYPED_WB_PROTECTED | RUBY_TYPED_DECL_MARKING | RUBY_TYPED_EMBEDDABLE
+};
 
 static VALUE struct_alloc(VALUE);
 
-static inline VALUE
-struct_ivar_get(VALUE c, ID id)
+// NULL when +klass+ is not a Struct / Data class.
+static inline const struct struct_info *
+struct_info_of(VALUE klass)
 {
-    VALUE orig = c;
-    VALUE ivar = rb_attr_get(c, id);
-
-    if (!NIL_P(ivar))
-        return ivar;
-
-    for (;;) {
-        c = rb_class_superclass(c);
-        if (c == rb_cStruct || c == rb_cData || !RTEST(c))
-            return Qnil;
-        RUBY_ASSERT(RB_TYPE_P(c, T_CLASS));
-        ivar = rb_attr_get(c, id);
-        if (!NIL_P(ivar)) {
-            if (!OBJ_FROZEN(orig)) rb_ivar_set(orig, id, ivar);
-            return ivar;
-        }
+    if (LIKELY(RCLASS_HAS_STRUCT_INLINE_FIELD(klass))) {
+        VALUE info = RCLASS_STRUCT_INLINE_FIELD(klass);
+        if (LIKELY(!NIL_P(info))) return RTYPEDDATA_GET_DATA(info);
     }
+    else if (RCLASS_SINGLETON_P(klass)) {
+        // A singleton class is made without the field.
+        return struct_info_of(rb_class_real(klass));
+    }
+    return NULL;
+}
+
+// nil for a class that is not a Struct / Data class.
+static inline VALUE
+struct_s_members(VALUE klass)
+{
+    const struct struct_info *info = struct_info_of(klass);
+    return info ? info->members : Qnil;
 }
 
 VALUE
 rb_struct_s_keyword_init(VALUE klass)
 {
-    return struct_ivar_get(klass, id_keyword_init);
+    const struct struct_info *info = struct_info_of(klass);
+    return info ? info->keyword_init : Qnil;
 }
 
 VALUE
 rb_struct_s_members(VALUE klass)
 {
-    VALUE members = struct_ivar_get(klass, id_members);
+    Check_Type(klass, T_CLASS);
+    VALUE members = struct_s_members(klass);
 
     if (NIL_P(members)) {
         rb_raise(rb_eTypeError, "uninitialized struct");
-    }
-    if (!RB_TYPE_P(members, T_ARRAY)) {
-        rb_raise(rb_eTypeError, "corrupted struct");
     }
     return members;
 }
@@ -83,22 +107,22 @@ rb_struct_members(VALUE s)
 {
     VALUE members = rb_struct_s_members(rb_obj_class(s));
 
-    if (RSTRUCT_LEN(s) != RARRAY_LEN(members)) {
-        rb_raise(rb_eTypeError, "struct size differs (%ld required %ld given)",
-                 RARRAY_LEN(members), RSTRUCT_LEN(s));
+    if (RSTRUCT_LEN_RAW(s) != RARRAY_LEN(members)) {
+        rb_raise(rb_eTypeError, "struct size differs (%"PRIdLEN" required %"PRIdLEN" given)",
+                 RARRAY_LEN(members), RSTRUCT_LEN_RAW(s));
     }
     return members;
 }
 
-static long
-struct_member_pos_ideal(VALUE name, long mask)
+static rb_len_t
+struct_member_pos_ideal(VALUE name, rb_len_t mask)
 {
     /* (id & (mask/2)) * 2 */
     return (SYM2ID(name) >> (ID_SCOPE_SHIFT - 1)) & mask;
 }
 
-static long
-struct_member_pos_probe(long prev, long mask)
+static rb_len_t
+struct_member_pos_probe(rb_len_t prev, rb_len_t mask)
 {
     /* (((prev/2) * AREF_HASH_UNIT + 1) & (mask/2)) * 2 */
     return (prev * AREF_HASH_UNIT + 2) & mask;
@@ -108,13 +132,13 @@ static VALUE
 struct_set_members(VALUE klass, VALUE /* frozen hidden array */ members)
 {
     VALUE back;
-    const long members_length = RARRAY_LEN(members);
+    const rb_len_t members_length = RARRAY_LEN(members);
 
     if (members_length <= AREF_HASH_THRESHOLD) {
         back = members;
     }
     else {
-        long i, j, mask = 64;
+        rb_len_t i, j, mask = 64;
         VALUE name;
 
         while (mask < members_length * AREF_HASH_UNIT) mask *= 2;
@@ -139,8 +163,17 @@ struct_set_members(VALUE klass, VALUE /* frozen hidden array */ members)
         }
         OBJ_FREEZE(back);
     }
-    rb_ivar_set(klass, id_members, members);
-    rb_ivar_set(klass, id_back_members, back);
+    struct struct_info *info;
+    VALUE info_obj = TypedData_Make_Struct(0, struct struct_info, &struct_info_type, info);
+    RB_OBJ_WRITE(info_obj, &info->members, members);
+    RB_OBJ_WRITE(info_obj, &info->back_members, back);
+    info->keyword_init = Qnil;
+    /* Subclasses made in other Ractors inherit info_obj by pointer. keyword_init,
+     * the only later write, is always nil, true or false. */
+    if (!RB_OBJ_SHAREABLE_P(members)) RB_OBJ_SET_SHAREABLE(members);
+    if (!RB_OBJ_SHAREABLE_P(back)) RB_OBJ_SET_SHAREABLE(back);
+    RB_OBJ_SET_SHAREABLE(info_obj);
+    RCLASS_SET_STRUCT_INLINE_FIELD(klass, info_obj);
 
     return members;
 }
@@ -148,23 +181,21 @@ struct_set_members(VALUE klass, VALUE /* frozen hidden array */ members)
 static inline int
 struct_member_pos(VALUE s, VALUE name)
 {
-    VALUE back = struct_ivar_get(rb_obj_class(s), id_back_members);
-    long j, mask;
+    const struct struct_info *info = struct_info_of(rb_obj_class(s));
+    rb_len_t j, mask;
 
-    if (UNLIKELY(NIL_P(back))) {
+    if (UNLIKELY(!info)) {
         rb_raise(rb_eTypeError, "uninitialized struct");
     }
-    if (UNLIKELY(!RB_TYPE_P(back, T_ARRAY))) {
-        rb_raise(rb_eTypeError, "corrupted struct");
-    }
+    VALUE back = info->back_members;
 
     mask = RARRAY_LEN(back);
 
     if (mask <= AREF_HASH_THRESHOLD) {
-        if (UNLIKELY(RSTRUCT_LEN(s) != mask)) {
+        if (UNLIKELY(RSTRUCT_LEN_RAW(s) != mask)) {
             rb_raise(rb_eTypeError,
-                     "struct size differs (%ld required %ld given)",
-                     mask, RSTRUCT_LEN(s));
+                     "struct size differs (%"PRIdLEN" required %"PRIdLEN" given)",
+                     mask, RSTRUCT_LEN_RAW(s));
         }
         for (j = 0; j < mask; j++) {
             if (RARRAY_AREF(back, j) == name)
@@ -173,9 +204,9 @@ struct_member_pos(VALUE s, VALUE name)
         return -1;
     }
 
-    if (UNLIKELY(RSTRUCT_LEN(s) != FIX2INT(RARRAY_AREF(back, mask-1)))) {
-        rb_raise(rb_eTypeError, "struct size differs (%d required %ld given)",
-                 FIX2INT(RARRAY_AREF(back, mask-1)), RSTRUCT_LEN(s));
+    if (UNLIKELY(RSTRUCT_LEN_RAW(s) != FIX2INT(RARRAY_AREF(back, mask-1)))) {
+        rb_raise(rb_eTypeError, "struct size differs (%d required %"PRIdLEN" given)",
+                 FIX2INT(RARRAY_AREF(back, mask-1)), RSTRUCT_LEN_RAW(s));
     }
 
     mask -= 3;
@@ -193,13 +224,17 @@ struct_member_pos(VALUE s, VALUE name)
 }
 
 /*
+ *  :markup: markdown
+ *
  *  call-seq:
- *    StructClass::members -> array_of_symbols
+ *    <created_class>.members -> array_of_symbols
  *
- *  Returns the member names of the Struct descendant as an array:
+ *  Returns an array of the symbol member names in the created class:
  *
- *     Customer = Struct.new(:name, :address, :zip)
- *     Customer.members # => [:name, :address, :zip]
+ *  ```
+ *  Point = Struct.new(:x, :y)
+ *  Point.members # => [:x, :y]
+ *  ```
  *
  */
 
@@ -212,15 +247,19 @@ rb_struct_s_members_m(VALUE klass)
 }
 
 /*
+ *  :markup: markdown
+ *
  *  call-seq:
  *    members -> array_of_symbols
  *
- *  Returns the member names from +self+ as an array:
+ *  Returns an array of the symbol member names in an instance of the created class:
  *
- *     Customer = Struct.new(:name, :address, :zip)
- *     Customer.new.members # => [:name, :address, :zip]
+ *  ```
+ *  Point = Struct.new(:x, :y)
+ *  point = Point.new(2, 3) # => #<struct Point x=2, y=3>
+ *  point.members           # => [:x, :y]
+ *  ```
  *
- *  Related: #to_a.
  */
 
 static VALUE
@@ -235,7 +274,7 @@ rb_struct_getmember(VALUE obj, ID id)
     VALUE slot = ID2SYM(id);
     int i = struct_member_pos(obj, slot);
     if (i != -1) {
-        return RSTRUCT_GET(obj, i);
+        return RSTRUCT_GET_RAW(obj, i);
     }
     rb_name_err_raise("'%1$s' is not a struct member", obj, ID2SYM(id));
 
@@ -251,30 +290,9 @@ rb_struct_modify(VALUE s)
 static VALUE
 anonymous_struct(VALUE klass)
 {
-    VALUE nstr;
-
-    nstr = rb_class_new(klass);
+    VALUE nstr = rb_class_new_with_struct_inline_field(klass);
     rb_make_metaclass(nstr, RBASIC(klass)->klass);
-    rb_class_inherited(klass, nstr);
     return nstr;
-}
-
-static VALUE
-new_struct(VALUE name, VALUE super)
-{
-    /* old style: should we warn? */
-    ID id;
-    name = rb_str_to_str(name);
-    if (!rb_is_const_name(name)) {
-        rb_name_err_raise("identifier %1$s needs to be constant",
-                          super, name);
-    }
-    id = rb_to_id(name);
-    if (rb_const_defined_at(super, id)) {
-        rb_warn("redefining constant %"PRIsVALUE"::%"PRIsVALUE, super, name);
-        rb_mod_remove_const(super, ID2SYM(id));
-    }
-    return rb_define_class_id_under_no_pin(super, id, super);
 }
 
 NORETURN(static void invalid_struct_pos(VALUE s, VALUE idx));
@@ -283,6 +301,12 @@ static void
 define_aref_method(VALUE nstr, VALUE name, VALUE off)
 {
     rb_add_method_optimized(nstr, SYM2ID(name), OPTIMIZED_METHOD_TYPE_STRUCT_AREF, FIX2UINT(off), METHOD_VISI_PUBLIC);
+}
+
+void
+rb_struct_define_aref_method(VALUE nstr, ID name, unsigned int off)
+{
+    rb_add_method_optimized(nstr, name, OPTIMIZED_METHOD_TYPE_STRUCT_AREF, off, METHOD_VISI_PUBLIC);
 }
 
 static void
@@ -301,6 +325,18 @@ rb_struct_s_inspect(VALUE klass)
     return inspect;
 }
 
+static VALUE rb_data_initialize_m(int argc, const VALUE *argv, VALUE self);
+
+// Given every member, Data#initialize can only store them and freeze the
+// instance: it raises nothing and calls no Ruby code. So when initialize is
+// that method, the members can be stored without calling it.
+static bool
+data_initialize_default_p(VALUE klass)
+{
+    const rb_callable_method_entry_t *cme = rb_callable_method_entry(klass, idInitialize);
+    return cme && METHOD_ENTRY_CFUNC_EQL_P(cme, rb_data_initialize_m);
+}
+
 static VALUE
 rb_data_s_new(int argc, const VALUE *argv, VALUE klass)
 {
@@ -311,12 +347,20 @@ rb_data_s_new(int argc, const VALUE *argv, VALUE klass)
         return rb_class_new_instance_pass_kw(argc, argv, klass);
     }
     else {
-        VALUE members = struct_ivar_get(klass, id_members);
+        VALUE members = struct_s_members(klass);
         int num_members = RARRAY_LENINT(members);
 
         rb_check_arity(argc, 0, num_members);
-        VALUE arg_hash = rb_hash_new_with_size(argc);
-        for (long i=0; i<argc; i++) {
+        if (argc == num_members && data_initialize_default_p(klass)) {
+            VALUE self = rb_obj_alloc(klass);
+            for (rb_len_t i=0; i<argc; i++) {
+                RSTRUCT_SET_RAW(self, i, argv[i]);
+            }
+            OBJ_FREEZE(self);
+            return self;
+        }
+        VALUE arg_hash = rb_hash_new_capa(argc);
+        for (rb_len_t i=0; i<argc; i++) {
             VALUE k = rb_ary_entry(members, i), v = argv[i];
             rb_hash_aset(arg_hash, k, v);
         }
@@ -327,19 +371,29 @@ rb_data_s_new(int argc, const VALUE *argv, VALUE klass)
 #if 0 /* for RDoc */
 
 /*
- * call-seq:
- *   StructClass::keyword_init? -> true or falsy value
+ * :markup: markdown
  *
- * Returns +true+ if the class was initialized with <tt>keyword_init: true</tt>.
- * Otherwise returns +nil+ or +false+.
+ * call-seq:
+ *   <created_class>.keyword_init? -> nil, true, or false
+ *
+ * Returns the setting for keyword initialization in the created class.
+ * See section "Keyword and Positional Arguments" in ::new.
+ *
+ * The returned value is:
+ *
+ * - `nil` if the setting was given as `nil` (the default).
+ * - `false` if the setting was given as `false`.
+ * - `true` otherwise.
  *
  * Examples:
- *   Foo = Struct.new(:a)
- *   Foo.keyword_init? # => nil
- *   Bar = Struct.new(:a, keyword_init: true)
- *   Bar.keyword_init? # => true
- *   Baz = Struct.new(:a, keyword_init: false)
- *   Baz.keyword_init? # => false
+ *
+ * ```
+ * Struct.new(:x).keyword_init?                      # => nil
+ * Struct.new(:x, keyword_init: true).keyword_init?  # => true
+ * Struct.new(:x, keyword_init: false).keyword_init? # => false
+ * Struct.new(:x, keyword_init: 1).keyword_init?     # => true
+ * ```
+ *
  */
 static VALUE
 rb_struct_s_keyword_init_p(VALUE obj)
@@ -352,7 +406,7 @@ rb_struct_s_keyword_init_p(VALUE obj)
 static VALUE
 setup_struct(VALUE nstr, VALUE members)
 {
-    long i, len;
+    rb_len_t i, len;
 
     members = struct_set_members(nstr, members);
 
@@ -367,7 +421,7 @@ setup_struct(VALUE nstr, VALUE members)
     for (i=0; i< len; i++) {
         VALUE sym = RARRAY_AREF(members, i);
         ID id = SYM2ID(sym);
-        VALUE off = LONG2NUM(i);
+        VALUE off = LEN2NUM(i);
 
         define_aref_method(nstr, sym, off);
         define_aset_method(nstr, ID2SYM(rb_id_attrset(id)), off);
@@ -379,7 +433,7 @@ setup_struct(VALUE nstr, VALUE members)
 static VALUE
 setup_data(VALUE subclass, VALUE members)
 {
-    long i, len;
+    rb_len_t i, len;
 
     members = struct_set_members(subclass, members);
 
@@ -394,7 +448,7 @@ setup_data(VALUE subclass, VALUE members)
     len = RARRAY_LEN(members);
     for (i=0; i< len; i++) {
         VALUE sym = RARRAY_AREF(members, i);
-        VALUE off = LONG2NUM(i);
+        VALUE off = LEN2NUM(i);
 
         define_aref_method(subclass, sym, off);
     }
@@ -427,23 +481,32 @@ struct_make_members_list(va_list ar)
     return ary;
 }
 
+static void
+struct_register_under(VALUE outer, VALUE name, VALUE klass)
+{
+    if (!outer) outer = rb_cObject;
+
+    name = rb_str_to_str(name);
+
+    if (!rb_is_const_name(name)) {
+        rb_name_err_raise("identifier %1$s needs to be constant",
+                          outer, name);
+    }
+
+    ID id = rb_to_id(name);
+    if (rb_const_defined_at(outer, id)) {
+        rb_warn("redefining constant %"PRIsVALUE"::%"PRIsVALUE, outer, name);
+        rb_mod_remove_const(outer, ID2SYM(id));
+    }
+
+    rb_set_class_path_string(klass, outer, name);
+    rb_const_set(outer, id, klass);
+}
+
 static VALUE
 struct_define_without_accessor(VALUE outer, const char *class_name, VALUE super, rb_alloc_func_t alloc, VALUE members)
 {
-    VALUE klass;
-
-    if (class_name) {
-        if (outer) {
-            klass = rb_define_class_under(outer, class_name, super);
-        }
-        else {
-            klass = rb_define_class(class_name, super);
-        }
-    }
-    else {
-        klass = anonymous_struct(super);
-    }
-
+    VALUE klass = anonymous_struct(super);
     struct_set_members(klass, members);
 
     if (alloc) {
@@ -452,6 +515,14 @@ struct_define_without_accessor(VALUE outer, const char *class_name, VALUE super,
     else {
         rb_define_alloc_func(klass, struct_alloc);
     }
+
+    if (class_name) {
+        VALUE name = rb_enc_interned_str_cstr(class_name, rb_usascii_encoding());
+        struct_register_under(outer, name, klass);
+        rb_vm_register_global_object(klass);
+    }
+
+    rb_class_inherited(super, klass);
 
     return klass;
 }
@@ -483,168 +554,255 @@ rb_struct_define_without_accessor(const char *class_name, VALUE super, rb_alloc_
 }
 
 VALUE
-rb_struct_define(const char *name, ...)
+rb_struct_define(const char *class_name, ...)
 {
     va_list ar;
-    VALUE st, ary;
 
-    va_start(ar, name);
-    ary = struct_make_members_list(ar);
+    va_start(ar, class_name);
+    VALUE ary = struct_make_members_list(ar);
     va_end(ar);
 
-    if (!name) {
-        st = anonymous_struct(rb_cStruct);
+    VALUE klass = anonymous_struct(rb_cStruct);
+    setup_struct(klass, ary);
+
+    if (class_name) {
+        VALUE name = rb_enc_interned_str_cstr(class_name, rb_usascii_encoding());
+        struct_register_under(rb_cStruct, name, klass);
+        rb_vm_register_global_object(klass);
     }
-    else {
-        st = new_struct(rb_str_new2(name), rb_cStruct);
-        rb_vm_register_global_object(st);
-    }
-    return setup_struct(st, ary);
+
+    rb_class_inherited(rb_cStruct, klass);
+
+    return klass;
 }
 
 VALUE
-rb_struct_define_under(VALUE outer, const char *name, ...)
+rb_struct_define_under(VALUE outer, const char *class_name, ...)
 {
     va_list ar;
     VALUE ary;
 
-    va_start(ar, name);
+    va_start(ar, class_name);
     ary = struct_make_members_list(ar);
     va_end(ar);
 
-    return setup_struct(rb_define_class_id_under(outer, rb_intern(name), rb_cStruct), ary);
+    VALUE klass = anonymous_struct(rb_cStruct);
+    setup_struct(klass, ary);
+
+    VALUE name = rb_enc_interned_str_cstr(class_name, rb_usascii_encoding());
+    struct_register_under(outer, name, klass);
+    rb_vm_register_global_object(klass);
+
+    rb_class_inherited(rb_cStruct, klass);
+
+    return klass;
 }
 
 /*
+ *  :markup: markdown
+ *
  *  call-seq:
- *    Struct.new(*member_names, keyword_init: nil){|Struct_subclass| ... } -> Struct_subclass
- *    Struct.new(class_name, *member_names, keyword_init: nil){|Struct_subclass| ... } -> Struct_subclass
- *    Struct_subclass.new(*member_names) -> Struct_subclass_instance
- *    Struct_subclass.new(**member_names) -> Struct_subclass_instance
+ *    Struct::new(class_name, *members, keyword_init: nil) -> named_class
+ *    Struct::new(class_name, *members, keyword_init: nil) {|new_class| ... } -> named_class
+ *    Struct::new(*members, keyword_init: nil) -> anonymous_class
+ *    Struct::new(*members, keyword_init: nil) {|new_class| ... } -> anonymous_class
+ *    new_class::new(*members) -> instance_of_new_class
  *
- *  <tt>Struct.new</tt> returns a new subclass of +Struct+.  The new subclass:
+ *  Each of the first two forms above calls \Struct::new
+ *  and returns a new named class that is nested in class \Struct.
  *
- *  - May be anonymous, or may have the name given by +class_name+.
- *  - May have members as given by +member_names+.
- *  - May have initialization via ordinary arguments, or via keyword arguments
+ *  Each of the next two forms calls \Struct::new
+ *  and returns a new anonymous class in the current namespace
+ *  (not nested in class \Struct).
  *
- *  The new subclass has its own method <tt>::new</tt>; thus:
+ *  The last form is quite different;
+ *  it calls method `\\::new` on a class that was returned by \Struct::new,
+ *  and returns a new instance of that class.
+ *  See [Instantiating the Created Class](rdoc-ref:Struct@Instantiating+the+Created+Class)
  *
- *    Foo = Struct.new('Foo', :foo, :bar) # => Struct::Foo
- *    f = Foo.new(0, 1)                   # => #<struct Struct::Foo foo=0, bar=1>
+ *  **Named \Class**
  *
- *  <b>Class Name</b>
+ *  To create a named class, call \Struct.new with string argument `class_name`;
+ *  the method returns a new class that is nested in class \Struct;
+ *  this usage adds nothing to the current namespace:
  *
- *  With string argument +class_name+,
- *  returns a new subclass of +Struct+ named <tt>Struct::<em>class_name</em></tt>:
+ *  ```
+ *  Struct.new('Point', :x, :y) # => Struct::Point
+ *  Struct::Point.new(2, 3)     # => #<struct Struct::Point x=2, y=3>
+ *  ```
  *
- *    Foo = Struct.new('Foo', :foo, :bar) # => Struct::Foo
- *    Foo.name                            # => "Struct::Foo"
- *    Foo.superclass                      # => Struct
+ *  **\Class with Members**
  *
- *  Without string argument +class_name+,
- *  returns a new anonymous subclass of +Struct+:
+ *  To create a class with members, call \Struct.new
+ *  with one or more symbol or string arguments `members`;
+ *  the method returns a new class that has added setter and getter methods
+ *  corresponding to the given `members`:
  *
- *    Struct.new(:foo, :bar).name # => nil
+ *  ```
+ *  # Anonymous class.
+ *  Point = Struct.new(:x, :y)      # => Point
+ *  origin = Point.new(0, 0)        # => #<struct Point x=0, y=0>
+ *  origin.x                        # => 0
+ *  origin.y                        # => 0
+ *  point = Point.new(2, 3)         # => #<struct Point x=2, y=3>
+ *  point.x = 4
+ *  point.y = 5
+ *  point                           # => #<struct Point x=4, y=5>
+ *  # Named class.
+ *  Struct.new('Point', :x, :y)     # => Struct::Point
+    point = Struct::Point.new(2, 3) # => #<struct Struct::Point x=2, y=3>
+ *  ```
  *
- *  <b>Block</b>
+ *  **Keyword And Positional Arguments**
  *
- *  With a block given, the created subclass is yielded to the block:
+ *  With keyword `keyword_init` given as `nil` (the default),
+ *  the constructor method in the created class
+ *  may take either positional or keyword arguments:
  *
- *    Customer = Struct.new('Customer', :name, :address) do |new_class|
- *      p "The new subclass is #{new_class}"
- *      def greeting
- *        "Hello #{name} at #{address}"
- *      end
- *    end           # => Struct::Customer
- *    dave = Customer.new('Dave', '123 Main')
- *    dave # =>     #<struct Struct::Customer name="Dave", address="123 Main">
- *    dave.greeting # => "Hello Dave at 123 Main"
+ *  ```
+ *  Point = Struct.new(:x, :y)
+ *  Point.new(2, 3)    # => #<struct Point x=2, y=3>
+ *  Point.new(y: 3, x: 2)    # => #<struct Point x=2, y=3>
+ *  ```
  *
- *  Output, from <tt>Struct.new</tt>:
+ *  With keyword `keyword_init` given as `true`,
+ *  the constructor may take only keyword arguments:
  *
- *    "The new subclass is Struct::Customer"
+ *  ```
+ *  Point = Struct.new(:x, :y, keyword_init: true)
+ *  Point.new(y: 3, x: 2) # => #<struct Point x=2, y=3>
+ *  Point.new(2, 3)       # Raises ArgumentError.
+ *  ```
  *
- *  <b>Member Names</b>
+ *  With keyword `keyword_init` given as `false`,
+ *  the constructor may take only positional arguments:
  *
- *  Symbol arguments +member_names+
- *  determines the members of the new subclass:
+ *  ```
+ *  Point = Struct.new(:x, :y, keyword_init: false)
+ *  Point.new(2, 3)       # => #<struct Point x=2, y=3>
+ *  Point.new(y: 3, x: 2) # => #<struct Point x={y: 3, x: 2}, y=nil>  # Oops!
+ *  ```
  *
- *    Struct.new(:foo, :bar).members        # => [:foo, :bar]
- *    Struct.new('Foo', :foo, :bar).members # => [:foo, :bar]
+ *  **Anonymous \Class**
  *
- *  The new subclass has instance methods corresponding to +member_names+:
+ *  It may be convenient to create an anonymous class
+ *  and assign it to a constant in the current namespace.
  *
- *    Foo = Struct.new('Foo', :foo, :bar)
- *    Foo.instance_methods(false) # => [:foo, :bar, :foo=, :bar=]
- *    f = Foo.new                 # => #<struct Struct::Foo foo=nil, bar=nil>
- *    f.foo                       # => nil
- *    f.foo = 0                   # => 0
- *    f.bar                       # => nil
- *    f.bar = 1                   # => 1
- *    f                           # => #<struct Struct::Foo foo=0, bar=1>
+ *  The created class is in the current namespace (not nested in class \Struct):
+ *  this usage adds nothing to the \Struct namespace.
  *
- *  <b>Singleton Methods</b>
+ *  ```
+ *  Point = Struct.new(:x, :y) # => Point
+ *  point = Point.new(2, 3)    # => #<struct Point x=2, y=3>
+ *  Object::Point              # => Point           # In the current namespace.
+ *  Struct::Point              # Raises NameError.  # Not nested in Struct.
+ *  ```
  *
- *  A subclass returned by Struct.new has these singleton methods:
+ *  **Memberless \Class**
  *
- *  - Method <tt>::new </tt> creates an instance of the subclass:
+ *  A memberless class is created with no members.
+ *  It provides a lightweight way to create objects that have a class identity
+ *  and can be distinguished from other objects,
+ *  but carry no automatically defined data.
  *
- *      Foo.new          # => #<struct Struct::Foo foo=nil, bar=nil>
- *      Foo.new(0)       # => #<struct Struct::Foo foo=0, bar=nil>
- *      Foo.new(0, 1)    # => #<struct Struct::Foo foo=0, bar=1>
- *      Foo.new(0, 1, 2) # Raises ArgumentError: struct size differs
+ *  Its uses include:
  *
- *      # Initialization with keyword arguments:
- *      Foo.new(foo: 0)         # => #<struct Struct::Foo foo=0, bar=nil>
- *      Foo.new(foo: 0, bar: 1) # => #<struct Struct::Foo foo=0, bar=1>
- *      Foo.new(foo: 0, bar: 1, baz: 2)
- *      # Raises ArgumentError: unknown keywords: baz
+ *  - Sentinel objects: Represent special values
+ *    distinct from `nil`, `false`, or ordinary objects.
+ *  - Unique markers: Provide recognizable objects
+ *    for signaling special conditions or states.
+ *  - Type identification: Provide distinct classes
+ *    for grouping or identifying related objects.
  *
- *  - Method <tt>:inspect</tt> returns a string representation of the subclass:
+ *  For example:
  *
- *      Foo.inspect
- *      # => "Struct::Foo"
+ *  ```
+ *  Sentinel = Struct.new
+ *  MISSING = Sentinel.new
+ *  ```
  *
- *  - Method <tt>::members</tt> returns an array of the member names:
+ *  Unlike a plain `Object.new`, the instance has a dedicated class,
+ *  which can be useful when checking its type or defining behavior
+ *  specific to the sentinel.
  *
- *      Foo.members # => [:foo, :bar]
+ *  **Creating with a Block**
  *
- *  <b>Keyword Argument</b>
+ *  \Method \Struct.new may be called with a block.
  *
- *  By default, the arguments for initializing an instance of the new subclass
- *  can be both positional and keyword arguments.
+ *  The block is called with the created class, and returns that class.
+ *  The block runs in the context of the created class,
+ *  which means that within the block, `self` refers to the created class.
  *
- *  Optional keyword argument <tt>keyword_init:</tt> allows to force only one
- *  type of arguments to be accepted:
+ *  ```
+ *  # Named class.
+ *  Struct.new('Point', :x, :y) {|new_class| p new_class; p self } # => Struct::Point
+ *  ```
  *
- *    KeywordsOnly = Struct.new(:foo, :bar, keyword_init: true)
- *    KeywordsOnly.new(bar: 1, foo: 0)
- *    # => #<struct KeywordsOnly foo=0, bar=1>
- *    KeywordsOnly.new(0, 1)
- *    # Raises ArgumentError: wrong number of arguments
+ *  Output:
  *
- *    PositionalOnly = Struct.new(:foo, :bar, keyword_init: false)
- *    PositionalOnly.new(0, 1)
- *    # => #<struct PositionalOnly foo=0, bar=1>
- *    PositionalOnly.new(bar: 1, foo: 0)
- *    # => #<struct PositionalOnly foo={:foo=>1, :bar=>2}, bar=nil>
- *    # Note that no error is raised, but arguments treated as one hash value
+ *  ```
+ *  Struct::Point
+ *  Struct::Point
+ *  ```
  *
- *    # Same as not providing keyword_init:
- *    Any = Struct.new(:foo, :bar, keyword_init: nil)
- *    Any.new(foo: 1, bar: 2)
- *    # => #<struct Any foo=1, bar=2>
- *    Any.new(1, 2)
- *    # => #<struct Any foo=1, bar=2>
+ *  ```
+ *  # Anonymous class.
+ *  Point = Struct.new(:x, :y) {|new_class| p new_class; p self } # => Point
+ *  ```
+ *
+ *  Output:
+ *
+ *  ```
+ *  #<Class:0x0000027e6b8049e0>
+ *  #<Class:0x0000027e6b8049e0>
+ *  ```
+ *
+ *  The block may define methods for the new class:
+ *
+ *  ```
+ *  Point = Struct.new(:x, :y) do
+ *
+ *    def origin?
+ *      self == self.class.origin
+ *    end
+ *
+ *    def self.origin
+ *      new(0, 0)
+ *    end
+ *
+ *    def distance
+ *      Math.hypot(x, y)
+ *    end
+ *
+ *    def radians
+ *      Math.atan2(y, x)
+ *    end
+ *
+ *    def degrees
+ *      radians * 180.0 / Math::PI
+ *    end
+ *
+ *  end # => Point
+ *
+ *  Point.origin             # => #<struct Point x=0, y=0>
+ *  point = Point.new(0, 0)  # => #<struct Point x=0, y=0>
+ *  point.origin?            # => true
+ *  point.distance           # => 0.0
+ *  point = Point.new(3, 4)  # => #<struct Point x=3, y=4>
+ *  point.origin?            # => false
+ *  point.distance           # => 5.0
+ *  point = Point.new(0, -5) # => #<struct Point x=0, y=-5>
+ *  point.distance           # => 5.0
+ *  point.radians            # => -1.5707963267948966
+ *  point.degrees            # => -90.0
+ *  ```
+ *
  */
 
 static VALUE
-rb_struct_s_def(int argc, VALUE *argv, VALUE klass)
+rb_struct_s_def(int argc, VALUE *argv, VALUE super)
 {
-    VALUE name = Qnil, rest, keyword_init = Qnil;
-    long i;
-    VALUE st;
+    VALUE name = Qnil, keyword_init = Qnil;
     VALUE opt;
 
     argc = rb_scan_args(argc, argv, "0*:", NULL, &opt);
@@ -669,9 +827,9 @@ rb_struct_s_def(int argc, VALUE *argv, VALUE klass)
         }
     }
 
-    rest = rb_ident_hash_new();
+    VALUE rest = rb_ident_hash_new();
     RBASIC_CLEAR_CLASS(rest);
-    for (i=0; i<argc; i++) {
+    for (int i = 0; i < argc; i++) {
         VALUE mem = rb_to_symbol(argv[i]);
         if (rb_is_attrset_sym(mem)) {
             rb_raise(rb_eArgError, "invalid struct member: %"PRIsVALUE, mem);
@@ -684,30 +842,41 @@ rb_struct_s_def(int argc, VALUE *argv, VALUE klass)
     rest = rb_hash_keys(rest);
     RBASIC_CLEAR_CLASS(rest);
     OBJ_FREEZE(rest);
-    if (NIL_P(name)) {
-        st = anonymous_struct(klass);
-    }
-    else {
-        st = new_struct(name, klass);
-    }
-    setup_struct(st, rest);
-    rb_ivar_set(st, id_keyword_init, keyword_init);
-    if (rb_block_given_p()) {
-        rb_mod_module_eval(0, 0, st);
+
+    VALUE klass = anonymous_struct(super);
+    setup_struct(klass, rest);
+    VALUE info_obj = RCLASS_STRUCT_INLINE_FIELD(klass);
+    struct struct_info *info = RTYPEDDATA_GET_DATA(info_obj);
+    RB_OBJ_WRITE(info_obj, &info->keyword_init, keyword_init);
+
+    if (!NIL_P(name)) {
+        struct_register_under(super, rb_str_to_str(name), klass);
     }
 
-    return st;
+    rb_class_inherited(super, klass);
+
+    if (rb_block_given_p()) {
+        rb_mod_module_eval(0, 0, klass);
+    }
+
+    return klass;
 }
 
-static long
+static rb_len_t
 num_members(VALUE klass)
 {
     VALUE members;
-    members = struct_ivar_get(klass, id_members);
+    members = struct_s_members(klass);
     if (!RB_TYPE_P(members, T_ARRAY)) {
-        rb_raise(rb_eTypeError, "broken members");
+        rb_bug("broken members"); /* should never happen */
     }
     return RARRAY_LEN(members);
+}
+
+rb_len_t
+rb_zjit_struct_num_members(VALUE klass)
+{
+    return num_members(klass);
 }
 
 /*
@@ -716,25 +885,36 @@ num_members(VALUE klass)
 struct struct_hash_set_arg {
     VALUE self;
     VALUE unknown_keywords;
+    bool *found; // Data#initialize: which members were given
+    rb_len_t missing_count;
 };
 
-static int rb_struct_pos(VALUE s, VALUE *name);
+static int rb_struct_pos(VALUE s, VALUE *name, bool name_only);
+static VALUE deconstruct_keys(VALUE s, VALUE keys, bool name_only);
+static int rb_struct_pos(VALUE s, VALUE *name, bool name_only);
 
 static int
-struct_hash_set_i(VALUE key, VALUE val, VALUE arg)
+struct_hash_aset(VALUE key, VALUE val, struct struct_hash_set_arg *args, bool name_only)
 {
-    struct struct_hash_set_arg *args = (struct struct_hash_set_arg *)arg;
-    int i = rb_struct_pos(args->self, &key);
+    int i = rb_struct_pos(args->self, &key, name_only);
     if (i < 0) {
-        if (NIL_P(args->unknown_keywords)) {
+        if (!args->unknown_keywords) {
             args->unknown_keywords = rb_ary_new();
         }
         rb_ary_push(args->unknown_keywords, key);
     }
     else {
         rb_struct_modify(args->self);
-        RSTRUCT_SET(args->self, i, val);
+        RSTRUCT_SET_RAW(args->self, i, val);
     }
+    return i;
+}
+
+static int
+struct_hash_set_i(VALUE key, VALUE val, VALUE arg)
+{
+    struct struct_hash_set_arg *args = (struct struct_hash_set_arg *)arg;
+    struct_hash_aset(key, val, args, false);
     return ST_CONTINUE;
 }
 
@@ -743,7 +923,7 @@ rb_struct_initialize_m(int argc, const VALUE *argv, VALUE self)
 {
     VALUE klass = rb_obj_class(self);
     rb_struct_modify(self);
-    long n = num_members(klass);
+    rb_len_t n = RSTRUCT_LEN_RAW(self);
     if (argc == 0) {
         rb_mem_clear((VALUE *)RSTRUCT_CONST_PTR(self), n);
         return Qnil;
@@ -767,22 +947,22 @@ rb_struct_initialize_m(int argc, const VALUE *argv, VALUE self)
         break;
     }
     if (keyword_init) {
-        struct struct_hash_set_arg arg;
+        struct struct_hash_set_arg arg = {
+            .self = self,
+        };
         rb_mem_clear((VALUE *)RSTRUCT_CONST_PTR(self), n);
-        arg.self = self;
-        arg.unknown_keywords = Qnil;
         rb_hash_foreach(argv[0], struct_hash_set_i, (VALUE)&arg);
-        if (arg.unknown_keywords != Qnil) {
-            rb_raise(rb_eArgError, "unknown keywords: %s",
-                     RSTRING_PTR(rb_ary_join(arg.unknown_keywords, rb_str_new2(", "))));
+        if (UNLIKELY(arg.unknown_keywords)) {
+            rb_raise(rb_eArgError, "unknown keywords: %"PRIsVALUE,
+                     rb_ary_join(arg.unknown_keywords, rb_str_new2(", ")));
         }
     }
     else {
         if (n < argc) {
             rb_raise(rb_eArgError, "struct size differs");
         }
-        for (long i=0; i<argc; i++) {
-            RSTRUCT_SET(self, i, argv[i]);
+        for (rb_len_t i=0; i<argc; i++) {
+            RSTRUCT_SET_RAW(self, i, argv[i]);
         }
         if (n > argc) {
             rb_mem_clear((VALUE *)RSTRUCT_CONST_PTR(self)+argc, n-argc);
@@ -806,44 +986,70 @@ struct_heap_alloc(VALUE st, size_t len)
     return ALLOC_N(VALUE, len);
 }
 
+STATIC_ASSERT(robject_rstruct_fields_offset, offsetof(struct RObject, as.extended) == offsetof(struct RStruct, fields_obj));
+
+static inline bool
+struct_embedded_p(rb_len_t n)
+{
+    size_t embedded_size = offsetof(struct RStruct, as.ary) + (sizeof(VALUE) * n);
+    const rb_len_t embed_len_max = RSTRUCT_EMBED_LEN_MASK >> RSTRUCT_EMBED_LEN_SHIFT;
+    return n > 0 && n <= embed_len_max && rb_gc_size_allocatable_p(embedded_size);
+}
+
+bool
+rb_zjit_struct_embedded_p(rb_len_t num_members)
+{
+    return struct_embedded_p(num_members);
+}
+
 static VALUE
 struct_alloc(VALUE klass)
 {
-    long n = num_members(klass);
+    rb_len_t n = num_members(klass);
     size_t embedded_size = offsetof(struct RStruct, as.ary) + (sizeof(VALUE) * n);
-    if (RCLASS_MAX_IV_COUNT(klass) > 0) {
-        embedded_size += sizeof(VALUE);
-    }
+    VALUE flags = T_STRUCT;
 
-    VALUE flags = T_STRUCT | (RGENGC_WB_PROTECTED_STRUCT ? FL_WB_PROTECTED : 0);
-
-    if (n > 0 && rb_gc_size_allocatable_p(embedded_size)) {
+    if (struct_embedded_p(n)) {
         flags |= n << RSTRUCT_EMBED_LEN_SHIFT;
 
-        NEWOBJ_OF(st, struct RStruct, klass, flags, embedded_size, 0);
-        if (RCLASS_MAX_IV_COUNT(klass) == 0 && embedded_size == rb_gc_obj_slot_size((VALUE)st)) {
-            FL_SET_RAW((VALUE)st, RSTRUCT_GEN_FIELDS);
-        }
-        else {
-            RSTRUCT_SET_FIELDS_OBJ((VALUE)st, 0);
-        }
-        rb_mem_clear((VALUE *)st->as.ary, n);
+        VALUE st = rb_newobj(GET_EC(), klass, flags, ROOT_SHAPE_ID | SHAPE_ID_LAYOUT_EXTENDED, true, embedded_size);
+        RSTRUCT_SET_FIELDS_OBJ(st, 0);
+        rb_mem_clear((VALUE *)RSTRUCT(st)->as.ary, n);
 
-        return (VALUE)st;
+        return st;
     }
     else {
-        NEWOBJ_OF(st, struct RStruct, klass, flags, sizeof(struct RStruct), 0);
+        VALUE obj = rb_newobj(GET_EC(), klass, flags, ROOT_SHAPE_ID | SHAPE_ID_LAYOUT_EXTENDED, true, sizeof(struct RStruct));
+        struct RStruct *st = RSTRUCT(obj);
 
+        st->fields_obj = 0;
         st->as.heap.ptr = NULL;
-        st->as.heap.fields_obj = 0;
         st->as.heap.len = 0;
 
         st->as.heap.ptr = struct_heap_alloc((VALUE)st, n);
         rb_mem_clear((VALUE *)st->as.heap.ptr, n);
         st->as.heap.len = n;
 
-        return (VALUE)st;
+        return obj;
     }
+}
+
+// Whether `klass` allocates its instances with struct_alloc.
+bool
+rb_zjit_class_has_struct_allocator(VALUE klass)
+{
+    return rb_get_alloc_func(klass) == struct_alloc;
+}
+
+// The ID of the `index`th member of the Struct class `klass`. `index` must be in bounds
+// according to rb_zjit_struct_num_members().
+ID
+rb_zjit_struct_member_id(VALUE klass, rb_len_t index)
+{
+    VALUE members = struct_s_members(klass);
+    RUBY_ASSERT(RB_TYPE_P(members, T_ARRAY));
+    RUBY_ASSERT(index >= 0 && index < RARRAY_LEN(members));
+    return SYM2ID(RARRAY_AREF(members, index));
 }
 
 VALUE
@@ -859,7 +1065,7 @@ rb_struct_new(VALUE klass, ...)
     int size, i;
     va_list args;
 
-    size = rb_long2int(num_members(klass));
+    size = rb_len2int(num_members(klass));
     if (size > numberof(tmpargs)) {
         tmpargs[0] = rb_ary_hidden_new(size);
         mem = RARRAY_PTR(tmpargs[0]);
@@ -904,11 +1110,11 @@ struct_enum_size(VALUE s, VALUE args, VALUE eobj)
 static VALUE
 rb_struct_each(VALUE s)
 {
-    long i;
+    rb_len_t i;
 
     RETURN_SIZED_ENUMERATOR(s, 0, 0, struct_enum_size);
-    for (i=0; i<RSTRUCT_LEN(s); i++) {
-        rb_yield(RSTRUCT_GET(s, i));
+    for (i=0; i<RSTRUCT_LEN_RAW(s); i++) {
+        rb_yield(RSTRUCT_GET_RAW(s, i));
     }
     return s;
 }
@@ -940,21 +1146,21 @@ static VALUE
 rb_struct_each_pair(VALUE s)
 {
     VALUE members;
-    long i;
+    rb_len_t i;
 
     RETURN_SIZED_ENUMERATOR(s, 0, 0, struct_enum_size);
     members = rb_struct_members(s);
     if (rb_block_pair_yield_optimizable()) {
-        for (i=0; i<RSTRUCT_LEN(s); i++) {
+        for (i=0; i<RSTRUCT_LEN_RAW(s); i++) {
             VALUE key = rb_ary_entry(members, i);
-            VALUE value = RSTRUCT_GET(s, i);
+            VALUE value = RSTRUCT_GET_RAW(s, i);
             rb_yield_values(2, key, value);
         }
     }
     else {
-        for (i=0; i<RSTRUCT_LEN(s); i++) {
+        for (i=0; i<RSTRUCT_LEN_RAW(s); i++) {
             VALUE key = rb_ary_entry(members, i);
-            VALUE value = RSTRUCT_GET(s, i);
+            VALUE value = RSTRUCT_GET_RAW(s, i);
             rb_yield(rb_assoc_new(key, value));
         }
     }
@@ -967,10 +1173,11 @@ inspect_struct(VALUE s, VALUE prefix, int recur)
     VALUE cname = rb_class_path(rb_obj_class(s));
     VALUE members;
     VALUE str = prefix;
-    long i, len;
+    rb_len_t i, len;
     char first = RSTRING_PTR(cname)[0];
 
     if (recur || first != '#') {
+        rb_str_cat2(str, " ");
         rb_str_append(str, cname);
     }
     if (recur) {
@@ -978,7 +1185,7 @@ inspect_struct(VALUE s, VALUE prefix, int recur)
     }
 
     members = rb_struct_members(s);
-    len = RSTRUCT_LEN(s);
+    len = RSTRUCT_LEN_RAW(s);
 
     for (i=0; i<len; i++) {
         VALUE slot;
@@ -987,19 +1194,19 @@ inspect_struct(VALUE s, VALUE prefix, int recur)
         if (i > 0) {
             rb_str_cat2(str, ", ");
         }
-        else if (first != '#') {
+        else {
             rb_str_cat2(str, " ");
         }
         slot = RARRAY_AREF(members, i);
         id = SYM2ID(slot);
         if (rb_is_local_id(id) || rb_is_const_id(id)) {
-            rb_str_append(str, rb_id2str(id));
+            rb_str_append(str, rb_sym2str(slot));
         }
         else {
             rb_str_append(str, rb_inspect(slot));
         }
         rb_str_cat2(str, "=");
-        rb_str_append(str, rb_inspect(RSTRUCT_GET(s, i)));
+        rb_str_append(str, rb_inspect(RSTRUCT_GET_RAW(s, i)));
     }
     rb_str_cat2(str, ">");
 
@@ -1007,21 +1214,25 @@ inspect_struct(VALUE s, VALUE prefix, int recur)
 }
 
 /*
+ *  :markup: markdown
+ *
  *  call-seq:
  *    inspect -> string
  *
- *  Returns a string representation of +self+:
+ *  Returns a string representation of `self`:
  *
- *    Customer = Struct.new(:name, :address, :zip) # => Customer
- *    joe = Customer.new("Joe Smith", "123 Maple, Anytown NC", 12345)
- *    joe.inspect # => "#<struct Customer name=\"Joe Smith\", address=\"123 Maple, Anytown NC\", zip=12345>"
+ *  ```
+ *  Point = Struct.new(:x, :y)
+ *  Point.new(3, 4).inspect # => "#<struct Point x=3, y=4>"
+ *  Point.new(0, 5).inspect # => "#<struct Point x=0, y=5>"
+ *  ```
  *
  */
 
 static VALUE
 rb_struct_inspect(VALUE s)
 {
-    return rb_exec_recursive(inspect_struct, s, rb_str_new2("#<struct "));
+    return rb_exec_recursive(inspect_struct, s, rb_str_new2("#<struct"));
 }
 
 /*
@@ -1040,7 +1251,7 @@ rb_struct_inspect(VALUE s)
 static VALUE
 rb_struct_to_a(VALUE s)
 {
-    return rb_ary_new4(RSTRUCT_LEN(s), RSTRUCT_CONST_PTR(s));
+    return rb_ary_new4(RSTRUCT_LEN_RAW(s), RSTRUCT_CONST_PTR(s));
 }
 
 /*
@@ -1053,14 +1264,14 @@ rb_struct_to_a(VALUE s)
  *    Customer = Struct.new(:name, :address, :zip)
  *    joe = Customer.new("Joe Smith", "123 Maple, Anytown NC", 12345)
  *    h = joe.to_h
- *    h # => {:name=>"Joe Smith", :address=>"123 Maple, Anytown NC", :zip=>12345}
+ *    h # => {name: "Joe Smith", address: "123 Maple, Anytown NC", zip: 12345}
  *
  *  If a block is given, it is called with each name/value pair;
  *  the block should return a 2-element array whose elements will become
  *  a key/value pair in the returned hash:
  *
  *    h = joe.to_h{|name, value| [name.upcase, value.to_s.upcase]}
- *    h # => {:NAME=>"JOE SMITH", :ADDRESS=>"123 MAPLE, ANYTOWN NC", :ZIP=>"12345"}
+ *    h # => {NAME: "JOE SMITH", ADDRESS: "123 MAPLE, ANYTOWN NC", ZIP: "12345"}
  *
  *  Raises ArgumentError if the block returns an inappropriate value.
  *
@@ -1069,13 +1280,13 @@ rb_struct_to_a(VALUE s)
 static VALUE
 rb_struct_to_h(VALUE s)
 {
-    VALUE h = rb_hash_new_with_size(RSTRUCT_LEN(s));
+    VALUE h = rb_hash_new_capa(RSTRUCT_LEN_RAW(s));
     VALUE members = rb_struct_members(s);
-    long i;
+    rb_len_t i;
     int block_given = rb_block_given_p();
 
-    for (i=0; i<RSTRUCT_LEN(s); i++) {
-        VALUE k = rb_ary_entry(members, i), v = RSTRUCT_GET(s, i);
+    for (i=0; i<RSTRUCT_LEN_RAW(s); i++) {
+        VALUE k = rb_ary_entry(members, i), v = RSTRUCT_GET_RAW(s, i);
         if (block_given)
             rb_hash_set_pair(h, rb_yield_values(2, k, v));
         else
@@ -1085,27 +1296,44 @@ rb_struct_to_h(VALUE s)
 }
 
 /*
+ *  :markup: markdown
+ *
  *  call-seq:
- *    deconstruct_keys(array_of_names) -> hash
+ *    deconstruct_keys(array_or_nil) -> hash
  *
- *  Returns a hash of the name/value pairs for the given member names.
+ *  With an array of names and indexes given,
+ *  returns a hash whose keys are the given names and indexes,
+ *  and whose values are the values in `self` for those names and indexes:
  *
- *    Customer = Struct.new(:name, :address, :zip)
- *    joe = Customer.new("Joe Smith", "123 Maple, Anytown NC", 12345)
- *    h = joe.deconstruct_keys([:zip, :address])
- *    h # => {:zip=>12345, :address=>"123 Maple, Anytown NC"}
+ *  ```
+ *  Rectangle = Struct.new(:x, :y, :width, :height)
+ *  rect = Rectangle.new(2, 4, 10, 20)
+ *  # => #<struct Rectangle x=2, y=4, width=10, height=20>
+ *  rect.deconstruct_keys([3, 2, :x, 'height'])
+ *  # => {3 => 20, 2 => 10, x: 2, "height" => 20}
+ *  rect.deconstruct_keys([-3, -2, :x, 'height'])
+ *  # => {-3 => 4, -2 => 10, x: 2, "height" => 20}
+ *  ```
  *
- *  Returns all names and values if +array_of_names+ is +nil+:
+ *  With `nil` given, equivalent to #to_h:
  *
- *    h = joe.deconstruct_keys(nil)
- *    h # => {:name=>"Joseph Smith, Jr.", :address=>"123 Maple, Anytown NC", :zip=>12345}
+ *  ```
+ *  rect.deconstruct_keys(nil)
+ *  # => {x: 2, y: 4, width: 10, height: 20}
+ *  ```
  *
  */
 static VALUE
 rb_struct_deconstruct_keys(VALUE s, VALUE keys)
 {
+    return deconstruct_keys(s, keys, false);
+}
+
+static VALUE
+deconstruct_keys(VALUE s, VALUE keys, bool name_only)
+{
     VALUE h;
-    long i;
+    rb_len_t i;
 
     if (NIL_P(keys)) {
         return rb_struct_to_h(s);
@@ -1116,17 +1344,17 @@ rb_struct_deconstruct_keys(VALUE s, VALUE keys)
                  rb_obj_class(keys));
 
     }
-    if (RSTRUCT_LEN(s) < RARRAY_LEN(keys)) {
-        return rb_hash_new_with_size(0);
+    if (RSTRUCT_LEN_RAW(s) < RARRAY_LEN(keys)) {
+        return rb_hash_new();
     }
-    h = rb_hash_new_with_size(RARRAY_LEN(keys));
+    h = rb_hash_new_capa(RARRAY_LEN(keys));
     for (i=0; i<RARRAY_LEN(keys); i++) {
         VALUE key = RARRAY_AREF(keys, i);
-        int i = rb_struct_pos(s, &key);
+        int i = rb_struct_pos(s, &key, name_only);
         if (i < 0) {
             return h;
         }
-        rb_hash_aset(h, key, RSTRUCT_GET(s, i));
+        rb_hash_aset(h, key, RSTRUCT_GET_RAW(s, i));
     }
     return h;
 }
@@ -1135,47 +1363,47 @@ rb_struct_deconstruct_keys(VALUE s, VALUE keys)
 VALUE
 rb_struct_init_copy(VALUE copy, VALUE s)
 {
-    long i, len;
+    rb_len_t i, len;
 
     if (!OBJ_INIT_COPY(copy, s)) return copy;
-    if (RSTRUCT_LEN(copy) != RSTRUCT_LEN(s)) {
+    if (RSTRUCT_LEN_RAW(copy) != RSTRUCT_LEN_RAW(s)) {
         rb_raise(rb_eTypeError, "struct size mismatch");
     }
 
-    for (i=0, len=RSTRUCT_LEN(copy); i<len; i++) {
-        RSTRUCT_SET(copy, i, RSTRUCT_GET(s, i));
+    for (i=0, len=RSTRUCT_LEN_RAW(copy); i<len; i++) {
+        RSTRUCT_SET_RAW(copy, i, RSTRUCT_GET_RAW(s, i));
     }
 
     return copy;
 }
 
 static int
-rb_struct_pos(VALUE s, VALUE *name)
+rb_struct_pos(VALUE s, VALUE *name, bool name_only)
 {
-    long i;
+    rb_len_t i;
     VALUE idx = *name;
 
     if (SYMBOL_P(idx)) {
         return struct_member_pos(s, idx);
     }
-    else if (RB_TYPE_P(idx, T_STRING)) {
+    else if (name_only || RB_TYPE_P(idx, T_STRING)) {
         idx = rb_check_symbol(name);
         if (NIL_P(idx)) return -1;
         return struct_member_pos(s, idx);
     }
     else {
-        long len;
-        i = NUM2LONG(idx);
-        len = RSTRUCT_LEN(s);
+        rb_len_t len;
+        i = NUM2LEN(idx);
+        len = RSTRUCT_LEN_RAW(s);
         if (i < 0) {
             if (i + len < 0) {
-                *name = LONG2FIX(i);
+                *name = LEN2NUM(i);
                 return -1;
             }
             i += len;
         }
         else if (len <= i) {
-            *name = LONG2FIX(i);
+            *name = LEN2NUM(i);
             return -1;
         }
         return (int)i;
@@ -1185,14 +1413,14 @@ rb_struct_pos(VALUE s, VALUE *name)
 static void
 invalid_struct_pos(VALUE s, VALUE idx)
 {
-    if (FIXNUM_P(idx)) {
-        long i = FIX2INT(idx), len = RSTRUCT_LEN(s);
+    if (RB_INTEGER_TYPE_P(idx)) {
+        rb_len_t i = NUM2LEN(idx), len = RSTRUCT_LEN_RAW(s);
         if (i < 0) {
-            rb_raise(rb_eIndexError, "offset %ld too small for struct(size:%ld)",
+            rb_raise(rb_eIndexError, "offset %"PRIdLEN" too small for struct(size:%"PRIdLEN")",
                      i, len);
         }
         else {
-            rb_raise(rb_eIndexError, "offset %ld too large for struct(size:%ld)",
+            rb_raise(rb_eIndexError, "offset %"PRIdLEN" too large for struct(size:%"PRIdLEN")",
                      i, len);
         }
     }
@@ -1202,37 +1430,52 @@ invalid_struct_pos(VALUE s, VALUE idx)
 }
 
 /*
+ *  :markup: markdown
+ *
  *  call-seq:
- *    struct[name] -> object
- *    struct[n] -> object
+ *    self[name] -> object
+ *    self[n] -> object
  *
- *  Returns a value from +self+.
+ *  Returns a value from `self`.
  *
- *  With symbol or string argument +name+ given, returns the value for the named member:
+ *  With symbol or string argument `name` given,
+ *  returns the value for the named member:
  *
- *    Customer = Struct.new(:name, :address, :zip)
- *    joe = Customer.new("Joe Smith", "123 Maple, Anytown NC", 12345)
- *    joe[:zip] # => 12345
+ *  ```
+ *  Rectangle = Struct.new(:x, :y, :width, :height)
+ *  rect = Rectangle.new(2, 4, 10, 20)
+ *  # => #<struct Rectangle x=2, y=4, width=10, height=20>
+ *  rect['x'] # => 2
+ *  rect[:y]  # => 4
+ *  rect[:z]  # Raises NameError: no member 'z' in struct.
+ *  ```
  *
- *  Raises NameError if +name+ is not the name of a member.
+ *  With non-negative integer argument `n` given,
+ *  returns the `n`th value from `self`:
  *
- *  With integer argument +n+ given, returns <tt>self.values[n]</tt>
- *  if +n+ is in range;
- *  see Array@Array+Indexes:
+ *  ```
+ *  rect[0]   # => 2
+ *  rect[3]   # => 20
+ *  rect[4]   # Raises IndexError: offset 4 too large for struct(size:4).
+ *  ```
  *
- *    joe[2]  # => 12345
- *    joe[-2] # => "123 Maple, Anytown NC"
+ *  With negative integer argument `n` given,
+ *  counts backward from the last value:
  *
- *  Raises IndexError if +n+ is out of range.
+ *  ```
+ *  rect[-1]  # => 20
+ *  rect[-3]  # => 4
+ *  rect[-5]  # Raises IndexError: offset -5 too small for struct(size:4).
+ *  ```
  *
  */
 
 VALUE
 rb_struct_aref(VALUE s, VALUE idx)
 {
-    int i = rb_struct_pos(s, &idx);
+    int i = rb_struct_pos(s, &idx, false);
     if (i < 0) invalid_struct_pos(s, idx);
-    return RSTRUCT_GET(s, i);
+    return RSTRUCT_GET_RAW(s, i);
 }
 
 /*
@@ -1268,34 +1511,34 @@ rb_struct_aref(VALUE s, VALUE idx)
 VALUE
 rb_struct_aset(VALUE s, VALUE idx, VALUE val)
 {
-    int i = rb_struct_pos(s, &idx);
+    int i = rb_struct_pos(s, &idx, false);
     if (i < 0) invalid_struct_pos(s, idx);
     rb_struct_modify(s);
-    RSTRUCT_SET(s, i, val);
+    RSTRUCT_SET_RAW(s, i, val);
     return val;
 }
 
 FUNC_MINIMIZED(VALUE rb_struct_lookup(VALUE s, VALUE idx));
-NOINLINE(static VALUE rb_struct_lookup_default(VALUE s, VALUE idx, VALUE notfound));
+NOINLINE(static VALUE rb_struct_lookup_default(VALUE s, VALUE idx, VALUE notfound, bool name_only));
 
 VALUE
 rb_struct_lookup(VALUE s, VALUE idx)
 {
-    return rb_struct_lookup_default(s, idx, Qnil);
+    return rb_struct_lookup_default(s, idx, Qnil, false);
 }
 
 static VALUE
-rb_struct_lookup_default(VALUE s, VALUE idx, VALUE notfound)
+rb_struct_lookup_default(VALUE s, VALUE idx, VALUE notfound, bool name_only)
 {
-    int i = rb_struct_pos(s, &idx);
+    int i = rb_struct_pos(s, &idx, name_only);
     if (i < 0) return notfound;
-    return RSTRUCT_GET(s, i);
+    return RSTRUCT_GET_RAW(s, i);
 }
 
 static VALUE
-struct_entry(VALUE s, long n)
+struct_entry(VALUE s, rb_len_t n)
 {
-    return rb_struct_aref(s, LONG2NUM(n));
+    return rb_struct_aref(s, LEN2NUM(n));
 }
 
 /*
@@ -1336,7 +1579,7 @@ struct_entry(VALUE s, long n)
 static VALUE
 rb_struct_values_at(int argc, VALUE *argv, VALUE s)
 {
-    return rb_get_values_at(s, RSTRUCT_LEN(s), argc, argv, struct_entry);
+    return rb_get_values_at(s, RSTRUCT_LEN_RAW(s), argc, argv, struct_entry);
 }
 
 /*
@@ -1361,14 +1604,14 @@ static VALUE
 rb_struct_select(int argc, VALUE *argv, VALUE s)
 {
     VALUE result;
-    long i;
+    rb_len_t i;
 
     rb_check_arity(argc, 0, 0);
     RETURN_SIZED_ENUMERATOR(s, 0, 0, struct_enum_size);
     result = rb_ary_new();
-    for (i = 0; i < RSTRUCT_LEN(s); i++) {
-        if (RTEST(rb_yield(RSTRUCT_GET(s, i)))) {
-            rb_ary_push(result, RSTRUCT_GET(s, i));
+    for (i = 0; i < RSTRUCT_LEN_RAW(s); i++) {
+        if (RTEST(rb_yield(RSTRUCT_GET_RAW(s, i)))) {
+            rb_ary_push(result, RSTRUCT_GET_RAW(s, i));
         }
     }
 
@@ -1378,35 +1621,50 @@ rb_struct_select(int argc, VALUE *argv, VALUE s)
 static VALUE
 recursive_equal(VALUE s, VALUE s2, int recur)
 {
-    long i, len;
+    rb_len_t i, len;
 
     if (recur) return Qtrue; /* Subtle! */
-    len = RSTRUCT_LEN(s);
+    len = RSTRUCT_LEN_RAW(s);
     for (i=0; i<len; i++) {
-        if (!rb_equal(RSTRUCT_GET(s, i), RSTRUCT_GET(s2, i))) return Qfalse;
+        if (!rb_equal(RSTRUCT_GET_RAW(s, i), RSTRUCT_GET_RAW(s2, i))) return Qfalse;
     }
     return Qtrue;
 }
 
 
 /*
+ *  :markup: markdown
+ *
  *  call-seq:
  *    self == other -> true or false
  *
- *  Returns  +true+ if and only if the following are true; otherwise returns +false+:
+ *  Returns whether each of the following is true:
  *
- *  - <tt>other.class == self.class</tt>.
- *  - For each member name +name+, <tt>other.name == self.name</tt>.
+ *  - `self.class == other.class`.
+ *  - For each member `name`, `self[name] == other[name]`.
  *
  *  Examples:
  *
- *    Customer = Struct.new(:name, :address, :zip)
- *    joe    = Customer.new("Joe Smith", "123 Maple, Anytown NC", 12345)
- *    joe_jr = Customer.new("Joe Smith", "123 Maple, Anytown NC", 12345)
- *    joe_jr == joe # => true
- *    joe_jr[:name] = 'Joe Smith, Jr.'
- *    # => "Joe Smith, Jr."
- *    joe_jr == joe # => false
+ *  ```
+ *  Point_0 = Struct.new(:x, :y)
+ *  point_0 = Point_0.new(2, 3) # => #<struct Point_0 x=2, y=3>
+ *  point_1 = Point_0.new(2, 3) # => #<struct Point_0 x=2, y=3>
+ *  point_0 == point_1          # => true   # All good.
+ *
+ *  Point_1 = Struct.new(:x, :y)
+ *  point_2 = Point_1.new(2, 3) # => #<struct Point_1 x=2, y=3>
+ *  point_0 == point_2          # => false  # Different classes.
+ *
+ *  point_3 = Point_1.new(3, 2) # => #<struct Point_1 x=3, y=2>
+ *  point_2 == point_3          # => false  # Same class, different values.
+ *
+ *  i = Point_0.new(2, 3)       # => #<struct Point_0 x=2, y=3>
+ *  f = Point_0.new(2.0, 3.0)   # => #<struct Point_0 x=2.0, y=3.0>
+ *  i == f                      # => true   # Because 2 == 2.0 and 3 == 3.0.
+ *  i.eql? f                    # => false  # Because 2.eql? 2.0 is false.
+ *  ```
+ *
+ *  Related: #eql?.
  */
 
 static VALUE
@@ -1415,7 +1673,7 @@ rb_struct_equal(VALUE s, VALUE s2)
     if (s == s2) return Qtrue;
     if (!RB_TYPE_P(s2, T_STRUCT)) return Qfalse;
     if (rb_obj_class(s) != rb_obj_class(s2)) return Qfalse;
-    if (RSTRUCT_LEN(s) != RSTRUCT_LEN(s2)) {
+    if (RSTRUCT_LEN_RAW(s) != RSTRUCT_LEN_RAW(s2)) {
         rb_bug("inconsistent struct"); /* should never happen */
     }
 
@@ -1444,14 +1702,14 @@ rb_struct_equal(VALUE s, VALUE s2)
 static VALUE
 rb_struct_hash(VALUE s)
 {
-    long i, len;
+    rb_len_t i, len;
     st_index_t h;
     VALUE n;
 
     h = rb_hash_start(rb_hash(rb_obj_class(s)));
-    len = RSTRUCT_LEN(s);
+    len = RSTRUCT_LEN_RAW(s);
     for (i = 0; i < len; i++) {
-        n = rb_hash(RSTRUCT_GET(s, i));
+        n = rb_hash(RSTRUCT_GET_RAW(s, i));
         h = rb_hash_uint(h, NUM2LONG(n));
     }
     h = rb_hash_end(h);
@@ -1461,12 +1719,12 @@ rb_struct_hash(VALUE s)
 static VALUE
 recursive_eql(VALUE s, VALUE s2, int recur)
 {
-    long i, len;
+    rb_len_t i, len;
 
     if (recur) return Qtrue; /* Subtle! */
-    len = RSTRUCT_LEN(s);
+    len = RSTRUCT_LEN_RAW(s);
     for (i=0; i<len; i++) {
-        if (!rb_eql(RSTRUCT_GET(s, i), RSTRUCT_GET(s2, i))) return Qfalse;
+        if (!rb_eql(RSTRUCT_GET_RAW(s, i), RSTRUCT_GET_RAW(s2, i))) return Qfalse;
     }
     return Qtrue;
 }
@@ -1496,7 +1754,7 @@ rb_struct_eql(VALUE s, VALUE s2)
     if (s == s2) return Qtrue;
     if (!RB_TYPE_P(s2, T_STRUCT)) return Qfalse;
     if (rb_obj_class(s) != rb_obj_class(s2)) return Qfalse;
-    if (RSTRUCT_LEN(s) != RSTRUCT_LEN(s2)) {
+    if (RSTRUCT_LEN_RAW(s) != RSTRUCT_LEN_RAW(s2)) {
         rb_bug("inconsistent struct"); /* should never happen */
     }
 
@@ -1518,38 +1776,51 @@ rb_struct_eql(VALUE s, VALUE s2)
 VALUE
 rb_struct_size(VALUE s)
 {
-    return LONG2FIX(RSTRUCT_LEN(s));
+    return LEN2NUM(RSTRUCT_LEN_RAW(s));
 }
 
 /*
- * call-seq:
- *   dig(name, *identifiers) -> object
- *   dig(n, *identifiers) -> object
+ * :markup: markdown
+ *
+ *  call-seq:
+ *    dig(name, *identifiers) -> object
+ *    dig(n, *identifiers) -> object
  *
  *  Finds and returns an object among nested objects.
  *  The nested objects may be instances of various classes.
  *  See {Dig Methods}[rdoc-ref:dig_methods.rdoc].
  *
+ *  With symbol or string argument `name` given,
+ *  returns the object specified by `name` and `identifiers`:
  *
- *  Given symbol or string argument +name+,
- *  returns the object that is specified by +name+ and +identifiers+:
+ *  ```
+ *  Foo = Struct.new(:a)
+ *  x = Foo.new({b: [1, 2, 3]})
+ *  # => #<struct Foo a={b: [1, 2, 3]}>
+ *  y = Foo.new(x)
+ *  # => #<struct Foo a=#<struct Foo a={b: [1, 2, 3]}>>
+ *  y.dig('a')           # => #<struct Foo a={b: [1, 2, 3]}>
+ *  y.dig(:a, :a)        # => {b: [1, 2, 3]}
+ *  y.dig(:a, :a, :b)    # => [1, 2, 3]
+ *  y.dig(:a, :a, :b, 0) # => 1
+ *  y.dig(:b, 0)         # => nil
+ *  ```
  *
- *   Foo = Struct.new(:a)
- *   f = Foo.new(Foo.new({b: [1, 2, 3]}))
- *   f.dig(:a) # => #<struct Foo a={:b=>[1, 2, 3]}>
- *   f.dig(:a, :a) # => {:b=>[1, 2, 3]}
- *   f.dig(:a, :a, :b) # => [1, 2, 3]
- *   f.dig(:a, :a, :b, 0) # => 1
- *   f.dig(:b, 0) # => nil
+ *  With non-negative integer argument `n` given,
+ *  returns the object specified by `n` and `identifiers`:
  *
- *  Given integer argument +n+,
- *  returns the object that is specified by +n+ and +identifiers+:
+ *  ```
+ *  y.dig(0)
+ *  # => #<struct Foo a={b: [1, 2, 3]}>
+ *  ```
  *
- *   f.dig(0) # => #<struct Foo a={:b=>[1, 2, 3]}>
- *   f.dig(0, 0) # => {:b=>[1, 2, 3]}
- *   f.dig(0, 0, :b) # => [1, 2, 3]
- *   f.dig(0, 0, :b, 0) # => 1
- *   f.dig(:b, 0) # => nil
+ *  With negative integer argument `n` given,
+ *  counts backward from the last member in `self`:
+ *
+ *  ```
+ *  y.dig(-1)
+ *  # => #<struct Foo a={b: [1, 2, 3]}>
+ *  ```
  *
  */
 
@@ -1679,15 +1950,11 @@ rb_struct_dig(int argc, VALUE *argv, VALUE self)
  */
 
 static VALUE
-rb_data_s_def(int argc, VALUE *argv, VALUE klass)
+rb_data_s_def(int argc, VALUE *argv, VALUE super)
 {
-    VALUE rest;
-    long i;
-    VALUE data_class;
-
-    rest = rb_ident_hash_new();
+    VALUE rest = rb_ident_hash_new();
     RBASIC_CLEAR_CLASS(rest);
-    for (i=0; i<argc; i++) {
+    for (int i = 0; i < argc; i++) {
         VALUE mem = rb_to_symbol(argv[i]);
         if (rb_is_attrset_sym(mem)) {
             rb_raise(rb_eArgError, "invalid data member: %"PRIsVALUE, mem);
@@ -1700,13 +1967,17 @@ rb_data_s_def(int argc, VALUE *argv, VALUE klass)
     rest = rb_hash_keys(rest);
     RBASIC_CLEAR_CLASS(rest);
     OBJ_FREEZE(rest);
-    data_class = anonymous_struct(klass);
-    setup_data(data_class, rest);
+
+    VALUE klass = anonymous_struct(super);
+    setup_data(klass, rest);
+
+    rb_class_inherited(super, klass);
+
     if (rb_block_given_p()) {
-        rb_mod_module_eval(0, 0, data_class);
+        rb_mod_module_eval(0, 0, klass);
     }
 
-    return data_class;
+    return klass;
 }
 
 VALUE
@@ -1720,7 +1991,20 @@ rb_data_define(VALUE super, ...)
     if (!super) super = rb_cData;
     VALUE klass = setup_data(anonymous_struct(super), ary);
     rb_vm_register_global_object(klass);
+    rb_class_inherited(super, klass);
     return klass;
+}
+
+static int
+data_hash_set_i(VALUE key, VALUE val, VALUE arg)
+{
+    struct struct_hash_set_arg *args = (struct struct_hash_set_arg *)arg;
+    int i = struct_hash_aset(key, val, args, true);
+    if (i >= 0 && !args->found[i]) {
+        args->found[i] = true;
+        args->missing_count--;
+    }
+    return ST_CONTINUE;
 }
 
 /*
@@ -1790,37 +2074,53 @@ rb_data_define(VALUE super, ...)
 static VALUE
 rb_data_initialize_m(int argc, const VALUE *argv, VALUE self)
 {
-    VALUE klass = rb_obj_class(self);
     rb_struct_modify(self);
-    VALUE members = struct_ivar_get(klass, id_members);
-    size_t num_members = RARRAY_LEN(members);
+    rb_len_t num_members = RSTRUCT_LEN_RAW(self);
 
     if (argc == 0) {
         if (num_members > 0) {
-            rb_exc_raise(rb_keyword_error_new("missing", members));
+            rb_exc_raise(rb_keyword_error_new("missing", struct_s_members(rb_obj_class(self))));
         }
+        OBJ_FREEZE(self);
         return Qnil;
     }
     if (argc > 1 || !RB_TYPE_P(argv[0], T_HASH)) {
         rb_error_arity(argc, 0, 0);
     }
 
-    if (RHASH_SIZE(argv[0]) < num_members) {
-        VALUE missing = rb_ary_diff(members, rb_hash_keys(argv[0]));
-        rb_exc_raise(rb_keyword_error_new("missing", missing));
+    VALUE found_buffer = 0;
+    bool *found = NULL;
+    if (num_members > 0) {
+        found = ALLOCV_N(bool, found_buffer, num_members);
+        MEMZERO(found, bool, num_members);
     }
-
-    struct struct_hash_set_arg arg;
+    struct struct_hash_set_arg arg = {
+        .self = self,
+        .found = found,
+        .missing_count = num_members,
+    };
     rb_mem_clear((VALUE *)RSTRUCT_CONST_PTR(self), num_members);
-    arg.self = self;
-    arg.unknown_keywords = Qnil;
-    rb_hash_foreach(argv[0], struct_hash_set_i, (VALUE)&arg);
+    rb_hash_foreach(argv[0], data_hash_set_i, (VALUE)&arg);
+
     // Freeze early before potentially raising, so that we don't leave an
     // unfrozen copy on the heap, which could get exposed via ObjectSpace.
     OBJ_FREEZE(self);
-    if (arg.unknown_keywords != Qnil) {
+    if (UNLIKELY(arg.missing_count > 0)) {
+        VALUE members = struct_s_members(rb_obj_class(self));
+        RUBY_ASSERT(RARRAY_LEN(members) == num_members);
+        VALUE missing = rb_ary_new_capa(arg.missing_count);
+        for (rb_len_t i = 0; i < num_members; i++) {
+            if (!found[i]) rb_ary_push(missing, RARRAY_AREF(members, i));
+        }
+        RUBY_ASSERT(RARRAY_LEN(missing) == arg.missing_count, "missing_count=%"PRIdLEN" but %"PRIdLEN, arg.missing_count, RARRAY_LEN(missing));
+        rb_exc_raise(rb_keyword_error_new("missing", missing));
+    }
+
+    ALLOCV_END(found_buffer);
+    if (UNLIKELY(arg.unknown_keywords)) {
         rb_exc_raise(rb_keyword_error_new("unknown", arg.unknown_keywords));
     }
+
     return Qnil;
 }
 
@@ -1899,14 +2199,14 @@ rb_data_with(int argc, const VALUE *argv, VALUE self)
 static VALUE
 rb_data_inspect(VALUE s)
 {
-    return rb_exec_recursive(inspect_struct, s, rb_str_new2("#<data "));
+    return rb_exec_recursive(inspect_struct, s, rb_str_new2("#<data"));
 }
 
 /*
  *  call-seq:
  *    self == other -> true or false
  *
- *  Returns  +true+ if +other+ is the same class as +self+, and all members are
+ *  Returns whether +other+ is the same class as +self+, and all members are
  *  equal.
  *
  *  Examples:
@@ -1980,7 +2280,7 @@ rb_data_inspect(VALUE s)
  *    distance = Measure[10, 'km']
  *
  *    distance.to_h
- *    #=> {:amount=>10, :unit=>"km"}
+ *    #=> {amount: 10, unit: "km"}
  *
  *  Like Enumerable#to_h, if the block is provided, it is expected to
  *  produce key-value pairs to construct a hash:
@@ -2054,8 +2354,8 @@ rb_data_inspect(VALUE s)
  *    Measure = Data.define(:amount, :unit)
  *
  *    distance = Measure[10, 'km']
- *    distance.deconstruct_keys(nil) #=> {:amount=>10, :unit=>"km"}
- *    distance.deconstruct_keys([:amount]) #=> {:amount=>10}
+ *    distance.deconstruct_keys(nil) #=> {amount: 10, unit: "km"}
+ *    distance.deconstruct_keys([:amount]) #=> {amount: 10}
  *
  *    # usage
  *    case distance
@@ -2075,112 +2375,96 @@ rb_data_inspect(VALUE s)
  *    end
  */
 
-#define rb_data_deconstruct_keys rb_struct_deconstruct_keys
+static VALUE
+rb_data_deconstruct_keys(VALUE s, VALUE keys)
+{
+    return deconstruct_keys(s, keys, true);
+}
 
 /*
  *  Document-class: Struct
  *
- *  Class \Struct provides a convenient way to create a simple class
- *  that can store and fetch values.
+ *  :markup: markdown
  *
- *  This example creates a subclass of +Struct+, <tt>Struct::Customer</tt>;
- *  the first argument, a string, is the name of the subclass;
- *  the other arguments, symbols, determine the _members_ of the new subclass.
+ *  Class \Struct provides a convenient way to create simple classes.
  *
- *    Customer = Struct.new('Customer', :name, :address, :zip)
- *    Customer.name       # => "Struct::Customer"
- *    Customer.class      # => Class
- *    Customer.superclass # => Struct
+ *  You can create such a class with method Struct::new.
+ *  The new class may be named or anonymous,
+ *  and may have members (added setter and getter methods) or be memberless.
  *
- *  Corresponding to each member are two methods, a writer and a reader,
- *  that store and fetch values:
+ *  ## Working with the Created \Class
  *
- *    methods = Customer.instance_methods false
- *    methods # => [:zip, :address=, :zip=, :address, :name, :name=]
+ *  ### Instantiating the Created \Class
  *
- *  An instance of the subclass may be created,
- *  and its members assigned values, via method <tt>::new</tt>:
+ *  Like most Ruby classes, the created class has method ::new,
+ *  which returns a new instance of the class;
  *
- *    joe = Customer.new("Joe Smith", "123 Maple, Anytown NC", 12345)
- *    joe # => #<struct Struct::Customer name="Joe Smith", address="123 Maple, Anytown NC", zip=12345>
+ *  ```
+ *  Point = Struct.new(:x, :y)
+ *  point = Point.new(2, 3) # => #<struct Point x=2, y=3>
+ *  ```
  *
- *  The member values may be managed thus:
+ *  ### Inherited and Included Methods
  *
- *    joe.name    # => "Joe Smith"
- *    joe.name = 'Joseph Smith'
- *    joe.name    # => "Joseph Smith"
+ *  The created class:
  *
- *  And thus; note that member name may be expressed as either a string or a symbol:
- *
- *    joe[:name]  # => "Joseph Smith"
- *    joe[:name] = 'Joseph Smith, Jr.'
- *    joe['name'] # => "Joseph Smith, Jr."
- *
- *  See Struct::new.
- *
- *  == What's Here
- *
- *  First, what's elsewhere. Class \Struct:
- *
- *  - Inherits from {class Object}[rdoc-ref:Object@What-27s+Here].
- *  - Includes {module Enumerable}[rdoc-ref:Enumerable@What-27s+Here],
+ *  - Inherits from class \Struct.
+ *  - Inherits from [class Object](rdoc-ref:Object@Whats+Here).
+ *  - Includes [module Enumerable](rdoc-ref:Enumerable@Whats+Here),
  *    which provides dozens of additional methods.
  *
- *  See also Data, which is a somewhat similar, but stricter concept for defining immutable
- *  value objects.
+ *  ### Member-Generated Methods
  *
- *  Here, class \Struct provides methods that are useful for:
+ *  The created class also has setters and getters specified by its members:
  *
- *  - {Creating a Struct Subclass}[rdoc-ref:Struct@Methods+for+Creating+a+Struct+Subclass]
- *  - {Querying}[rdoc-ref:Struct@Methods+for+Querying]
- *  - {Comparing}[rdoc-ref:Struct@Methods+for+Comparing]
- *  - {Fetching}[rdoc-ref:Struct@Methods+for+Fetching]
- *  - {Assigning}[rdoc-ref:Struct@Methods+for+Assigning]
- *  - {Iterating}[rdoc-ref:Struct@Methods+for+Iterating]
- *  - {Converting}[rdoc-ref:Struct@Methods+for+Converting]
+ *  ```
+ *  Point = Struct.new(:x, :y)
+ *  point = Point.new(2, 3) # => #<struct Point x=2, y=3>
+ *  point.respond_to?(:x)   # => true
+ *  point.respond_to?(:y)   # => true
+ *  point.respond_to?(:x=)  # => true
+ *  point.respond_to?(:y=)  # => true
+ *  ```
  *
- *  === Methods for Creating a Struct Subclass
+ *  ### Methods for Assigning
  *
- *  - ::new: Returns a new subclass of \Struct.
+ *  - #[]=: Assigns a given value to a given member name.
  *
- *  === Methods for Querying
- *
- *  - #hash: Returns the integer hash code.
- *  - #size (aliased as #length): Returns the number of members.
- *
- *  === Methods for Comparing
- *
- *  - #==: Returns whether a given object is equal to +self+, using <tt>==</tt>
- *    to compare member values.
- *  - #eql?: Returns whether a given object is equal to +self+,
- *    using <tt>eql?</tt> to compare member values.
- *
- *  === Methods for Fetching
+ *  ### Methods for Fetching
  *
  *  - #[]: Returns the value associated with a given member name.
- *  - #to_a (aliased as #values, #deconstruct): Returns the member values in +self+ as an array.
+ *  - #to_a (aliased as #values, #deconstruct): Returns the member values in `self` as an array.
  *  - #deconstruct_keys: Returns a hash of the name/value pairs
  *    for given member names.
  *  - #dig: Returns the object in nested objects that is specified
  *    by a given member name and additional arguments.
- *  - #members: Returns an array of the member names.
- *  - #select (aliased as #filter): Returns an array of member values from +self+,
+ *  - ::members and #members: Returns an array of the member names.
+ *  - #select (aliased as #filter): Returns an array of member values from `self`,
  *    as selected by the given block.
  *  - #values_at: Returns an array containing values for given member names.
  *
- *  === Methods for Assigning
+ *  ### Methods for Comparing
  *
- *  - #[]=: Assigns a given value to a given member name.
+ *  - #==: Returns whether a given object is equal to `self`, using `==`
+ *    to compare member values.
+ *  - #eql?: Returns whether a given object is equal to `self`,
+ *    using `eql?` to compare member values.
  *
- *  === Methods for Iterating
+ *  ### Methods for Iterating
  *
  *  - #each: Calls a given block with each member name.
  *  - #each_pair: Calls a given block with each member name/value pair.
  *
- *  === Methods for Converting
+ *  ### Methods for Converting
  *
- *  - #inspect (aliased as #to_s): Returns a string representation of +self+.
- *  - #to_h: Returns a hash of the member name/value pairs in +self+.
+ *  - #inspect (aliased as #to_s): Returns a string representation of `self`.
+ *  - #to_h: Returns a hash of the member name/value pairs in `self`.
+ *
+ *  ### Methods for Querying
+ *
+ *  - #hash: Returns the integer hash code.
+ *  - ::keyword_init?: Returns the setting for keyword initialization.
+ *  - #size (aliased as #length): Returns the number of members.
  *
  */
 void
@@ -2258,9 +2542,5 @@ InitVM_Struct(void)
 void
 Init_Struct(void)
 {
-    id_members = rb_intern("__members__");
-    id_back_members = rb_intern("__members_back__");
-    id_keyword_init = rb_intern("__keyword_init__");
-
     InitVM(Struct);
 }

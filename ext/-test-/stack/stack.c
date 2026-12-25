@@ -2,7 +2,7 @@
 #include "internal/string.h"
 
 static VALUE
-stack_alloca_overflow(VALUE self)
+stack_overflow(VALUE self)
 {
     size_t i = 0;
 
@@ -11,6 +11,23 @@ stack_alloca_overflow(VALUE self)
         volatile char *stack = alloca(1024);
         stack[0] = (char)i;
         stack[1023] = (char)i;
+        i++;
+    }
+
+    return Qnil;
+}
+
+static VALUE
+stack_overflow_with_large_frames(VALUE self)
+{
+    size_t i = 0;
+
+    while (1) {
+        // Like a frame larger than the guard page, touched at its lowest
+        // address first, so the fault can be far below the guard page:
+        volatile char *stack = alloca(64 * 1024);
+        stack[0] = (char)i;
+        stack[64 * 1024 - 1] = (char)i;
         i++;
     }
 
@@ -30,6 +47,7 @@ asan_p(VALUE klass)
 void
 Init_stack(VALUE klass)
 {
-    rb_define_singleton_method(rb_cThread, "alloca_overflow", stack_alloca_overflow, 0);
+    rb_define_singleton_method(rb_cThread, "stack_overflow", stack_overflow, 0);
+    rb_define_singleton_method(rb_cThread, "stack_overflow_with_large_frames", stack_overflow_with_large_frames, 0);
     rb_define_singleton_method(rb_cThread, "asan?", asan_p, 0);
 }

@@ -10,6 +10,7 @@ require 'stringio'
 require 'timeout'
 require 'tempfile'
 require 'weakref'
+require "rbconfig/sizeof"
 
 class TestIO < Test::Unit::TestCase
   module Feature
@@ -340,6 +341,27 @@ class TestIO < Test::Unit::TestCase
     end)
   end
 
+  def test_gets_ff
+    pipe(proc do |w|
+      w.print "ab""\xff""cd".b
+      w.close
+    end, proc do |r|
+      assert_equal "ab\xFFcd", r.gets(nil, 100).b
+      assert_nil r.gets
+      r.close
+    end)
+
+    pipe(proc do |w|
+      w.print "ab\u{1f41e}cd".b
+      w.close
+    end, proc do |r|
+      r.set_encoding(Encoding::UTF_8)
+      assert_equal "ab\u{1f41e}", r.gets(nil, 3)
+      assert_equal "cd", r.gets
+      r.close
+    end)
+  end
+
   # This test cause SEGV.
   def test_ungetc
     pipe(proc do |w|
@@ -360,6 +382,139 @@ class TestIO < Test::Unit::TestCase
       t.seek(2, :SET)
 
       assert_equal('2', t.getc)
+    }
+  end
+
+  def test_ungetc_with_seek_textmode
+    bug22239 = '[Bug #22239]'
+    make_tempfile {|t|
+      open(t.path, "rt") {|f|
+        f.ungetc('a')
+        f.seek(2, :SET)
+        assert_equal('o', f.getc, bug22239)
+      }
+
+      open(t.path, "rt") {|f|
+        f.getc
+        f.ungetc('a')
+        f.seek(2, :SET)
+        assert_equal('o', f.getc, bug22239)
+      }
+    }
+  end
+
+  def test_ungetc_with_pos_textmode
+    bug22239 = '[Bug #22239]'
+    make_tempfile {|t|
+      open(t.path, "rt") {|f|
+        f.ungetc('a')
+        f.pos = 2
+        assert_equal('o', f.getc, bug22239)
+      }
+
+      open(t.path, "rt") {|f|
+        f.getc
+        f.ungetc('a')
+        f.pos = 2
+        assert_equal('o', f.getc, bug22239)
+      }
+    }
+  end
+
+  def test_eof_after_seek_with_pending_char
+    bug22239 = '[Bug #22239]'
+    make_tempfile {|t|
+      open(t.path, "rt") {|f|
+        f.getc
+        f.ungetc('a')
+        f.seek(0, IO::SEEK_END)
+        assert_predicate(f, :eof?, bug22239)
+        assert_nil(f.getc, bug22239)
+      }
+    }
+  end
+
+  def test_sysseek_after_rewind_with_pending_char
+    bug22239 = '[Bug #22239]'
+    make_tempfile {|t|
+      open(t.path, "rt") {|f|
+        f.getc
+        f.ungetc('a')
+        f.rewind
+        assert_nothing_raised(IOError, bug22239) {f.sysseek(0)}
+      }
+    }
+  end
+
+  def test_getbyte_after_rewind_with_pending_char
+    bug22239 = '[Bug #22239]'
+    make_tempfile {|t|
+      open(t.path, "rt") {|f|
+        f.getc
+        f.ungetc('a')
+        f.rewind
+        assert_nothing_raised(IOError, bug22239) {f.getbyte}
+      }
+    }
+  end
+
+  def test_getbyte_after_seek_with_pending_char
+    bug22239 = '[Bug #22239]'
+    make_tempfile {|t|
+      open(t.path, "rt") {|f|
+        f.getc
+        f.ungetc('a')
+        f.seek(0, :SET)
+        assert_nothing_raised(IOError, bug22239) {f.getbyte}
+      }
+    }
+  end
+
+  def test_getbyte_after_pos_with_pending_char
+    bug22239 = '[Bug #22239]'
+    make_tempfile {|t|
+      open(t.path, "rt") {|f|
+        f.getc
+        f.ungetc('a')
+        f.pos = 0
+        assert_nothing_raised(IOError, bug22239) {f.getbyte}
+      }
+    }
+  end
+
+  def test_getbyte_after_flush_with_pending_char
+    bug22239 = '[Bug #22239]'
+    make_tempfile {|t|
+      open(t.path, "rt") {|f|
+        f.getc
+        f.ungetc('a')
+        f.flush
+        assert_nothing_raised(IOError, bug22239) {f.getbyte}
+      }
+    }
+  end
+
+  def test_getbyte_after_binmode_with_pending_char
+    bug22239 = '[Bug #22239]'
+    make_tempfile {|t|
+      open(t.path, "rt") {|f|
+        f.getc
+        f.ungetc('a')
+        f.binmode
+        assert_nothing_raised(IOError, bug22239) {f.getbyte}
+      }
+    }
+  end
+
+  def test_getbyte_after_tell_with_pending_char
+    bug22239 = '[Bug #22239]'
+    make_tempfile {|t|
+      open(t.path, "rt") {|f|
+        f.getc
+        f.ungetc('a')
+        f.tell
+        assert_nothing_raised(IOError, bug22239) {f.getbyte}
+      }
     }
   end
 
@@ -943,10 +1098,6 @@ class TestIO < Test::Unit::TestCase
   end if defined? UNIXSocket
 
   def test_copy_stream_socket4
-    if RUBY_PLATFORM =~ /mingw|mswin/
-      omit "pread(2) is not implemented."
-    end
-
     with_bigsrc {|bigsrc, bigcontent|
       File.open(bigsrc) {|f|
         assert_equal(0, f.pos)
@@ -966,10 +1117,6 @@ class TestIO < Test::Unit::TestCase
   end
 
   def test_copy_stream_socket5
-    if RUBY_PLATFORM =~ /mingw|mswin/
-      omit "pread(2) is not implemented."
-    end
-
     with_bigsrc {|bigsrc, bigcontent|
       File.open(bigsrc) {|f|
         assert_equal(bigcontent[0,100], f.read(100))
@@ -990,10 +1137,6 @@ class TestIO < Test::Unit::TestCase
   end
 
   def test_copy_stream_socket6
-    if RUBY_PLATFORM =~ /mingw|mswin/
-      omit "pread(2) is not implemented."
-    end
-
     mkcdtmpdir {
       megacontent = "abc" * 1234567
       File.open("megasrc", "w") {|f| f << megacontent }
@@ -1017,9 +1160,7 @@ class TestIO < Test::Unit::TestCase
   end
 
   def test_copy_stream_socket7
-    if RUBY_PLATFORM =~ /mingw|mswin/
-      omit "pread(2) is not implemented."
-    end
+    omit "fork is not supported" unless Process.respond_to?(:fork)
 
     GC.start
     mkcdtmpdir {
@@ -1184,6 +1325,32 @@ class TestIO < Test::Unit::TestCase
       assert_equal(body.read, payload.join, bug21131)
     ensure
       body&.close
+    end
+  end
+
+  def test_copy_stream_write_tries_to_modify_buffer
+    IO.pipe do |r, w|
+      buffers = Thread::Queue.new
+      chunks = []
+      dst = Object.new
+      dst.define_singleton_method(:write) do |data|
+        chunks << data.dup
+        buffers << data
+        data.bytesize
+      end
+      th = Thread.new { IO.copy_stream(r, dst) }
+      w.write("a" * 6)
+      buf = buffers.pop
+      Thread.pass until th.stop?
+      begin
+        buf.replace("c" * 100_000)
+      rescue RuntimeError
+        # buf may be STR_TMPLOCK
+      end
+      w.write("b" * 6)
+      w.close
+      assert_equal(12, th.value)
+      assert_equal("a" * 6, chunks[0])
     end
   end
 
@@ -1393,10 +1560,6 @@ class TestIO < Test::Unit::TestCase
     args = ['-e', '$>.write($<.read)'] if args.empty?
     ruby = EnvUtil.rubybin
     opts = {}
-    if defined?(Process::RLIMIT_NPROC)
-      lim = Process.getrlimit(Process::RLIMIT_NPROC)[1]
-      opts[:rlimit_nproc] = [lim, 2048].min
-    end
     f = IO.popen([ruby] + args, 'r+', opts)
     pid = f.pid
     yield(f)
@@ -1470,8 +1633,37 @@ class TestIO < Test::Unit::TestCase
     end
   end
 
+  def test_write_with_many_arguments_is_flushed_when_sync
+    # Under sync mode, write(*args) must be observably atomic: all data must
+    # reach the peer immediately, not be left buffered until close. This
+    # covers argument counts above IOV_MAX, where the internal writev path
+    # previously coalesced into the buffer without flushing.
+    [10, 1023, 1024, 2000].each do |n|
+      IO.pipe do |r, w|
+        assert_predicate(w, :sync)
+        w.write(*(["a"] * n))
+        assert_equal("a" * n, r.read_nonblock(n),
+                     "sync write with #{n} arguments was not flushed")
+      end
+    end
+  end
+
   def test_write_with_multiple_nonstring_arguments
     assert_in_out_err([], "STDOUT.write(:foo, :bar)", ["foobar"])
+  end
+
+  def test_write_with_multiple_arguments_drop_bytes
+    str = "x" * 1_000
+    obj = Object.new
+    obj.define_singleton_method(:to_s) { str[0, 5] = ""; "y" }
+
+    with_pipe do |r, w|
+      w.write(str, obj)
+      assert_equal("x" * 1_000 + "y", r.read(1_001))
+    end
+
+    str << "z" * 10
+    assert_equal("x" * 995 + "z" * 10, str)
   end
 
   def test_write_buffered_with_multiple_arguments
@@ -1487,6 +1679,26 @@ class TestIO < Test::Unit::TestCase
     IO.pipe do |r, w|
       assert_equal 0, w.write, '[ruby-core:86285] [Bug #14338]'
       assert_equal :wait_readable, r.read_nonblock(1, exception: false)
+    end
+  end
+
+  def test_write_during_string_deduplication
+    size = 120_000
+    existing = -("ab" * (size / 2))
+    text = Class.new(String).new("ab" * (size / 2)).freeze
+
+    with_pipe do |r, w|
+      writer = Thread.new { w.write(text); w.close }
+      Thread.pass until writer.stop?
+
+      -text
+      GC.start
+      junk = Array.new(20) { "zz" * (size / 2) }
+
+      read = r.read
+      writer.join
+      assert_equal size, read.count("ab")
+      assert_equal 20, junk.size
     end
   end
 
@@ -1598,6 +1810,17 @@ class TestIO < Test::Unit::TestCase
     end
   end
 
+  def test_read_with_too_big_length
+    pipe(proc do |w|
+      w.write "foo\n" + "bar" * 100
+      w.close
+    end, proc do |r|
+      r.gets
+      max = 2 ** (RbConfig::SIZEOF['rb_len_t'] * 8 - 1) - 1
+      assert_raise(ArgumentError) {r.read(max - 1, String.new(encoding: Encoding::UTF_16LE))}
+    end)
+  end
+
   def test_readpartial_buffer_error
     with_pipe do |r, w|
       s = ""
@@ -1608,6 +1831,68 @@ class TestIO < Test::Unit::TestCase
       assert_equal("", s)
     end
   end if /cygwin/ !~ RUBY_PLATFORM
+
+  def test_readpartial_gc_compact
+    # [Bug #22467]
+    omit "fork is not supported" unless Process.respond_to?(:fork)
+    omit "compaction not supported" unless GC.respond_to?(:compact)
+
+    assert_separately(["-rsocket"], <<~RUBY, timeout: 60)
+      begin
+        socket, peer = UNIXSocket.pair
+        delays, delays_in = IO.pipe
+        # The data must come from another process: no thread in this one runs
+        # while it compacts.  The writer closes delays_in to see EOF and exit
+        # when this process dies, even without the ensure clause.
+        writer = fork do
+          delays_in.close
+          delays.each_byte {|ms| sleep(ms / 1000.0); peer.write('x') }
+        end
+
+        buffers = Queue.new
+        reader = Thread.new { loop { socket.readpartial(512, buffers.pop) } }
+        reader.report_on_exception = false
+
+        assert_nothing_raised do
+          20.times do
+            strings = Array.new(200_000) { 'y' * 500 }
+            pinned = {}.compare_by_identity
+            _movable = strings.each_slice(20).map {|slice| pinned[slice[0]] = true; slice[10] }
+            buffers << strings[100_000]
+            strings = nil
+            sleep 0.01
+            delays_in.write(rand(12).chr)
+            GC.compact
+            reader.join(0)
+          end
+        end
+      ensure
+        if writer
+          begin
+            Process.kill(:KILL, writer)
+            Process.waitpid(writer)
+          rescue Errno::ESRCH, Errno::ECHILD
+          end
+        end
+        # Joining would re-raise the reader's error over the assertion failure.
+        reader&.kill
+        socket&.close
+        peer&.close
+        delays&.close
+        delays_in&.close
+      end
+    RUBY
+  end
+
+  def test_read_interrupted_by_wakeup
+    with_pipe do |r, w|
+      t = Thread.new { r.read }
+      Thread.pass until t.stop?
+      100_000.times { t.wakeup; w.write("x") }
+      w.close
+      assert_equal(100_000, t.value.size)
+    end
+  end
 
   def test_read
     pipe(proc do |w|
@@ -2468,8 +2753,13 @@ class TestIO < Test::Unit::TestCase
       w.write "foob"
       w.close
     end, proc do |r|
-      r.sysread( 5, s = "01234567" )
-      assert_equal( "foob", s )
+      s = +"01234567"
+      assert_same(s, r.sysread(5, s))
+      assert_equal("foob", s)
+
+      s = +"01234567"
+      assert_same(s, r.sysread(0, s))
+      assert_equal("", s)
     end)
   end
 
@@ -2477,6 +2767,7 @@ class TestIO < Test::Unit::TestCase
     make_tempfile {|t|
       open(t.path) do |f|
         assert_raise(ArgumentError) { f.sysread(-1) }
+        assert_raise(ArgumentError) { f.sysread(-1, String.new) }
       end
     }
   end
@@ -2741,6 +3032,108 @@ class TestIO < Test::Unit::TestCase
     f1.close
   end
 
+  def test_reopen_with_pending_char
+    bug22239 = '[Bug #22239]'
+    make_tempfile {|t|
+      open(__FILE__, "rt") {|f|
+        f.ungetc(f.getc)
+        f.reopen(t.path, "rt")
+        assert_equal("foo\n", f.gets, bug22239)
+      }
+
+      open(__FILE__, "rt") {|f|
+        f.ungetc('a')
+        f.reopen(t.path, "rt")
+        assert_equal("foo\n", f.gets, bug22239)
+      }
+
+      open(__FILE__, "rt") {|f|
+        f.ungetc(f.getc)
+        f.reopen(t.path, "rt")
+        assert_nothing_raised(IOError, bug22239) {f.getbyte}
+      }
+    }
+  end
+
+  def test_reopen_io_with_pending_byte
+    bug22239 = '[Bug #22239]'
+    mkcdtmpdir {
+      File.binwrite("src", "0123456789")
+
+      ["rb", "r+b"].each {|mode|
+        open("src", mode) {|f|
+          f.getbyte
+          IO.pipe {|r, w|
+            w.binmode
+            w.write("ABC")
+            w.close
+            f.reopen(r)
+            assert_equal("ABC", f.read, "reopen a #{mode} IO #{bug22239}")
+          }
+        }
+      }
+    }
+  end
+
+  def test_reopen_io_with_pending_byte_popen
+    IO.popen([EnvUtil.rubybin, "-e", "print 'abc'"], "rb") {|f|
+      pid = f.pid
+      f.getbyte
+      IO.pipe {|r, w|
+        w.binmode
+        w.write("ABC")
+        w.close
+        f.reopen(r)
+        Process.wait(pid)
+        assert_equal("ABC", f.read)
+      }
+    }
+  end
+
+  def test_reopen_io_with_pending_char
+    bug22239 = '[Bug #22239]'
+    make_tempfile {|t|
+      open(__FILE__, "rt") {|f|
+        f.ungetc(f.getc)
+        open(t.path, "rt") {|f2| f.reopen(f2)}
+        assert_equal("foo\n", f.gets, bug22239)
+      }
+
+      open(__FILE__, "rt") {|f|
+        f.ungetc('a')
+        open(t.path, "rt") {|f2| f.reopen(f2)}
+        assert_equal("foo\n", f.gets, bug22239)
+      }
+
+      open(__FILE__, "rt") {|f|
+        f.ungetc(f.getc)
+        open(t.path, "rt") {|f2| f.reopen(f2)}
+        assert_nothing_raised(IOError, bug22239) {f.getbyte}
+      }
+    }
+  end
+
+  def test_reopen_io_with_pending_byte_then_write
+    bug22239 = '[Bug #22239]'
+    mkcdtmpdir {
+      File.binwrite("src", "abc")
+
+      ["rb", "r+b"].each_with_index {|mode, i|
+        dst = "dst#{i}"
+        open("src", mode) {|f|
+          f.getbyte
+          open(dst, "wb") {|f2|
+            f2.write("XXXXXXXX")
+            f.reopen(f2)
+            f.write("Y")
+            f.flush
+          }
+        }
+        assert_equal("XXXXXXXXY", File.binread(dst), "reopen a #{mode} IO #{bug22239}")
+      }
+    }
+  end
+
   def make_tempfile_for_encoding
     t = make_tempfile
     open(t.path, "rb+:utf-8") {|f| f.puts "\u7d05\u7389bar\n"}
@@ -2907,10 +3300,10 @@ class TestIO < Test::Unit::TestCase
   end
 
   def test_print_separators
-    EnvUtil.suppress_warning {
-      $, = ':'
-      $\ = "\n"
-    }
+    assert_deprecated_warning(/non-nil '\$,'/) {$, = ":"}
+    assert_raise(TypeError) {$, = 1}
+    assert_deprecated_warning(/non-nil '\$\\'/) {$\ = "\n"}
+    assert_raise(TypeError) {$/ = 1}
     pipe(proc do |w|
       w.print('a')
       EnvUtil.suppress_warning {w.print('a','b','c')}
@@ -3045,6 +3438,36 @@ class TestIO < Test::Unit::TestCase
     }
   end
 
+  def test_reinitialize_while_iterating
+    make_tempfile do |t|
+      io = IO.new(IO.sysopen(t.path))
+      bytes = +""
+      io.each_byte {|b|
+        io.send(:initialize, IO.sysopen(t.path)) if bytes.empty?
+        bytes << b
+      }
+      assert_equal("ffoo\nbar\nbaz\n", bytes)
+    ensure
+      io&.close
+    end
+  end
+
+  def test_initialize_copy_while_iterating
+    make_tempfile do |t|
+      f = File.open(t.path)
+      other = File.open(t.path)
+      bytes = +""
+      f.each_byte {|b|
+        f.send(:initialize_copy, other) if bytes.empty?
+        bytes << b
+      }
+      assert_equal("ffoo\nbar\nbaz\n", bytes)
+    ensure
+      f&.close
+      other&.close
+    end
+  end
+
   def test_new_with_block
     assert_in_out_err([], "r, w = IO.pipe; r.autoclose=false; IO.new(r.fileno) {}.close", [], /^.+$/)
     n = "IO\u{5165 51fa 529b}"
@@ -3089,6 +3512,10 @@ class TestIO < Test::Unit::TestCase
 
   def test_uninitialized
     assert_raise(IOError) { IO.allocate.print "" }
+    assert_raise(IOError) { IO.allocate.external_encoding }
+    assert_raise(IOError) { IO.allocate.internal_encoding }
+    assert_raise(IOError) { IO.allocate.reopen(__FILE__) }
+    assert_raise(IOError) { IO.allocate.reopen(IO::NULL) }
   end
 
   def test_nofollow
@@ -3328,6 +3755,39 @@ __END__
   end if /x86_64-linux/ =~ RUBY_PLATFORM and # A binary form of struct flock depend on platform
     [nil].pack("p").bytesize == 8 # unless x32 platform.
 
+  def test_fcntl_arg_modified_while_waiting
+    Tempfile.create(self.class.name) do |f|
+      r, w = IO.pipe
+      pid = fork do
+        r.close
+        lock = [Fcntl::F_WRLCK, IO::SEEK_SET, 0, 12, 34, 0].pack("s!s!i!L!L!i!")
+        f.fcntl Fcntl::F_SETLKW, lock
+        w.syswrite "."
+        sleep
+      end
+      w.close
+      assert_equal ".", r.read(1)
+      r.close
+
+      lock = [Fcntl::F_WRLCK, IO::SEEK_SET, 0, 12, 34, 0].pack("s!s!i!L!L!i!")
+      th = Thread.new { f.fcntl Fcntl::F_SETLKW, lock }
+      Thread.pass until th.stop?
+      assert_raise(RuntimeError) { lock.clear }
+
+      Process.kill :TERM, pid
+      Process.waitpid2(pid)
+      pid = nil
+      assert_equal(0, th.value)
+      assert_equal("", lock.clear)
+    ensure
+      th&.kill&.join
+      if pid
+        Process.kill :TERM, pid
+        Process.waitpid2(pid)
+      end
+    end
+  end if /x86_64-linux/ =~ RUBY_PLATFORM and [nil].pack("p").bytesize == 8
+
   def test_fcntl_lock_freebsd
     start = 12
     len = 34
@@ -3390,8 +3850,6 @@ __END__
   end
 
   def test_cross_thread_close_stdio
-    omit "[Bug #18613]" if /freebsd/ =~ RUBY_PLATFORM
-
     assert_separately([], <<-'end;')
       IO.pipe do |r,w|
         $stdin.reopen(r)
@@ -3688,6 +4146,9 @@ __END__
       msg = /can't modify string; temporarily locked/
       assert_raise_with_message(RuntimeError, msg) do
         buf.replace("")
+      end
+      assert_raise_with_message(RuntimeError, msg) do
+        buf.__send__(:initialize, encoding: Encoding::UTF_16LE)
       end
       assert_predicate(th, :alive?)
       w.write(data)
@@ -3988,6 +4449,36 @@ __END__
     end
   end
 
+  def test_write_multiple_arguments_during_flush
+    mkcdtmpdir do
+      File.mkfifo("fifo")
+    rescue NotImplementedError
+    else
+      assert_separately([], <<-'EOS')
+        r = File.open("fifo", File::RDONLY | File::NONBLOCK)
+        w = File.open("fifo", "w")
+        filler = File.open("fifo", File::WRONLY | File::NONBLOCK)
+        r.close
+        r = File.open("fifo", "r")
+
+        nil while filler.write_nonblock("x" * 4096, exception: false) != :wait_writable
+
+        w.write("a" * 8000)
+        t1 = Thread.new { w.flush }
+        Thread.pass until t1.stop?
+        t2 = Thread.new { w.sync = true; w.write("b" * 100, "c" * 100) }
+        Thread.pass until t2.stop?
+
+        reader = Thread.new { r.read }
+        assert_join_threads([t1, t2])
+        w.close
+        filler.close
+        data = reader.value
+        assert_equal([8000, 100, 100], %w[a b c].map {|c| data.count(c) })
+      EOS
+    end
+  end
+
   def test_open_fifo_restart_at_signal_intterupt
     mkcdtmpdir do
       File.mkfifo("fifo")
@@ -4086,8 +4577,6 @@ __END__
   end
 
   def test_race_closed_stream
-    omit "[Bug #18613]" if /freebsd/ =~ RUBY_PLATFORM
-
     assert_separately([], "#{<<-"begin;"}\n#{<<-"end;"}")
     begin;
       bug13158 = '[ruby-core:79262] [Bug #13158]'
@@ -4182,8 +4671,6 @@ __END__
     end
 
     def test_closed_stream_in_rescue
-      omit "[Bug #18613]" if /freebsd/ =~ RUBY_PLATFORM
-
       assert_separately([], "#{<<-"begin;"}\n#{<<~"end;"}")
       begin;
       10.times do
@@ -4215,6 +4702,13 @@ __END__
         assert_equal("bar", f.pread(3, 4, buf))
         assert_equal("bar", buf)
         assert_raise(EOFError) { f.pread(1, f.size) }
+        assert_equal("", f.pread(0, f.size))
+
+        buf = +"abc"
+        assert_same(buf, f.pread(0, f.size, buf))
+        assert_equal("", buf)
+
+        assert_raise(ArgumentError) { f.pread(-1, 0, buf) }
       end
     }
   end
@@ -4246,6 +4740,38 @@ __END__
     end
   end if Socket.const_defined?(:MSG_OOB)
 
+  def test_select_many_sockets
+    pairs = []
+    TCPServer.open('localhost', 0) do |svr|
+      # more than FD_SETSIZE on Windows
+      70.times {pairs << [TCPSocket.new('localhost', svr.addr[1]), svr.accept]}
+    end
+    readers = pairs.map(&:last)
+    # best effort to write after select has polled once, which Ruby cannot observe
+    th = Thread.new {sleep 0.2; pairs.last.first.write("x")}
+    assert_equal([[readers.last], [], []], IO.select(readers, nil, pairs.map(&:first), 10))
+    IO.pipe do |r, w|
+      writers = [*pairs.map(&:first), w]
+      assert_equal([[], writers, []], IO.select(nil, writers, nil, 10))
+    end
+  ensure
+    th&.join
+    pairs.flatten.each(&:close)
+  end
+
+  def test_select_buffered_socket
+    pairs = []
+    TCPServer.open('localhost', 0) do |svr|
+      2.times {pairs << [TCPSocket.new('localhost', svr.addr[1]), svr.accept]}
+    end
+    readers = pairs.map(&:last)
+    pairs.first.first.write("xy")
+    assert_equal("x", readers.first.getc)
+    assert_equal([[readers.first], [], []], IO.select(readers, nil, nil, 1))
+  ensure
+    pairs.flatten.each(&:close)
+  end
+
   def test_select_timeout
     assert_equal(nil, IO.select(nil,nil,nil,0))
     assert_equal(nil, IO.select(nil,nil,nil,0.0))
@@ -4260,6 +4786,24 @@ __END__
       assert_equal(ret, IO.select([r],nil,nil,0.1))
       assert_equal(ret, IO.select([r],nil,nil,1))
       assert_equal(ret, IO.select([r],nil,nil,Float::INFINITY))
+    }
+  end
+
+  # A select skipped for a pending interrupt (another thread asks for the GVL) was reported as a timeout.
+  def test_select_zero_timeout_at_eof_with_another_thread
+    IO.pipe {|r, w|
+      w.close
+      th = Thread.new { loop { Thread.pass } }
+      begin
+        miss = 0
+        deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 1
+        while Process.clock_gettime(Process::CLOCK_MONOTONIC) < deadline
+          miss += 1 unless IO.select([r], nil, nil, 0)
+        end
+        assert_equal(0, miss)
+      ensure
+        th.kill.join
+      end
     }
   end
 

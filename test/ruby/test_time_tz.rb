@@ -1,15 +1,14 @@
 # frozen_string_literal: false
 require 'test/unit'
-require '-test-/time'
 
 class TestTimeTZ < Test::Unit::TestCase
   has_right_tz = true
   has_lisbon_tz = true
   force_tz_test = ENV["RUBY_FORCE_TIME_TZ_TEST"] == "yes"
   case RUBY_PLATFORM
-  when /darwin|linux/
+  when /darwin|linux|freebsd/
     force_tz_test = true
-  when /freebsd|openbsd/
+  when /openbsd/
     has_lisbon_tz = false
     force_tz_test = true
   end
@@ -134,6 +133,12 @@ class TestTimeTZ < Test::Unit::TestCase
     }
   end
 
+  def test_month_mday_normalization_before_local_dst_change
+    with_tz(tz="Pacific/Auckland") {
+      assert_time_constructor(tz, "2000-10-01 03:30:00 +1300", :new, [2000,9,31,3,30])
+    }
+  end
+
   def test_america_managua
     with_tz(tz="America/Managua") {
       assert_time_constructor(tz, "1993-01-01 01:00:00 -0500", :local, [1993,1,1,0,0,0])
@@ -252,6 +257,16 @@ class TestTimeTZ < Test::Unit::TestCase
         assert_time_constructor(tz, "2009-01-01 00:00:00 UTC", :utc, [2009,1,1,0,0,0])
         assert_equal(4102444800, Time.utc(2100,1,1,0,0,0).to_i)
       }
+    }
+  end if has_right_tz
+
+  def test_right_utc_fixoff_old_time
+    with_tz("right/UTC") {
+      assert_separately([], <<~'end;')
+        times = Array.new(100) { |i| Time.new(2026, 12, 8, 10, 0, i % 60, "+09:00") }
+        4.times { GC.start }
+        assert_equal([10] * times.size, times.map { |t| t.to_s; t.hour })
+      end;
     }
   end if has_right_tz
 
@@ -626,6 +641,13 @@ module TestTimeTZ::WithTZ
     assert_equal([0, 0, 0, 2, 1, 2000], [t.sec, t.min, t.hour, t.mday, t.mon, t.year])
   end
 
+  def subtest_month_mday_normalization(time_class, tz, tzarg, tzname, abbr, utc_offset)
+    t = time_class.new(2018, 2, 31, 12, 0, 0, tzarg)
+    assert_equal([0, 0, 12, 3, 3, 2018], [t.sec, t.min, t.hour, t.mday, t.mon, t.year])
+    t = time_class.new(2018, 4, 31, 24, 0, 0, tzarg)
+    assert_equal([0, 0, 0, 2, 5, 2018], [t.sec, t.min, t.hour, t.mday, t.mon, t.year])
+  end
+
   def subtest_now(time_class, tz, tzarg, tzname, abbr, utc_offset)
     t = time_class.now(in: tzarg)
     assert_equal(tz, t.zone)
@@ -787,6 +809,75 @@ class TestTimeTZ::DummyTZ < Test::Unit::TestCase
     t1 = Time.new(2020,11,11,12,13,14.124r, '-08:00')
     t2 = Time.new(2020,11,11,12,13,14.124r, x)
     assert_equal(t1, t2)
+  end
+
+  def test_tm_reinitialize
+    tm_class = nil
+    zone = Object.new
+    zone.define_singleton_method(:local_to_utc) {|t| tm_class = t.class; t}
+    zone.define_singleton_method(:utc_to_local) {|t| t}
+    Time.new(2000, 1, 1, 0, 0, 0, zone)
+    assert_not_nil(tm_class)
+
+    tm = tm_class.new(2000)
+    assert_raise(TypeError) { tm.send(:initialize, 1999) }
+    assert_equal(2000, tm.year)
+
+    tm = tm_class.new(2000).freeze
+    assert_raise(FrozenError) { tm.send(:initialize, 1999) }
+    assert_equal(2000, tm.year)
+
+    tm = tm_class.allocate
+    year = Object.new
+    year.define_singleton_method(:to_int) { tm.send(:initialize, 2000); 1999 }
+    assert_raise(TypeError) { tm.send(:initialize, year) }
+    assert_equal(2000, tm.year)
+  end
+
+  def test_new_with_zone_name_to_str
+    time_class = Class.new(TIME_CLASS) {def self.find_timezone(name); super(name.to_str); end}
+    {"Africa/Ndjamena" => 3600, "Asia/Tokyo" => 9*3600}.each do |tzname, utc_offset|
+      name = Object.new
+      name.define_singleton_method(:to_str) {tzname}
+      t = time_class.new(2018, 1, 1, 12, 0, 0, name)
+      assert_equal(time_class.utc(2018, 1, 1, 12) - utc_offset, t, tzname)
+      assert_equal(utc_offset, t.utc_offset, tzname)
+    end
+  end
+
+  def test_tm_new_utc
+    tm_class = nil
+    zone = Object.new
+    zone.define_singleton_method(:local_to_utc) {|t| tm_class = t.class; t}
+    zone.define_singleton_method(:utc_to_local) {|t| t}
+    Time.new(2000, 1, 1, 0, 0, 0, zone)
+    assert_not_nil(tm_class)
+    tm = tm_class.new(2000, 1, 1, 12)
+    assert_predicate(tm, :utc?)
+    assert_equal(0, tm.utc_offset)
+    assert_equal("2000-01-01 12:00:00 UTC", tm.inspect)
+  end
+
+  def test_strftime_zone_abbreviation
+    zone = TestTimeTZ::TZ.new("Encoding", "\u00e9AAA", 0)
+    enc = Encoding::ISO_8859_1
+    enc = Encoding::Windows_1252 if Encoding.find("locale") == enc
+
+    out = TIME_CLASS.new(2020, 1, 1, 0, 0, 0, zone).strftime("A%Z".encode(enc))
+    assert_predicate(out, :valid_encoding?)
+    assert_equal(("A" + "\u00e9AAA"), out)
+
+    out = TIME_CLASS.new(2020, 1, 1, 0, 0, 0, zone).strftime("\u0080%Z".encode(enc))
+    assert_predicate(out, :valid_encoding?)
+    assert_equal(("\u0080\u00e9AAA").encode(enc), out)
+
+    zone = TestTimeTZ::TZ.new("Encoding", "\u{6771 4eac 6a19 6e96 6642}".encode(Encoding::SJIS), 0)
+    out = TIME_CLASS.new(2020, 1, 1, 0, 0, 0, zone).strftime("%Z")
+    assert_predicate(out, :valid_encoding?)
+    assert_equal(zone.abbr(0), out)
+    out = TIME_CLASS.new(2020, 1, 1, 0, 0, 0, zone).strftime("\u{2606}%Z")
+    assert_predicate(out, :valid_encoding?)
+    assert_equal("\u{2606 6771 4eac 6a19 6e96 6642}", out)
   end
 end
 

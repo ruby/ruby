@@ -142,6 +142,7 @@
 #include "internal/error.h"
 #include "internal/gc.h"
 #include "internal/io.h"
+#include "internal/string.h"
 #include "internal/thread.h"
 #include "internal/vm.h"
 #include "ruby/io.h"
@@ -308,7 +309,8 @@ VALUE rsock_sockaddr_string_value_with_addrinfo(volatile VALUE *v, VALUE *ai_ret
 
 VALUE rb_check_sockaddr_string_type(VALUE);
 
-NORETURN(void rsock_raise_resolution_error(const char *, int));
+NORETURN(void rsock_raise_resolution_error_for_host(const char *, int, VALUE));
+#define rsock_raise_resolution_error(reason, error) rsock_raise_resolution_error_for_host((reason), (error), 0)
 
 int rsock_family_arg(VALUE domain);
 int rsock_socktype_arg(VALUE type);
@@ -327,8 +329,8 @@ void rb_freeaddrinfo(struct rb_addrinfo *ai);
 VALUE rsock_freeaddrinfo(VALUE arg);
 int rb_getnameinfo(const struct sockaddr *sa, socklen_t salen, char *host, size_t hostlen, char *serv, size_t servlen, int flags);
 int rsock_fd_family(int fd);
-struct rb_addrinfo *rsock_addrinfo(VALUE host, VALUE port, int family, int socktype, int flags, unsigned int timeout);
-struct rb_addrinfo *rsock_getaddrinfo(VALUE host, VALUE port, struct addrinfo *hints, int socktype_hack, unsigned int timeout);
+struct rb_addrinfo *rsock_addrinfo(VALUE host, VALUE port, int family, int socktype, int flags, VALUE timeout);
+struct rb_addrinfo *rsock_getaddrinfo(VALUE host, VALUE port, struct addrinfo *hints, int socktype_hack, VALUE timeout);
 
 VALUE rsock_fd_socket_addrinfo(int fd, struct sockaddr *addr, socklen_t len);
 VALUE rsock_io_socket_addrinfo(VALUE io, struct sockaddr *addr, socklen_t len);
@@ -416,9 +418,11 @@ void rsock_discard_cmsg_resource(struct msghdr *mh, int msg_peek_p);
 
 char *raddrinfo_host_str(VALUE host, char *hbuf, size_t hbuflen, int *flags_ptr);
 char *raddrinfo_port_str(VALUE port, char *pbuf, size_t pbuflen, int *flags_ptr);
+int raddrinfo_thread_create(void *(*start_routine) (void *), void *arg);
 
 #ifndef FAST_FALLBACK_INIT_INETSOCK_IMPL
-#  if !defined(HAVE_PTHREAD_CREATE) || !defined(HAVE_PTHREAD_DETACH) || defined(__MINGW32__) || defined(__MINGW64__)
+   /* _WIN32 spawns the resolution threads with _beginthreadex(3) instead. */
+#  if defined(GETADDRINFO_EMU) || (!defined(_WIN32) && (!defined(HAVE_PTHREAD_CREATE) || !defined(HAVE_PTHREAD_DETACH)))
 #    define FAST_FALLBACK_INIT_INETSOCK_IMPL 0
 #  else
 #    include "ruby/thread_native.h"
@@ -446,15 +450,13 @@ struct fast_fallback_getaddrinfo_shared
     struct fast_fallback_getaddrinfo_entry getaddrinfo_entries[FLEX_ARY_LEN];
 };
 
-int raddrinfo_pthread_create(pthread_t *th, void *(*start_routine) (void *), void *arg);
 void *fork_safe_do_fast_fallback_getaddrinfo(void *ptr);
 void free_fast_fallback_getaddrinfo_entry(struct fast_fallback_getaddrinfo_entry **entry);
 void free_fast_fallback_getaddrinfo_shared(struct fast_fallback_getaddrinfo_shared **shared);
 #  endif
 #endif
 
-unsigned int rsock_value_timeout_to_msec(VALUE);
-NORETURN(void rsock_raise_user_specified_timeout(void));
+NORETURN(void rsock_raise_user_specified_timeout(struct addrinfo *ai, VALUE host, VALUE port));
 
 void rsock_init_basicsocket(void);
 void rsock_init_ipsocket(void);
@@ -510,8 +512,6 @@ extern ID tcp_fast_fallback;
 const char *inet_ntop(int, const void *, char *, size_t);
 #elif defined __MINGW32__
 # define inet_ntop(f,a,n,l)      rb_w32_inet_ntop(f,a,n,l)
-#elif defined _MSC_VER && RUBY_MSVCRT_VERSION < 90
-const char *WSAAPI inet_ntop(int, const void *, char *, size_t);
 #endif
 
 #endif

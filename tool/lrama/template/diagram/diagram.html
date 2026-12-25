@@ -1,0 +1,36 @@
+<% sections = output.linked_sections -%>
+<% rule_ids = sections.each_with_object({}) { |section, ids| ids[section[:name]] = section[:id] } -%>
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Lrama syntax diagrams</title>
+  <style>
+    <%= output.default_style %>
+    body { margin: 2rem; font-family: sans-serif; }
+    section { margin-bottom: 3rem; scroll-margin-top: 1rem; }
+    .diagram-header { font-size: 18px; }
+    .diagram { overflow-x: auto; }
+    svg { max-width: 100%; height: auto; }
+    svg a { cursor: pointer; }
+    svg a:hover rect { fill: hsl(60, 100%, 83%); }
+  </style>
+</head>
+<body>
+  <h1>Lrama syntax diagrams</h1>
+  <% sections.each do |section| -%>
+  <section id="<%= RailroadDiagrams.escape_html(section[:id]) %>">
+    <h2 class="diagram-header"><%= RailroadDiagrams.escape_html(section[:name]) %></h2>
+    <div class="diagram"><%= section[:svg] %></div>
+    <% unless section[:referenced_by].empty? -%>
+    <p>Referenced by:
+      <% section[:referenced_by].each do |name| -%>
+      <a href="#<%= RailroadDiagrams.escape_html(rule_ids.fetch(name)) %>"><%= RailroadDiagrams.escape_html(name) %></a>
+      <% end -%>
+    </p>
+    <% end -%>
+  </section>
+  <% end -%>
+</body>
+</html>

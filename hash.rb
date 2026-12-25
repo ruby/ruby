@@ -7,7 +7,7 @@ class Hash
   #
   # Initializes the values of Hash#default and Hash#default_proc,
   # which determine the behavior when a given key is not found;
-  # see {Key Not Found?}[rdoc-ref:Hash@Key+Not+Found-3F].
+  # see {Key Not Found?}[rdoc-ref:Hash@Key+Not+Found].
   #
   # By default, a hash has +nil+ values for both +default+ and +default_proc+:
   #
@@ -34,7 +34,8 @@ class Hash
   # initializes the hash with enough capacity to accommodate +n+ entries without resizing.
   #
   # See also {Methods for Creating a Hash}[rdoc-ref:Hash@Methods+for+Creating+a+Hash].
-  def initialize(ifnone = (ifnone_unset = true), capacity: 0, &block)
-    Primitive.rb_hash_init(capacity, ifnone_unset, ifnone, block)
+  def initialize(ifnone = Primitive.unset!, capacity: 0)
+    Primitive.attr! :use_block
+    Primitive.rb_hash_init(ifnone, capacity)
   end
 end

@@ -52,18 +52,8 @@ module Kernel
   #  call-seq:
   #     obj.frozen?    -> true or false
   #
-  #  Returns the freeze status of <i>obj</i>.
-  #
-  #     a = [ "a", "b", "c" ]
-  #     a.freeze    #=> ["a", "b", "c"]
-  #     a.frozen?   #=> true
-  #--
-  # Determines if the object is frozen. Equivalent to `Object#frozen?` in Ruby.
-  # @param[in] obj  the object to be determines
-  # @retval Qtrue if frozen
-  # @retval Qfalse if not frozen
-  #++
-  #
+  #  Returns whether +self+ is frozen;
+  #  see {Frozen Objects}[rdoc-ref:frozen_objects.md].
   def frozen?
     Primitive.attr! :leaf
     Primitive.cexpr! 'rb_obj_frozen_p(self)'
@@ -87,7 +77,7 @@ module Kernel
   #++
   #
   def tap
-    Primitive.attr! :inline_block
+    Primitive.attr! :inline_block, :always_inline
     yield(self)
     self
   end
@@ -119,7 +109,7 @@ module Kernel
   #     2.then.detect(&:odd?)            # => nil
   #
   def then
-    Primitive.attr! :inline_block
+    Primitive.attr! :inline_block, :always_inline
     unless defined?(yield)
       return Primitive.cexpr! 'SIZED_ENUMERATOR(self, 0, 0, rb_obj_size)'
     end
@@ -159,7 +149,7 @@ module Kernel
   #      puts enum.next
   #    } #=> :ok
   def loop
-    Primitive.attr! :inline_block
+    Primitive.attr! :inline_block, :always_inline
     unless defined?(yield)
       return Primitive.cexpr! 'SIZED_ENUMERATOR(self, 0, 0, rb_f_loop_size)'
     end
@@ -211,7 +201,7 @@ module Kernel
   # With a non-zero +base+, +object+ must be a string or convertible
   # to a string.
   #
-  # ==== \Numeric objects
+  # <b>\Numeric Objects</b>
   #
   # With an integer argument +object+ given, returns +object+:
   #
@@ -224,7 +214,7 @@ module Kernel
   #   Integer(1.9)              # => 1  # Rounds toward zero.
   #   Integer(-1.9)             # => -1 # Rounds toward zero.
   #
-  # ==== \String objects
+  # <b>\String Objects</b>
   #
   # With a string argument +object+ and zero +base+ given,
   # returns +object+ converted to an integer in base 10:
@@ -265,7 +255,7 @@ module Kernel
   #   Integer(' 100 ')      # => 100
   #   Integer('-1_0_0', 16) # => -256
   #
-  # ==== Other classes
+  # <b>Other Classes</b>
   #
   # Examples with +object+ of various other classes:
   #
@@ -273,7 +263,7 @@ module Kernel
   #   Integer(Complex(2, 0))   # => 2  # Imaginary part must be zero.
   #   Integer(Time.now)        # => 1650974042
   #
-  # ==== Keywords
+  # <b>Keywords</b>
   #
   # With the optional keyword argument +exception+ given as +true+ (the default):
   #

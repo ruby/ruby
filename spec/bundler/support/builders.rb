@@ -187,17 +187,25 @@ module Spec
 
     # A repo that has no pre-installed gems included. (The caller completely
     # determines the contents with the block.)
+    #
+    # If the repo already exists, `#update_repo` will be called.
     def build_repo3(**kwargs, &blk)
-      raise "gem_repo3 already exists -- use update_repo3 instead" if File.exist?(gem_repo3)
-      build_repo gem_repo3, **kwargs, &blk
+      if File.exist?(gem_repo3)
+        update_repo(gem_repo3, &blk)
+      else
+        build_repo gem_repo3, **kwargs, &blk
+      end
     end
 
     # Like build_repo3, this is a repo that has no pre-installed gems included.
-    # We have two different methods for situations where two different empty
-    # sources are needed.
+    #
+    # If the repo already exists, `#udpate_repo` will be called
     def build_repo4(**kwargs, &blk)
-      raise "gem_repo4 already exists -- use update_repo4 instead" if File.exist?(gem_repo4)
-      build_repo gem_repo4, **kwargs, &blk
+      if File.exist?(gem_repo4)
+        update_repo gem_repo4, &blk
+      else
+        build_repo gem_repo4, **kwargs, &blk
+      end
     end
 
     def update_repo2(**kwargs, &blk)
@@ -208,22 +216,30 @@ module Spec
       update_repo(gem_repo3, &blk)
     end
 
-    def update_repo4(&blk)
-      update_repo(gem_repo4, &blk)
-    end
-
-    def build_security_repo
+    # Builds a repo with a signed "signed_gem". By default it is signed with the
+    # inline self-signed RSA key and certificate. Pass +signing_key+ and
+    # +cert_chain+ (paths to PEM files) to sign with a different key, for example
+    # the RubyGems ML-DSA fixtures.
+    def build_security_repo(signing_key: nil, cert_chain: nil)
       build_repo security_repo do
         build_gem "myrack"
 
-        build_gem "signed_gem" do |s|
-          cert = "signing-cert.pem"
-          pkey = "signing-pkey.pem"
-          s.write cert, TEST_CERT
-          s.write pkey, TEST_PKEY
-          s.signing_key = pkey
-          s.cert_chain = [cert]
-        end
+        build_signed_gem "signed_gem", signing_key: signing_key, cert_chain: cert_chain
+      end
+    end
+
+    # Builds a signed "signed_gem" in the repo currently being built. Meant to be
+    # called from inside a build_repo or update_repo block, e.g. to publish a
+    # newer version for a "bundle update" spec.
+    def build_signed_gem(name, version = "1.0", signing_key: nil, cert_chain: nil)
+      key  = File.read(signing_key || Gem::PEMUtilities::PRIVATE_KEY_FILE)
+      cert = File.read(cert_chain  || Gem::PEMUtilities::PUBLIC_CERT_FILE)
+
+      build_gem name, version do |s|
+        s.write "signing-cert.pem", cert
+        s.write "signing-pkey.pem", key
+        s.signing_key = "signing-pkey.pem"
+        s.cert_chain = ["signing-cert.pem"]
       end
     end
 
@@ -419,9 +435,9 @@ module Spec
     end
 
     class BundlerBuilder
-      def initialize(context, name, version)
-        raise "can only build bundler" unless name == "bundler"
+      RELEASED_BUILT_AT = "2100-01-01"
 
+      def initialize(context, name, version)
         @context = context
         @spec = Spec::Path.loaded_gemspec.dup
         @spec.version = version || Bundler::VERSION
@@ -452,12 +468,14 @@ module Spec
         end
 
         @context.replace_version_file(@spec.version, dir: build_path)
-        @context.replace_changelog(@spec.version, dir: build_path) if options[:released]
 
-        Spec::BuildMetadata.write_build_metadata(dir: build_path, version: @spec.version.to_s)
+        built_at = options[:released] ? RELEASED_BUILT_AT : nil
+        Spec::BuildMetadata.write_build_metadata(dir: build_path, built_at: built_at)
 
         Dir.chdir build_path do
-          Gem::Package.build(@spec)
+          Gem::DefaultUserInteraction.use_ui(Gem::SilentUI.new) do
+            Gem::Package.build(@spec)
+          end
         end
 
         if block_given?
@@ -655,17 +673,20 @@ module Spec
         destination = opts[:path] || _default_path
         FileUtils.mkdir_p(lib_path.join(destination))
 
-        if [:yaml, false].include?(opts[:gemspec])
-          Dir.chdir(lib_path) do
-            Bundler.rubygems.build(@spec, opts[:skip_validation])
+        built_gem =
+          if opts[:content_addressable]
+            Dir.chdir(lib_path) { Gem::Package.build(@spec, content_addressable: true) }
+          elsif [:yaml, false].include?(opts[:gemspec])
+            Dir.chdir(lib_path) do
+              Bundler.rubygems.build(@spec, opts[:skip_validation])
+            end
+          elsif opts[:skip_validation]
+            Dir.chdir(lib_path) { Gem::Package.build(@spec, true) }
+          else
+            Dir.chdir(lib_path) { Gem::Package.build(@spec) }
           end
-        elsif opts[:skip_validation]
-          @context.gem_command "build --force #{@spec.name}", dir: lib_path
-        else
-          Dir.chdir(lib_path) { Gem::Package.build(@spec) }
-        end
 
-        gem_path = File.expand_path("#{@spec.full_name}.gem", lib_path)
+        gem_path = File.expand_path(built_gem || "#{@spec.full_name}.gem", lib_path)
         if opts[:to_system]
           @context.system_gems gem_path, default: opts[:default]
         elsif opts[:to_bundle]
@@ -688,58 +709,5 @@ module Spec
         }
       end
     end
-
-    TEST_CERT = <<~CERT
-      -----BEGIN CERTIFICATE-----
-      MIIDMjCCAhqgAwIBAgIBATANBgkqhkiG9w0BAQUFADAnMQwwCgYDVQQDDAN5b3Ux
-      FzAVBgoJkiaJk/IsZAEZFgdleGFtcGxlMB4XDTE1MDIwODAwMTIyM1oXDTQyMDYy
-      NTAwMTIyM1owJzEMMAoGA1UEAwwDeW91MRcwFQYKCZImiZPyLGQBGRYHZXhhbXBs
-      ZTCCASIwDQYJKoZIhvcNAQEBBQADggEPADCCAQoCggEBANlvFdpN43c4DMS9Jo06
-      m0a7k3bQ3HWQ1yrYhZMi77F1F73NpBknYHIzDktQpGn6hs/4QFJT4m4zNEBF47UL
-      jHU5nTK5rjkS3niGYUjvh3ZEzVeo9zHUlD/UwflDo4ALl3TSo2KY/KdPS/UTdLXL
-      ajkQvaVJtEDgBPE3DPhlj5whp+Ik3mDHej7qpV6F502leAwYaFyOtlEG/ZGNG+nZ
-      L0clH0j77HpP42AylHDi+vakEM3xcjo9BeWQ6Vkboic93c9RTt6CWBWxMQP7Nol1
-      MOebz9XOSQclxpxWteXNfPRtMdAhmRl76SMI8ywzThNPpa4EH/yz34ftebVOgKyM
-      nd0CAwEAAaNpMGcwCQYDVR0TBAIwADALBgNVHQ8EBAMCBLAwHQYDVR0OBBYEFA7D
-      n9qo0np23qi3aOYuAAPn/5IdMBYGA1UdEQQPMA2BC3lvdUBleGFtcGxlMBYGA1Ud
-      EgQPMA2BC3lvdUBleGFtcGxlMA0GCSqGSIb3DQEBBQUAA4IBAQA7Gyk62sWOUX/N
-      vk4tJrgKESph6Ns8+E36A7n3jt8zCep8ldzMvwTWquf9iqhsC68FilEoaDnUlWw7
-      d6oNuaFkv7zfrWGLlvqQJC+cu2X5EpcCksg5oRp8VNbwJysJ6JgwosxzROII8eXc
-      R+j1j6mDvQYqig2QOnzf480pjaqbP+tspfDFZbhKPrgM3Blrb3ZYuFpv4zkqI7aB
-      6fuk2DUhNO1CuwrJA84TqC+jGo73bDKaT5hrIDiaJRrN5+zcWja2uEWrj5jSbep4
-      oXdEdyH73hOHMBP40uds3PqnUsxEJhzjB2sCCe1geV24kw9J4m7EQXPVkUKDgKrt
-      LlpDmOoo
-      -----END CERTIFICATE-----
-    CERT
-
-    TEST_PKEY = <<~PKEY
-      -----BEGIN RSA PRIVATE KEY-----
-      MIIEowIBAAKCAQEA2W8V2k3jdzgMxL0mjTqbRruTdtDcdZDXKtiFkyLvsXUXvc2k
-      GSdgcjMOS1CkafqGz/hAUlPibjM0QEXjtQuMdTmdMrmuORLeeIZhSO+HdkTNV6j3
-      MdSUP9TB+UOjgAuXdNKjYpj8p09L9RN0tctqORC9pUm0QOAE8TcM+GWPnCGn4iTe
-      YMd6PuqlXoXnTaV4DBhoXI62UQb9kY0b6dkvRyUfSPvsek/jYDKUcOL69qQQzfFy
-      Oj0F5ZDpWRuiJz3dz1FO3oJYFbExA/s2iXUw55vP1c5JByXGnFa15c189G0x0CGZ
-      GXvpIwjzLDNOE0+lrgQf/LPfh+15tU6ArIyd3QIDAQABAoIBACbDqz20TS1gDMa2
-      gj0DidNedbflHKjJHdNBru7Ad8NHgOgR1YO2hXdWquG6itVqGMbTF4SV9/R1pIcg
-      7qvEV1I+50u31tvOBWOvcYCzU48+TO2n7gowQA3xPHPYHzog1uu48fAOHl0lwgD7
-      av9OOK3b0jO5pC08wyTOD73pPWU0NrkTh2+N364leIi1pNuI1z4V+nEuIIm7XpVd
-      5V4sXidMTiEMJwE6baEDfTjHKaoRndXrrPo3ryIXmcX7Ag1SwAQwF5fBCRToCgIx
-      dszEZB1bJD5gA6r+eGnJLB/F60nK607az5o3EdguoB2LKa6q6krpaRCmZU5svvoF
-      J7xgBPECgYEA8RIzHAQ3zbaibKdnllBLIgsqGdSzebTLKheFuigRotEV3Or/z5Lg
-      k/nVnThWVkTOSRqXTNpJAME6a4KTdcVSxYP+SdZVO1esazHrGb7xPVb7MWSE1cqp
-      WEk3Yy8OUOPoPQMc4dyGzd30Mi8IBB6gnFIYOTrpUo0XtkBv8rGGhfsCgYEA5uYn
-      6QgL4NqNT84IXylmMb5ia3iBt6lhxI/A28CDtQvfScl4eYK0IjBwdfG6E1vJgyzg
-      nJzv3xEVo9bz+Kq7CcThWpK5JQaPnsV0Q74Wjk0ShHet15txOdJuKImnh5F6lylC
-      GTLR9gnptytfMH/uuw4ws0Q2kcg4l5NHKOWOnAcCgYEAvAwIVkhsB0n59Wu4gCZu
-      FUZENxYWUk/XUyQ6KnZrG2ih90xQ8+iMyqFOIm/52R2fFKNrdoWoALC6E3ct8+ZS
-      pMRLrelFXx8K3it4SwMJR2H8XBEfFW4bH0UtsW7Zafv+AunUs9LETP5gKG1LgXsq
-      qgXX43yy2LQ61O365YPZfdUCgYBVbTvA3MhARbvYldrFEnUL3GtfZbNgdxuD9Mee
-      xig0eJMBIrgfBLuOlqtVB70XYnM4xAbKCso4loKSHnofO1N99siFkRlM2JOUY2tz
-      kMWZmmxKdFjuF0WZ5f/5oYxI/QsFGC+rUQEbbWl56mMKd5qkvEhKWudxoklF0yiV
-      ufC8SwKBgDWb8iWqWN5a/kfvKoxFcDM74UHk/SeKMGAL+ujKLf58F+CbweM5pX9C
-      EUsxeoUEraVWTiyFVNqD81rCdceus9TdBj0ZIK1vUttaRZyrMAwF0uQSfjtxsOpd
-      l69BkyvzjgDPkmOHVGiSZDLi3YDvypbUpo6LOy4v5rVg5U2F/A0v
-      -----END RSA PRIVATE KEY-----
-    PKEY
   end
 end

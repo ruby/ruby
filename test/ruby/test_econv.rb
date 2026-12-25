@@ -91,6 +91,101 @@ class TestEncodingConverter < Test::Unit::TestCase
     assert_not_include(encoding_list, name2)
   end
 
+  def test_initialize_reentrant
+    ec = Encoding::Converter.allocate
+    sname = Object.new
+    sname.define_singleton_method(:to_str) do
+      ec.send(:initialize, "UTF-8", "EUC-JP")
+      "UTF-8"
+    end
+    assert_raise_with_message(TypeError, "already initialized") {
+      ec.send(:initialize, sname, "ISO-8859-1")
+    }
+    assert_equal(Encoding::EUC_JP, ec.destination_encoding)
+    assert_equal("\xA4\xA2".force_encoding("EUC-JP"), ec.convert("\u3042"))
+  end
+
+  def test_initialize_reentrant_convpath
+    ec = Encoding::Converter.allocate
+    convpath = Object.new
+    convpath.define_singleton_method(:to_ary) do
+      ec.send(:initialize, "UTF-8", "EUC-JP")
+      [["UTF-8", "ISO-8859-1"]]
+    end
+    assert_raise_with_message(TypeError, "already initialized") {
+      ec.send(:initialize, convpath)
+    }
+    assert_equal(Encoding::EUC_JP, ec.destination_encoding)
+  end
+
+  def test_initialize_reentrant_transcoder_load
+    assert_separately(%w[-rtmpdir -rrbconfig], "#{<<~"begin;"}\n#{<<~'end;'}")
+    begin;
+      feature = "enc/trans/japanese"
+      real = $LOAD_PATH.map {|d| File.join(d, "#{feature}.#{RbConfig::CONFIG["DLEXT"]}")}.find {|f| File.exist?(f)}
+      omit "#{feature} not found" unless real
+      Dir.mktmpdir do |dir|
+        Dir.mkdir(File.join(dir, "enc"))
+        Dir.mkdir(File.join(dir, "enc/trans"))
+        File.write(File.join(dir, "#{feature}.rb"), <<~RUBY)
+          $ec.send(:initialize, "", "", universal_newline: true)
+          require #{real.dump}
+        RUBY
+        $LOAD_PATH.unshift(dir)
+        $ec = Encoding::Converter.allocate
+        assert_raise_with_message(TypeError, "already initialized") {
+          $ec.send(:initialize, "EUC-JP", "Shift_JIS")
+        }
+        assert_equal(["universal_newline"], $ec.convpath)
+      end
+    end;
+  end
+
+  def test_initialize_modify_encoding_name
+    name = "NOT-AN-ENCODING".dup
+    dname = Object.new
+    dname.define_singleton_method(:to_str) do
+      name.replace("EUC-JP")
+      "UTF-8"
+    end
+    assert_raise_with_message(ArgumentError, /NOT-AN-ENCODING/) do
+      Encoding::Converter.new([[name, dname]])
+    end
+
+    name = "NOT-AN-ENCODING".dup
+    modify = false
+    dname = Object.new
+    dname.define_singleton_method(:to_str) do
+      modify = true
+      "UTF-8"
+    end
+    load_path = Object.new
+    load_path.define_singleton_method(:to_path) do
+      name.replace("EUC-JP") if modify
+      "/nonexistent"
+    end
+    $LOAD_PATH.push(load_path)
+    begin
+      assert_raise_with_message(Encoding::ConverterNotFoundError, /NOT-AN-ENCODING/) do
+        Encoding::Converter.new(name, dname)
+      end
+    ensure
+      $LOAD_PATH.delete_if {|path| path.equal?(load_path)}
+    end
+  end
+
+  def test_initialize_convpath_failure
+    assert_separately([], "#{<<~"begin;"}\n#{<<~'end;'}")
+    begin;
+      ec = Encoding::Converter.allocate
+      assert_raise(ArgumentError) {
+        ec.send(:initialize, [["UTF-8", "EUC-JP"], "no-such-decorator"])
+      }
+      assert_kind_of(String, ec.inspect)
+      assert_not_equal(Encoding::Converter.new("UTF-8", "EUC-JP"), ec)
+    end;
+  end
+
   def test_newline_converter_with_ascii_incompatible
     assert_nothing_raised {
       Encoding::Converter.new("UTF-8", "UTF-16BE", Encoding::Converter::UNIVERSAL_NEWLINE_DECORATOR)
@@ -472,6 +567,13 @@ class TestEncodingConverter < Test::Unit::TestCase
     check_ec("abc\xA4\xA2de",  "f", :after_output, *a)
     check_ec("abc\xA4\xA2def",  "", :after_output, *a)
     check_ec("abc\xA4\xA2def",  "", :finished, *a)
+  end
+
+  def test_after_output_with_replacement
+    ec = Encoding::Converter.new("UTF-8", "EUC-JP", Encoding::Converter::UNDEF_REPLACE)
+    check_ec("", "", :source_buffer_empty, dst = "", "\xE2\x82", ec, nil, nil, partial_input: true, after_output: true)
+    check_ec("?", "a", :after_output, dst, "\xACa", ec, nil, nil, after_output: true)
+    check_ec("?a", "", :finished, dst, "a", ec, nil, nil)
   end
 
   def test_errinfo_invalid_euc_jp
@@ -856,6 +958,20 @@ class TestEncodingConverter < Test::Unit::TestCase
       "\222\xA1x".encode("iso-2022-jp", "stateless-iso-2022-jp", :invalid => :replace))
   end
 
+  def test_inspect_decorator_source_name
+    decorator_names = %w[
+      amp_escape xml_text_escape xml_attr_content_escape xml_attr_quote
+      universal_newline crlf_newline cr_newline lf_newline
+    ]
+    all_assertions_foreach(nil, *decorator_names) do |decorator|
+      ec = Encoding::Converter.new('', decorator)
+      inspect = ec.inspect
+      10_000.times {"A"*100}
+      GC.start(full_mark: true, immediate_sweep: true)
+      assert_equal inspect, ec.inspect
+    end
+  end
+
   def test_convpath
     eucjp = Encoding::EUC_JP
     utf8 = Encoding::UTF_8
@@ -939,5 +1055,22 @@ class TestEncodingConverter < Test::Unit::TestCase
     end
     EOS
     end
+  end
+
+  def test_primitive_convert_same_buffer
+    ec = Encoding::Converter.new("UTF-8", "ISO-8859-1")
+    s = +"abc"
+    assert_raise(ArgumentError) { ec.primitive_convert(s, s) }
+    assert_raise(ArgumentError) { ec.primitive_convert(s, s, 0, 64) }
+
+    obj = Object.new
+    obj.define_singleton_method(:to_str) { s }
+    assert_raise(ArgumentError) { ec.primitive_convert(obj, s) }
+
+    src = +"abc" * 50
+    dst = src.dup
+    assert_equal(:finished, ec.primitive_convert(src, dst))
+    assert_equal("", src)
+    assert_equal("abc" * 100, dst)
   end
 end

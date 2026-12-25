@@ -373,7 +373,7 @@ class TestGemDependencyInstaller < Gem::TestCase
     end
     e1_gem = e1.cache_file
 
-    _, f1_gem = util_gem "f", "1", "e" => nil
+    _, f1_gem = util_gem "f", "1", { "e" => nil }
 
     Gem::Installer.at(e1_gem).install
     FileUtils.rm_r e1.extension_dir
@@ -394,7 +394,7 @@ class TestGemDependencyInstaller < Gem::TestCase
 
   def test_install_dependency_old
     _, e1_gem = util_gem "e", "1"
-    _, f1_gem = util_gem "f", "1", "e" => nil
+    _, f1_gem = util_gem "f", "1", { "e" => nil }
     _, f2_gem = util_gem "f", "2"
 
     FileUtils.mv e1_gem, @tempdir
@@ -422,6 +422,29 @@ class TestGemDependencyInstaller < Gem::TestCase
     end
 
     assert_equal %w[a-1], inst.installed_gems.map(&:full_name)
+  end
+
+  def test_install_local_by_name_preserves_content_address
+    ruby_abi = Gem.ruby_abi
+    util_pin_ruby_to_abi ruby_abi
+    _spec, ca_gem = util_gem("ca", "1.0.0", ruby_abi: ruby_abi) do |spec|
+      spec.platform = Gem::Platform.local
+    end
+    FileUtils.mv ca_gem, @tempdir
+    moved_gem = File.join(@tempdir, File.basename(ca_gem))
+    address = Gem::Package.new(moved_gem).content_address
+    inst = nil
+    Dir.chdir @tempdir do
+      inst = Gem::DependencyInstaller.new(domain: :local)
+      source = Gem::Source::Local.new
+      local_spec = source.find_all_gems("ca", Gem::Requirement.default).first
+
+      assert_equal(address, local_spec.content_address)
+      inst.install("ca")
+    end
+    assert_equal(address, inst.installed_gems.first.content_address)
+  ensure
+    util_restore_RUBY_VERSION
   end
 
   def test_install_local_prerelease
@@ -504,6 +527,64 @@ class TestGemDependencyInstaller < Gem::TestCase
     end
 
     assert_equal %w[a-1 b-1], inst.installed_gems.map(&:full_name)
+  end
+
+  def test_install_compact_index_api
+    a1, a1_gem = util_gem "a", 1, { "b" => ">= 1" }
+    b1, b1_gem = util_gem "b", 1
+
+    util_setup_compact_index a1, b1
+
+    add_to_fetcher a1, a1_gem
+    add_to_fetcher b1, b1_gem
+
+    # the compact index probe succeeds, so resolution goes through APISet
+    response = Gem::HTTPResponseFactory.create(body: "", code: 200, msg: "OK")
+    response.uri = Gem::URI("#{@gem_repo}versions")
+    @fetcher.data["#{@gem_repo}versions"] = response
+
+    inst = Gem::DependencyInstaller.new
+    inst.install "a"
+
+    assert_equal %w[a-1 b-1], inst.installed_gems.map(&:full_name)
+
+    quick_gemspec_fetches = @fetcher.paths.grep(/gemspec\.rz/)
+    assert_empty quick_gemspec_fetches
+  end
+
+  def test_install_compact_index_api_refetches_cached_gem_with_other_checksum
+    _, other_gem = util_gem "a", 1 do |s|
+      s.summary = "a from another source"
+    end
+    other_data = Gem.read_binary other_gem
+
+    a1, a1_gem = util_gem "a", 1
+    File.binwrite File.join(@cache_dir, a1.file_name), other_data
+
+    util_setup_compact_index a1, checksums: { a1.original_name => Digest::SHA256.file(a1_gem).hexdigest }
+    add_to_fetcher a1, a1_gem
+    util_remote_fetcher_from_fake
+
+    inst = Gem::DependencyInstaller.new
+    inst.install "a"
+
+    assert_includes @fetcher.paths, "#{@gem_repo}gems/#{a1.file_name}"
+    assert_equal a1.summary, inst.installed_gems.first.summary
+    assert_equal Gem.read_binary(a1_gem), Gem.read_binary(File.join(@cache_dir, a1.file_name))
+  end
+
+  def test_install_compact_index_api_uses_cached_gem_with_matching_checksum
+    a1, a1_gem = util_gem "a", 1
+    FileUtils.cp a1_gem, @cache_dir
+
+    util_setup_compact_index a1, checksums: { a1.original_name => Digest::SHA256.file(a1_gem).hexdigest }
+    util_remote_fetcher_from_fake
+
+    inst = Gem::DependencyInstaller.new
+    inst.install "a"
+
+    assert_equal %w[a-1], inst.installed_gems.map(&:full_name)
+    refute_includes @fetcher.paths, "#{@gem_repo}gems/#{a1.file_name}"
   end
 
   def test_install_local_subdir
@@ -677,8 +758,7 @@ class TestGemDependencyInstaller < Gem::TestCase
     util_setup_gems
 
     FileUtils.mv @b1_gem, @tempdir
-    si = util_setup_spec_fetcher @b1
-    @fetcher.data["http://gems.example.com/gems/yaml"] = si.to_yaml
+    util_setup_spec_fetcher @b1
     inst = nil
 
     Dir.chdir @tempdir do
@@ -687,6 +767,25 @@ class TestGemDependencyInstaller < Gem::TestCase
     end
 
     assert_equal %w[b-1], inst.installed_gems.map(&:full_name)
+  end
+
+  def test_install_force_with_unsatisfiable_dep
+    # foo depends on bar >= 2.0, but only bar-1.0 exists.
+    # With --force, the unsatisfiable dep should be skipped.
+    _, foo_gem = util_gem "foo", "1" do |s|
+      s.add_dependency "bar", ">= 2.0"
+    end
+
+    util_setup_spec_fetcher(util_spec("bar", "1.0"))
+    FileUtils.mv foo_gem, @tempdir
+    inst = nil
+
+    Dir.chdir @tempdir do
+      inst = Gem::DependencyInstaller.new force: true
+      inst.install "foo"
+    end
+
+    assert_equal %w[foo-1], inst.installed_gems.map(&:full_name)
   end
 
   def test_install_build_args
@@ -794,13 +893,12 @@ class TestGemDependencyInstaller < Gem::TestCase
     inst = nil
 
     Dir.chdir @tempdir do
-      e = assert_raise Gem::UnsatisfiableDependencyError do
+      e = assert_raise Gem::DependencyResolutionError do
         inst = Gem::DependencyInstaller.new domain: :local
         inst.install "b"
       end
 
-      expected = "Unable to resolve dependency: 'b (>= 0)' requires 'a (>= 0)'"
-      assert_equal expected, e.message
+      assert_match(/depends on a >= 0 which could not be found in any repository/, e.message)
     end
 
     assert_equal [], inst.installed_gems.map(&:full_name)
@@ -955,9 +1053,7 @@ class TestGemDependencyInstaller < Gem::TestCase
       s.platform = Gem::Platform.new %w[cpu other_platform 1]
     end
 
-    si = util_setup_spec_fetcher @a1, a2_o
-
-    @fetcher.data["http://gems.example.com/gems/yaml"] = si.to_yaml
+    util_setup_spec_fetcher @a1, a2_o
 
     a1_data = nil
     a2_o_data = nil
@@ -1114,117 +1210,6 @@ class TestGemDependencyInstaller < Gem::TestCase
     assert_equal %w[activesupport-1.0.0], Gem::Specification.map(&:full_name)
   end
 
-  def test_find_gems_gems_with_sources
-    util_setup_gems
-
-    inst = Gem::DependencyInstaller.new
-    dep = Gem::Dependency.new "b", ">= 0"
-
-    Gem::Specification.reset
-
-    set = Gem::Deprecate.skip_during do
-      inst.find_gems_with_sources(dep)
-    end
-
-    assert_kind_of Gem::AvailableSet, set
-
-    s = set.set.first
-
-    assert_equal @b1, s.spec
-    assert_equal Gem::Source.new(@gem_repo), s.source
-  end
-
-  def test_find_gems_with_sources_local
-    util_setup_gems
-
-    FileUtils.mv @a1_gem, @tempdir
-    inst = Gem::DependencyInstaller.new
-    dep = Gem::Dependency.new "a", ">= 0"
-    set = nil
-
-    Dir.chdir @tempdir do
-      set = Gem::Deprecate.skip_during do
-        inst.find_gems_with_sources dep
-      end
-    end
-
-    gems = set.sorted
-
-    assert_equal 2, gems.length
-
-    remote, local = gems
-
-    assert_equal "a-1", local.spec.full_name, "local spec"
-    assert_equal File.join(@tempdir, @a1.file_name),
-                 local.source.download(local.spec), "local path"
-
-    assert_equal "a-1", remote.spec.full_name, "remote spec"
-    assert_equal Gem::Source.new(@gem_repo), remote.source, "remote path"
-  end
-
-  def test_find_gems_with_sources_prerelease
-    util_setup_gems
-
-    installer = Gem::DependencyInstaller.new
-
-    dependency = Gem::Dependency.new("a", Gem::Requirement.default)
-
-    set = Gem::Deprecate.skip_during do
-      installer.find_gems_with_sources(dependency)
-    end
-
-    releases = set.all_specs
-
-    assert releases.any? {|s| s.name == "a" && s.version.to_s == "1" }
-    refute releases.any? {|s| s.name == "a" && s.version.to_s == "1.a" }
-
-    dependency.prerelease = true
-
-    set = Gem::Deprecate.skip_during do
-      installer.find_gems_with_sources(dependency)
-    end
-
-    prereleases = set.all_specs
-
-    assert_equal [@a1_pre, @a1], prereleases
-  end
-
-  def test_find_gems_with_sources_with_best_only_and_platform
-    util_setup_gems
-    a1_x86_mingw32, = util_gem "a", "1" do |s|
-      s.platform = "x86-mingw32"
-    end
-    util_setup_spec_fetcher @a1, a1_x86_mingw32
-    Gem.platforms << Gem::Platform.new("x86-mingw32")
-
-    installer = Gem::DependencyInstaller.new
-
-    dependency = Gem::Dependency.new("a", Gem::Requirement.default)
-
-    set = Gem::Deprecate.skip_during do
-      installer.find_gems_with_sources(dependency, true)
-    end
-
-    releases = set.all_specs
-
-    assert_equal [a1_x86_mingw32], releases
-  end
-
-  def test_find_gems_with_sources_with_bad_source
-    Gem.sources.replace ["http://not-there.nothing"]
-
-    installer = Gem::DependencyInstaller.new
-
-    dep = Gem::Dependency.new("a")
-
-    out = Gem::Deprecate.skip_during do
-      installer.find_gems_with_sources(dep)
-    end
-
-    assert out.empty?
-    assert_kind_of Gem::SourceFetchProblem, installer.errors.first
-  end
-
   def test_resolve_dependencies
     util_setup_gems
 
@@ -1275,5 +1260,19 @@ class TestGemDependencyInstaller < Gem::TestCase
     @d2, @d2_gem = util_gem "d", "2"
 
     util_setup_spec_fetcher(@d1, @d2)
+  end
+
+  # Gem::FakeFetcher#download always fetches, so the cache handling of
+  # Gem::RemoteFetcher#download needs a real fetcher answering from the fake.
+  def util_remote_fetcher_from_fake
+    fake = @fetcher
+    fetcher = Gem::RemoteFetcher.new
+    fetcher.define_singleton_method(:fetch_path) do |uri, mtime = nil, head = false|
+      fake.fetch_path uri, mtime, head
+    end
+    fetcher.define_singleton_method(:request) do |uri, request_class, last_modified = nil, &block|
+      fake.request uri, request_class, last_modified, &block
+    end
+    Gem::RemoteFetcher.fetcher = fetcher
   end
 end

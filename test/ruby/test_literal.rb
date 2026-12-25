@@ -521,6 +521,26 @@ class TestRubyLiteral < Test::Unit::TestCase
     ) do |key|
       assert_warning(/key #{Regexp.quote(eval(key).inspect)} is duplicated/) { eval("{#{key} => :bar, #{key} => :foo}") }
     end
+
+    assert_warning(/key :foo is duplicated/, "[Bug #22264]") do
+      eval("{**{}, foo: :bar, **{foo: :foo}}")
+    end
+
+    assert_warning(/key -?0\.0 is duplicated/, "[Bug #22469]") do
+      eval("{0.0 => :bar, -0.0 => :foo}")
+    end
+  end
+
+  def test_hash_duplicate_key_warning_across_keyword_splat
+    assert_warning("test:2: warning: key 1 is duplicated and overwritten on line 4\n") do
+      RubyVM::InstructionSequence.compile_parsey(<<~RUBY, "test")
+        {
+          1 => :first,
+          **1,
+          1 => :last,
+        }
+      RUBY
+    end
   end
 
   def test_hash_frozen_key_id
@@ -559,6 +579,97 @@ class TestRubyLiteral < Test::Unit::TestCase
 
   private def two
     2
+  end
+
+  def test_hash_double_splat_result
+    kw = ->(**k) { k }
+    builders = [
+      ->(h) { {**h} },
+      ->(h) { {**h, a: 1} },
+      ->(h) { {**h, **h} },
+      ->(h) { {**h, **nil} },
+      ->(h) { {**nil, **h} },
+      ->(h) { {**h, **nil, **h} },
+      ->(h) { {b: 2, **h} },
+      ->(h) { kw.(**h, a: 1) },
+      ->(h) { kw.(**h, **nil) },
+      ->(h) { kw.(**nil, **h) },
+    ]
+
+    builders.each do |build|
+      result = build[Hash.new(5)]
+      assert_nil(result.default)
+      assert_nil(result[:missing])
+
+      result = build[Hash.new { 7 }]
+      assert_nil(result.default_proc)
+      assert_nil(result.default)
+      assert_nil(result[:missing])
+
+      assert_not_predicate(build[{a: 1}.compare_by_identity], :compare_by_identity?)
+      assert_instance_of(Hash, build[Class.new(Hash).new])
+      assert_not_predicate(build[{a: 1}.freeze], :frozen?)
+    end
+  end
+
+  def test_hash_double_splat_copies_to_hash_result
+    hash = {a: 1}.freeze
+    object = Object.new
+    object.define_singleton_method(:to_hash) { hash }
+
+    result = {**object}
+    assert_equal({a: 1}, result)
+    assert_not_same(hash, result)
+    assert_not_predicate(result, :frozen?)
+  end
+
+  def test_hash_double_splat_conversion_order
+    log = []
+    splat = ->(tag) do
+      Object.new.tap { |object| object.define_singleton_method(:to_hash) { log << tag; {tag => 1} } }
+    end
+    value = ->(tag) { log << tag; 1 }
+    kw = ->(**k) { k }
+    x, y, z = splat[:x], splat[:y], splat[:z]
+
+    assert_equal({x: 1, y: 1}, {**x, **y})
+    assert_equal([:x, :y], log.slice!(0..))
+
+    assert_equal({x: 1, a: 1}, {**x, a: value[:v]})
+    assert_equal([:x, :v], log.slice!(0..))
+
+    assert_equal({x: 1, a: 1, y: 1, z: 1}, {**x, a: value[:v], **y, **z})
+    assert_equal([:x, :v, :y, :z], log.slice!(0..))
+
+    assert_equal({x: 1, y: 1}, kw.(**x, **y))
+    assert_equal([:x, :y], log.slice!(0..))
+
+    assert_equal({x: 1, a: 1}, kw.(**x, a: value[:v]))
+    assert_equal([:x, :v], log.slice!(0..))
+  end
+
+  def test_hash_double_splat_converts_operand_before_nil
+    object = Object.new
+    def object.to_hash = {a: 1}
+
+    assert_equal({a: 1}, {**object, **nil})
+    assert_equal({a: 1}, {**nil, **object})
+    assert_raise(TypeError) { {**1, **nil} }
+    assert_raise(TypeError) { {**"string", **nil} }
+    assert_raise(TypeError) { {**[1], **nil} }
+    assert_raise(TypeError) { {**Object.new, **nil} }
+  end
+
+  def test_hash_double_splat_after_literal_is_a_new_hash
+    build = -> { {a: 1, **nil} }
+    assert_not_same(build.call, build.call)
+    assert_not_predicate(build.call, :frozen?)
+    assert_equal({a: 1}, build.call)
+
+    build = ->(h) { {a: 1, **h} }
+    empty = {}
+    assert_not_same(build[empty], build[empty])
+    assert_not_predicate(build[empty], :frozen?)
   end
 
   def test_range
@@ -680,6 +791,11 @@ class TestRubyLiteral < Test::Unit::TestCase
 
   ensure
     $VERBOSE = verbose_bak
+  end
+
+  def test_rational_float
+    assert_equal(12, 0.12r * 100)
+    assert_equal(12, 0.1_2r * 100)
   end
 
   def test_symbol_list

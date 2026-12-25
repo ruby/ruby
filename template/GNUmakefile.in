@@ -27,8 +27,15 @@ override UNICODE_TABLES_DEPENDENTS = \
 		    $(UNICODE_TABLES_DATA_FILES)))),\
 	    force,none)
 
-# extract NMake-style include list
-$(eval common_mk_includes := $(shell sed -n 's/^!include  *//p' $(srcdir)/common.mk))
+# Sub makefiles will be included via uncommon.mk, not contained in it.
+ifeq ($(DEPENDENCIES_DIR),.deps)
+common_mk_includes :=
+else
+common_mk_includes := $(DEPENDENCIES_DIR)/depend
+endif
 
 -include uncommon.mk
+ifeq ($(DEPENDENCIES_DIR),.deps)
+-include $(DEPENDENCIES_DIR)/depend
+endif
 include $(srcdir)/defs/gmake.mk

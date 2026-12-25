@@ -32,12 +32,14 @@
 class Gem::Ext::CmakeBuilder < Gem::Ext::Builder
   attr_accessor :runner, :profile
   def initialize
+    require_relative "../command"
+
     @runner = self.class.method(:run)
     @profile = :release
   end
 
   def build(extension, dest_path, results, args = [], lib_dir = nil, cmake_dir = Dir.pwd,
-    target_rbconfig = Gem.target_rbconfig)
+    target_rbconfig = Gem.target_rbconfig, n_jobs: nil)
     if target_rbconfig.path
       warn "--target-rbconfig is not yet supported for CMake extensions. Ignoring"
     end

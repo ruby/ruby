@@ -94,6 +94,11 @@ module Prism
 
     Z = 1
 
+    def test_defined_with_writer_as_receiver
+      compare_instruction_sequences("target = nil; defined?(not target.value = 1)")
+      compare_instruction_sequences("target = nil; defined?(not target[0] = 1)")
+    end
+
     def test_DefinedNode
       assert_prism_eval("defined? nil")
       assert_prism_eval("defined? self")
@@ -341,6 +346,21 @@ module Prism
       assert_prism_eval("::CPWN = 1")
     end
 
+    def test_shareable_constant_interpolated_string
+      %w[literal experimental_copy experimental_everything].each do |mode|
+        source = "# shareable_constant_value: #{mode}\n" + <<~'RUBY'
+          scope = Module.new
+          value = 1
+          scope::A = "v#{value}"
+          scope::B = "v#{value}"
+          scope
+        RUBY
+        scope = RubyVM::InstructionSequence.compile_prism(source).eval
+        assert Ractor.shareable?(scope::A), mode
+        assert_equal mode == "literal", scope::A.equal?(scope::B), mode
+      end
+    end
+
     def test_ConstantPathAndWriteNode
       assert_prism_eval("Prism::CPAWN = 1; Prism::CPAWN &&= 2")
       assert_prism_eval("Prism::CPAWN &&= 1")
@@ -583,6 +603,53 @@ module Prism
       assert_prism_eval('"foo #{to_s} baz"')
     end
 
+    def test_string_result_in_interpolation
+      [
+        'flag ? "x" : "y"',
+        'flag ? "x" : value',
+        'flag ? begin "x" end : "y"',
+        'if flag then __FILE__ elsif value then "x" else "y" end',
+        'unless flag then "x" else "y" end',
+        '"x" && "y" || __FILE__',
+        'begin __FILE__ end',
+        '; __FILE__',
+      ].each do |expression|
+        compare_instruction_sequences('"prefix#{' + expression + '}suffix"')
+      end
+    end
+
+    def test_literal_content_in_interpolation
+      parts = 'a#{""}#{begin "b" end}#{"c" "d"}#{; ""}#{value}z'
+      [
+        %("#{parts}"), %(:"#{parts}"), "%x[#{parts}]", "/#{parts}/",
+        "%W[#{parts}]", "%I[#{parts}]", "if /#{parts}/ then 1 end"
+      ].each do |literal|
+        compare_instruction_sequences("value = 1; #{literal}")
+      end
+    end
+
+    def test_adjacent_interpolated_strings
+      compare_instruction_sequences('"left#{value}" "#{"middle"}" "#{value}right"')
+      compare_instruction_sequences('"#{value}" ""')
+    end
+
+    def test_single_interpolation_in_symbol_and_command
+      compare_instruction_sequences(':"#{value}"')
+      compare_instruction_sequences('%I[#{value}]')
+      compare_instruction_sequences('%x[#{value}]')
+    end
+
+    def test_folded_symbol_encoding
+      source = "# coding: binary\n" + ':"\xff#{""}\u30cd"'
+      message = %r{string literal encodings differ \(ASCII-8BIT / UTF-8\)}
+      assert_raise_with_message(SyntaxError, message) { RubyVM::InstructionSequence.compile_parsey(source) }
+      assert_raise_with_message(SyntaxError, message) { RubyVM::InstructionSequence.compile_prism(source) }
+
+      source = "# coding: binary\n" + ':"\xff#{; ""}\u30cd"'
+      iseq = RubyVM::InstructionSequence.compile_prism(source)
+      assert_raise(Encoding::CompatibilityError) { iseq.eval }
+    end
+
     def test_EmbeddedVariableNode
       assert_prism_eval('class Prism::TestCompilePrism; @pit = 1; "#@pit"; end')
       assert_prism_eval('class Prism::TestCompilePrism; @@pit = 1; "#@@pit"; end')
@@ -598,6 +665,30 @@ module Prism
       assert_prism_eval('$pit = 1; /#$pit/i')
       assert_prism_eval('/1 #{1 + 2} 1/')
       assert_prism_eval('/1 #{"2"} #{1 + 2} 1/')
+
+      # Test encoding of interpolated regular expressions
+      assert_prism_eval('a = "abc".dup.force_encoding("US-ASCII"); /#{a}/u.encoding')
+      assert_prism_eval('a = "abc".dup.force_encoding("US-ASCII"); /#{a}#{a}/u.encoding')
+      assert_prism_eval('a = "abc".dup.force_encoding("US-ASCII"); /#{a} z/u.encoding')
+    end
+
+    def test_folded_regexp_interpolation
+      compare_instruction_sequences('/p#{begin "x" end}q/')
+      compare_instruction_sequences('if /#{"x"}/o then :match end')
+      compare_instruction_sequences(<<~'RUBY')
+        /#{value}#{
+          "x"
+        }suffix/
+      RUBY
+    end
+
+    def test_regexp_escape_split_by_heredoc
+      compare_instruction_sequences(<<~'RUBY')
+        [<<TEXT, /\u{41
+        heredoc body
+        TEXT
+        42}#{value}/]
+      RUBY
     end
 
     def test_InterpolatedStringNode
@@ -624,6 +715,23 @@ module Prism
         b = "#{a}" << "Bar"
         [a, b, b.encoding]
       RUBY
+      assert_prism_eval('x = 1; "#{x}#{x}".encoding')
+      assert_prism_eval('"#{}#{1}".encoding')
+      assert_prism_eval('a = "abc".b; "#{a} z".encoding')
+      assert_prism_eval('a = "abc".b; "#{a}z#{a}".encoding')
+      assert_prism_eval('$pit = "abc".b; "#$pit#$pit".encoding')
+      assert_prism_eval('a = "abc".b; "z#{a}#{a}".encoding')
+      assert_prism_eval(<<~'RUBY')
+        a = "abc".dup.force_encoding("US-ASCII")
+        b = "".dup.force_encoding("UTF-16LE")
+        c = "#{a}#{b}"
+        [c, c.encoding]
+      RUBY
+      assert_prism_eval(<<~'RUBY', raw: true)
+        # encoding: Shift_JIS
+        x = 1
+        "#{x}#{x}".encoding
+      RUBY
     end
 
     def test_concatenated_StringNode
@@ -638,9 +746,20 @@ module Prism
     def test_InterpolatedSymbolNode
       assert_prism_eval('$pit = 1; :"1 #$pit 1"')
       assert_prism_eval(':"1 #{1 + 2} 1"')
+      assert_prism_eval(<<~'RUBY')
+        a = "abc".dup.force_encoding("US-ASCII")
+        b = "".dup.force_encoding("UTF-16LE")
+        :"#{a}#{b}".encoding
+      RUBY
     end
 
     def test_InterpolatedXStringNode
+      assert_prism_eval(<<~'RUBY')
+        def self.`(command) = command.encoding
+        a = "abc".b
+        `#{a}#{a}`
+      RUBY
+
       assert_prism_eval(<<~RUBY)
         def self.`(command) = command * 2
         `echo \#{1}`
@@ -649,6 +768,15 @@ module Prism
       assert_prism_eval(<<~RUBY)
         def self.`(command) = command * 2
         `echo \#{"100"}`
+      RUBY
+    end
+
+    def test_literal_content_in_command_heredoc
+      assert_prism_eval(<<~'RUBY')
+        def self.`(command) = [command, command.frozen?]
+        <<~`COMMAND`
+          echo#{""}
+        COMMAND
       RUBY
     end
 
@@ -905,6 +1033,9 @@ module Prism
     def test_AndNode
       assert_prism_eval("true && 1")
       assert_prism_eval("false && 1")
+      assert_prism_eval("true && 1 && 2")
+      assert_prism_eval("true && nil && 2")
+      assert_prism_eval("a = []; a.push(1) && a.push(2) && nil && a.push(3); a")
     end
 
     def test_CaseNode
@@ -1000,6 +1131,9 @@ module Prism
     def test_OrNode
       assert_prism_eval("true || 1")
       assert_prism_eval("false || 1")
+      assert_prism_eval("nil || false || 1")
+      assert_prism_eval("nil || 1 || 2")
+      assert_prism_eval("a = []; a.push(1).empty? || nil || a.push(2) || a.push(3); a")
     end
 
     def test_UnlessNode
@@ -1059,6 +1193,36 @@ module Prism
       assert_prism_eval("r = []; for * in [[1,2], [3,4]] do; r << 'ok'; end; r")
       assert_prism_eval("r = []; for x, * in [[1,2], [3,4]] do; r << x; end; r")
       assert_prism_eval("r = []; for x, *y in [[1,2], [3,4]] do; r << [x, y]; end; r")
+
+      # Multiple targets with receivers
+      assert_prism_eval("o = Struct.new(:a, :b).new; h = {}; for o.a, h[0] in [[1, 2]]; end; [o.a, h]")
+      assert_prism_eval("o = Struct.new(:a, :b).new; h = {}; for h[0], o.a in [[1, 2]]; end; [o.a, h]")
+      assert_prism_eval("o = Struct.new(:a, :b).new; for o.a, o.b in [[1, 2], [3, 4]]; end; [o.a, o.b]")
+      assert_prism_eval("a = []; for a[0, 1], a[2] in [[1, 2]]; end; a")
+      assert_prism_eval("o = Struct.new(:a, :b).new; for x, o.a, y in [[1, 2, 3]]; end; [x, o.a, y]")
+      assert_prism_eval("o = Struct.new(:a, :b).new; h = {}; for o.a, *h[0] in [[1, 2, 3]]; end; [o.a, h]")
+      assert_prism_eval("o = Struct.new(:a, :b).new; h = {}; for *o.a, h[0] in [[1, 2, 3]]; end; [o.a, h]")
+      assert_prism_eval("o = Struct.new(:a, :b).new; h = {}; for (o.a, h[0]), o.b in [[[1, 2], 3]]; end; [o.a, o.b, h]")
+      assert_prism_eval("o = Struct.new(:a, :b).new; for *o.a in [[1, 2]]; end; o.a")
+      assert_prism_eval("m = Module.new; for m::A, m::B in [[1, 2]]; end; [m::A, m::B]")
+    end
+
+    def test_ForNode_jump_in_index
+      %w[redo next].each do |jump|
+        assert_prism_eval(<<~RUBY)
+          target = {}
+          jump_once = [true]
+          visits = []
+          1.times do
+            visits << :start
+            for target[(#{jump} if jump_once.shift)] in [1, 2]
+              visits << target[nil]
+            end
+            visits << :done
+          end
+          visits
+        RUBY
+      end
     end
 
     ############################################################################
@@ -1502,6 +1666,14 @@ a
           return *args, *args, **kwargs
         end
         prism_test_return_node(1, foo: 0)
+      CODE
+
+      # [Bug #22334]
+      assert_prism_eval(<<-CODE)
+        def self.prism_test_return_node
+          return **{foo: 1}
+        end
+        prism_test_return_node
       CODE
     end
 
@@ -2694,7 +2866,7 @@ end
     # Errors                                                                   #
     ############################################################################
 
-    def test_MissingNode
+    def test_ErrorRecoveryNode
       # TODO
     end
 
@@ -2720,6 +2892,12 @@ end
 
       assert_raise TypeError do
         RubyVM::InstructionSequence.compile_file_prism(nil)
+      end
+
+      assert_nothing_raised(Errno::EMFILE, Errno::ENFILE) do
+        10000.times do
+          RubyVM::InstructionSequence.compile_file_prism(File::NULL)
+        end
       end
     end
 

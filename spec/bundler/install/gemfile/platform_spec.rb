@@ -54,7 +54,7 @@ RSpec.describe "bundle install across platforms" do
   it "pulls the pure ruby version on jruby if the java platform is not present in the lockfile and bundler is run in frozen mode", :jruby_only do
     lockfile <<-G
       GEM
-        remote: https://gem.repo1
+        remote: https://gem.repo1/
         specs:
           platform_specific (1.0)
 
@@ -65,7 +65,7 @@ RSpec.describe "bundle install across platforms" do
         platform_specific
     G
 
-    bundle "config set --local frozen true"
+    bundle_config "frozen true"
 
     install_gemfile <<-G
       source "https://gem.repo1"
@@ -162,7 +162,7 @@ RSpec.describe "bundle install across platforms" do
       expect(the_bundle).to include_gems "nokogiri 1.4.2 java", "weakling 0.0.3"
 
       pristine_system_gems
-      bundle "config set --local force_ruby_platform true"
+      bundle_config "force_ruby_platform true"
       bundle "install"
 
       expect(the_bundle).to include_gems "nokogiri 1.4.2"
@@ -329,6 +329,117 @@ RSpec.describe "bundle install across platforms" do
     end
   end
 
+  it "does not lock ruby variants when only a java platform is locked" do
+    build_repo4 do
+      build_gem "ffi", "1.17.4"
+      build_gem("ffi", "1.17.4") {|s| s.platform = "java" }
+      build_gem "mini_portile2", "2.8.9"
+      build_gem "racc", "1.8.1"
+      build_gem("racc", "1.8.1") {|s| s.platform = "java" }
+      build_gem "nokogiri", "1.19.7" do |s|
+        s.add_dependency "mini_portile2", "~> 2.8.2"
+        s.add_dependency "racc", "~> 1.4"
+      end
+      build_gem "nokogiri", "1.19.7" do |s|
+        s.platform = "java"
+        s.add_dependency "racc", "~> 1.4"
+      end
+    end
+
+    gemfile <<~G
+      source "https://gem.repo4"
+
+      gem "nokogiri"
+      gem "ffi"
+    G
+
+    checksums = checksums_section_when_enabled do |c|
+      c.checksum gem_repo4, "ffi", "1.17.4", "java"
+      c.checksum gem_repo4, "nokogiri", "1.19.7", "java"
+      c.checksum gem_repo4, "racc", "1.8.1", "java"
+    end
+
+    expected_lockfile = <<~L
+      GEM
+        remote: https://gem.repo4/
+        specs:
+          ffi (1.17.4-java)
+          nokogiri (1.19.7-java)
+            racc (~> 1.4)
+          racc (1.8.1-java)
+
+      PLATFORMS
+        universal-java
+
+      DEPENDENCIES
+        ffi
+        nokogiri
+      #{checksums}
+      BUNDLED WITH
+        #{Bundler::VERSION}
+    L
+
+    simulate_platform "universal-java" do
+      bundle :install
+      expect(lockfile).to eq expected_lockfile
+
+      bundle "update ffi"
+      expect(lockfile).to eq expected_lockfile
+    end
+  end
+
+  it "keeps the ruby variant of a JRuby-only dependency that a native platform needs transitively" do
+    build_repo4 do
+      build_gem "mini_portile2", "2.8.9"
+      build_gem "nokogiri", "1.19.7" do |s|
+        s.add_dependency "mini_portile2", "~> 2.8.2"
+      end
+      build_gem("nokogiri", "1.19.7") {|s| s.platform = "java" }
+      build_gem("loofah", "2.24.0") {|s| s.add_dependency "nokogiri" }
+    end
+
+    gemfile <<~G
+      source "https://gem.repo4"
+
+      gem "loofah"
+      gem "nokogiri", platforms: :jruby
+    G
+
+    simulate_platform "universal-java" do
+      bundle "lock --add-platform x86_64-linux"
+    end
+
+    checksums = checksums_section_when_enabled do |c|
+      c.checksum gem_repo4, "loofah", "2.24.0"
+      c.checksum gem_repo4, "mini_portile2", "2.8.9"
+      c.checksum gem_repo4, "nokogiri", "1.19.7"
+      c.checksum gem_repo4, "nokogiri", "1.19.7", "java"
+    end
+
+    expect(lockfile).to eq <<~L
+      GEM
+        remote: https://gem.repo4/
+        specs:
+          loofah (2.24.0)
+            nokogiri
+          mini_portile2 (2.8.9)
+          nokogiri (1.19.7)
+            mini_portile2 (~> 2.8.2)
+          nokogiri (1.19.7-java)
+
+      PLATFORMS
+        universal-java
+        x86_64-linux
+
+      DEPENDENCIES
+        loofah
+        nokogiri
+      #{checksums}
+      BUNDLED WITH
+        #{Bundler::VERSION}
+    L
+  end
+
   it "works with gems with platform-specific dependency having different requirements order" do
     simulate_platform "x86_64-darwin-15" do
       update_repo2 do
@@ -365,7 +476,7 @@ RSpec.describe "bundle install across platforms" do
       gem "myrack", "1.0.0"
     G
 
-    bundle "config set --local path vendor/bundle"
+    bundle_config "path vendor/bundle"
     bundle :install
 
     FileUtils.mv(vendored_gems, bundled_app("vendor/bundle", Gem.ruby_engine, "1.8"))
@@ -394,7 +505,7 @@ RSpec.describe "bundle install across platforms" do
       #{checksums}
     G
 
-    bundle "config set --local force_ruby_platform true"
+    bundle_config "force_ruby_platform true"
 
     install_gemfile <<-G
       source "https://gem.repo1"
@@ -542,7 +653,7 @@ RSpec.describe "bundle install with platform conditionals" do
   end
 
   it "does not attempt to install gems from :rbx when using --local" do
-    bundle "config set --local force_ruby_platform true"
+    bundle_config "force_ruby_platform true"
 
     gemfile <<-G
       source "https://gem.repo1"
@@ -554,7 +665,7 @@ RSpec.describe "bundle install with platform conditionals" do
   end
 
   it "does not attempt to install gems from other rubies when using --local" do
-    bundle "config set --local force_ruby_platform true"
+    bundle_config "force_ruby_platform true"
     gemfile <<-G
       source "https://gem.repo1"
       gem "some_gem", platform: :ruby_22
@@ -565,7 +676,7 @@ RSpec.describe "bundle install with platform conditionals" do
   end
 
   it "does not print a warning when a dependency is unused on a platform different from the current one" do
-    bundle "config set --local force_ruby_platform true"
+    bundle_config "force_ruby_platform true"
 
     gemfile <<-G
       source "https://gem.repo1"
@@ -594,7 +705,7 @@ RSpec.describe "bundle install with platform conditionals" do
   end
 
   it "resolves fine when a dependency is unused on a platform different from the current one, but reintroduced transitively" do
-    bundle "config set --local force_ruby_platform true"
+    bundle_config "force_ruby_platform true"
 
     build_repo4 do
       build_gem "listen", "3.7.1" do |s|

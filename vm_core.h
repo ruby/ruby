@@ -94,9 +94,8 @@ RUBY_ASSERT_CRITICAL_SECTION_LEAVE();
 If `rb_vm_check_ints()` is called between the `RUBY_ASSERT_CRITICAL_SECTION_ENTER()` and
 `RUBY_ASSERT_CRITICAL_SECTION_LEAVE()`, a failed assertion will result.
 */
-extern int ruby_assert_critical_section_entered;
-#define RUBY_ASSERT_CRITICAL_SECTION_ENTER() do{ruby_assert_critical_section_entered += 1;}while(false)
-#define RUBY_ASSERT_CRITICAL_SECTION_LEAVE() do{VM_ASSERT(ruby_assert_critical_section_entered > 0);ruby_assert_critical_section_entered -= 1;}while(false)
+#define RUBY_ASSERT_CRITICAL_SECTION_ENTER() do{GET_EC()->assert_critical_section_entered += 1;}while(false)
+#define RUBY_ASSERT_CRITICAL_SECTION_LEAVE() do{rb_execution_context_t *ec__ = GET_EC();VM_ASSERT(ec__->assert_critical_section_entered > 0);ec__->assert_critical_section_entered -= 1;}while(false)
 #else
 #define RUBY_ASSERT_CRITICAL_SECTION_ENTER()
 #define RUBY_ASSERT_CRITICAL_SECTION_LEAVE()
@@ -129,17 +128,9 @@ extern int ruby_assert_critical_section_entered;
 #include "ruby/st.h"
 #include "ruby_atomic.h"
 #include "vm_opts.h"
+#include "const_path.h"
 
 #include "ruby/thread_native.h"
-/*
- * implementation selector of get_insn_info algorithm
- *   0: linear search
- *   1: binary search
- *   2: succinct bitvector
- */
-#ifndef VM_INSN_INFO_TABLE_IMPL
-# define VM_INSN_INFO_TABLE_IMPL 2
-#endif
 
 #if defined(NSIG_MAX)           /* POSIX issue 8 */
 # undef NSIG
@@ -147,8 +138,6 @@ extern int ruby_assert_critical_section_entered;
 #elif defined(_SIG_MAXSIG)      /* FreeBSD */
 # undef NSIG
 # define NSIG _SIG_MAXSIG
-#elif defined(_SIGMAX)          /* QNX */
-# define NSIG (_SIGMAX + 1)
 #elif defined(NSIG)             /* 99% of everything else */
 # /* take it */
 #else                           /* Last resort */
@@ -184,7 +173,7 @@ void *rb_register_sigaltstack(void *);
 /*****************/
 
 /* gcc ver. check */
-#if defined(__GNUC__) && __GNUC__ >= 2
+#if (defined(__GNUC__) && __GNUC__ >= 2) || defined(__clang__)
 
 #if OPT_TOKEN_THREADED_CODE
 #if OPT_DIRECT_THREADED_CODE
@@ -192,7 +181,7 @@ void *rb_register_sigaltstack(void *);
 #endif
 #endif
 
-#else /* defined(__GNUC__) && __GNUC__ >= 2 */
+#else /* (defined(__GNUC__) && __GNUC__ >= 2) || defined(__clang__) */
 
 /* disable threaded code options */
 #if OPT_DIRECT_THREADED_CODE
@@ -263,44 +252,25 @@ struct iseq_inline_constant_cache_entry {
 
     VALUE value;
     const rb_cref_t *ic_cref;
+    /* Ractor that filled this entry.  An unshareable value may be handed out again
+     * only to that Ractor: it is the one that passed the owner check. */
+    rb_serial_t ractor_id;
 };
 STATIC_ASSERT(sizeof_iseq_inline_constant_cache_entry,
-              (offsetof(struct iseq_inline_constant_cache_entry, ic_cref) +
-               sizeof(const rb_cref_t *)) <= RVALUE_SIZE);
+              (offsetof(struct iseq_inline_constant_cache_entry, ractor_id) +
+               sizeof(rb_serial_t)) <= RVALUE_SIZE);
 
 struct iseq_inline_constant_cache {
     struct iseq_inline_constant_cache_entry *entry;
-
-    /**
-     * A null-terminated list of ids, used to represent a constant's path
-     * idNULL is used to represent the :: prefix, and 0 is used to donate the end
-     * of the list.
-     *
-     * For example
-     *   FOO        {rb_intern("FOO"), 0}
-     *   FOO::BAR   {rb_intern("FOO"), rb_intern("BAR"), 0}
-     *   ::FOO      {idNULL, rb_intern("FOO"), 0}
-     *   ::FOO::BAR {idNULL, rb_intern("FOO"), rb_intern("BAR"), 0}
-     */
-    const ID *segments;
+    rb_const_path_t const_path;
 };
 
 struct iseq_inline_iv_cache_entry {
-    uint64_t value; // dest_shape_id in former half, attr_index in latter half
-    ID iv_set_name;
+    uint64_t value; // Either rb_setivar_cache or rb_getivar_cache packed in a uint64_t.
 };
 
 struct iseq_inline_cvar_cache_entry {
     struct rb_cvar_class_tbl_entry *entry;
-};
-
-union iseq_inline_storage_entry {
-    struct {
-        struct rb_thread_struct *running_thread;
-        VALUE value;
-    } once;
-    struct iseq_inline_constant_cache ic_cache;
-    struct iseq_inline_iv_cache_entry iv_cache;
 };
 
 struct rb_calling_info {
@@ -317,20 +287,27 @@ struct rb_calling_info {
 #define VM_ARGC_STACK_MAX 128
 #endif
 
+#define VM_KW_SPECIFIED_BITS_MAX (32-1) /* TODO: 32 -> Fixnum's max bits */
+
 # define CALLING_ARGC(calling) ((calling)->heap_argv ? RARRAY_LENINT((calling)->heap_argv) : (calling)->argc)
 
 struct rb_execution_context_struct;
 
-#if 1
-#define CoreDataFromValue(obj, type) (type*)DATA_PTR(obj)
-#else
-#define CoreDataFromValue(obj, type) (type*)rb_data_object_get(obj)
+#ifndef RUBY_CORE_DATA_TYPE_CHECK
+# if RUBY_DEBUG
+#   define RUBY_CORE_DATA_TYPE_CHECK 1
+# else
+#   define RUBY_CORE_DATA_TYPE_CHECK 0
+# endif
 #endif
-#define GetCoreDataFromValue(obj, type, ptr) ((ptr) = CoreDataFromValue((obj), type))
+#if !RUBY_CORE_DATA_TYPE_CHECK
+#define GetCoreDataFromValue(obj, type, data_type, ptr) ((ptr) = (type*)RTYPEDDATA_GET_DATA(obj))
+#else
+#define GetCoreDataFromValue(obj, type, data_type, ptr) TypedData_Get_Struct(obj, type, data_type, ptr)
+#endif
 
 typedef struct rb_iseq_location_struct {
-    VALUE pathobj;      /* String (path) or Array [path, realpath]. Frozen. */
-    VALUE base_label;   /* String */
+    VALUE pathobj;      /* String (path) or Array [path, realpath]. Frozen. See pathobj_realpath(). */
     VALUE label;        /* String */
     int first_lineno;
     int node_id;
@@ -353,9 +330,13 @@ pathobj_path(VALUE pathobj)
 }
 
 static inline VALUE
-pathobj_realpath(VALUE pathobj)
+pathobj_realpath(VALUE pathobj, bool no_realpath)
 {
-    if (RB_TYPE_P(pathobj, T_STRING)) {
+    if (no_realpath) {
+        VM_ASSERT(RB_TYPE_P(pathobj, T_STRING));
+        return Qnil;
+    }
+    else if (RB_TYPE_P(pathobj, T_STRING)) {
         return pathobj;
     }
     else {
@@ -366,11 +347,6 @@ pathobj_realpath(VALUE pathobj)
 
 /* Forward declarations */
 typedef uintptr_t iseq_bits_t;
-
-#define ISEQ_IS_SIZE(body) (body->ic_size + body->ivc_size + body->ise_size + body->icvarc_size)
-
-/* [ TS_IVC | TS_ICVARC | TS_ISE | TS_IC ] */
-#define ISEQ_IS_IC_ENTRY(body, idx) (body->is_entries[(idx) + body->ise_size + body->icvarc_size + body->ivc_size].ic_cache);
 
 /* instruction sequence type */
 enum rb_iseq_type {
@@ -395,16 +371,213 @@ enum rb_builtin_attr {
     BUILTIN_ATTR_INLINE_BLOCK = 0x04,
     // The iseq acts like a C method in backtraces.
     BUILTIN_ATTR_C_TRACE = 0x08,
+    // The iseq uses noint branch/jump opcodes that skip interrupt checking.
+    BUILTIN_ATTR_WITHOUT_INTERRUPTS = 0x10,
+    // The iseq operates on the nearest user box in its caller frames.
+    BUILTIN_ATTR_CALLER_USER_BOX = 0x20,
+    // The JIT should inline the iseq regardless of its size heuristics.
+    BUILTIN_ATTR_ALWAYS_INLINE = 0x40,
 };
 
 typedef VALUE (*rb_jit_func_t)(struct rb_execution_context_struct *, struct rb_control_frame_struct *);
 typedef VALUE (*rb_zjit_func_t)(struct rb_execution_context_struct *, struct rb_control_frame_struct *, rb_jit_func_t);
 
-struct rb_iseq_constant_body {
-    enum rb_iseq_type type;
+enum lvar_state {
+    lvar_uninitialized,
+    lvar_initialized,
+    lvar_reassigned,
+};
 
+/* Lazily-allocated per-iseq variable data. NULL when unused (the common case:
+ * no coverage, no script_lines, no flip-flops, no disassembly). */
+struct rb_iseq_variable {
+    rb_snum_t flip_count;
+    VALUE script_lines;
+    VALUE coverage;
+    VALUE pc2branchindex;
+    VALUE *original_iseq;
+    const struct rb_iseq_struct *mandatory_only_iseq;
+};
+
+#define ISEQ_SIZE_BITS        13
+#define ISEQ_IC_SIZE_BITS     7
+#define ISEQ_IVC_SIZE_BITS    7
+#define ISEQ_ICVARC_SIZE_BITS 3
+#define ISEQ_CI_SIZE_BITS     9
+
+/* Exact values of the rb_iseq_constant_body sizes when one doesn't fit inline. */
+struct rb_iseq_sizes {
     unsigned int iseq_size;
-    VALUE *iseq_encoded; /* encoded iseq (insn addr and operands) */
+    unsigned int ic_size;
+    unsigned int ivc_size;
+    unsigned int icvarc_size;
+    unsigned int ci_size;
+};
+
+/* body->variable is allocated as this when body->sizes_overflowed is set. */
+struct rb_iseq_variable_with_sizes {
+    struct rb_iseq_variable variable;
+    struct rb_iseq_sizes sizes;
+};
+
+typedef uint16_t rb_iseq_events_t;
+
+struct iseq_insn_info_entry {
+    int line_no;
+    rb_iseq_events_t events;
+};
+
+struct iseq_insn_info {
+    unsigned int size;
+    unsigned int node_ids_size;
+    struct iseq_insn_info_entry entries[FLEX_ARY_LEN];
+// Followed by:
+//  uint8_t node_ids[node_ids_size];
+//  struct succ_index_table index;
+};
+
+#if OPT_DIRECT_THREADED_CODE
+/* An instruction slot keeps the encoded instruction (a handler offset, see
+ * TC_BASE_LABEL) in its low 32 bits; the high bits are free for other data. */
+#define VM_INSN_ENCODED_MASK ((VALUE)UINT32_MAX)
+static inline VALUE
+vm_insn_unpack_insn(VALUE slot)
+{
+    return slot & VM_INSN_ENCODED_MASK;
+}
+
+static inline VALUE
+vm_insn_repack_insn(VALUE slot, VALUE insn)
+{
+    RUBY_ASSERT((insn & ~VM_INSN_ENCODED_MASK) == 0);
+    return (slot & ~VM_INSN_ENCODED_MASK) | insn;
+}
+#else
+static inline VALUE
+vm_insn_unpack_insn(VALUE slot)
+{
+    return slot;
+}
+
+static inline VALUE
+vm_insn_repack_insn(VALUE slot, VALUE insn)
+{
+    return insn;
+}
+#endif
+
+#if !(OPT_DIRECT_THREADED_CODE && SIZEOF_VALUE >= 8)
+# undef VM_INSN_INLINE_INFO
+# define VM_INSN_INLINE_INFO 0
+#elif !defined(VM_INSN_INLINE_INFO)
+# define VM_INSN_INLINE_INFO 1
+#endif
+
+#if VM_INSN_INLINE_INFO
+/* When the iseq's insns_info_packed is set, the high bits of each opcode slot
+ * hold the instruction's events and the line of the previous instruction (slot
+ * 0 holds the line of the last one) relative to the iseq's first_lineno, see
+ * rb_iseq_insn_info_setup(). */
+#define VM_INSN_EVENTS_SHIFT 32
+#define VM_INSN_LINENO_SHIFT 48
+
+static inline VALUE
+vm_insn_pack(VALUE insn, rb_iseq_events_t events, int16_t prev_lineno_delta)
+{
+    RUBY_ASSERT((insn & ~VM_INSN_ENCODED_MASK) == 0);
+    return insn | ((VALUE)events << VM_INSN_EVENTS_SHIFT) |
+        ((VALUE)prev_lineno_delta << VM_INSN_LINENO_SHIFT);
+}
+
+static inline rb_iseq_events_t
+vm_insn_unpack_events(VALUE slot)
+{
+    return (rb_iseq_events_t)(slot >> VM_INSN_EVENTS_SHIFT);
+}
+
+static inline int16_t
+vm_insn_unpack_prev_lineno_delta(VALUE slot)
+{
+    return (SIGNED_VALUE)slot >> VM_INSN_LINENO_SHIFT;
+}
+#endif
+
+struct rb_iseq_param_flags {
+    bool has_lead   : 1;
+    bool has_opt    : 1;
+    bool has_rest   : 1;
+    bool has_post   : 1;
+    bool has_kw     : 1;
+    bool has_kwrest : 1;
+    bool has_block  : 1;
+
+    bool ambiguous_param0 : 1; /* {|a|} */
+    bool accepts_no_kwarg : 1;
+    bool ruby2_keywords: 1;
+    bool anon_rest: 1;
+    bool anon_kwrest: 1;
+    bool use_block: 1;
+    bool forwardable: 1;
+    bool accepts_no_block: 1;
+};
+STATIC_ASSERT(sizeof_iseq_param_flags, sizeof(struct rb_iseq_param_flags) == sizeof(uint16_t));
+
+struct rb_iseq_param_keyword {
+    int num;
+    int required_num;
+    int bits_start;
+    int rest_start;
+};
+
+struct rb_iseq_parameters {
+    struct rb_iseq_param_flags flags;
+
+    unsigned int size;
+
+    int lead_num;
+    int opt_num;
+    int post_num;
+    int block_start;
+};
+
+/* Allocated instead of rb_iseq_parameters when has_kw or has_kwrest is set
+ * and the parameters don't fit in union rb_iseq_param_word. */
+struct rb_iseq_parameters_and_keyword {
+    struct rb_iseq_parameters param;
+    struct rb_iseq_param_keyword keyword;
+};
+
+union rb_iseq_param_word {
+    uint64_t bits;
+    struct {
+#ifndef WORDS_BIGENDIAN
+        /* Holds the lowest bit of bits, set only in this form, and the keyword
+         * required_num in the 7 other bits. */
+        uint8_t tag;
+#endif
+        struct rb_iseq_param_flags flags;
+        uint8_t lead_num;
+        uint8_t post_num;
+        uint8_t size;
+        uint8_t kw_num;
+        uint8_t opt_num;
+#ifdef WORDS_BIGENDIAN
+        uint8_t tag;
+#endif
+    } packed;
+};
+STATIC_ASSERT(sizeof_iseq_param_word, sizeof(union rb_iseq_param_word) == sizeof(uint64_t));
+
+struct rb_iseq_constant_body {
+    /* Fields read when pushing a frame for this iseq come first, so that a
+     * call touches a single cache line of the body. */
+#if USE_YJIT || USE_ZJIT
+    // Function pointer for JIT code on jit_exec(), kept here to avoid a pointer chase into rb_iseq_jit_data.
+    rb_jit_func_t jit_entry;
+#endif
+    VALUE *iseq_encoded; /* preceded by the `opt_table`, see iseq_param_opt_table(), and followed by the mark bits, see ISEQ_MARK_BITS() */
+    unsigned int stack_max; /* for stack overflow check */
+    unsigned int local_table_size;
 
     /**
      * parameter information
@@ -420,160 +593,340 @@ struct rb_iseq_constant_body {
      *
      *  lead_num     = M
      *  opt_num      = N
-     *  rest_start   = M+N
-     *  post_start   = M+N+(*1)
+     *  rest_start   = M+N                          // iseq_param_rest_start()
+     *  post_start   = M+N+(*1)                     // iseq_param_post_start()
      *  post_num     = O
      *  keyword_num  = K
-     *  block_start  = M+N+(*1)+O+K
-     *  keyword_bits = M+N+(*1)+O+K+(&1)
-     *  size         = M+N+O+(*1)+K+(&1)+(**1) // parameter size.
+     *  keyword_bits = M+N+(*1)+O+K
+     *  block_start  = M+N+(*1)+O+K+(K?1)+(**1)
+     *  size         = M+N+O+(*1)+K+(K?1)+(**1)+(&1) // parameter size.
      */
 
-    struct {
-        struct {
-            unsigned int has_lead   : 1;
-            unsigned int has_opt    : 1;
-            unsigned int has_rest   : 1;
-            unsigned int has_post   : 1;
-            unsigned int has_kw     : 1;
-            unsigned int has_kwrest : 1;
-            unsigned int has_block  : 1;
+    union rb_iseq_param_word param;
 
-            unsigned int ambiguous_param0 : 1; /* {|a|} */
-            unsigned int accepts_no_kwarg : 1;
-            unsigned int ruby2_keywords: 1;
-            unsigned int anon_rest: 1;
-            unsigned int anon_kwrest: 1;
-            unsigned int use_block: 1;
-            unsigned int forwardable: 1;
-        } flags;
+    const ID *local_table;		/* must free, followed by the keyword default values, see iseq_param_kw_default_values() */
 
-        unsigned int size;
-
-        int lead_num;
-        int opt_num;
-        int rest_start;
-        int post_start;
-        int post_num;
-        int block_start;
-
-        const VALUE *opt_table; /* (opt_num + 1) entries. */
-        /* opt_num and opt_table:
-         *
-         * def foo o1=e1, o2=e2, ..., oN=eN
-         * #=>
-         *   # prologue code
-         *   A1: e1
-         *   A2: e2
-         *   ...
-         *   AN: eN
-         *   AL: body
-         * opt_num = N
-         * opt_table = [A1, A2, ..., AN, AL]
-         */
-
-        const struct rb_iseq_param_keyword {
-            int num;
-            int required_num;
-            int bits_start;
-            int rest_start;
-            const ID *table;
-            VALUE *default_values;
-        } *keyword;
-    } param;
+    /* End of the fields read when pushing a frame. */
 
     rb_iseq_location_t location;
 
-    /* insn info, must be freed */
-    struct iseq_insn_info {
-        const struct iseq_insn_info_entry *body;
-        unsigned int *positions;
-        unsigned int size;
-#if VM_INSN_INFO_TABLE_IMPL == 2
-        struct succ_index_table *succ_index_table;
-#endif
+    union {
+        const struct iseq_insn_info *info; /* !insns_info_packed, must be freed */
+        const uint8_t *node_ids;           /* insns_info_packed, must be freed */
+        uint8_t bytes[sizeof(void *)];     /* indexed by node_ids_inline_size */
     } insns_info;
 
-    const ID *local_table;		/* must free */
-
-    enum lvar_state {
-        lvar_uninitialized,
-        lvar_initialized,
-        lvar_reassigned,
-    } *lvar_states;
+    union {
+        uint8_t *list;
+        uint8_t single[sizeof(uint8_t *)];
+    } lvar_states;
 
     /* catch table */
     struct iseq_catch_table *catch_table;
 
-    /* for child iseq */
-    const struct rb_iseq_struct *parent_iseq;
-    struct rb_iseq_struct *local_iseq; /* local_iseq->flip_cnt can be modified */
-
-    union iseq_inline_storage_entry *is_entries; /* [ TS_IVC | TS_ICVARC | TS_ISE | TS_IC ] */
+    void *is_entries; /* [ TS_IVC | TS_IC | TS_ICVARC ], see ISEQ_IS_IVC_ENTRIES() */
     struct rb_call_data *call_data; //struct rb_call_data calls[ci_size];
 
-    struct {
-        rb_snum_t flip_count;
-        VALUE script_lines;
-        VALUE coverage;
-        VALUE pc2branchindex;
-        VALUE *original_iseq;
-    } variable;
+    struct rb_iseq_variable *variable;
 
-    unsigned int local_table_size;
-    unsigned int ic_size;     // Number of IC caches
-    unsigned int ise_size;    // Number of ISE caches
-    unsigned int ivc_size;    // Number of IVC caches
-    unsigned int icvarc_size; // Number of ICVARC caches
-    unsigned int ci_size;
-    unsigned int stack_max; /* for stack overflow check */
+    BITFIELD(enum rb_iseq_type, type, 5);
+    bool prism : 1; // ISEQ was generated from prism compiler
+    bool no_realpath : 1; // location.pathobj names no real file (ex: during eval)
+    bool insns_info_packed : 1; // lines and events are in iseq_encoded, see VM_INSN_INLINE_INFO
 
-    unsigned int builtin_attrs; // Union of rb_builtin_attr
+    unsigned char builtin_attrs; // Union of rb_builtin_attr
 
-    bool prism; // ISEQ was generated from prism compiler
+    bool accesses_outer_variables : 1; // see rb_iseq_outer_variables()
+    unsigned char node_ids_inline_size : 4; // 0 when the node id stream is out of line
+    bool has_parent : 1; // allocated as a struct rb_iseq_body_and_parent_link
+    bool has_mark_bits : 1; // see ISEQ_MARK_BITS()
 
-    union {
-        iseq_bits_t * list; /* Find references for GC */
-        iseq_bits_t single;
-    } mark_bits;
+    /* Read with iseq_body_iseq_size() and friends. If any size doesn't fit, all of them are
+     * in the tail of variable instead. */
+    bool sizes_overflowed : 1;
+    unsigned int ic_size_packed : ISEQ_IC_SIZE_BITS;
+    unsigned int iseq_size_packed : ISEQ_SIZE_BITS;
+    unsigned int ivc_size_packed : ISEQ_IVC_SIZE_BITS;
+    unsigned int icvarc_size_packed : ISEQ_ICVARC_SIZE_BITS;
+    unsigned int ci_size_packed : ISEQ_CI_SIZE_BITS;
 
-    struct rb_id_table *outer_variables;
-
-    const rb_iseq_t *mandatory_only_iseq;
-
-#if USE_YJIT || USE_ZJIT
-    // Function pointer for JIT code on jit_exec()
-    rb_jit_func_t jit_entry;
-    // Number of calls on jit_exec()
-    long unsigned jit_entry_calls;
-    // Function pointer for JIT code on jit_exec_exception()
-    rb_jit_func_t jit_exception;
-    // Number of calls on jit_exec_exception()
-    long unsigned jit_exception_calls;
-#endif
-
-#if USE_YJIT
-    // YJIT stores some data on each iseq.
-    void *yjit_payload;
-    // Used to estimate how frequently this ISEQ gets called
-    uint64_t yjit_calls_at_interv;
-#endif
-
-#if USE_ZJIT
-    // ZJIT stores some data on each iseq.
-    void *zjit_payload;
-#endif
+    // Hash of the source this iseq was compiled from, or 0 if it is
+    // unavailable. A computed hash of 0 is remapped to another value, so
+    // 0 never denotes a real hash.
+    uint64_t source_hash;
 };
+
+#if defined(__linux__) || defined(__APPLE__)
+// It's best if `rb_iseq_constant_body` remains 160B or smaller, because
+// Ruby is very commonly used with jemalloc, whose next size class is 192B,
+// so going just 1B over 160 would increase memory usage by 32B per iseq.
+STATIC_ASSERT(sizeof_iseq_constant_body, sizeof(struct rb_iseq_constant_body) <= 160);
+// The flag bits and the ISEQ_*_BITS sizes must fit in the one word between variable and source_hash.
+// On 32-bit platforms where uint64_t is 8-byte aligned, padding may follow that word,
+// so the check there can't tell the word from a spill into the padding.
+STATIC_ASSERT(iseq_body_flags_and_sizes,
+              offsetof(struct rb_iseq_constant_body, source_hash) ==
+              roomof(offsetof(struct rb_iseq_constant_body, variable) + sizeof(void *) + sizeof(uint64_t),
+                     RUBY_ALIGNOF(uint64_t)) * RUBY_ALIGNOF(uint64_t));
+#endif
+
+struct rb_iseq_parent_link {
+    const struct rb_iseq_struct *parent_iseq;
+    struct rb_iseq_struct *local_iseq; /* local_iseq->flip_cnt can be modified */
+};
+
+/* Allocated instead of rb_iseq_constant_body for iseqs that have a parent,
+ * so that the bodies of methods and top-level iseqs stay smaller. */
+struct rb_iseq_body_and_parent_link {
+    struct rb_iseq_constant_body body;
+    struct rb_iseq_parent_link parent_link;
+};
+
+#if defined(__linux__) || defined(__APPLE__)
+// Ruby is very commonly used with jemalloc, whose size classes go 192B then 224B:
+// bodies with a parent link are the larger allocation, keep them at 192B or less.
+STATIC_ASSERT(sizeof_iseq_body_and_parent_link, sizeof(struct rb_iseq_body_and_parent_link) <= 192);
+#endif
+
+static inline size_t
+rb_iseq_constant_body_size(bool has_parent)
+{
+    return has_parent ? sizeof(struct rb_iseq_body_and_parent_link) : sizeof(struct rb_iseq_constant_body);
+}
+
+static inline const struct rb_iseq_sizes *
+iseq_body_overflowed_sizes(const struct rb_iseq_constant_body *body)
+{
+    return &((const struct rb_iseq_variable_with_sizes *)body->variable)->sizes;
+}
+
+static inline unsigned int
+iseq_body_iseq_size(const struct rb_iseq_constant_body *body)
+{
+    return LIKELY(!body->sizes_overflowed) ? body->iseq_size_packed : iseq_body_overflowed_sizes(body)->iseq_size;
+}
+
+static inline unsigned int
+iseq_body_ic_size(const struct rb_iseq_constant_body *body)
+{
+    return LIKELY(!body->sizes_overflowed) ? body->ic_size_packed : iseq_body_overflowed_sizes(body)->ic_size;
+}
+
+static inline unsigned int
+iseq_body_ivc_size(const struct rb_iseq_constant_body *body)
+{
+    return LIKELY(!body->sizes_overflowed) ? body->ivc_size_packed : iseq_body_overflowed_sizes(body)->ivc_size;
+}
+
+static inline unsigned int
+iseq_body_icvarc_size(const struct rb_iseq_constant_body *body)
+{
+    return LIKELY(!body->sizes_overflowed) ? body->icvarc_size_packed : iseq_body_overflowed_sizes(body)->icvarc_size;
+}
+
+static inline unsigned int
+iseq_body_ci_size(const struct rb_iseq_constant_body *body)
+{
+    return LIKELY(!body->sizes_overflowed) ? body->ci_size_packed : iseq_body_overflowed_sizes(body)->ci_size;
+}
+
+#define ISEQ_IS_SIZE(body) (iseq_body_ic_size(body) + iseq_body_ivc_size(body) + iseq_body_icvarc_size(body))
+
+/* [ TS_IVC | TS_IC | TS_ICVARC ], each kind packed at its own entry size.
+ * IVC goes first as it is the only kind that may need 8B alignment on 32-bit.
+ * ICVARC goes last as it is rare: no other kind's offset depends on its count. */
+#define ISEQ_IS_IVC_ENTRIES(body) ((struct iseq_inline_iv_cache_entry *)(body)->is_entries)
+#define ISEQ_IS_IC_ENTRIES(body) \
+    ((struct iseq_inline_constant_cache *)(ISEQ_IS_IVC_ENTRIES(body) + iseq_body_ivc_size(body)))
+#define ISEQ_IS_ICVARC_ENTRIES(body) \
+    ((struct iseq_inline_cvar_cache_entry *)(ISEQ_IS_IC_ENTRIES(body) + iseq_body_ic_size(body)))
+#define ISEQ_IS_BYTESIZE(body) \
+    (iseq_body_ivc_size(body) * sizeof(struct iseq_inline_iv_cache_entry) + \
+     iseq_body_ic_size(body) * sizeof(struct iseq_inline_constant_cache) + \
+     iseq_body_icvarc_size(body) * sizeof(struct iseq_inline_cvar_cache_entry))
+
+static inline bool
+iseq_param_ext_p(const struct rb_iseq_constant_body *body)
+{
+    return !(body->param.bits & 1);
+}
+
+static inline struct rb_iseq_parameters *
+iseq_param_ext(const struct rb_iseq_constant_body *body)
+{
+    return (struct rb_iseq_parameters *)(uintptr_t)body->param.bits;
+}
+
+static inline struct rb_iseq_param_flags *
+iseq_param_flags_ptr(struct rb_iseq_constant_body *body)
+{
+    return iseq_param_ext_p(body) ? &iseq_param_ext(body)->flags : &body->param.packed.flags;
+}
+
+static inline struct rb_iseq_param_flags
+iseq_param_flags(const struct rb_iseq_constant_body *body)
+{
+    return iseq_param_ext_p(body) ? iseq_param_ext(body)->flags : body->param.packed.flags;
+}
+
+static inline unsigned int
+iseq_param_size(const struct rb_iseq_constant_body *body)
+{
+    return iseq_param_ext_p(body) ? iseq_param_ext(body)->size : body->param.packed.size;
+}
+
+static inline int
+iseq_param_lead_num(const struct rb_iseq_constant_body *body)
+{
+    return iseq_param_ext_p(body) ? iseq_param_ext(body)->lead_num : body->param.packed.lead_num;
+}
+
+static inline int
+iseq_param_opt_num(const struct rb_iseq_constant_body *body)
+{
+    return iseq_param_ext_p(body) ? iseq_param_ext(body)->opt_num : body->param.packed.opt_num;
+}
+
+static inline int
+iseq_param_post_num(const struct rb_iseq_constant_body *body)
+{
+    return iseq_param_ext_p(body) ? iseq_param_ext(body)->post_num : body->param.packed.post_num;
+}
+
+static inline int
+iseq_param_rest_start(const struct rb_iseq_constant_body *body)
+{
+    return iseq_param_lead_num(body) + iseq_param_opt_num(body);
+}
+
+static inline int
+iseq_param_post_start(const struct rb_iseq_constant_body *body)
+{
+    return iseq_param_rest_start(body) + iseq_param_flags(body).has_rest;
+}
+
+static inline int
+iseq_param_block_start(const struct rb_iseq_constant_body *body)
+{
+    if (iseq_param_ext_p(body)) return iseq_param_ext(body)->block_start;
+    /* The block parameter is always the last one. */
+    return body->param.packed.flags.has_block ? body->param.packed.size - 1 : 0;
+}
+
+/* Number of VALUE slots allocated before iseq_encoded for the opt_table. */
+static inline unsigned int
+iseq_opt_table_size(const struct rb_iseq_constant_body *body)
+{
+    int opt_num = iseq_param_opt_num(body);
+    return opt_num > 0 ? opt_num + 1 : 0;
+}
+
+/*
+ * def foo o1=e1, o2=e2, ..., oN=eN
+ * #=>
+ *   # prologue code
+ *   A1: e1
+ *   A2: e2
+ *   ...
+ *   AN: eN
+ *   AL: body
+ * opt_num = N
+ * opt_table = [A1, A2, ..., AN, AL]
+ *
+ * The table is stored right before iseq_encoded, in the same allocation, so
+ * that it shares cache lines with the prologue it points into.
+ */
+static inline const VALUE *
+iseq_param_opt_table(const struct rb_iseq_constant_body *body)
+{
+    unsigned int size = iseq_opt_table_size(body);
+    return size ? body->iseq_encoded - size : NULL;
+}
+
+/* NULL unless the keyword parameters are stored out of line. */
+static inline const struct rb_iseq_param_keyword *
+iseq_param_ext_keyword(const struct rb_iseq_constant_body *body)
+{
+    if (!iseq_param_ext_p(body)) return NULL;
+    struct rb_iseq_param_flags flags = iseq_param_ext(body)->flags;
+    if (!flags.has_kw && !flags.has_kwrest) return NULL;
+    return &((struct rb_iseq_parameters_and_keyword *)iseq_param_ext(body))->keyword;
+}
+
+/* 0 when the iseq has no keyword parameters, even with has_kwrest. */
+static inline int
+iseq_param_kw_num(const struct rb_iseq_constant_body *body)
+{
+    if (!iseq_param_ext_p(body)) return body->param.packed.kw_num;
+    const struct rb_iseq_param_keyword *keyword = iseq_param_ext_keyword(body);
+    return keyword ? keyword->num : 0;
+}
+
+static inline int
+iseq_param_kw_required_num(const struct rb_iseq_constant_body *body)
+{
+    if (!iseq_param_ext_p(body)) return body->param.packed.tag >> 1;
+    const struct rb_iseq_param_keyword *keyword = iseq_param_ext_keyword(body);
+    return keyword ? keyword->required_num : 0;
+}
+
+/* Only meaningful with has_kw. */
+static inline int
+iseq_param_kw_bits_start(const struct rb_iseq_constant_body *body)
+{
+    if (iseq_param_ext_p(body)) return iseq_param_ext_keyword(body)->bits_start;
+    return iseq_param_post_start(body) + body->param.packed.post_num + body->param.packed.kw_num;
+}
+
+/* Only meaningful with has_kwrest. */
+static inline int
+iseq_param_kw_rest_start(const struct rb_iseq_constant_body *body)
+{
+    if (iseq_param_ext_p(body)) return iseq_param_ext_keyword(body)->rest_start;
+    int start = iseq_param_post_start(body) + body->param.packed.post_num;
+    return body->param.packed.flags.has_kw ? start + body->param.packed.kw_num + 1 : start;
+}
+
+static inline unsigned int
+iseq_kw_default_values_size(const struct rb_iseq_constant_body *body)
+{
+    return iseq_param_kw_num(body) - iseq_param_kw_required_num(body);
+}
+
+/*
+ * (kw_num - kw_required_num) entries, Qundef for non-literal defaults.
+ *
+ * They are stored right after the local table, in the same allocation, next
+ * to the keyword names they go with, see iseq_param_keyword_table().
+ */
+static inline VALUE *
+iseq_param_kw_default_values(const struct rb_iseq_constant_body *body)
+{
+    unsigned int size = iseq_kw_default_values_size(body);
+    return size ? (VALUE *)(body->local_table + body->local_table_size) : NULL;
+}
+
+static inline const ID *
+iseq_param_keyword_table(const struct rb_iseq_constant_body *body)
+{
+    return &body->local_table[iseq_param_kw_bits_start(body) - iseq_param_kw_num(body)];
+}
+
+struct rb_iseq_parameters *rb_iseq_param_unpack(struct rb_iseq_constant_body *body);
+void rb_iseq_param_get(const struct rb_iseq_constant_body *body, struct rb_iseq_parameters *param);
+void rb_iseq_param_get_keyword(const struct rb_iseq_constant_body *body, struct rb_iseq_param_keyword *keyword);
+void rb_iseq_param_set(struct rb_iseq_constant_body *body, const struct rb_iseq_parameters *param, const struct rb_iseq_param_keyword *keyword);
+struct rb_iseq_param_keyword *rb_iseq_param_add_keyword(struct rb_iseq_constant_body *body, bool rest);
+void rb_iseq_param_pack(struct rb_iseq_constant_body *body);
 
 /* T_IMEMO/iseq */
 /* typedef rb_iseq_t is in method.h */
 struct rb_iseq_struct {
     VALUE flags; /* 1 */
-    VALUE wrapper; /* 2 */
 
-    struct rb_iseq_constant_body *body;  /* 3 */
+    struct rb_iseq_constant_body *body;  /* 2 */
 
-    union { /* 4, 5 words */
+    union { /* 3, 4 words */
         struct iseq_compile_data *compile_data; /* used at compile time */
 
         struct {
@@ -582,13 +935,50 @@ struct rb_iseq_struct {
         } loader;
 
         struct {
-            struct rb_hook_list_struct *local_hooks;
-            rb_event_flag_t global_trace_events;
+            unsigned int local_hooks_cnt;
+            rb_iseq_events_t global_trace_events;
+#if USE_YJIT || USE_ZJIT
+            struct rb_iseq_jit_data *jit_data; /* see rb_iseq_jit_data_ensure() */
+#endif
         } exec;
     } aux;
 };
 
+#if USE_YJIT || USE_ZJIT
+// JIT state of an executable iseq, allocated on its first jit_exec().
+struct rb_iseq_jit_data {
+    rb_jit_func_t jit_exception; // JIT code on jit_exec_exception()
+    void *payload;
+    unsigned int entry_calls; // calls on jit_exec()
+    unsigned int exception_calls; // calls on jit_exec_exception()
+#if USE_YJIT
+    unsigned int yjit_calls_at_interv; // used to estimate how frequently this ISEQ gets called
+#endif
+};
+#endif
+
 #define ISEQ_BODY(iseq) ((iseq)->body)
+
+static inline struct rb_iseq_parent_link *
+ISEQ_PARENT_LINK(const struct rb_iseq_constant_body *body)
+{
+    VM_ASSERT(body->has_parent);
+    return &((struct rb_iseq_body_and_parent_link *)body)->parent_link;
+}
+
+static inline const rb_iseq_t *
+ISEQ_PARENT(const rb_iseq_t *iseq)
+{
+    const struct rb_iseq_constant_body *body = ISEQ_BODY(iseq);
+    return body->has_parent ? ISEQ_PARENT_LINK(body)->parent_iseq : NULL;
+}
+
+static inline rb_iseq_t *
+ISEQ_LOCAL(const rb_iseq_t *iseq)
+{
+    const struct rb_iseq_constant_body *body = ISEQ_BODY(iseq);
+    return body->has_parent ? ISEQ_PARENT_LINK(body)->local_iseq : (rb_iseq_t *)iseq;
+}
 
 #if !defined(USE_LAZY_LOAD) || !(USE_LAZY_LOAD+0)
 #define USE_LAZY_LOAD 0
@@ -624,6 +1014,14 @@ def_iseq_ptr(rb_method_definition_t *def)
     return rb_iseq_check(def->body.iseq.iseqptr);
 }
 
+static inline const struct rb_iseq_constant_body *
+def_iseq_body(const rb_method_definition_t *def)
+{
+    VM_ASSERT(def->type == VM_METHOD_TYPE_ISEQ);
+    VM_ASSERT(def->body.iseq.body == ISEQ_BODY(def->body.iseq.iseqptr));
+    return def->body.iseq.body;
+}
+
 enum ruby_special_exceptions {
     ruby_error_reenter,
     ruby_error_nomemory,
@@ -633,8 +1031,10 @@ enum ruby_special_exceptions {
     ruby_special_error_count
 };
 
+extern const rb_data_type_t ruby_vm_data_type;
+
 #define GetVMPtr(obj, ptr) \
-  GetCoreDataFromValue((obj), rb_vm_t, (ptr))
+    GetCoreDataFromValue((obj), rb_vm_t, &ruby_vm_data_type, (ptr))
 
 struct rb_vm_struct;
 typedef void rb_vm_at_exit_func(struct rb_vm_struct*);
@@ -644,25 +1044,40 @@ typedef struct rb_at_exit_list {
     struct rb_at_exit_list *next;
 } rb_at_exit_list;
 
-void *rb_objspace_alloc(void);
+void rb_gc_init_objspaces(void);
 void rb_objspace_free(void *objspace);
 void rb_objspace_call_finalizer(void);
+
+enum rb_hook_list_type {
+    hook_list_type_ractor_local,
+    hook_list_type_targeted_iseq,
+    hook_list_type_targeted_def, // C function
+    hook_list_type_global
+};
 
 typedef struct rb_hook_list_struct {
     struct rb_event_hook_struct *hooks;
     rb_event_flag_t events;
     unsigned int running;
+    enum rb_hook_list_type type;
     bool need_clean;
-    bool is_local;
 } rb_hook_list_t;
-
 
 // see builtin.h for definition
 typedef const struct rb_builtin_function *RB_BUILTIN;
 
-struct global_object_list {
-    VALUE *varptr;
-    struct global_object_list *next;
+/* The mark redirect used by the object-traversal APIs
+ * (rb_objspace_reachable_objects_from etc.).  It is installed while a traversal
+ * runs and is NULL during a real GC.  Storage is per-Ractor
+ * (rb_ractor_t.mark_func_data); on a modular GC, threads without a current
+ * Ractor fall back to rb_vm_struct's gc sub-struct (see gc.c). */
+struct gc_mark_func_data_struct {
+    void *data;
+    void (*mark_func)(VALUE v, void *data);
+    /* Marker set while a shareable-verification walk runs (read by
+     * rb_gc_checking_shareable).  The slot is per-Ractor, so it only affects the
+     * walk of the Ractor doing the verification. */
+    bool checking_shareable;
 };
 
 typedef struct rb_vm_struct {
@@ -670,6 +1085,10 @@ typedef struct rb_vm_struct {
 
     struct {
         struct ccan_list_head set;
+        /* For a single-objspace impl (mmtk): Ractors between termination and
+         * ractor_free.  The global root scan keeps marking their
+         * registered_marks. */
+        struct ccan_list_head terminated_set;
         unsigned int cnt;
         unsigned int blocking_cnt;
 
@@ -685,54 +1104,14 @@ typedef struct rb_vm_struct {
             // join at exit
             rb_nativethread_cond_t terminate_cond;
             bool terminate_waiting;
-
-#ifndef RUBY_THREAD_PTHREAD_H
-            // win32
-            bool barrier_waiting;
-            unsigned int barrier_cnt;
-            rb_nativethread_cond_t barrier_complete_cond;
-            rb_nativethread_cond_t barrier_release_cond;
-#endif
         } sync;
 
-#ifdef RUBY_THREAD_PTHREAD_H
-        // ractor scheduling
-        struct {
-            rb_nativethread_lock_t lock;
-            struct rb_ractor_struct *lock_owner;
-            bool locked;
+        /* VM-wide locks for the Ractor transfer/inheritance machinery.  All of them
+         * are leaf locks: no safepoint inside a critical section. */
+        rb_nativethread_lock_t generic_fields_lock;   /* the shared generic-fields table in variable.c */
 
-            rb_nativethread_cond_t cond; // GRQ
-            unsigned int snt_cnt; // count of shared NTs
-            unsigned int dnt_cnt; // count of dedicated NTs
-
-            unsigned int running_cnt;
-
-            unsigned int max_cpu;
-            struct ccan_list_head grq; // // Global Ready Queue
-            unsigned int grq_cnt;
-
-            // running threads
-            struct ccan_list_head running_threads;
-
-            // threads which switch context by timeslice
-            struct ccan_list_head timeslice_threads;
-
-            struct ccan_list_head zombie_threads;
-
-            // true if timeslice timer is not enable
-            bool timeslice_wait_inf;
-
-            // barrier
-            rb_nativethread_cond_t barrier_complete_cond;
-            rb_nativethread_cond_t barrier_release_cond;
-            bool barrier_waiting;
-            unsigned int barrier_waiting_cnt;
-            unsigned int barrier_serial;
-            struct rb_ractor_struct *barrier_ractor;
-            unsigned int barrier_lock_rec;
-        } sched;
-#endif
+        // ractor scheduling; see thread_sched.h
+        struct rb_ractor_sched sched;
     } ractor;
 
 #ifdef USE_SIGALTSTACK
@@ -741,75 +1120,109 @@ typedef struct rb_vm_struct {
 
     rb_serial_t fork_gen;
 
-    /* set in single-threaded processes only: */
-    volatile int ubf_async_safe;
-
     unsigned int running: 1;
     unsigned int thread_abort_on_exception: 1;
     unsigned int thread_report_on_exception: 1;
     unsigned int thread_ignore_deadlock: 1;
 
     /* object management */
-    VALUE mark_object_ary;
-    struct global_object_list *global_object_list;
     const VALUE special_exceptions[ruby_special_error_count];
 
     /* Ruby Box */
+    rb_box_t *master_box;
     rb_box_t *root_box;
     rb_box_t *main_box;
 
     /* load */
     // For running the init function of statically linked
     // extensions when they are loaded
-    struct st_table *static_ext_inits;
+    struct st_table static_ext_inits;
 
     /* signal */
     struct {
         VALUE cmd[RUBY_NSIG];
     } trap_list;
 
-    /* postponed_job (async-signal-safe, and thread-safe) */
-    struct rb_postponed_job_queue *postponed_job_queue;
+    /* hook (for internal events: NEWOBJ, FREEOBJ, GC events, etc.) */
+    rb_hook_list_t global_hooks;
 
     int src_encoding_index;
 
-    /* workqueue (thread-safe, NOT async-signal-safe) */
-    struct ccan_list_head workqueue; /* <=> rb_workqueue_job.jnode */
-    rb_nativethread_lock_t workqueue_lock;
+
+    /* `once` completion event (see vm_once_dispatch) */
+    rb_nativethread_lock_t once_lock;
+    rb_nativethread_cond_t once_cond;
 
     VALUE orig_progname, progname;
-    VALUE coverages, me2counter;
+    VALUE coverages, cme2counter, me_set;
     int coverage_mode;
 
     struct {
-        struct rb_objspace *objspace;
-        struct gc_mark_func_data_struct {
-            void *data;
-            void (*mark_func)(VALUE v, void *data);
-        } *mark_func_data;
+        /* The VM only points at rb_global_objspace, the process-wide GC data such as
+         * the page pool.  Each Ractor owns its own rb_objspace through r->objspace,
+         * and the boot objspace belongs to the main Ractor. */
+        struct rb_global_objspace *global_objspace;
+        /* Objspaces of terminated, not-yet-inherited Ractors.  No mutator runs in
+         * them; a global GC sweeps them under the barrier (missing one leaves stale
+         * mark bits = UAF), inheritance merges them under the VM lock.  owner_slot is
+         * the dead Ractor's r->objspace, cleared when inherited. */
+        struct rb_objspace_zombie {
+            void *objspace;
+            void **owner_slot;
+            /* The terminated Ractor owning this zombie; a root scan reaches its
+             * rb_gc_register_mark_object pins and join value through it.  NULL for an
+             * orphan, whose Ractor struct is gone and has neither any more. */
+            struct rb_ractor_struct *owner;
+        } *zombie_objspaces;
+        size_t zombie_objspaces_count;
+        size_t zombie_objspaces_capa;
+
+#if USE_MODULAR_GC
+        struct gc_mark_func_data_struct *mark_func_data;
+#endif
+        struct {
+            rb_nativethread_lock_t lock;
+            struct rb_ractor_struct **registry;
+            size_t registry_cnt, registry_capa;
+        } registered_addrs;
+
+        /* Holders keeping GC disabled (atomic): Ractors that called GC.disable (at
+         * most one hold each) plus short internal critical sections.  One holder stops
+         * GC everywhere; GC.enable releases only the caller's own hold, never
+         * overriding another Ractor's disable. */
+        rb_atomic_t disable_holders;
+        /* Handle of the postponed job that merges an orphan objspace into the main
+         * one (rb_postponed_job_handle_t; POSTPONED_JOB_HANDLE_INVALID when not
+         * registered). */
+        unsigned int orphan_merge_pjob;
+        /* Used to resolve the objspace during VM teardown (the cleanup path of
+         * rb_gc_get_objspace). */
+        void *cleanup_objspace;
     } gc;
 
     rb_at_exit_list *at_exit;
 
     const struct rb_builtin_function *builtin_function_table;
 
-    st_table *ci_table;
-    struct rb_id_table *negative_cme_table;
-    st_table *overloaded_cme_table; // cme -> overloaded_cme
-    set_table *unused_block_warning_table;
-    set_table *cc_refinement_table;
+    st_table ci_table;
+    struct rb_id_table negative_cme_table;
+    st_table overloaded_cme_table; // cme -> overloaded_cme
+    set_table unused_block_warning_table;
+    VALUE cc_refinement_set;
 
-    // This id table contains a mapping from ID to ICs. It does this with ID
-    // keys and nested st_tables as values. The nested tables have ICs as keys
-    // and Qtrue as values. It is used when inline constant caches need to be
-    // invalidated or ISEQs are being freed.
-    struct rb_id_table *constant_cache;
+    // This id table contains a mapping from ID to ICs. A name used by a single IC
+    // stores it directly, tagged with the low bit (see CONSTANT_CACHE_SINGLE_P),
+    // others store a set_table of ICs. It is used when inline constant caches need
+    // to be invalidated or ISEQs are being freed.
+    struct rb_id_table constant_cache;
     ID inserting_constant_cache_id;
+    size_t constant_state_serial;
 
 #ifndef VM_GLOBAL_CC_CACHE_TABLE_SIZE
 #define VM_GLOBAL_CC_CACHE_TABLE_SIZE 1023
 #endif
     const struct rb_callcache *global_cc_cache_table[VM_GLOBAL_CC_CACHE_TABLE_SIZE]; // vm_eval.c
+    bool global_cc_cache_table_used; // vm_eval.c
 
 #if defined(USE_VM_CLOCK) && USE_VM_CLOCK
     uint32_t clock;
@@ -838,7 +1251,7 @@ extern bool ruby_vm_during_cleanup;
 #define RUBY_VM_FIBER_VM_STACK_SIZE           (  16 * 1024 * sizeof(VALUE)) /*   64 KB or  128 KB */
 #define RUBY_VM_FIBER_VM_STACK_SIZE_MIN       (   2 * 1024 * sizeof(VALUE)) /*    8 KB or   16 KB */
 #define RUBY_VM_FIBER_MACHINE_STACK_SIZE      (  64 * 1024 * sizeof(VALUE)) /*  256 KB or  512 KB */
-#if defined(__powerpc64__) || defined(__ppc64__) // macOS has __ppc64__
+#if defined(__powerpc64__)
 #define RUBY_VM_FIBER_MACHINE_STACK_SIZE_MIN  (  32 * 1024 * sizeof(VALUE)) /*  128 KB or  256 KB */
 #else
 #define RUBY_VM_FIBER_MACHINE_STACK_SIZE_MIN  (  16 * 1024 * sizeof(VALUE)) /*   64 KB or  128 KB */
@@ -889,18 +1302,18 @@ enum rb_block_type {
 };
 
 struct rb_block {
+    enum rb_block_type type : 8;
     union {
         struct rb_captured_block captured;
         VALUE symbol;
         VALUE proc;
     } as;
-    enum rb_block_type type;
 };
 
 typedef struct rb_control_frame_struct {
     const VALUE *pc;        // cfp[0]
     VALUE *sp;              // cfp[1]
-    const rb_iseq_t *iseq;  // cfp[2]
+    const rb_iseq_t *_iseq; // cfp[2] -- use CFP_ISEQ(cfp) to read
     VALUE self;             // cfp[3] / block[0]
     const VALUE *ep;        // cfp[4] / block[1]
     const void *block_code; // cfp[5] / block[2] -- iseq, ifunc, or forwarded block handler
@@ -997,6 +1410,16 @@ struct rb_vm_tag {
     struct rb_vm_tag *prev;
     enum ruby_tag_type state;
     unsigned int lock_rec;
+#if USE_ZJIT
+    // ec->cfp as of EC_PUSH_TAG, which is saved for materializing JITFrame.
+    rb_control_frame_t *cfp;
+    // Whether cfp had a ZJIT frame before this tag's setjmp was established.
+    // It's used for checking if zjit_materialize_frames should materialize
+    // the frame or not when the tag is popped. If zjit_frame_active is true,
+    // we don't want to materialize cfp->jit_return, which will still be used
+    // by JIT code.
+    bool zjit_frame_active;
+#endif
 };
 
 STATIC_ASSERT(rb_vm_tag_buf_offset, offsetof(struct rb_vm_tag, buf) > 0);
@@ -1007,6 +1430,7 @@ STATIC_ASSERT(rb_vm_tag_buf_end,
 struct rb_unblock_callback {
     rb_unblock_function_t *func;
     void *arg;
+    rb_atomic_t event_serial;
 };
 
 struct rb_mutex_struct;
@@ -1018,6 +1442,7 @@ struct rb_waiting_list {
     struct rb_thread_struct *thread;
     struct rb_fiber_struct *fiber;
 };
+
 
 struct rb_execution_context_struct {
     /* execution information */
@@ -1036,6 +1461,8 @@ struct rb_execution_context_struct {
 
     rb_fiber_t *fiber_ptr;
     struct rb_thread_struct *thread_ptr;
+    rb_serial_t serial;
+    rb_serial_t ractor_id;
 
     /* storage (ec (fiber) local) */
     struct rb_id_table *local_storage;
@@ -1079,6 +1506,10 @@ struct rb_execution_context_struct {
         void *asan_fake_stack_handle;
 #endif
     } machine;
+
+#ifdef RUBY_ASSERT_CRITICAL_SECTION
+    int assert_critical_section_entered;
+#endif
 };
 
 #ifndef rb_execution_context_t
@@ -1101,6 +1532,10 @@ void rb_ec_initialize_vm_stack(rb_execution_context_t *ec, VALUE *stack, size_t 
 // Clear (set to `NULL`) the vm_stack pointer.
 // @param ec the execution context to update.
 void rb_ec_clear_vm_stack(rb_execution_context_t *ec);
+
+// Close an execution context and free related resources that are no longer needed.
+// @param ec the execution context to close.
+void rb_ec_close(rb_execution_context_t *ec);
 
 struct rb_ext_config {
     bool ractor_safe;
@@ -1135,6 +1570,7 @@ typedef struct rb_thread_struct {
 
     BITFIELD(enum rb_thread_status, status, 2);
     /* bit flags */
+    unsigned int main_thread : 1;
     unsigned int has_dedicated_nt : 1;
     unsigned int to_kill : 1;
     unsigned int abort_on_exception: 1;
@@ -1215,9 +1651,12 @@ typedef enum {
 #define VM_DEFINECLASS_TYPE(x) ((rb_vm_defineclass_type_t)(x) & VM_DEFINECLASS_TYPE_MASK)
 #define VM_DEFINECLASS_FLAG_SCOPED         0x08
 #define VM_DEFINECLASS_FLAG_HAS_SUPERCLASS 0x10
+#define VM_DEFINECLASS_FLAG_DYNAMIC_CREF  0x20
 #define VM_DEFINECLASS_SCOPED_P(x) ((x) & VM_DEFINECLASS_FLAG_SCOPED)
 #define VM_DEFINECLASS_HAS_SUPERCLASS_P(x) \
     ((x) & VM_DEFINECLASS_FLAG_HAS_SUPERCLASS)
+#define VM_DEFINECLASS_DYNAMIC_CREF_P(x) \
+    ((x) & VM_DEFINECLASS_FLAG_DYNAMIC_CREF)
 
 /* iseq.c */
 RUBY_SYMBOL_EXPORT_BEGIN
@@ -1262,23 +1701,68 @@ RUBY_EXTERN VALUE rb_cISeq;
 RUBY_EXTERN VALUE rb_cRubyVM;
 RUBY_EXTERN VALUE rb_mRubyVMFrozenCore;
 RUBY_EXTERN VALUE rb_block_param_proxy;
+RUBY_EXTERN VALUE rb_builtin_unset;
 RUBY_SYMBOL_EXPORT_END
 
+extern const rb_data_type_t ruby_proc_data_type;
+
 #define GetProcPtr(obj, ptr) \
-  GetCoreDataFromValue((obj), rb_proc_t, (ptr))
+    GetCoreDataFromValue((obj), rb_proc_t, &ruby_proc_data_type, (ptr))
 
 typedef struct {
-    const struct rb_block block;
+    enum rb_block_type type : 8;
     unsigned int is_from_method: 1;	/* bool */
     unsigned int is_lambda: 1;		/* bool */
     unsigned int is_isolated: 1;        /* bool */
+    unsigned int is_refined: 1;         /* bool: Proc#refined */
+} rb_proc_header_t;
+
+typedef struct {
+    rb_proc_header_t header;
+    struct rb_captured_block captured;
+} rb_proc_captured_t;
+
+typedef struct {
+    rb_proc_header_t header;
+    VALUE symbol;
+} rb_proc_symbol_t;
+
+typedef struct {
+    rb_proc_header_t header;
+    VALUE proc;
+} rb_proc_proc_t;
+
+/* A Proc of any block type. */
+typedef union {
+    const struct rb_block block;
+    rb_proc_header_t header;
+    rb_proc_captured_t captured;
+    rb_proc_symbol_t symbol;
+    rb_proc_proc_t proc;
 } rb_proc_t;
 
+STATIC_ASSERT(rb_proc_captured_offset,
+    offsetof(rb_proc_captured_t, captured) == offsetof(rb_proc_t, block.as.captured));
+STATIC_ASSERT(rb_proc_symbol_offset,
+    offsetof(rb_proc_symbol_t, symbol) == offsetof(rb_proc_t, block.as.symbol));
+STATIC_ASSERT(rb_proc_proc_offset,
+    offsetof(rb_proc_proc_t, proc) == offsetof(rb_proc_t, block.as.proc));
+
+/* A refined proc's refinements recipe (see Proc#refined) lives in a hidden
+ * ivar on the proc object; the accessors return nil/NULL unless is_refined is
+ * set.  rb_proc_refinements_cref_for_call also makes the copy of the block
+ * that Proc#refined defers until the first call, so it can raise and must not
+ * be called outside a tag. */
+VALUE rb_proc_refinements_recipe(VALUE procval);
+void rb_proc_set_refinements_recipe(VALUE procval, VALUE recipe);
+const rb_cref_t *rb_proc_refinements_cref_for_call(VALUE procval);
+
 RUBY_SYMBOL_EXPORT_BEGIN
-VALUE rb_proc_isolate(VALUE self);
-VALUE rb_proc_isolate_bang(VALUE self, VALUE replace_self);
 VALUE rb_proc_ractor_make_shareable(VALUE proc, VALUE replace_self);
 RUBY_SYMBOL_EXPORT_END
+
+struct rb_ractor_error_chain;
+bool rb_proc_ractor_make_shareable_continue(VALUE self, VALUE replace_self, struct rb_ractor_error_chain *chain, VALUE *exception);
 
 typedef struct {
     VALUE flags; /* imemo header */
@@ -1291,12 +1775,13 @@ typedef struct {
 extern const rb_data_type_t ruby_binding_data_type;
 
 #define GetBindingPtr(obj, ptr) \
-  GetCoreDataFromValue((obj), rb_binding_t, (ptr))
+    GetCoreDataFromValue((obj), rb_binding_t, &ruby_binding_data_type, (ptr))
 
 typedef struct {
     const struct rb_block block;
     const VALUE pathobj;
     int first_lineno;
+    bool no_realpath;
 } rb_binding_t;
 
 /* used by compile time and send insn */
@@ -1322,7 +1807,8 @@ enum vm_opt_newarray_send_type {
 enum vm_special_object_type {
     VM_SPECIAL_OBJECT_VMCORE = 1,
     VM_SPECIAL_OBJECT_CBASE,
-    VM_SPECIAL_OBJECT_CONST_BASE
+    VM_SPECIAL_OBJECT_CONST_BASE,
+    VM_SPECIAL_OBJECT_UNSET,
 };
 
 enum vm_svar_index {
@@ -1335,9 +1821,13 @@ enum vm_svar_index {
 
 /* inline cache */
 typedef struct iseq_inline_constant_cache *IC;
+
+#define CONSTANT_CACHE_SINGLE_P(v) (((v) & 1) != 0)
+#define CONSTANT_CACHE_SINGLE(ic) ((VALUE)(ic) | 1)
+#define CONSTANT_CACHE_SINGLE_IC(v) ((IC)((v) & ~(VALUE)1))
+
 typedef struct iseq_inline_iv_cache_entry *IVC;
 typedef struct iseq_inline_cvar_cache_entry *ICVARC;
-typedef union iseq_inline_storage_entry *ISE;
 typedef const struct rb_callinfo *CALL_INFO;
 typedef const struct rb_callcache *CALL_CACHE;
 typedef struct rb_call_data *CALL_DATA;
@@ -1502,7 +1992,10 @@ static inline int
 VM_FRAME_CFRAME_P(const rb_control_frame_t *cfp)
 {
     int cframe_p = VM_ENV_FLAGS(cfp->ep, VM_FRAME_FLAG_CFRAME) != 0;
-    VM_ASSERT(RUBY_VM_NORMAL_ISEQ_P(cfp->iseq) != cframe_p ||
+    // With zjit_jit_frame, cfp->_iseq may be stale (not yet materialized),
+    // so skip this assertion when jit_return is set (zjit.h is not available here).
+    VM_ASSERT(cfp->jit_return ||
+              RUBY_VM_NORMAL_ISEQ_P(cfp->_iseq) != cframe_p ||
               (VM_FRAME_TYPE(cfp) & VM_FRAME_MAGIC_MASK) == VM_FRAME_MAGIC_DUMMY);
     return cframe_p;
 }
@@ -1597,11 +2090,16 @@ VM_ENV_BOX_UNCHECKED(const VALUE *ep)
 #if VM_CHECK_MODE > 0
 int rb_vm_ep_in_heap_p(const VALUE *ep);
 #endif
+static inline rb_execution_context_t * rb_current_execution_context(bool expect_ec);
 
 static inline int
 VM_ENV_ESCAPED_P(const VALUE *ep)
 {
-    VM_ASSERT(rb_vm_ep_in_heap_p(ep) == !!VM_ENV_FLAGS(ep, VM_ENV_FLAG_ESCAPED));
+#if VM_CHECK_MODE > 0
+    if (rb_current_execution_context(false)) {
+        VM_ASSERT(rb_vm_ep_in_heap_p(ep) == !!VM_ENV_FLAGS(ep, VM_ENV_FLAG_ESCAPED));
+    }
+#endif
     return VM_ENV_FLAGS(ep, VM_ENV_FLAG_ESCAPED) ? 1 : 0;
 }
 
@@ -1622,10 +2120,13 @@ VM_ENV_ENVVAL_PTR(const VALUE *ep)
     return (const rb_env_t *)VM_ENV_ENVVAL(ep);
 }
 
+void rb_iseq_declare_weak_holder(VALUE holder, const rb_iseq_t *ancestor);
+
 static inline const rb_env_t *
 vm_env_new(VALUE *env_ep, VALUE *env_body, unsigned int env_size, const rb_iseq_t *iseq)
 {
     rb_env_t *env = IMEMO_NEW(rb_env_t, imemo_env, (VALUE)iseq);
+    rb_iseq_declare_weak_holder((VALUE)env, iseq);
     env->ep = env_ep;
     env->env = env_body;
     env->env_size = env_size;
@@ -1684,7 +2185,13 @@ VM_BH_ISEQ_BLOCK_P(VALUE block_handler)
     if ((block_handler & 0x03) == 0x01) {
 #if VM_CHECK_MODE > 0
         struct rb_captured_block *captured = VM_TAGGED_PTR_REF(block_handler, 0x03);
-        VM_ASSERT(imemo_type_p(captured->code.val, imemo_iseq));
+        if (!imemo_type_p(captured->code.val, imemo_iseq)) {
+            rb_bug("not imemo_iseq. captured:%p IMEMO_P(captured->code.val):%d, "
+                   "flags:%.*" PRIxVALUE,
+                   (void *)captured,
+                   RB_TYPE_P(captured->code.val, T_IMEMO),
+                   (int)(sizeof(VALUE) * CHAR_BIT / 4), RBASIC(captured->code.val)->flags);
+        }
 #endif
         return 1;
     }
@@ -1896,9 +2403,13 @@ VM_BH_FROM_PROC(VALUE procval)
 
 /* VM related object allocate functions */
 VALUE rb_thread_alloc(VALUE klass);
+/* Build the Thread out of objects a named objspace owns; only a Ractor building its
+ * child needs this (create_ractor_alloc_thread). */
+VALUE rb_thread_alloc_in_objspace(VALUE klass, void *objspace);
 VALUE rb_binding_alloc(VALUE klass);
-VALUE rb_proc_alloc(VALUE klass);
+VALUE rb_proc_alloc(VALUE klass, enum rb_block_type block_type);
 VALUE rb_proc_dup(VALUE self);
+VALUE rb_proc_dup_0(VALUE self);
 
 /* for debug */
 extern bool rb_vmdebug_stack_dump_raw(const rb_execution_context_t *ec, const rb_control_frame_t *cfp, FILE *);
@@ -1920,13 +2431,13 @@ VALUE rb_iseq_path(const rb_iseq_t *iseq);
 VALUE rb_iseq_realpath(const rb_iseq_t *iseq);
 RUBY_SYMBOL_EXPORT_END
 
-VALUE rb_iseq_pathobj_new(VALUE path, VALUE realpath);
+VALUE rb_iseq_pathobj_new(VALUE path, VALUE realpath, bool *no_realpath);
 void rb_iseq_pathobj_set(const rb_iseq_t *iseq, VALUE path, VALUE realpath);
 
 int rb_ec_frame_method_id_and_class(const rb_execution_context_t *ec, ID *idp, ID *called_idp, VALUE *klassp);
 void rb_ec_setup_exception(const rb_execution_context_t *ec, VALUE mesg, VALUE cause);
 
-VALUE rb_vm_invoke_proc(rb_execution_context_t *ec, rb_proc_t *proc, int argc, const VALUE *argv, int kw_splat, VALUE block_handler);
+VALUE rb_vm_invoke_proc(rb_execution_context_t *ec, rb_proc_t *proc, int argc, const VALUE *argv, int kw_splat, VALUE block_handler, const rb_cref_t *cref);
 
 VALUE rb_vm_make_proc_lambda(const rb_execution_context_t *ec, const struct rb_captured_block *captured, VALUE klass, int8_t is_lambda);
 static inline VALUE
@@ -1960,11 +2471,8 @@ void rb_thread_wakeup_timer_thread(int);
 static inline void
 rb_vm_living_threads_init(rb_vm_t *vm)
 {
-    ccan_list_head_init(&vm->workqueue);
     ccan_list_head_init(&vm->ractor.set);
-#ifdef RUBY_THREAD_PTHREAD_H
-    ccan_list_head_init(&vm->ractor.sched.zombie_threads);
-#endif
+    ccan_list_head_init(&vm->ractor.terminated_set);
 }
 
 typedef int rb_backtrace_iter_func(void *, VALUE, int, VALUE);
@@ -1974,7 +2482,7 @@ VALUE *rb_vm_svar_lep(const rb_execution_context_t *ec, const rb_control_frame_t
 int rb_vm_get_sourceline(const rb_control_frame_t *);
 void rb_vm_stack_to_heap(rb_execution_context_t *ec);
 void ruby_thread_init_stack(rb_thread_t *th, void *local_in_parent_frame);
-void rb_thread_malloc_stack_set(rb_thread_t *th, void *stack);
+void rb_thread_malloc_stack_set(rb_thread_t *th, void *stack, size_t stack_size);
 rb_thread_t * ruby_thread_from_native(void);
 int ruby_thread_set_native(rb_thread_t *th);
 int rb_vm_control_frame_id_and_class(const rb_control_frame_t *cfp, ID *idp, ID *called_idp, VALUE *klassp);
@@ -1985,11 +2493,9 @@ VALUE rb_vm_bh_to_procval(const rb_execution_context_t *ec, VALUE block_handler)
 void rb_vm_register_special_exception_str(enum ruby_special_exceptions sp, VALUE exception_class, VALUE mesg);
 
 #define rb_vm_register_special_exception(sp, e, m) \
-    rb_vm_register_special_exception_str(sp, e, rb_usascii_str_new_static((m), (long)rb_strlen_lit(m)))
+    rb_vm_register_special_exception_str(sp, e, rb_usascii_str_new_static((m), (rb_len_t)rb_strlen_lit(m)))
 
-void rb_gc_mark_machine_context(const rb_execution_context_t *ec);
-
-rb_cref_t *rb_vm_rewrite_cref(rb_cref_t *node, VALUE old_klass, VALUE new_klass);
+void rb_gc_mark_machine_context_ctx(const struct rb_gc_mark_ctx *ctx, const rb_execution_context_t *ec);
 
 const rb_callable_method_entry_t *rb_vm_frame_method_entry(const rb_control_frame_t *cfp);
 const rb_callable_method_entry_t *rb_vm_frame_method_entry_unchecked(const rb_control_frame_t *cfp);
@@ -2019,13 +2525,21 @@ rb_execution_context_t *rb_vm_main_ractor_ec(rb_vm_t *vm); // ractor.c
 RUBY_EXTERN struct rb_ractor_struct *ruby_single_main_ractor; // ractor.c
 RUBY_EXTERN rb_vm_t *ruby_current_vm_ptr;
 RUBY_EXTERN rb_event_flag_t ruby_vm_event_flags;
-RUBY_EXTERN rb_event_flag_t ruby_vm_event_enabled_global_flags;
-RUBY_EXTERN unsigned int    ruby_vm_event_local_num;
+RUBY_EXTERN rb_event_flag_t ruby_vm_event_enabled_global_flags; // only ever added to
+RUBY_EXTERN unsigned int ruby_vm_iseq_events_enabled;
+RUBY_EXTERN unsigned int ruby_vm_c_events_enabled;
 
 #define GET_VM()     rb_current_vm()
 #define GET_RACTOR() rb_current_ractor()
 #define GET_THREAD() rb_current_thread()
 #define GET_EC()     rb_current_execution_context(true)
+
+static inline rb_serial_t
+rb_ec_serial(struct rb_execution_context_struct *ec)
+{
+    VM_ASSERT(ec->serial >= 1);
+    return ec->serial;
+}
 
 static inline rb_thread_t *
 rb_ec_thread_ptr(const rb_execution_context_t *ec)
@@ -2046,6 +2560,14 @@ rb_ec_ractor_ptr(const rb_execution_context_t *ec)
     }
 }
 
+static inline rb_serial_t
+rb_ec_ractor_id(const rb_execution_context_t *ec)
+{
+    rb_serial_t ractor_id = ec->ractor_id;
+    RUBY_ASSERT(ractor_id);
+    return ractor_id;
+}
+
 static inline rb_vm_t *
 rb_ec_vm_ptr(const rb_execution_context_t *ec)
 {
@@ -2064,19 +2586,15 @@ static inline rb_execution_context_t *
 rb_current_execution_context(bool expect_ec)
 {
 #ifdef RB_THREAD_LOCAL_SPECIFIER
-  #ifdef RB_THREAD_CURRENT_EC_NOINLINE
     rb_execution_context_t * volatile ec = rb_current_ec();
-  #else
-    rb_execution_context_t * volatile ec = ruby_current_ec;
-  #endif
 
     /* On the shared objects, `__tls_get_addr()` is used to access the TLS
      * and the address of the `ruby_current_ec` can be stored on a function
      * frame. However, this address can be mis-used after native thread
      * migration of a coroutine.
-     *   1) Get `ptr =&ruby_current_ec` op NT1 and store it on the frame.
+     *   1) Get `ptr = &ruby_current_ec` on NT1 and store it on the frame.
      *   2) Context switch and resume it on the NT2.
-     *   3) `ptr` is used on NT2 but it accesses to the TLS on NT1.
+     *   3) `ptr` is used on NT2 but it accesses the TLS of NT1.
      * This assertion checks such misusage.
      *
      * To avoid accidents, `GET_EC()` should be called once on the frame.
@@ -2200,6 +2718,7 @@ int rb_signal_buff_size(void);
 int rb_signal_exec(rb_thread_t *th, int sig);
 void rb_threadptr_check_signal(rb_thread_t *mth);
 void rb_threadptr_signal_raise(rb_thread_t *th, int sig);
+void rb_threadptr_interrupt_raise(rb_thread_t *th);
 void rb_threadptr_signal_exit(rb_thread_t *th);
 int rb_threadptr_execute_interrupts(rb_thread_t *, int);
 void rb_threadptr_interrupt(rb_thread_t *th);
@@ -2209,21 +2728,17 @@ void rb_threadptr_pending_interrupt_enque(rb_thread_t *th, VALUE v);
 VALUE rb_ec_get_errinfo(const rb_execution_context_t *ec);
 void rb_ec_error_print(rb_execution_context_t * volatile ec, volatile VALUE errinfo);
 void rb_execution_context_update(rb_execution_context_t *ec);
-void rb_execution_context_mark(const rb_execution_context_t *ec);
+void rb_execution_context_mark_ctx(const struct rb_gc_mark_ctx *ctx, const rb_execution_context_t *ec);
 void rb_fiber_close(rb_fiber_t *fib);
 void Init_native_thread(rb_thread_t *th);
 int rb_vm_check_ints_blocking(rb_execution_context_t *ec);
-
-// vm_sync.h
-void rb_vm_cond_wait(rb_vm_t *vm, rb_nativethread_cond_t *cond);
-void rb_vm_cond_timedwait(rb_vm_t *vm, rb_nativethread_cond_t *cond, unsigned long msec);
 
 #define RUBY_VM_CHECK_INTS(ec) rb_vm_check_ints(ec)
 static inline void
 rb_vm_check_ints(rb_execution_context_t *ec)
 {
 #ifdef RUBY_ASSERT_CRITICAL_SECTION
-    VM_ASSERT(ruby_assert_critical_section_entered == 0);
+    VM_ASSERT(ec->assert_critical_section_entered == 0);
 #endif
 
     VM_ASSERT(ec == rb_current_ec_noinline());
@@ -2255,8 +2770,10 @@ struct rb_trace_arg_struct {
 void rb_hook_list_mark(rb_hook_list_t *hooks);
 void rb_hook_list_mark_and_move(rb_hook_list_t *hooks);
 void rb_hook_list_free(rb_hook_list_t *hooks);
-void rb_hook_list_connect_tracepoint(VALUE target, rb_hook_list_t *list, VALUE tpval, unsigned int target_line);
-void rb_hook_list_remove_tracepoint(rb_hook_list_t *list, VALUE tpval);
+size_t rb_hook_list_memsize(const rb_hook_list_t *hooks);
+void rb_hook_list_connect_local_tracepoint(rb_hook_list_t *list, VALUE tpval, unsigned int target_line);
+bool rb_hook_list_remove_local_tracepoint(rb_hook_list_t *list, VALUE tpval);
+unsigned int rb_hook_list_count(rb_hook_list_t *list);
 
 void rb_exec_event_hooks(struct rb_trace_arg_struct *trace_arg, rb_hook_list_t *hooks, int pop_p);
 
@@ -2293,8 +2810,10 @@ rb_exec_event_hook_orig(rb_execution_context_t *ec, rb_hook_list_t *hooks, rb_ev
 
 struct rb_ractor_pub {
     VALUE self;
-    uint32_t id;
+    rb_serial_t id;
     rb_hook_list_t hooks;
+    st_table targeted_hooks; // also called "local hooks". {ISEQ => hook_list, def => hook_list...}
+    unsigned int targeted_hooks_cnt; // ex: tp.enabled(target: method(:puts))
 };
 
 static inline rb_hook_list_t *
@@ -2304,11 +2823,31 @@ rb_ec_ractor_hooks(const rb_execution_context_t *ec)
     return &cr_pub->hooks;
 }
 
+static inline rb_hook_list_t *
+rb_vm_global_hooks(const rb_execution_context_t *ec)
+{
+    return &rb_ec_vm_ptr(ec)->global_hooks;
+}
+
+static inline rb_hook_list_t *
+rb_ec_hooks(const rb_execution_context_t *ec, rb_event_flag_t event)
+{
+    // Should be a single bit set
+    VM_ASSERT(event != 0 && ((event - 1) & event) == 0);
+
+    if (event & RUBY_INTERNAL_EVENT_OBJSPACE_MASK) {
+        return rb_vm_global_hooks(ec);
+    }
+    else {
+        return rb_ec_ractor_hooks(ec);
+    }
+}
+
 #define EXEC_EVENT_HOOK(ec_, flag_, self_, id_, called_id_, klass_, data_) \
-  EXEC_EVENT_HOOK_ORIG(ec_, rb_ec_ractor_hooks(ec_), flag_, self_, id_, called_id_, klass_, data_, 0)
+  EXEC_EVENT_HOOK_ORIG(ec_, rb_ec_hooks(ec_, flag_), flag_, self_, id_, called_id_, klass_, data_, 0)
 
 #define EXEC_EVENT_HOOK_AND_POP_FRAME(ec_, flag_, self_, id_, called_id_, klass_, data_) \
-  EXEC_EVENT_HOOK_ORIG(ec_, rb_ec_ractor_hooks(ec_), flag_, self_, id_, called_id_, klass_, data_, 1)
+  EXEC_EVENT_HOOK_ORIG(ec_, rb_ec_hooks(ec_, flag_), flag_, self_, id_, called_id_, klass_, data_, 1)
 
 static inline void
 rb_exec_event_hook_script_compiled(rb_execution_context_t *ec, const rb_iseq_t *iseq, VALUE eval_script)
@@ -2320,26 +2859,18 @@ rb_exec_event_hook_script_compiled(rb_execution_context_t *ec, const rb_iseq_t *
 
 void rb_vm_trap_exit(rb_vm_t *vm);
 void rb_vm_postponed_job_atfork(void); /* vm_trace.c */
-void rb_vm_postponed_job_free(void); /* vm_trace.c */
 size_t rb_vm_memsize_postponed_job_queue(void); /* vm_trace.c */
-void rb_vm_postponed_job_queue_init(rb_vm_t *vm); /* vm_trace.c */
 
 RUBY_SYMBOL_EXPORT_BEGIN
 
 int rb_thread_check_trap_pending(void);
 
-/* #define RUBY_EVENT_RESERVED_FOR_INTERNAL_USE 0x030000 */ /* from vm_core.h */
-#define RUBY_EVENT_COVERAGE_LINE                0x010000
-#define RUBY_EVENT_COVERAGE_BRANCH              0x020000
+/* #define RUBY_EVENT_RESERVED_FOR_INTERNAL_USE ((1U << 10) | (1U << 11)) */ /* from event.h */
+#define RUBY_EVENT_COVERAGE_LINE                (1U << 10)
+#define RUBY_EVENT_COVERAGE_BRANCH              (1U << 11)
 
-extern VALUE rb_get_coverages(void);
-extern void rb_set_coverages(VALUE, int, VALUE);
-extern void rb_clear_coverages(void);
-extern void rb_reset_coverages(void);
-extern void rb_resume_coverages(void);
-extern void rb_suspend_coverages(void);
-
-void rb_postponed_job_flush(rb_vm_t *vm);
+void rb_postponed_job_flush(void);
+void rb_postponed_job_trigger_for_ractor(unsigned int h, VALUE running_ractor);
 
 // ractor.c
 RUBY_EXTERN VALUE rb_eRactorUnsafeError;

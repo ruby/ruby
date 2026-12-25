@@ -55,6 +55,42 @@ class TestTracepointObj < Test::Unit::TestCase
     assert_operator stat2[:count] - stat1[:count] - 1, :<=, gc_end_sweep_count
   end
 
+  def test_gc_events_of_other_ractors
+    # GC event hooks are VM-wide, like NEWOBJ: they fire for the local GCs of every Ractor
+    omit 'Ractor-local GC and GC_ENTER/GC_EXIT events are specific to the default GC' unless GC.config[:implementation] == 'default'
+    assert_ractor(<<~'RUBY', require: '-test-/tracepoint')
+      enter, exit = Bug.tracepoint_count_gc_enter_exit do
+        Ractor.new { 10.times { GC.start(global: false) } }.join
+      end
+      assert_operator enter, :>=, 10
+      assert_equal enter, exit
+    RUBY
+  end
+
+  def test_disable_gc_hook_from_its_callback_during_local_gcs_of_other_ractors
+    # Removing a hook from a GC event hook, inside the local GC of another Ractor,
+    # must not start a VM barrier from inside the GC.
+    omit 'Ractor-local GC and GC_ENTER/GC_EXIT events are specific to the default GC' unless GC.config[:implementation] == 'default'
+    assert_ractor(<<~'RUBY', require: '-test-/tracepoint', timeout: 60)
+      def now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      running = Ractor::Port.new
+      ractors = 4.times.map do
+        Ractor.new(running) { |running| GC.start(global: false) until running.closed? }
+      end
+      # Not a fixed window: on a loaded machine, the threads of new Ractors can wait over a second to first run
+      stop = now + 1
+      done = -> { now >= stop && Bug.tracepoint_self_disabled_count > 0 }
+      until done.()
+        tp = Bug.tracepoint_enable_self_disabling_gc_hook
+        Thread.pass while tp.enabled? && !done.()
+      end
+      running.close
+      tp.disable if tp.enabled?
+      ractors.each(&:join)
+      assert_operator Bug.tracepoint_self_disabled_count, :>, 0
+    RUBY
+  end
+
   def test_tracepoint_specify_normal_and_internal_events
     assert_raise(TypeError){ Bug.tracepoint_specify_normal_and_internal_events }
   end
@@ -83,7 +119,7 @@ class TestTracepointObj < Test::Unit::TestCase
   end
 
   def test_teardown_with_active_GC_end_hook
-    assert_separately([], 'require("-test-/tracepoint"); Bug.after_gc_exit_hook = proc {}; GC.start')
+    assert_ruby_status([], 'require("-test-/tracepoint"); Bug.after_gc_exit_hook = proc {}; GC.start')
   end
 
 end

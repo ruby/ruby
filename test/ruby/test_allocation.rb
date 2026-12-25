@@ -6,6 +6,10 @@ class TestAllocation < Test::Unit::TestCase
     # The namespace changes on i686 platform triggers a bug to allocate objects unexpectedly.
     # For now, skip these tests only on i686
     pend if RUBY_PLATFORM =~ /^i686/
+    # Allocations are measured as the difference in ObjectSpace.count_objects' live counts, so
+    # a GC during the measurement makes it negative.  mmtk's initial heap is small enough that
+    # a GC in the middle is the norm.
+    omit 'live-count deltas need an idle GC' unless GC.config[:implementation] == 'default'
   end
 
   def munge_checks(checks)
@@ -66,7 +70,11 @@ class TestAllocation < Test::Unit::TestCase
 
       #{checks}
 
-      assert_empty(failures)
+      if failures.empty?
+        assert true
+      else
+        assert false, failures.join("\\n")
+      end
     RUBY
   end
 
@@ -79,6 +87,15 @@ class TestAllocation < Test::Unit::TestCase
         check_allocations(1, 0, "[*empty_array, 1, *empty_array]")
         check_allocations(1, 0, "[*empty_array, *empty_array]")
         check_allocations(1, 0, "[#{'1,'*100000}]")
+      RUBY
+    end
+
+    def test_hash_literal_keyword_splat
+      check_allocations(<<~RUBY)
+        check_allocations(0, 1, "{a: array1, **hash1}")
+        check_allocations(0, 1, "{**nil}")
+        check_allocations(0, 1, "{**hash1, **nil}")
+        check_allocations(0, 1, "{a: 1, **{}}")
       RUBY
     end
 
@@ -527,6 +544,59 @@ class TestAllocation < Test::Unit::TestCase
       RUBY
     end
 
+    def test_anonymous_splat_parameter
+      only_block = block.empty? ? block : block[2..]
+      check_allocations(<<~RUBY)
+        def self.anon_splat(*#{block}); end
+
+        check_allocations(1, 1, "anon_splat(1, a: 2#{block})")
+        check_allocations(1, 1, "anon_splat(1, *empty_array, a: 2#{block})")
+        check_allocations(1, 1, "anon_splat(1, a:2, **empty_hash#{block})")
+        check_allocations(1, 1, "anon_splat(1, **empty_hash, a: 2#{block})")
+
+        check_allocations(1, 0, "anon_splat(1, **nil#{block})")
+        check_allocations(1, 0, "anon_splat(1, **empty_hash#{block})")
+        check_allocations(1, 1, "anon_splat(1, **hash1#{block})")
+        check_allocations(1, 1, "anon_splat(1, *empty_array, **hash1#{block})")
+        check_allocations(1, 1, "anon_splat(1, **hash1, **empty_hash#{block})")
+        check_allocations(1, 1, "anon_splat(1, **empty_hash, **hash1#{block})")
+
+        check_allocations(1, 0, "anon_splat(1, *empty_array#{block})")
+        check_allocations(1, 0, "anon_splat(1, *empty_array, *empty_array, **empty_hash#{block})")
+
+        check_allocations(1, 1, "anon_splat(*array1, a: 2#{block})")
+
+        check_allocations(0, 0, "anon_splat(*nil, **nill#{block})")
+        check_allocations(0, 0, "anon_splat(*array1, **nill#{block})")
+        check_allocations(0, 0, "anon_splat(*array1, **empty_hash#{block})")
+        check_allocations(1, 1, "anon_splat(*array1, **hash1#{block})")
+        check_allocations(1, 1, "anon_splat(*array1, *empty_array, **hash1#{block})")
+
+        check_allocations(1, 0, "anon_splat(*array1, *empty_array#{block})")
+        check_allocations(1, 0, "anon_splat(*array1, *empty_array, **empty_hash#{block})")
+
+        check_allocations(1, 1, "anon_splat(*array1, *empty_array, a: 2, **empty_hash#{block})")
+        check_allocations(1, 1, "anon_splat(*array1, *empty_array, **hash1, **empty_hash#{block})")
+
+        check_allocations(0, 0, "anon_splat(#{only_block})")
+        check_allocations(1, 1, "anon_splat(a: 2#{block})")
+        check_allocations(0, 0, "anon_splat(**empty_hash#{block})")
+
+        check_allocations(1, 1, "anon_splat(1, *empty_array, a: 2, **empty_hash#{block})")
+        check_allocations(1, 1, "anon_splat(1, *empty_array, **hash1, **empty_hash#{block})")
+        check_allocations(1, 1, "anon_splat(*array1, **empty_hash, a: 2#{block})")
+        check_allocations(1, 1, "anon_splat(*array1, **hash1, **empty_hash#{block})")
+
+        unless defined?(RubyVM::YJIT.enabled?) && RubyVM::YJIT.enabled?
+          check_allocations(0, 0, "anon_splat(*array1, **nil#{block})")
+          check_allocations(1, 0, "anon_splat(*r2k_empty_array#{block})")
+          check_allocations(1, 1, "anon_splat(*r2k_array#{block})")
+          check_allocations(1, 0, "anon_splat(*r2k_empty_array1#{block})")
+          check_allocations(1, 1, "anon_splat(*r2k_array1#{block})")
+        end
+      RUBY
+    end
+
     def test_anonymous_splat_and_anonymous_keyword_splat_parameters
       only_block = block.empty? ? block : block[2..]
       check_allocations(<<~RUBY)
@@ -822,6 +892,55 @@ class TestAllocation < Test::Unit::TestCase
       def only_block
         '&block'
       end
+    end
+  end
+
+  class ZSuper < self
+    def test_keyword_parameter
+      check_allocations(<<~RUBY)
+        extend(Module.new{def keyword(a:, b: 1, &block) end})
+        extend(Module.new{def keyword(a:, b: 1, &block) super end})
+
+        check_allocations(0, 0, "keyword(a: 1)")
+        check_allocations(0, 0, "keyword(a: 1, b: 2)")
+        check_allocations(0, 0, "keyword(a: 1, &block)")
+      RUBY
+    end
+
+    def test_required_optional_and_keyword_parameter
+      check_allocations(<<~RUBY)
+        extend(Module.new{def required_optional_and_keyword(x, y = 1, a:) end})
+        extend(Module.new{def required_optional_and_keyword(x, y = 1, a:) super end})
+
+        check_allocations(0, 0, "required_optional_and_keyword(1, a: 2)")
+      RUBY
+    end
+
+    def test_keyword_parameter_to_keyword_splat_parameter
+      check_allocations(<<~RUBY)
+        extend(Module.new{def keyword_to_keyword_splat(**kw) end})
+        extend(Module.new{def keyword_to_keyword_splat(a:) super end})
+
+        check_allocations(0, 1, "keyword_to_keyword_splat(a: 1)")
+      RUBY
+    end
+
+    def test_keyword_and_keyword_splat_parameter
+      check_allocations(<<~RUBY)
+        extend(Module.new{def keyword_and_keyword_splat(a: 1, **kw) end})
+        extend(Module.new{def keyword_and_keyword_splat(a: 1, **kw) super end})
+
+        check_allocations(0, 2, "keyword_and_keyword_splat(a: 1)")
+      RUBY
+    end
+
+    def test_positional_splat_and_keyword_parameter
+      check_allocations(<<~RUBY)
+        extend(Module.new{def splat_and_keyword(*b, a: 1) end})
+        extend(Module.new{def splat_and_keyword(*b, a: 1) super end})
+
+        check_allocations(2, 1, "splat_and_keyword(1, a: 2)")
+      RUBY
     end
   end
 

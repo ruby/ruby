@@ -16,7 +16,7 @@ class TestFile < Test::Unit::TestCase
       w.close
       r = File.open(filename, "r")
       begin
-        if /(mswin|bccwin|mingw|emx)/ =~ RUBY_PLATFORM
+        if /(mswin|mingw)/ =~ RUBY_PLATFORM
           assert_raise(Errno::EACCES) {File.unlink(filename)}
         else
           assert_nothing_raised {File.unlink(filename)}
@@ -49,7 +49,7 @@ class TestFile < Test::Unit::TestCase
     }
   end
 
-  def assert_bom(bytes, name)
+  def assert_insufficient_bom(bytes, name)
     bug6487 = '[ruby-core:45203]'
 
     Tempfile.create(name.to_s) {|f|
@@ -70,24 +70,51 @@ class TestFile < Test::Unit::TestCase
     }
   end
 
+  def assert_bom_after_rewinding(name)
+    Tempfile.create(name.to_s, encoding: "utf-#{name[/\d+\w*\z/]}:utf-8") do |f|
+      path = f.path
+      enc = [f.external_encoding, f.internal_encoding].compact.join(":")
+      f.write("\uFEFF" "abc")
+      f.close
+      File.open(path, 'r:bom|utf-8:utf-8') do |f|
+        assert_equal("abc", s = f.read, "first read: #{s.dump}")
+        f.pos = 0
+        assert_equal("abc", s = f.read, "after pos=0: #{s.dump}")
+        f.rewind
+        assert_equal("abc", s = f.read, "after rewind: #{s.dump}")
+      end
+      pos = File.size(path)
+      File.open(path, "a", encoding: enc) {|f| f.write("\uFEFF" "efg")}
+      File.open(path, 'r:bom|utf-8:utf-8') do |f|
+        f.pos = pos
+        assert_equal("\uFEFF" "efg", s = f.read, "after pos=#{pos}: #{s.dump}")
+      end
+    end
+  end
+
   def test_bom_8
-    assert_bom(["\xEF", "\xBB", "\xBF"], __method__)
+    assert_insufficient_bom(["\xEF", "\xBB", "\xBF"], __method__)
+    assert_bom_after_rewinding(__method__)
   end
 
   def test_bom_16be
-    assert_bom(["\xFE", "\xFF"], __method__)
+    assert_insufficient_bom(["\xFE", "\xFF"], __method__)
+    assert_bom_after_rewinding(__method__)
   end
 
   def test_bom_16le
-    assert_bom(["\xFF", "\xFE"], __method__)
+    assert_insufficient_bom(["\xFF", "\xFE"], __method__)
+    assert_bom_after_rewinding(__method__)
   end
 
   def test_bom_32be
-    assert_bom(["\0", "\0", "\xFE", "\xFF"], __method__)
+    assert_insufficient_bom(["\0", "\0", "\xFE", "\xFF"], __method__)
+    assert_bom_after_rewinding(__method__)
   end
 
   def test_bom_32le
-    assert_bom(["\xFF", "\xFE\0\0"], __method__)
+    assert_insufficient_bom(["\xFF", "\xFE\0\0"], __method__)
+    assert_bom_after_rewinding(__method__)
   end
 
   def test_truncate_wbuf
@@ -145,6 +172,19 @@ class TestFile < Test::Unit::TestCase
       th.join
     end
   end
+
+  def test_size_over_2gb
+    Tempfile.create("test-size") do |f|
+      size = 0x8000_0000
+      begin
+        f.truncate(size)
+      rescue Errno::ENOSPC
+        omit "no space for #{size} bytes"
+      end
+      assert_equal(size, f.size)
+      assert_equal(size, f.stat.size)
+    end
+  end if /mswin|mingw/ =~ RUBY_PLATFORM
 
   def test_read_all_extended_file
     [{}, {:textmode=>true}, {:binmode=>true}].each do |mode|
@@ -244,6 +284,12 @@ class TestFile < Test::Unit::TestCase
     assert_nothing_raised { File::Stat.allocate.inspect }
   end
 
+  def test_stat_reinitialize_frozen
+    st = File::Stat.new(__FILE__).freeze
+    assert_raise(FrozenError) { st.send(:initialize, __dir__) }
+    assert_predicate(st, :file?)
+  end
+
   def test_realpath
     Dir.mktmpdir('rubytest-realpath') {|tmpdir|
       realdir = File.realpath(tmpdir)
@@ -313,6 +359,24 @@ class TestFile < Test::Unit::TestCase
     end
   end
 
+  def test_realdirpath_relative_symlink_under_gc_stress
+    Dir.mktmpdir('rubytest-realdirpath') {|tmpdir|
+      realdir = File.realpath(tmpdir)
+      # A long link with several names, so GC can free the link string
+      # while its later names are still being read.
+      target = "store/#{"t" * 100}/node_modules/pkg"
+      FileUtils.mkdir_p(File.join(realdir, target, "sub"))
+      Dir.mkdir(File.join(realdir, "app"))
+      begin
+        File.symlink(File.join("..", target), File.join(realdir, "app", "link"))
+      rescue Errno::EACCES, Errno::EPERM
+        omit "need privilege"
+      end
+      result = EnvUtil.under_gc_stress {File.realdirpath(File.join(realdir, "app", "link", "sub"))}
+      assert_equal(File.join(realdir, target, "sub"), result)
+    }
+  end
+
   def test_realdirpath_junction
     Dir.mktmpdir('rubytest-realpath') {|tmpdir|
       Dir.chdir(tmpdir) do
@@ -357,6 +421,22 @@ class TestFile < Test::Unit::TestCase
     assert_equal(mod_time_contents, file_mtime, bug6385)
     assert_equal(mod_time_contents, stats.mtime, bug6385)
   end
+
+  def test_utime_out_of_filetime_range
+    # A Windows FILETIME is a 64 bit count of 100ns ticks since 1601-01-01,
+    # and SetFileTime() accepts [0, INT64_MAX], i.e. up to 910692730085 s
+    # after the Unix epoch.  Out-of-range values must fail, not wrap around.
+    t = Time.at(946684800)
+    Tempfile.create("utime") do |file|
+      File.utime(t, t, file.path)
+      [-11644473601, 910692730086, 1833029933771, 2**62, -2**62].each do |sec|
+        assert_raise(Errno::EINVAL, "File.utime with #{sec}") do
+          File.utime(sec, sec, file.path)
+        end
+      end
+      assert_equal(t, File.mtime(file.path))
+    end
+  end if /mswin|mingw/ =~ RUBY_PLATFORM
 
   def measure_time
     log = []

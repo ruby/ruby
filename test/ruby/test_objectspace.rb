@@ -2,77 +2,6 @@
 require 'test/unit'
 
 class TestObjectSpace < Test::Unit::TestCase
-  def self.deftest_id2ref(obj)
-    /:(\d+)/ =~ caller[0]
-    file = $`
-    line = $1.to_i
-    code = <<"End"
-    define_method("test_id2ref_#{line}") {\
-      o = EnvUtil.suppress_warning { ObjectSpace._id2ref(obj.object_id) }
-      assert_same(obj, o, "didn't round trip: \#{obj.inspect}");\
-    }
-End
-    eval code, binding, file, line
-  end
-
-  deftest_id2ref(-0x4000000000000001)
-  deftest_id2ref(-0x4000000000000000)
-  deftest_id2ref(-0x40000001)
-  deftest_id2ref(-0x40000000)
-  deftest_id2ref(-1)
-  deftest_id2ref(0)
-  deftest_id2ref(1)
-  deftest_id2ref(0x3fffffff)
-  deftest_id2ref(0x40000000)
-  deftest_id2ref(0x3fffffffffffffff)
-  deftest_id2ref(0x4000000000000000)
-  deftest_id2ref(:a)
-  deftest_id2ref(:abcdefghijilkjl)
-  deftest_id2ref(:==)
-  deftest_id2ref(Object.new)
-  deftest_id2ref(self)
-  deftest_id2ref(true)
-  deftest_id2ref(false)
-  deftest_id2ref(nil)
-
-  def test_id2ref_liveness
-    assert_normal_exit <<-EOS
-      ids = []
-      10.times{
-        1_000.times{
-          ids << 'hello'.object_id
-        }
-        objs = ids.map{|id|
-          begin
-            ObjectSpace._id2ref(id)
-          rescue RangeError
-            nil
-          end
-        }
-        GC.start
-        objs.each{|e| e.inspect}
-      }
-    EOS
-  end
-
-  def test_id2ref_invalid_argument
-    msg = /no implicit conversion/
-    assert_raise_with_message(TypeError, msg) { EnvUtil.suppress_warning { ObjectSpace._id2ref(nil) } }
-    assert_raise_with_message(TypeError, msg) { EnvUtil.suppress_warning { ObjectSpace._id2ref(false) } }
-    assert_raise_with_message(TypeError, msg) { EnvUtil.suppress_warning { ObjectSpace._id2ref(true) } }
-    assert_raise_with_message(TypeError, msg) { EnvUtil.suppress_warning { ObjectSpace._id2ref(:a) } }
-    assert_raise_with_message(TypeError, msg) { EnvUtil.suppress_warning { ObjectSpace._id2ref("0") } }
-    assert_raise_with_message(TypeError, msg) { EnvUtil.suppress_warning { ObjectSpace._id2ref(Object.new) } }
-  end
-
-  def test_id2ref_invalid_symbol_id
-    # RB_STATIC_SYM_P checks for static symbols by checking that the bottom
-    # 8 bits of the object is equal to RUBY_SYMBOL_FLAG, so we need to make
-    # sure that the bottom 8 bits remain unchanged.
-    msg = /is not a symbol id value/
-    assert_raise_with_message(RangeError, msg) { EnvUtil.suppress_warning { ObjectSpace._id2ref(:a.object_id + 256) } }
-  end
-
   def test_count_objects
     h = {}
     ObjectSpace.count_objects(h)
@@ -209,6 +138,21 @@ End
     end;
   end
 
+  def test_finalizers_after_exception_in_finalizer
+    assert_in_out_err([], "#{<<~"begin;"}\n#{<<~'end;'}", %w(c1 c2 c3), /finalizing c1.*finalizing c2/m)
+    begin;
+      c1 = proc { puts "c1"; raise "finalizing c1" }
+      c2 = proc { puts "c2"; raise "finalizing c2" }
+      c3 = proc { puts "c3" }
+      tap do
+        obj = Object.new
+        ObjectSpace.define_finalizer(obj, c1)
+        ObjectSpace.define_finalizer(obj, c2)
+        ObjectSpace.define_finalizer(obj, c3)
+      end
+    end;
+  end
+
   def test_finalizer_thread_raise
     EnvUtil.without_gc do
       fzer = proc do |id|
@@ -284,21 +228,6 @@ End
     end;
   end
 
-  def test_id2ref_table_build
-    assert_separately([], <<-End)
-      10.times do
-        Object.new.object_id
-      end
-
-      GC.start(immediate_mark: false)
-
-      obj = Object.new
-      EnvUtil.suppress_warning do
-        assert_equal obj, ObjectSpace._id2ref(obj.object_id)
-      end
-    End
-  end
-
   def test_each_object_singleton_class
     assert_separately([], <<-End)
       class C
@@ -320,6 +249,23 @@ End
     meta = klass.singleton_class
     assert_kind_of(meta, sclass)
     assert_include(ObjectSpace.each_object(meta).to_a, sclass)
+  end
+
+  def test_each_object_skips_block_param_proxy
+    assert_separately([], <<-End)
+      def m(&b) = b.call
+      assert_equal(1, m { 1 })
+
+      proxy_methods = [:===, :[], :call, :yield]
+
+      leaked = ObjectSpace.each_object(Object).select { |o| o.singleton_methods.sort == proxy_methods }
+      assert_empty(leaked)
+
+      leaked = ObjectSpace.each_object(Class).select { |k| k.singleton_class? && k.instance_methods(false).sort == proxy_methods }
+      assert_empty(leaked)
+
+      assert_equal(2, m { 2 })
+    End
   end
 
   def test_each_object_with_allocation

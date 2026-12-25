@@ -7,10 +7,10 @@ class OpenSSL::TestBuffering < OpenSSL::TestCase
   class IO
     include OpenSSL::Buffering
 
-    attr_accessor :sync
+    attr_accessor :sync, :io
 
     def initialize
-      @io = Buffer.new
+      @io = String.new
       def @io.sync
         true
       end
@@ -31,7 +31,7 @@ class OpenSSL::TestBuffering < OpenSSL::TestCase
     end
 
     def syswrite(str)
-      @io.append_as_bytes(str)
+      @io << str
       str.size
     end
   end

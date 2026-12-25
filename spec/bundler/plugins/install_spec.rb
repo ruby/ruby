@@ -64,6 +64,21 @@ RSpec.describe "bundler plugin install" do
     plugin_should_be_installed("foo", "kung-foo")
   end
 
+  it "installs a plugin with dependencies, without registering them as plugins" do
+    update_repo2 do
+      build_gem "foo-dep"
+      build_plugin "foo-with-dep" do |s|
+        s.add_dependency "foo-dep"
+      end
+    end
+
+    bundle "plugin install foo-with-dep --source https://gem.repo2"
+
+    expect(out).to include("Installed plugin foo-with-dep")
+    plugin_should_be_installed("foo-with-dep")
+    plugin_should_not_be_installed("foo-dep")
+  end
+
   it "uses the same version for multiple plugins" do
     update_repo2 do
       build_plugin "foo", "1.1"
@@ -168,7 +183,7 @@ RSpec.describe "bundler plugin install" do
       build_repo2 do
         build_plugin "chaplin" do |s|
           s.write "plugins.rb", <<-RUBY
-            raise "I got you man"
+            raise RuntimeError, "threw exception on load"
           RUBY
         end
       end
@@ -265,6 +280,98 @@ RSpec.describe "bundler plugin install" do
       plugin_should_be_installed("foo")
     end
 
+    it "installs plugins with dependencies, without registering them as plugins" do
+      update_repo2 do
+        build_gem "foo-dep"
+        build_plugin "foo-with-dep" do |s|
+          s.add_dependency "foo-dep"
+        end
+      end
+
+      install_gemfile <<-G
+        source 'https://gem.repo2'
+        plugin 'foo-with-dep'
+      G
+
+      expect(out).to include("Installed plugin foo-with-dep")
+      plugin_should_be_installed("foo-with-dep")
+      plugin_should_not_be_installed("foo-dep")
+    end
+
+    it "updates a plugin with bundle update" do
+      install_gemfile <<-G
+        source 'https://gem.repo2'
+        plugin 'foo'
+      G
+
+      plugin_should_be_installed_with_version("foo", "1.0")
+
+      update_repo2 do
+        build_plugin "foo", "1.1"
+      end
+
+      bundle "update foo"
+
+      plugin_should_be_installed_with_version("foo", "1.1")
+    end
+
+    it "updates a plugin that is not installed locally" do
+      install_gemfile <<-G
+        source 'https://gem.repo2'
+        plugin 'foo'
+      G
+
+      plugin_should_be_installed_with_version("foo", "1.0")
+
+      update_repo2 do
+        build_plugin "foo", "1.1"
+      end
+
+      # simulate a machine where the plugin has not been installed yet
+      FileUtils.rm_rf bundled_app(".bundle/plugin")
+
+      bundle "update foo"
+
+      plugin_should_be_installed_with_version("foo", "1.1")
+    end
+
+    it "overrides the index with the new plugin version" do
+      gemfile <<-G
+        source 'https://gem.repo2'
+        plugin 'foo', "1.0"
+        gem 'myrack', "1.0.0"
+      G
+
+      bundle "install"
+
+      update_repo2 do
+        build_plugin "foo", "2.0.0"
+      end
+
+      gemfile <<-G
+        source 'https://gem.repo2'
+        plugin 'foo', "2.0"
+        gem 'myrack', "1.0.0"
+      G
+
+      bundle "install"
+
+      expected = system_gem_path("gems", "foo-2.0.0", "lib").to_s
+      expect(Bundler::Plugin.index.load_paths("foo")).to eq([expected])
+    end
+
+    it "respects bundler groups" do
+      gemfile <<-G
+        source 'https://gem.repo2'
+        plugin 'foo'
+        gem 'myrack', "1.0.0"
+      G
+
+      bundle "install", env: { "BUNDLE_WITHOUT" => "default" }
+
+      expect(out).to include("Bundle complete! 2 Gemfile dependencies, 0 gems now installed.")
+    end
+
     it "accepts plugin version" do
       update_repo2 do
         build_plugin "foo", "1.1.0"
@@ -282,6 +389,157 @@ RSpec.describe "bundler plugin install" do
       plugin_should_be_installed("foo")
 
       expect(out).to include("Bundle complete!")
+    end
+
+    it "installs plugins in included groups" do
+      gemfile <<-G
+        source 'https://gem.repo2'
+        group :development do
+          plugin 'foo'
+        end
+        gem 'myrack', "1.0.0"
+      G
+
+      bundle "install"
+
+      expect(out).to include("Installed plugin foo")
+
+      expect(out).to include("Bundle complete!")
+
+      expect(the_bundle).to include_gems("myrack 1.0.0")
+      plugin_should_be_installed("foo")
+    end
+
+    it "does not install plugins in excluded groups" do
+      gemfile <<-G
+        source 'https://gem.repo2'
+        group :development do
+          plugin 'foo'
+        end
+        gem 'myrack', "1.0.0"
+      G
+
+      bundle "config set --local without development"
+      bundle "install"
+
+      expect(out).not_to include("Installed plugin foo")
+
+      expect(out).to include("Bundle complete!")
+
+      expect(the_bundle).to include_gems("myrack 1.0.0")
+      plugin_should_not_be_installed("foo")
+    end
+
+    it "upgrade plugins version listed in gemfile" do
+      update_repo2 do
+        build_plugin "foo", "1.4.0"
+        build_plugin "foo", "1.5.0"
+      end
+
+      gemfile <<-G
+        source 'https://gem.repo2'
+        plugin 'foo', "1.4.0"
+        gem 'myrack', "1.0.0"
+      G
+
+      bundle "install"
+
+      expect(out).to include("Installing foo 1.4.0")
+      expect(out).to include("Installed plugin foo")
+      expect(out).to include("Bundle complete!")
+
+      expect(the_bundle).to include_gems("myrack 1.0.0")
+      plugin_should_be_installed_with_version("foo", "1.4.0")
+
+      gemfile <<-G
+        source 'https://gem.repo2'
+        plugin 'foo', "1.5.0"
+        gem 'myrack', "1.0.0"
+      G
+
+      bundle "install"
+
+      expect(out).to include("Installing foo 1.5.0")
+      expect(out).to include("Bundle complete!")
+
+      expect(the_bundle).to include_gems("myrack 1.0.0")
+      plugin_should_be_installed_with_version("foo", "1.5.0")
+    end
+
+    it "downgrade plugins version listed in gemfile" do
+      update_repo2 do
+        build_plugin "foo", "1.4.0"
+        build_plugin "foo", "1.5.0"
+      end
+
+      gemfile <<-G
+        source 'https://gem.repo2'
+        plugin 'foo', "1.5.0"
+        gem 'myrack', "1.0.0"
+      G
+
+      bundle "install"
+
+      expect(out).to include("Installing foo 1.5.0")
+      expect(out).to include("Installed plugin foo")
+      expect(out).to include("Bundle complete!")
+
+      expect(the_bundle).to include_gems("myrack 1.0.0")
+      plugin_should_be_installed_with_version("foo", "1.5.0")
+
+      gemfile <<-G
+        source 'https://gem.repo2'
+        plugin 'foo', "1.4.0"
+        gem 'myrack', "1.0.0"
+      G
+
+      bundle "install"
+
+      expect(out).to include("Installing foo 1.4.0")
+      expect(out).to include("Bundle complete!")
+
+      expect(the_bundle).to include_gems("myrack 1.0.0")
+      plugin_should_be_installed_with_version("foo", "1.4.0")
+    end
+
+    it "install only plugins not installed yet listed in gemfile" do
+      gemfile <<-G
+        source 'https://gem.repo2'
+        plugin 'foo'
+        gem 'myrack', "1.0.0"
+      G
+
+      2.times { bundle "install" }
+
+      expect(out).to_not include("Fetching gem metadata")
+      expect(out).to_not include("Fetching foo")
+      expect(out).to_not include("Installed plugin foo")
+
+      expect(out).to include("Bundle complete!")
+
+      expect(the_bundle).to include_gems("myrack 1.0.0")
+      plugin_should_be_installed("foo")
+
+      gemfile <<-G
+        source 'https://gem.repo2'
+        plugin 'foo'
+        plugin 'kung-foo'
+        gem 'myrack', "1.0.0"
+      G
+
+      bundle "install"
+
+      expect(out).to include("Installing kung-foo")
+      expect(out).to include("Installed plugin kung-foo")
+
+      expect(out).to_not include("Fetching foo")
+      expect(out).to_not include("Installed plugin foo")
+
+      expect(out).to include("Bundle complete!")
+
+      expect(the_bundle).to include_gems("myrack 1.0.0")
+      plugin_should_be_installed("foo")
+      plugin_should_be_installed("kung-foo")
     end
 
     it "accepts git sources" do
@@ -331,22 +589,161 @@ RSpec.describe "bundler plugin install" do
       it "installs plugins" do
         install_gemfile <<-G
           source 'https://gem.repo2'
-          gem 'myrack', "1.0.0"
-        G
-
-        bundle "config set --local deployment true"
-        install_gemfile <<-G
-          source 'https://gem.repo2'
           plugin 'foo'
           gem 'myrack', "1.0.0"
         G
 
         expect(out).to include("Installed plugin foo")
 
+        bundle_config "deployment true"
+        bundle "install"
+
         expect(out).to include("Bundle complete!")
 
         expect(the_bundle).to include_gems("myrack 1.0.0")
         plugin_should_be_installed("foo")
+      end
+    end
+
+    context "plugins in the lockfile" do
+      it "includes plugins as dependencies for a new lockfile" do
+        install_gemfile <<-G
+          source 'https://gem.repo2'
+          plugin 'foo'
+          gem 'myrack', "1.0.0"
+        G
+
+        expect(the_bundle).to include_gems("foo 1.0.0")
+      end
+
+      it "includes plugins as dependencies for an existing lockfile" do
+        install_gemfile <<-G
+          source 'https://gem.repo2'
+          gem 'myrack', "1.0.0"
+        G
+
+        expect(the_bundle).not_to include_gems("foo 1.0.0")
+
+        install_gemfile <<-G
+          source 'https://gem.repo2'
+          plugin 'foo'
+          gem 'myrack', "1.0.0"
+        G
+
+        expect(the_bundle).to include_gems("foo 1.0.0")
+      end
+    end
+
+    context "when the plugin index is missing" do
+      before do
+        update_repo2 do
+          build_plugin "eval-hook-plugin" do |s|
+            s.write "plugins.rb", <<-RUBY
+              Bundler::Plugin::API.hook Bundler::Plugin::Events::GEM_BEFORE_EVAL do |_gemfile, _lockfile|
+                puts "eval-hook-plugin loaded"
+              end
+            RUBY
+          end
+        end
+
+        install_gemfile <<-G
+          source 'https://gem.repo2'
+          plugin 'eval-hook-plugin'
+          gem 'myrack', "1.0.0"
+        G
+
+        FileUtils.rm_rf(bundled_app(".bundle/plugin"))
+      end
+
+      it "registers a locked plugin that is already installed" do
+        bundle "check"
+
+        expect(out).to include("eval-hook-plugin loaded")
+        plugin_should_be_installed("eval-hook-plugin")
+      end
+
+      it "does not install a locked plugin that is missing" do
+        FileUtils.rm_rf(default_bundle_path("gems", "eval-hook-plugin-1.0"))
+        FileUtils.rm_rf(default_bundle_path("specifications", "eval-hook-plugin-1.0.gemspec"))
+
+        bundle "check", raise_on_error: false
+
+        expect(out).not_to include("eval-hook-plugin loaded")
+        expect(bundled_app(".bundle/plugin/index")).not_to exist
+      end
+
+      it "evaluates a Gemfile guarded by the plugin again once it is registered" do
+        install_gemfile <<-G
+          source 'https://gem.repo2'
+          plugin 'eval-hook-plugin'
+          return unless Plugin.loaded?('eval-hook-plugin')
+          gem 'myrack', "1.0.0"
+        G
+        FileUtils.rm_rf(bundled_app(".bundle/plugin"))
+
+        bundle "check"
+
+        expect(lockfile).to include("myrack (1.0.0)")
+      end
+
+      it "loads the bundle when the plugin index cannot be written", :permissions do
+        FileUtils.rm_rf(bundled_app(".bundle"))
+        FileUtils.chmod(0o555, bundled_app)
+
+        ruby <<-RUBY
+          require "bundler/setup"
+          puts "loaded"
+        RUBY
+
+        expect(out).to include("loaded")
+        expect(bundled_app(".bundle")).not_to exist
+      ensure
+        FileUtils.chmod(0o755, bundled_app)
+      end
+    end
+
+    context "when an installed source plugin is shadowed by a registered plugin" do
+      before do
+        mpath_plugin = <<-RUBY
+          class MPath < Bundler::Plugin::API
+            source "mpath"
+
+            def fetch_gemspec_files
+              []
+            end
+          end
+        RUBY
+
+        update_repo2 do
+          build_plugin "another-mpath" do |s|
+            s.write "plugins.rb", mpath_plugin
+          end
+          build_plugin "bundler-source-mpath" do |s|
+            s.write "plugins.rb", mpath_plugin
+          end
+        end
+
+        install_gemfile <<-G
+          source 'https://gem.repo2'
+          plugin 'another-mpath'
+          gem 'bundler-source-mpath'
+        G
+
+        gemfile <<-G
+          source 'https://gem.repo2'
+          plugin 'another-mpath'
+          source "#{lib_path("a-path-gem-1.0")}", :type => :mpath do
+          end
+          plugin 'bundler-source-mpath'
+        G
+      end
+
+      it "does not remove the installed gem while registering plugins" do
+        bundle "exec ruby -e \"puts :loaded\""
+
+        expect(out).to include("loaded")
+
+        expect(default_bundle_path("gems", "bundler-source-mpath-1.0")).to exist
       end
     end
   end
@@ -363,7 +760,9 @@ RSpec.describe "bundler plugin install" do
       RUBY
 
       ruby code, artifice: "compact_index", env: { "BUNDLER_VERSION" => Bundler::VERSION }
-      expect(local_plugin_gem("foo-1.0", "plugins.rb")).to exist
+
+      allow(Bundler::SharedHelpers).to receive(:find_gemfile).and_return(bundled_app_gemfile)
+      plugin_should_be_installed("foo")
     end
   end
 

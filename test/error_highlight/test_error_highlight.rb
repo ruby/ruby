@@ -40,6 +40,12 @@ class ErrorHighlightTest < Test::Unit::TestCase
     end
   end
 
+  # A moving GC can relocate the receiver between the expected message baking
+  # `#inspect` and the error being raised, so the two addresses need not agree.
+  def mask_addresses(msg)
+    msg.gsub(/0x\h+/, "0xXXXX")
+  end
+
   if Exception.method_defined?(:detailed_message)
     def assert_error_message(klass, expected_msg, &blk)
       omit unless klass < ErrorHighlight::CoreExt
@@ -55,13 +61,14 @@ class ErrorHighlightTest < Test::Unit::TestCase
           assert_kind_of(Array, spot[:script_lines])
         end
       end
-      assert_equal(preprocess(expected_msg).chomp, err.detailed_message(highlight: false).sub(/ \((?:NoMethod|Name)Error\)/, ""))
+      actual_msg = err.detailed_message(highlight: false).sub(/ \((?:NoMethod|Name)Error\)/, "")
+      assert_equal(mask_addresses(preprocess(expected_msg).chomp), mask_addresses(actual_msg))
     end
   else
     def assert_error_message(klass, expected_msg, &blk)
       omit unless klass < ErrorHighlight::CoreExt
       err = assert_raise(klass, &blk)
-      assert_equal(preprocess(expected_msg).chomp, err.message)
+      assert_equal(mask_addresses(preprocess(expected_msg).chomp), mask_addresses(err.message))
     end
   end
 
@@ -1085,10 +1092,11 @@ nil can't be coerced into Integer (TypeError)
     end
   end
 
+  OF_NIL_INTO_INTEGER = RUBY_VERSION < "4.1." ? "from nil to integer" : "of nil into Integer"
   def test_args_CALL_2
     v = []
     assert_error_message(TypeError, <<~END) do
-no implicit conversion from nil to integer (TypeError)
+no implicit conversion #{OF_NIL_INTO_INTEGER} (TypeError)
 
       v[nil]
         ^^^
@@ -1115,7 +1123,7 @@ undefined method `[]=' for #{ recv }
   def test_args_ATTRASGN_2
     v = []
     assert_error_message(TypeError, <<~END) do
-no implicit conversion from nil to integer (TypeError)
+no implicit conversion #{OF_NIL_INTO_INTEGER} (TypeError)
 
       v [nil] = 1
          ^^^^^^^^
@@ -1177,7 +1185,7 @@ no implicit conversion of Symbol into String (TypeError)
     v = []
 
     assert_error_message(TypeError, <<~END) do
-no implicit conversion from nil to integer (TypeError)
+no implicit conversion #{OF_NIL_INTO_INTEGER} (TypeError)
 
       v [nil] += 42
          ^^^^^^^^^^
@@ -1446,30 +1454,33 @@ undefined method `foo' for #{ NIL_RECV_MESSAGE }
     ->{}.call(1)
   rescue ArgumentError => exc
     MethodDefLocationSupported =
+      defined?(RubyVM::AbstractSyntaxTree) &&
       RubyVM::AbstractSyntaxTree.respond_to?(:node_id_for_backtrace_location) &&
       RubyVM::AbstractSyntaxTree.node_id_for_backtrace_location(exc.backtrace_locations.first)
   end
 
-  WRONG_NUMBER_OF_ARGUMENTS_LIENO = __LINE__ + 1
+  def process_callee_snippet(str)
+    return str if MethodDefLocationSupported
+
+    str.sub(/\n +\|.*\n +\^+\n\z/, "")
+  end
+
+  WRONG_NUMBER_OF_ARGUMENTS_LINENO = __LINE__ + 1
   def wrong_number_of_arguments_test(x, y)
     x + y
   end
 
   def test_wrong_number_of_arguments_for_method
     lineno = __LINE__
-    assert_error_message(ArgumentError, <<~END) do
+    assert_error_message(ArgumentError, process_callee_snippet(<<~END)) do
 wrong number of arguments (given 1, expected 2) (ArgumentError)
 
-    caller: #{ __FILE__ }:#{ lineno + 16 }
+    caller: #{ __FILE__ }:#{ lineno + 12 }
     |       wrong_number_of_arguments_test(1)
             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-    callee: #{ __FILE__ }:#{ WRONG_NUMBER_OF_ARGUMENTS_LIENO }
-    #{
-      MethodDefLocationSupported ?
-   "|   def wrong_number_of_arguments_test(x, y)
-            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^" :
-   "(cannot highlight method definition; try Ruby 4.0 or later)"
-   }
+    callee: #{ __FILE__ }:#{ WRONG_NUMBER_OF_ARGUMENTS_LINENO }
+    |   def wrong_number_of_arguments_test(x, y)
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
     END
 
       wrong_number_of_arguments_test(1)
@@ -1483,19 +1494,15 @@ wrong number of arguments (given 1, expected 2) (ArgumentError)
 
   def test_missing_keyword
     lineno = __LINE__
-    assert_error_message(ArgumentError, <<~END) do
+    assert_error_message(ArgumentError, process_callee_snippet(<<~END)) do
 missing keyword: :kw3 (ArgumentError)
 
-    caller: #{ __FILE__ }:#{ lineno + 16 }
+    caller: #{ __FILE__ }:#{ lineno + 12 }
     |       keyword_test(kw1: 1, kw2: 2)
             ^^^^^^^^^^^^
     callee: #{ __FILE__ }:#{ KEYWORD_TEST_LINENO }
-    #{
-      MethodDefLocationSupported ?
-   "|   def keyword_test(kw1:, kw2:, kw3:)
-            ^^^^^^^^^^^^" :
-   "(cannot highlight method definition; try Ruby 4.0 or later)"
-   }
+    |   def keyword_test(kw1:, kw2:, kw3:)
+            ^^^^^^^^^^^^
     END
 
       keyword_test(kw1: 1, kw2: 2)
@@ -1504,19 +1511,15 @@ missing keyword: :kw3 (ArgumentError)
 
   def test_missing_keywords # multiple missing keywords
     lineno = __LINE__
-    assert_error_message(ArgumentError, <<~END) do
+    assert_error_message(ArgumentError, process_callee_snippet(<<~END)) do
 missing keywords: :kw2, :kw3 (ArgumentError)
 
-    caller: #{ __FILE__ }:#{ lineno + 16 }
+    caller: #{ __FILE__ }:#{ lineno + 12 }
     |       keyword_test(kw1: 1)
             ^^^^^^^^^^^^
     callee: #{ __FILE__ }:#{ KEYWORD_TEST_LINENO }
-    #{
-      MethodDefLocationSupported ?
-   "|   def keyword_test(kw1:, kw2:, kw3:)
-            ^^^^^^^^^^^^" :
-   "(cannot highlight method definition; try Ruby 4.0 or later)"
-   }
+    |   def keyword_test(kw1:, kw2:, kw3:)
+            ^^^^^^^^^^^^
     END
 
       keyword_test(kw1: 1)
@@ -1525,19 +1528,15 @@ missing keywords: :kw2, :kw3 (ArgumentError)
 
   def test_unknown_keyword
     lineno = __LINE__
-    assert_error_message(ArgumentError, <<~END) do
+    assert_error_message(ArgumentError, process_callee_snippet(<<~END)) do
 unknown keyword: :kw4 (ArgumentError)
 
-    caller: #{ __FILE__ }:#{ lineno + 16 }
+    caller: #{ __FILE__ }:#{ lineno + 12 }
     |       keyword_test(kw1: 1, kw2: 2, kw3: 3, kw4: 4)
             ^^^^^^^^^^^^
     callee: #{ __FILE__ }:#{ KEYWORD_TEST_LINENO }
-    #{
-      MethodDefLocationSupported ?
-   "|   def keyword_test(kw1:, kw2:, kw3:)
-            ^^^^^^^^^^^^" :
-   "(cannot highlight method definition; try Ruby 4.0 or later)"
-   }
+    |   def keyword_test(kw1:, kw2:, kw3:)
+            ^^^^^^^^^^^^
     END
 
       keyword_test(kw1: 1, kw2: 2, kw3: 3, kw4: 4)
@@ -1546,19 +1545,15 @@ unknown keyword: :kw4 (ArgumentError)
 
   def test_unknown_keywords
     lineno = __LINE__
-    assert_error_message(ArgumentError, <<~END) do
+    assert_error_message(ArgumentError, process_callee_snippet(<<~END)) do
 unknown keywords: :kw4, :kw5 (ArgumentError)
 
-    caller: #{ __FILE__ }:#{ lineno + 16 }
+    caller: #{ __FILE__ }:#{ lineno + 12 }
     |       keyword_test(kw1: 1, kw2: 2, kw3: 3, kw4: 4, kw5: 5)
             ^^^^^^^^^^^^
     callee: #{ __FILE__ }:#{ KEYWORD_TEST_LINENO }
-    #{
-      MethodDefLocationSupported ?
-   "|   def keyword_test(kw1:, kw2:, kw3:)
-            ^^^^^^^^^^^^" :
-   "(cannot highlight method definition; try Ruby 4.0 or later)"
-   }
+    |   def keyword_test(kw1:, kw2:, kw3:)
+            ^^^^^^^^^^^^
     END
 
       keyword_test(kw1: 1, kw2: 2, kw3: 3, kw4: 4, kw5: 5)
@@ -1576,19 +1571,15 @@ unknown keywords: :kw4, :kw5 (ArgumentError)
 
   def test_wrong_number_of_arguments_for_method2
     lineno = __LINE__
-    assert_error_message(ArgumentError, <<~END) do
+    assert_error_message(ArgumentError, process_callee_snippet(<<~END)) do
 wrong number of arguments (given 1, expected 3) (ArgumentError)
 
-    caller: #{ __FILE__ }:#{ lineno + 16 }
+    caller: #{ __FILE__ }:#{ lineno + 12 }
     |       wrong_number_of_arguments_test2(1)
             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
     callee: #{ __FILE__ }:#{ WRONG_NUBMER_OF_ARGUMENTS_TEST2_LINENO }
-    #{
-      MethodDefLocationSupported ?
-   "|   def wrong_number_of_arguments_test2(
-            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^" :
-   "(cannot highlight method definition; try Ruby 4.0 or later)"
-   }
+    |   def wrong_number_of_arguments_test2(
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
     END
 
       wrong_number_of_arguments_test2(1)
@@ -1598,19 +1589,15 @@ wrong number of arguments (given 1, expected 3) (ArgumentError)
   def test_wrong_number_of_arguments_for_lambda_literal
     v = -> {}
     lineno = __LINE__
-    assert_error_message(ArgumentError, <<~END) do
+    assert_error_message(ArgumentError, process_callee_snippet(<<~END)) do
 wrong number of arguments (given 1, expected 0) (ArgumentError)
 
-    caller: #{ __FILE__ }:#{ lineno + 16 }
+    caller: #{ __FILE__ }:#{ lineno + 12 }
     |       v.call(1)
              ^^^^^
     callee: #{ __FILE__ }:#{ lineno - 1 }
-    #{
-      MethodDefLocationSupported ?
-   "|     v = -> {}
-              ^^" :
-   "(cannot highlight method definition; try Ruby 4.0 or later)"
-   }
+    |     v = -> {}
+              ^^
     END
 
       v.call(1)
@@ -1620,19 +1607,15 @@ wrong number of arguments (given 1, expected 0) (ArgumentError)
   def test_wrong_number_of_arguments_for_lambda_method
     v = lambda { }
     lineno = __LINE__
-    assert_error_message(ArgumentError, <<~END) do
+    assert_error_message(ArgumentError, process_callee_snippet(<<~END)) do
 wrong number of arguments (given 1, expected 0) (ArgumentError)
 
-    caller: #{ __FILE__ }:#{ lineno + 16 }
+    caller: #{ __FILE__ }:#{ lineno + 12 }
     |       v.call(1)
              ^^^^^
     callee: #{ __FILE__ }:#{ lineno - 1 }
-    #{
-      MethodDefLocationSupported ?
-   "|     v = lambda { }
-                     ^" :
-   "(cannot highlight method definition; try Ruby 4.0 or later)"
-   }
+    |     v = lambda { }
+                     ^
     END
 
       v.call(1)
@@ -1646,19 +1629,15 @@ wrong number of arguments (given 1, expected 0) (ArgumentError)
 
   def test_wrong_number_of_arguments_for_define_method
     lineno = __LINE__
-    assert_error_message(ArgumentError, <<~END) do
+    assert_error_message(ArgumentError, process_callee_snippet(<<~END)) do
 wrong number of arguments (given 1, expected 2) (ArgumentError)
 
-    caller: #{ __FILE__ }:#{ lineno + 16 }
+    caller: #{ __FILE__ }:#{ lineno + 12 }
     |       define_method_test(1)
             ^^^^^^^^^^^^^^^^^^
     callee: #{ __FILE__ }:#{ DEFINE_METHOD_TEST_LINENO }
-    #{
-      MethodDefLocationSupported ?
-   "|   define_method :define_method_test do |x, y|
-                                          ^^" :
-   "(cannot highlight method definition; try Ruby 4.0 or later)"
-   }
+    |   define_method :define_method_test do |x, y|
+                                          ^^
     END
 
       define_method_test(1)
@@ -1711,7 +1690,7 @@ wrong number of arguments (given 1, expected 2) (ArgumentError)
   end
 
   def test_spot_with_node
-    omit unless RubyVM::AbstractSyntaxTree.respond_to?(:node_id_for_backtrace_location)
+    omit unless defined?(RubyVM::AbstractSyntaxTree) && RubyVM::AbstractSyntaxTree.respond_to?(:node_id_for_backtrace_location)
 
     # We can't revisit instruction sequences to find node ids if the prism
     # compiler was used instead of the parse.y compiler. In that case, we'll
@@ -1731,6 +1710,184 @@ wrong number of arguments (given 1, expected 2) (ArgumentError)
     actual_spot = ErrorHighlight.spot(node)
 
     assert_equal expected_spot, actual_spot
+  end
+
+  def test_spot_with_prism_gem_node
+    omit unless defined?(Ruby::Prism)
+
+    begin
+      require "prism"
+    rescue LoadError
+      omit "the prism gem is not available"
+    end
+
+    node = Prism.parse("foo.bar(1)\n").value.statements.body.first
+    spot = ErrorHighlight.spot(node).except(:script_lines)
+
+    assert_equal({ first_lineno: 1, first_column: 3, last_lineno: 1, last_column: 7, snippet: "foo.bar(1)\n" }, spot)
+  end
+
+  module SingletonMethodWithSpacing
+    LINENO = __LINE__ + 1
+    def self . baz(x:)
+      x
+    end
+  end
+
+  def test_singleton_method_with_spacing_missing_keyword
+    lineno = __LINE__
+    assert_error_message(ArgumentError, process_callee_snippet(<<~END)) do
+missing keyword: :x (ArgumentError)
+
+    caller: #{ __FILE__ }:#{ lineno + 12 }
+    |       SingletonMethodWithSpacing.baz
+                                      ^^^^
+    callee: #{ __FILE__ }:#{ SingletonMethodWithSpacing::LINENO }
+    |     def self . baz(x:)
+                   ^^^^^
+    END
+
+      SingletonMethodWithSpacing.baz
+    end
+  end
+
+  module SingletonMethodMultipleKwargs
+    LINENO = __LINE__ + 1
+    def self.run(shop_id:, param1:)
+      shop_id + param1
+    end
+  end
+
+  def test_singleton_method_multiple_missing_keywords
+    lineno = __LINE__
+    assert_error_message(ArgumentError, process_callee_snippet(<<~END)) do
+missing keywords: :shop_id, :param1 (ArgumentError)
+
+    caller: #{ __FILE__ }:#{ lineno + 12 }
+    |       SingletonMethodMultipleKwargs.run
+                                         ^^^^
+    callee: #{ __FILE__ }:#{ SingletonMethodMultipleKwargs::LINENO }
+    |     def self.run(shop_id:, param1:)
+                  ^^^^
+    END
+
+      SingletonMethodMultipleKwargs.run
+    end
+  end
+
+  def def_with_required_keyword(x:)
+    x
+  end
+
+  def test_spot_with_args_point_type_on_def_node_returns_nil
+    # A method with a required keyword argument called without it raises an
+    # ArgumentError whose first backtrace location maps to the `def` node.
+    # ErrorHighlight.spot defaults point_type to :args for ArgumentError, and
+    # there is no way to highlight "the arguments" of a definition, so spot
+    # must return nil instead of raising NotImplementedError.
+    begin
+      def_with_required_keyword
+    rescue ArgumentError => exc
+    end
+
+    assert_nil(ErrorHighlight.spot(exc))
+  end
+
+  def test_spot_with_args_point_type_on_lambda_node_returns_nil
+    l = lambda { |x:| x }
+    begin
+      l.call
+    rescue ArgumentError => exc
+    end
+
+    assert_nil(ErrorHighlight.spot(exc))
+  end
+
+  define_method(:block_with_required_keyword) { |x:| x }
+
+  def test_spot_with_args_point_type_on_block_node_returns_nil
+    begin
+      block_with_required_keyword
+    rescue ArgumentError => exc
+    end
+
+    assert_nil(ErrorHighlight.spot(exc))
+  end
+
+  def test_detailed_message_does_not_raise_when_argument_error_is_rewrapped
+    # This reproduces a real-world crash: an ArgumentError originating from a
+    # missing required keyword (which maps to the `def` node) is re-raised with
+    # a custom message. The custom message no longer matches the keyword regex
+    # in CoreExt#generate_snippet, so the :args branch is taken. The spotter
+    # must not raise NotImplementedError (which is not a StandardError and would
+    # escape detailed_message / full_message).
+    begin
+      def_with_required_keyword
+    rescue ArgumentError => original
+      exc = original.exception("a custom message that is not a keyword error")
+    end
+
+    msg = nil
+    assert_nothing_raised do
+      msg = exc.detailed_message(highlight: false)
+    end
+    assert_match("a custom message that is not a keyword error", msg)
+
+    assert_nothing_raised do
+      exc.full_message(highlight: false)
+    end
+  end
+
+  def test_detailed_message_does_not_raise_when_backtrace_locations_is_nil
+    # This reproduces a real-world crash: when an exception crosses a process
+    # boundary via Marshal, `backtrace` survives as strings but
+    # `backtrace_locations` becomes nil. A keyword ArgumentError then crashed
+    # CoreExt#generate_snippet with `undefined method 'size' for nil`.
+    begin
+      def_with_required_keyword
+    rescue ArgumentError => original
+      exc = Marshal.load(Marshal.dump(original))
+    end
+
+    assert_nil exc.backtrace_locations
+
+    msg = nil
+    assert_nothing_raised do
+      msg = exc.detailed_message(highlight: false)
+    end
+    assert_match("missing keyword", msg)
+
+    assert_nothing_raised do
+      exc.full_message(highlight: false)
+    end
+  end
+
+  def test_settings_without_ractor
+    # Ruby implementations without Ractor (e.g., JRuby) store the settings
+    # differently, so load error_highlight with Ractor hidden.
+    lib = File.expand_path("../..", ErrorHighlight.method(:spot).source_location[0])
+    script = <<~'RUBY'
+      Object.send(:remove_const, :Ractor) if defined?(Ractor)
+      require "error_highlight"
+
+      formatter = Object.new
+      ErrorHighlight.formatter = formatter
+      ErrorHighlight::DefaultFormatter.max_snippet_width = 40
+      p ErrorHighlight.formatter.equal?(formatter)
+      p Thread.new { [ErrorHighlight.formatter.equal?(formatter), ErrorHighlight::DefaultFormatter.max_snippet_width] }.value
+      ErrorHighlight.formatter = nil
+      ErrorHighlight::DefaultFormatter.max_snippet_width = nil
+      p ErrorHighlight.formatter, ErrorHighlight::DefaultFormatter.max_snippet_width
+    RUBY
+    # Ruby loads error_highlight at boot (before the script hides Ractor) unless
+    # gems are disabled, and RUBYOPT could re-enable it or load bundler/setup.
+    out = IO.popen({ "RUBYOPT" => nil }, [RbConfig.ruby, "--disable-gems", "-I", lib, "-e", script], err: [:child, :out], &:read)
+    assert_equal(<<~END, out)
+      true
+      [true, 40]
+      ErrorHighlight::DefaultFormatter
+      nil
+    END
   end
 
   private

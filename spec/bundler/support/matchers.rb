@@ -52,7 +52,7 @@ module Spec
     end
 
     def self.define_compound_matcher(matcher, preconditions, &declarations)
-      raise "Must have preconditions to define a compound matcher" if preconditions.empty?
+      raise ArgumentError, "Must have preconditions to define a compound matcher" if preconditions.empty?
       define_method(matcher) do |*expected, &block_arg|
         Precondition.new(
           RSpec::Matchers::DSL::Matcher.new(matcher, declarations, self, *expected, &block_arg),
@@ -72,28 +72,6 @@ module Spec
     RSpec::Matchers.define :have_gem do |*args|
       match do |actual|
         actual.length == args.length && actual.all? {|a| args.include?(a.full_name) }
-      end
-    end
-
-    RSpec::Matchers.define :be_sorted do
-      diffable
-      attr_reader :expected
-      match do |actual|
-        expected = block_arg ? actual.sort_by(&block_arg) : actual.sort
-        actual.==(expected).tap do
-          # HACK: since rspec won't show a diff when everything is a string
-          differ = RSpec::Support::Differ.new
-          @actual = differ.send(:object_to_string, actual)
-          @expected = differ.send(:object_to_string, expected)
-        end
-      end
-    end
-
-    RSpec::Matchers.define :be_well_formed do
-      match(&:empty?)
-
-      failure_message do |actual|
-        actual.join("\n")
       end
     end
 
@@ -170,6 +148,7 @@ module Spec
         opts[:raise_on_error] = false
         @errors = names.filter_map do |name|
           name, version = name.split(/\s+/, 2)
+          require_path = name.tr("-", "/")
           ruby <<-R, opts
             begin
               require 'bundler'
@@ -179,7 +158,7 @@ module Spec
             end
 
             begin
-              require '#{name}'
+              require '#{require_path}'
               name_constant = #{Spec::Builders.constantize(name)}
               if #{version.nil?} || name_constant == '#{version}'
                 exit 64
@@ -211,6 +190,7 @@ module Spec
     RSpec::Matchers.alias_matcher :include_gem, :include_gems
 
     def plugin_should_be_installed(*names)
+      Bundler::Plugin.instance_variable_set(:@index, nil)
       names.each do |name|
         expect(Bundler::Plugin).to be_installed(name)
         path = Pathname.new(Bundler::Plugin.installed?(name))
@@ -218,7 +198,17 @@ module Spec
       end
     end
 
+    def plugin_should_be_installed_with_version(name, version)
+      Bundler::Plugin.instance_variable_set(:@index, nil)
+      expect(Bundler::Plugin).to be_installed(name)
+      path = Pathname.new(Bundler::Plugin.installed?(name))
+
+      expect(File.basename(path)).to eq("#{name}-#{version}")
+      expect(path + "plugins.rb").to exist
+    end
+
     def plugin_should_not_be_installed(*names)
+      Bundler::Plugin.instance_variable_set(:@index, nil)
       names.each do |name|
         expect(Bundler::Plugin).not_to be_installed(name)
       end

@@ -3,7 +3,7 @@
 **********************************************************************/
 /*-
  * Copyright (c) 2002-2008  K.Kosako  <sndgk393 AT ybb DOT ne DOT jp>
- * Copyright (c) 2011-2016  K.Takata  <kentkt AT csc DOT jp>
+ * Copyright (c) 2011-2019  K.Takata  <kentkt AT csc DOT jp>
  * All rights reserved.
  *
  * Redistribution and use in source and binary forms, with or without
@@ -114,6 +114,7 @@ extern void onig_set_warn_func(OnigWarnFunc f)
 extern void onig_set_verb_warn_func(OnigWarnFunc f)
 {
   onig_verb_warn = f;
+  (void)onig_verb_warn;
 }
 
 static void CC_DUP_WARN(ScanEnv *env, OnigCodePoint from, OnigCodePoint to);
@@ -444,6 +445,7 @@ onig_st_insert_strend(hash_table_type* table, const UChar* str_key,
   int result;
 
   key = (st_str_end_key* )xmalloc(sizeof(st_str_end_key));
+  CHECK_NULL_RETURN_MEMERR(key);
   key->s   = (UChar* )str_key;
   key->end = (UChar* )end_key;
   result = onig_st_insert(table, (st_data_t )key, value);
@@ -918,6 +920,7 @@ name_add(regex_t* reg, UChar* name, UChar* name_end, int backref, ScanEnv* env)
 # ifdef USE_ST_LIBRARY
     if (IS_NULL(t)) {
       t = onig_st_init_strend_table_with_size(5);
+      CHECK_NULL_RETURN_MEMERR(t);
       reg->name_table = (void* )t;
     }
     e = (NameEntry* )xmalloc(sizeof(NameEntry));
@@ -928,8 +931,12 @@ name_add(regex_t* reg, UChar* name, UChar* name_end, int backref, ScanEnv* env)
       xfree(e);
       return ONIGERR_MEMORY;
     }
-    onig_st_insert_strend(t, e->name, (e->name + (name_end - name)),
-                          (HashDataType )e);
+    if (onig_st_insert_strend(t, e->name, (e->name + (name_end - name)),
+                              (HashDataType )e) < 0) {
+      xfree(e->name);
+      xfree(e);
+      return ONIGERR_MEMORY;
+    }
 
     e->name_len   = name_end - name;
     e->back_num   = 0;
@@ -1149,6 +1156,7 @@ scan_env_clear(ScanEnv* env)
   env->has_recursion       = 0;
 #endif
   env->parse_depth         = 0;
+  env->cclass_size         = 0;
   env->warnings_flag       = 0;
 }
 
@@ -1386,6 +1394,9 @@ node_new_backref(int back_num, int* backrefs, int by_name,
   NBREF(node)->back_dynamic = (int* )NULL;
   if (by_name != 0)
     NBREF(node)->state |= NST_NAME_REF;
+  if (IS_IGNORECASE(env->option) &&
+      ONIGENC_MBC_MAXLEN(env->enc) != ONIGENC_MBC_MINLEN(env->enc))
+    NBREF(node)->state |= NST_FOLD_VARLEN;
 
 #ifdef USE_BACKREF_WITH_LEVEL
   if (exist_level != 0) {
@@ -1567,6 +1578,15 @@ node_str_cat_codepoint(Node* node, OnigEncoding enc, OnigCodePoint c)
   int num = ONIGENC_CODE_TO_MBC(enc, c, buf);
   if (num < 0) return num;
   return onig_node_str_cat(node, buf, buf + num);
+}
+
+static int
+check_code_point(OnigCodePoint code, OnigEncoding enc)
+{
+  if (ONIGENC_IS_UNICODE(enc) &&
+      (code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff)))
+    return ONIGERR_INVALID_CODE_POINT_VALUE;
+  return 0;
 }
 
 #if 0
@@ -1849,8 +1869,8 @@ add_code_range_to_buf0(BBuf** pbuf, ScanEnv* env, OnigCodePoint from, OnigCodePo
    * data[(high-1)*2+1] <= to << data[high*2]
    */
 
-  inc_n = low + 1 - high;
-  if (n + inc_n > ONIG_MAX_MULTI_BYTE_RANGES_NUM)
+  inc_n = (int )low + 1 - (int )high;
+  if ((int )n + inc_n > ONIG_MAX_MULTI_BYTE_RANGES_NUM)
     return ONIGERR_TOO_MANY_MULTI_BYTE_RANGES;
 
   if (inc_n != 1) {
@@ -1882,7 +1902,7 @@ add_code_range_to_buf0(BBuf** pbuf, ScanEnv* env, OnigCodePoint from, OnigCodePo
   BBUF_ENSURE_SIZE(bbuf, pos + SIZE_CODE_POINT * 2);
   BBUF_WRITE_CODE_POINT(bbuf, pos, from);
   BBUF_WRITE_CODE_POINT(bbuf, pos + SIZE_CODE_POINT, to);
-  n += inc_n;
+  n = (OnigCodePoint )((int )n + inc_n);
   BBUF_WRITE_CODE_POINT(bbuf, 0, n);
 
   return 0;
@@ -2984,10 +3004,8 @@ onig_syntax_warn(ScanEnv *env, const char *fmt, ...)
                 fmt, args);
     va_end(args);
 #ifdef RUBY
-    if (env->sourcefile == NULL)
-      rb_warn("%s", (char *)buf);
-    else
-      rb_compile_warn(env->sourcefile, env->sourceline, "%s", (char *)buf);
+    /* may be kept until the compilation returns (Warning.warn may raise) */
+    rb_reg_warn(env->warnings, env->sourcefile, env->sourceline, (char *)buf);
 #else
     (*onig_warn)((char* )buf);
 #endif
@@ -4043,7 +4061,11 @@ fetch_token(OnigToken* tok, UChar** src, UChar* end, ScanEnv* env)
 
           if (c == 'R' || c == '0') {
             PINC;   /* skip 'R' / '0' */
-            if (!PPEEK_IS(')')) return ONIGERR_INVALID_GROUP_NAME;
+            if (!PPEEK_IS(')')) {
+              r = ONIGERR_INVALID_GROUP_NAME;
+              onig_scan_env_set_error_string(env, r, p - 1, p + 1);
+              return r;
+            }
             PINC;   /* skip ')' */
             name_end = name = p;
             gnum = 0;
@@ -4505,6 +4527,20 @@ fetch_char_property_to_ctype(UChar** src, UChar* end, ScanEnv* env)
 
 static int cclass_case_fold(Node** np, CClassNode* cc, CClassNode* asc_cc, ScanEnv* env);
 
+/* The multi-byte ranges of a character class are copied into the compiled
+   program, so give up once their total alone exceeds the program size limit,
+   instead of building a huge tree only to fail in the compiler. */
+static int
+count_cclass_size(CClassNode* cc, ScanEnv* env)
+{
+  if (IS_NOT_NULL(cc->mbuf)) {
+    env->cclass_size += cc->mbuf->used;
+    if (env->cclass_size > MAX_COMPILED_PROGRAM_SIZE)
+      return ONIGERR_TOO_BIG_COMPILED_PROGRAM;
+  }
+  return 0;
+}
+
 static int
 parse_char_property(Node** np, OnigToken* tok, UChar** src, UChar* end,
                     ScanEnv* env)
@@ -4525,8 +4561,9 @@ parse_char_property(Node** np, OnigToken* tok, UChar** src, UChar* end,
   if (IS_IGNORECASE(env->option)) {
     if (ctype != ONIGENC_CTYPE_ASCII)
       r = cclass_case_fold(np, cc, cc, env);
+    if (r != 0) return r;
   }
-  return r;
+  return count_cclass_size(cc, env);
 }
 
 
@@ -4766,7 +4803,6 @@ parse_char_class(Node** np, Node** asc_np, OnigToken* tok, UChar** src, UChar* e
       /* tok->base != 0 : octal or hexadec. */
       if (! ONIGENC_IS_SINGLEBYTE(env->enc) && tok->base != 0) {
         UChar buf[ONIGENC_CODE_TO_MBC_MAXLEN];
-        UChar* bufe = buf + ONIGENC_CODE_TO_MBC_MAXLEN;
         UChar* psave = p;
         int i, base = tok->base;
 
@@ -4786,9 +4822,10 @@ parse_char_class(Node** np, Node** asc_np, OnigToken* tok, UChar** src, UChar* e
           goto err;
         }
 
-        len = enclen(env->enc, buf, buf + i);
-        if (i < len) {
-          r = ONIGERR_TOO_SHORT_MULTI_BYTE_STRING;
+        len = ONIGENC_PRECISE_MBC_ENC_LEN(env->enc, buf, buf + i);
+        if (! ONIGENC_MBCLEN_CHARFOUND_P(len)) {
+          r = ONIGENC_MBCLEN_NEEDMORE_P(len) ?
+            ONIGERR_TOO_SHORT_MULTI_BYTE_STRING : ONIGERR_INVALID_CODE_POINT_VALUE;
           goto err;
         }
         else if (i > len) { /* fetch back */
@@ -4805,7 +4842,7 @@ parse_char_class(Node** np, Node** asc_np, OnigToken* tok, UChar** src, UChar* e
           goto raw_single;
         }
         else {
-          v = ONIGENC_MBC_TO_CODE(env->enc, buf, bufe);
+          v = ONIGENC_MBC_TO_CODE(env->enc, buf, buf + len);
           in_type = CCV_CODE_POINT;
         }
       }
@@ -4820,6 +4857,8 @@ parse_char_class(Node** np, Node** asc_np, OnigToken* tok, UChar** src, UChar* e
 
     case TK_CODE_POINT:
       v = tok->u.code;
+      r = check_code_point(v, env->enc);
+      if (r != 0) goto err;
       in_israw = 1;
     val_entry:
       len = ONIGENC_CODE_TO_MBCLEN(env->enc, v);
@@ -4850,12 +4889,12 @@ parse_char_class(Node** np, Node** asc_np, OnigToken* tok, UChar** src, UChar* e
     case TK_CHAR_TYPE:
       r = add_ctype_to_cc(cc, tok->u.prop.ctype, tok->u.prop.not,
                           IS_ASCII_RANGE(env->option), env);
-      if (r != 0) return r;
+      if (r != 0) goto err;
       if (IS_NOT_NULL(asc_cc)) {
         if (tok->u.prop.ctype != ONIGENC_CTYPE_WORD)
           r = add_ctype_to_cc(asc_cc, tok->u.prop.ctype, tok->u.prop.not,
                               IS_ASCII_RANGE(env->option), env);
-        if (r != 0) return r;
+        if (r != 0) goto err;
       }
 
     next_class:
@@ -4868,13 +4907,16 @@ parse_char_class(Node** np, Node** asc_np, OnigToken* tok, UChar** src, UChar* e
         int ctype;
 
         ctype = fetch_char_property_to_ctype(&p, end, env);
-        if (ctype < 0) return ctype;
+        if (ctype < 0) {
+          r = ctype;
+          goto err;
+        }
         r = add_ctype_to_cc(cc, ctype, tok->u.prop.not, 0, env);
-        if (r != 0) return r;
+        if (r != 0) goto err;
         if (IS_NOT_NULL(asc_cc)) {
           if (ctype != ONIGENC_CTYPE_ASCII)
             r = add_ctype_to_cc(asc_cc, ctype, tok->u.prop.not, 0, env);
-          if (r != 0) return r;
+          if (r != 0) goto err;
         }
         goto next_class;
       }
@@ -4975,6 +5017,7 @@ parse_char_class(Node** np, Node** asc_np, OnigToken* tok, UChar** src, UChar* e
           r = and_cclass(prev_cc, cc, env);
           if (r != 0) goto err;
           bbuf_free(cc->mbuf);
+          cc->mbuf = NULL;
           if (IS_NOT_NULL(asc_cc)) {
             r = and_cclass(asc_prev_cc, asc_cc, env);
             if (r != 0) goto err;
@@ -5879,8 +5922,11 @@ create_property_node(Node **np, ScanEnv* env, const char* propname)
   if (IS_NULL(*np)) return ONIGERR_MEMORY;
   cc = NCCLASS(*np);
   r = add_property_to_cc(cc, propname, 0, env);
-  if (r != 0)
+  if (r != 0) {
+    /* *np is a slot of the caller's node array, freed again on error */
     onig_node_free(*np);
+    *np = NULL_NODE;
+  }
   return r;
 }
 
@@ -5955,7 +6001,7 @@ create_node_from_array(int kind, Node **np, Node **node_array)
  *
  * Target          Array name          Index
  *
- *                 node_array          0 1 2 3 4 5 6 7 8 9 A B C D E F G H
+ *                 node_array          0 1 2 3 4 5 6 7 8 9 A B C D E F
  * top_alts        alts[5]             0 1 2 3 4*
  * alts+2          list[4]                   0 1 2 3*
  * list+1          core_alts[8]                  0 1 2 3 4 5 6 7*
@@ -5964,10 +6010,11 @@ create_node_from_array(int kind, Node **np, Node **node_array)
  * H_alt2+1        H_list2[3]                              0 1 2*
  * core_alts+4     XP_list[3]                              0 1 2*
  * XP_list+1       Ex_list[4]                                  0 1 2 3*
- * core_alts+5     CC_list[3]                                0 1 2*
- * CC_list+1       CC_inner_list[5]                              0 1 2 3 4*
+ * core_alts+5     LC_list[4]                                0 1 2 3*
+ * list+2          P_alts[3]                       0 1 2*
+ * P_alts+0        CE_list[4]                        0 1 2 3*
  */
-#define NODE_COMMON_SIZE 18
+#define NODE_COMMON_SIZE 16
 
 static int
 node_extended_grapheme_cluster(Node** np, ScanEnv* env)
@@ -6034,8 +6081,12 @@ node_extended_grapheme_cluster(Node** np, ScanEnv* env)
       /* core := hangul-syllable
        *       | ri-sequence
        *       | xpicto-sequence
-       *       | conjunctCluster
-       *       | [^Control CR LF] */
+       *       | core-linker-conjunct
+       *       | [^Control CR LF Extend ZWJ SpacingMark]
+       *       | postcore
+       *
+       * The last two are taken together as [^Control CR LF], and
+       * conjunct-extension in postcore as part of linker-conjunct. */
       {
         Node **core_alts = list + 2; /* size: 8 */
 
@@ -6105,43 +6156,17 @@ node_extended_grapheme_cluster(Node** np, ScanEnv* env)
           R_ERR(create_node_from_array(LIST, core_alts+4, XP_list));
         }
 
-        /* conjunctCluster := \p{InCB=Consonant} ([\p{InCB=Extend} \p{InCB=Linker}]* \p{InCB=Linker} [\p{InCB=Extend} \p{InCB=Linker}]* \p{InCB=Consonant})+ */
+        /* linker-conjunct := \p{InCB=Linker} \p{InCB=Extend}* \p{InCB=Consonant}
+         *
+         * This is core-linker-conjunct and conjunct-extension (via
+         * postcore) together, because [\p{InCB=Linker} - Extend] and
+         * [\p{InCB=Linker} & Extend] add up to \p{InCB=Linker}. */
         {
-          // \p{InCB=Consonant}
-          Node **CC_list = core_alts + 6; /* size: 3 */
-          R_ERR(create_property_node(CC_list+0, env, "InCB=Consonant"));
-
-          {
-            Node **CC_inner_list = CC_list + 2; /* size: 5 */
-            {
-              // [\p{InCB=Extend} \p{InCB=Linker}]*
-              R_ERR(create_property_node(CC_inner_list+0, env, "InCB=Extend"));
-              R_ERR(add_property_to_cc(NCCLASS(CC_inner_list[0]), "InCB=Linker", 0, env));
-              R_ERR(quantify_node(CC_inner_list+0, 0, REPEAT_INFINITE));
-            }
-
-            // \p{InCB=Linker}
-            R_ERR(create_property_node(CC_inner_list+1, env, "InCB=Linker"));
-
-            {
-              // [\p{InCB=Extend} \p{InCB=Linker}]*
-              R_ERR(create_property_node(CC_inner_list+2, env, "InCB=Extend"));
-              R_ERR(add_property_to_cc(NCCLASS(CC_inner_list[2]), "InCB=Linker", 0, env));
-              R_ERR(quantify_node(CC_inner_list+2, 0, REPEAT_INFINITE));
-            }
-
-            // \p{InCB=Consonant}
-            R_ERR(create_property_node(CC_inner_list+3, env, "InCB=Consonant"));
-
-            // ([\p{InCB=Extend} \p{InCB=Linker}]* \p{InCB=Linker} [\p{InCB=Extend} \p{InCB=Linker}]* \p{InCB=Consonant})
-            R_ERR(create_node_from_array(LIST, CC_list+1, CC_inner_list));
-
-            // (...)+
-            R_ERR(quantify_node(CC_list+1, 1, REPEAT_INFINITE));
-          }
-
-          // \p{InCB=Consonant} ([\p{InCB=Extend} \p{InCB=Linker}]* \p{InCB=Linker} [\p{InCB=Extend} \p{InCB=Linker}]* \p{InCB=Consonant})+
-          R_ERR(create_node_from_array(LIST, core_alts+5, CC_list));
+          Node **LC_list = core_alts + 6; /* size: 4 */
+          R_ERR(create_property_node(LC_list+0, env, "InCB=Linker"));
+          R_ERR(quantify_property_node(LC_list+1, env, "InCB=Extend", '*'));
+          R_ERR(create_property_node(LC_list+2, env, "InCB=Consonant"));
+          R_ERR(create_node_from_array(LIST, core_alts+5, LC_list));
         }
 
         /* [^Control CR LF] */
@@ -6160,7 +6185,11 @@ node_extended_grapheme_cluster(Node** np, ScanEnv* env)
           R_ERR(add_property_to_cc(cc, "Grapheme_Cluster_Break=Control", 0, env));
           R_ERR(add_code_range(&(cc->mbuf), env, 0x000A, 0x000A)); /* CR */
           R_ERR(add_code_range(&(cc->mbuf), env, 0x000D, 0x000D)); /* LF */
-          R_ERR(not_code_range_buf(env->enc, cc->mbuf, &inverted_buf, env));
+          r = not_code_range_buf(env->enc, cc->mbuf, &inverted_buf, env);
+          if (r != 0) {
+            bbuf_free(inverted_buf); /* partly built on failure */
+            goto err;
+          }
           bbuf_free(cc->mbuf);
           cc->mbuf = inverted_buf;
 
@@ -6175,11 +6204,33 @@ node_extended_grapheme_cluster(Node** np, ScanEnv* env)
         R_ERR(create_node_from_array(ALT, list+1, core_alts));
       }
 
-      /* postcore*; postcore = [Extend ZWJ SpacingMark] */
-      R_ERR(create_property_node(list+2, env, "Grapheme_Cluster_Break=Extend"));
-      cc = NCCLASS(list[2]);
-      R_ERR(add_property_to_cc(cc, "Grapheme_Cluster_Break=SpacingMark", 0, env));
-      R_ERR(add_code_range(&(cc->mbuf), env, 0x200D, 0x200D));
+      /* postcore*; postcore := conjunct-extension
+       *                     | [Extend ZWJ SpacingMark] */
+      {
+        Node **P_alts = list + 3; /* size: 3 */
+
+        /* conjunct-extension := [\p{InCB=Linker} & Extend] \p{InCB=Extend}* \p{InCB=Consonant} */
+        {
+          Node **CE_list = P_alts + 1; /* size: 4 */
+          R_ERR(create_property_node(CE_list+0, env, "InCB=Linker"));
+          /* CE_list[1] holds Extend only until the intersection is taken */
+          R_ERR(create_property_node(CE_list+1, env, "Grapheme_Cluster_Break=Extend"));
+          R_ERR(and_cclass(NCCLASS(CE_list[0]), NCCLASS(CE_list[1]), env));
+          onig_node_free(CE_list[1]);
+          CE_list[1] = NULL_NODE;
+          R_ERR(quantify_property_node(CE_list+1, env, "InCB=Extend", '*'));
+          R_ERR(create_property_node(CE_list+2, env, "InCB=Consonant"));
+          R_ERR(create_node_from_array(LIST, P_alts+0, CE_list));
+        }
+
+        /* [Extend ZWJ SpacingMark] */
+        R_ERR(create_property_node(P_alts+1, env, "Grapheme_Cluster_Break=Extend"));
+        cc = NCCLASS(P_alts[1]);
+        R_ERR(add_property_to_cc(cc, "Grapheme_Cluster_Break=SpacingMark", 0, env));
+        R_ERR(add_code_range(&(cc->mbuf), env, 0x200D, 0x200D));
+
+        R_ERR(create_node_from_array(ALT, list+2, P_alts));
+      }
       R_ERR(quantify_node(list+2, 0, REPEAT_INFINITE));
 
       R_ERR(create_node_from_array(LIST, alts+2, list));
@@ -6215,6 +6266,7 @@ node_extended_grapheme_cluster(Node** np, ScanEnv* env)
   tmp = node_new_enclose(ENCLOSE_STOP_BACKTRACK);
   if (IS_NULL(tmp)) goto err;
   NENCLOSE(tmp)->target = top_alt;
+  top_alt = NULL; /* owned by tmp now */
   np1 = tmp;
 
 #ifdef USE_UNICODE_PROPERTIES
@@ -6235,9 +6287,12 @@ node_extended_grapheme_cluster(Node** np, ScanEnv* env)
 
  err:
   onig_node_free(np1);
+  onig_node_free(top_alt);
   for (i=0; i<NODE_COMMON_SIZE; i++)
     onig_node_free(node_common[i]);
-  return (r == 0) ? ONIGERR_MEMORY : r;
+  /* r may still hold a byte count from ONIGENC_CODE_TO_MBC() when an
+     allocation failed afterward. */
+  return (r < 0) ? r : ONIGERR_MEMORY;
 }
 #undef R_ERR
 
@@ -6309,16 +6364,20 @@ parse_exp(Node** np, OnigToken* tok, int term,
   int r, len, group = 0;
   Node* qn;
   Node** targetp;
+  unsigned int parse_depth;
 
   *np = NULL;
   if (tok->type == (enum TokenSyms )term)
     goto end_of_token;
+
+  parse_depth = env->parse_depth;
 
   switch (tok->type) {
   case TK_ALT:
   case TK_EOT:
   end_of_token:
     *np = node_new_empty();
+    CHECK_NULL_RETURN_MEMERR(*np);
     return tok->type;
     break;
 
@@ -6385,6 +6444,8 @@ parse_exp(Node** np, OnigToken* tok, int term,
         }
 #ifndef NUMBERED_CHAR_IS_NOT_CASE_AMBIG
         else if (r == TK_CODE_POINT) {
+          r = check_code_point(tok->u.code, env->enc);
+          if (r != 0) return r;
           r = node_str_cat_codepoint(*np, env->enc, tok->u.code);
         }
 #endif
@@ -6408,11 +6469,15 @@ parse_exp(Node** np, OnigToken* tok, int term,
       len = 1;
       while (1) {
         if (len >= ONIGENC_MBC_MINLEN(env->enc)) {
-          if (len == enclen(env->enc, NSTR(*np)->s, NSTR(*np)->end)) {
+          int n = ONIGENC_IS_SINGLEBYTE(env->enc) ? 1 :
+            ONIGENC_PRECISE_MBC_ENC_LEN(env->enc, NSTR(*np)->s, NSTR(*np)->end);
+          if (n == len) {
             r = fetch_token(tok, src, end, env);
             NSTRING_CLEAR_RAW(*np);
             goto string_end;
           }
+          if (! ONIGENC_MBCLEN_NEEDMORE_P(n))
+            return ONIGERR_INVALID_CODE_POINT_VALUE;
         }
 
         r = fetch_token(tok, src, end, env);
@@ -6443,6 +6508,8 @@ parse_exp(Node** np, OnigToken* tok, int term,
 
   case TK_CODE_POINT:
     {
+      r = check_code_point(tok->u.code, env->enc);
+      if (r != 0) return r;
       *np = node_new_empty();
       CHECK_NULL_RETURN_MEMERR(*np);
       r = node_str_cat_codepoint(*np, env->enc, tok->u.code);
@@ -6495,6 +6562,8 @@ parse_exp(Node** np, OnigToken* tok, int term,
               IS_ASCII_RANGE(env->option), env);
           if (r != 0) return r;
           if (tok->u.prop.not != 0) NCCLASS_SET_NOT(cc);
+          r = count_cclass_size(cc, env);
+          if (r != 0) return r;
         }
         break;
 
@@ -6540,6 +6609,8 @@ parse_exp(Node** np, OnigToken* tok, int term,
         }
       }
       onig_node_free(asc_node);
+      r = count_cclass_size(cc, env);
+      if (r != 0) return r;
     }
     break;
 
@@ -6576,6 +6647,8 @@ parse_exp(Node** np, OnigToken* tok, int term,
       int gnum = tok->u.call.gnum;
 
       if (gnum < 0 || tok->u.call.rel != 0) {
+        if (gnum > ONIG_MAX_CAPTURE_GROUP_NUM)
+          return ONIGERR_INVALID_BACKREF;
         if (gnum > 0) gnum--;
         gnum = BACKREF_REL_TO_ABS(gnum, env);
         if (gnum <= 0)
@@ -6599,8 +6672,10 @@ parse_exp(Node** np, OnigToken* tok, int term,
     if (IS_SYNTAX_BV(env->syntax, ONIG_SYN_CONTEXT_INDEP_REPEAT_OPS)) {
       if (IS_SYNTAX_BV(env->syntax, ONIG_SYN_CONTEXT_INVALID_REPEAT_OPS))
         return ONIGERR_TARGET_OF_REPEAT_OPERATOR_NOT_SPECIFIED;
-      else
+      else {
         *np = node_new_empty();
+        CHECK_NULL_RETURN_MEMERR(*np);
+      }
     }
     else {
       goto tk_byte;
@@ -6624,6 +6699,10 @@ parse_exp(Node** np, OnigToken* tok, int term,
       if (is_invalid_quantifier_target(*targetp))
         return ONIGERR_TARGET_OF_REPEAT_OPERATOR_INVALID;
 
+      parse_depth++;
+      if (parse_depth > ParseDepthLimit)
+	return ONIGERR_PARSE_DEPTH_LIMIT_OVER;
+
       qn = node_new_quantifier(tok->u.repeat.lower, tok->u.repeat.upper,
                                (r == TK_INTERVAL ? 1 : 0));
       CHECK_NULL_RETURN_MEMERR(qn);
@@ -6638,7 +6717,12 @@ parse_exp(Node** np, OnigToken* tok, int term,
         Node* en;
         en = node_new_enclose(ENCLOSE_STOP_BACKTRACK);
         if (IS_NULL(en)) {
-          onig_node_free(qn);
+          /* When r == 0, qn has taken over the target (or freed it in
+             onig_reduce_nested_quantifier()), so hand qn to the caller. */
+          if (r == 0)
+            *targetp = qn;
+          else
+            onig_node_free(qn);
           return ONIGERR_MEMORY;
         }
         NENCLOSE(en)->target = qn;
@@ -6652,13 +6736,14 @@ parse_exp(Node** np, OnigToken* tok, int term,
         onig_node_free(qn);
       }
       else if (r == 2) { /* split case: /abc+/ */
-        Node *tmp;
+        Node *tmp, *list;
 
-        *targetp = node_new_list(*targetp, NULL);
-        if (IS_NULL(*targetp)) {
+        list = node_new_list(*targetp, NULL);
+        if (IS_NULL(list)) {
           onig_node_free(qn);
           return ONIGERR_MEMORY;
         }
+        *targetp = list;
         tmp = NCDR(*targetp) = node_new_list(qn, NULL);
         if (IS_NULL(tmp)) {
           onig_node_free(qn);
@@ -6692,6 +6777,10 @@ parse_branch(Node** top, OnigToken* tok, int term,
   }
   else {
     *top  = node_new_list(node, NULL);
+    if (IS_NULL(*top)) {
+      onig_node_free(node);
+      return ONIGERR_MEMORY;
+    }
     headp = &(NCDR(*top));
     while (r != TK_EOT && r != term && r != TK_ALT) {
       r = parse_exp(&node, tok, term, src, end, env);
@@ -6707,6 +6796,11 @@ parse_branch(Node** top, OnigToken* tok, int term,
       }
       else {
         *headp = node_new_list(node, NULL);
+        if (IS_NULL(*headp)) {
+          /* *top is freed by the caller; node is not linked into it yet */
+          onig_node_free(node);
+          return ONIGERR_MEMORY;
+        }
         headp = &(NCDR(*headp));
       }
     }
@@ -6738,6 +6832,10 @@ parse_subexp(Node** top, OnigToken* tok, int term,
   }
   else if (r == TK_ALT) {
     topnode = onig_node_new_alt(node, NULL);
+    if (IS_NULL(topnode)) {
+      onig_node_free(node);
+      return ONIGERR_MEMORY;
+    }
     headp   = &(NCDR(topnode));
     while (r == TK_ALT) {
       r = fetch_token(tok, src, end, env);
@@ -6747,11 +6845,18 @@ parse_subexp(Node** top, OnigToken* tok, int term,
       }
       r = parse_branch(&node, tok, term, src, end, env);
       if (r < 0) {
+        /* the failed branch is not linked into topnode yet: free both */
+        onig_node_free(node);
         onig_node_free(topnode);
         return r;
       }
 
       *headp = onig_node_new_alt(node, NULL);
+      if (IS_NULL(*headp)) {
+        onig_node_free(node);
+        onig_node_free(topnode);
+        return ONIGERR_MEMORY;
+      }
       headp  = &(NCDR(*headp));
     }
 

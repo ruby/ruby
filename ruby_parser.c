@@ -79,7 +79,7 @@ is_notop_id2(ID id)
 }
 
 static VALUE
-enc_str_new(const char *ptr, long len, parser_encoding *enc)
+enc_str_new(const char *ptr, rb_len_t len, parser_encoding *enc)
 {
     return rb_enc_str_new(ptr, len, enc);
 }
@@ -169,13 +169,13 @@ enc_isspace(OnigCodePoint c, parser_encoding *enc)
 }
 
 static ID
-intern3(const char *name, long len, parser_encoding *enc)
+intern3(const char *name, rb_len_t len, parser_encoding *enc)
 {
     return rb_intern3(name, len, enc);
 }
 
 static int
-enc_symname_type(const char *name, long len, parser_encoding *enc, unsigned int allowed_attrset)
+enc_symname_type(const char *name, rb_len_t len, parser_encoding *enc, unsigned int allowed_attrset)
 {
     return rb_enc_symname_type(name, len, enc, allowed_attrset);
 }
@@ -214,6 +214,7 @@ reg_named_capture_assign(struct parser_params* p, VALUE regexp, const rb_code_lo
     arg.loc = loc;
     arg.assignable = assignable;
     onig_foreach_name(RREGEXP_PTR(regexp), reg_named_capture_assign_iter, &arg);
+    RB_GC_GUARD(regexp);
 
     if (!arg.succ_block) return 0;
     return RNODE_BLOCK(arg.succ_block)->nd_next;
@@ -285,7 +286,7 @@ static_id2sym(ID id)
     return (((VALUE)(id)<<RUBY_SPECIAL_SHIFT)|SYMBOL_FLAG);
 }
 
-static long
+static rb_len_t
 str_coderange_scan_restartable(const char *s, const char *e, parser_encoding *enc, int *cr)
 {
     return rb_str_coderange_scan_restartable(s, e, enc, cr);
@@ -407,7 +408,7 @@ static const rb_parser_config_t rb_global_parser_config = {
     .set_errinfo = rb_set_errinfo,
     .make_exception = rb_make_exception,
 
-    .sized_xfree = ruby_sized_xfree,
+    .sized_xfree = ruby_xfree_sized,
     .sized_realloc_n = ruby_sized_realloc_n,
     .gc_guard = gc_guard,
     .gc_mark = rb_gc_mark,
@@ -425,8 +426,6 @@ static const rb_parser_config_t rb_global_parser_config = {
 
     .make_backtrace = rb_make_backtrace,
 
-    .scan_hex = ruby_scan_hex,
-    .scan_oct = ruby_scan_oct,
     .scan_digits = ruby_scan_digits,
     .strtod = ruby_strtod,
 
@@ -435,11 +434,16 @@ static const rb_parser_config_t rb_global_parser_config = {
     .qnil = Qnil,
     .qfalse = Qfalse,
     .eArgError = arg_error,
-    .long2int = rb_long2int,
+    .long2int = rb_len2int,
 
     /* For Ripper */
     .static_id2sym = static_id2sym,
     .str_coderange_scan_restartable = str_coderange_scan_restartable,
+
+    /* Source hash */
+    .source_hash_init = rb_source_hash_init,
+    .source_hash_update = rb_source_hash_update,
+    .source_hash_finalize = rb_source_hash_finalize,
 };
 #endif
 
@@ -508,7 +512,7 @@ static const rb_data_type_t ruby_parser_data_type = {
         parser_free,
         parser_memsize,
     },
-    0, 0, RUBY_TYPED_FREE_IMMEDIATELY
+    0, 0, RUBY_TYPED_THREAD_SAFE_FREE
 };
 
 #ifdef UNIVERSAL_PARSER
@@ -600,7 +604,7 @@ rb_parser_string_t *
 rb_parser_lex_get_str(struct parser_params *p, struct lex_pointer_string *ptr_str)
 {
     char *beg, *end, *start;
-    long len;
+    rb_len_t len;
     VALUE s = ptr_str->str;
 
     beg = RSTRING_PTR(s);
@@ -736,7 +740,7 @@ static const rb_data_type_t ast_data_type = {
         ast_free,
         NULL, // No dsize() because this object does not appear in ObjectSpace.
     },
-    0, 0, RUBY_TYPED_FREE_IMMEDIATELY
+    0, 0, RUBY_TYPED_THREAD_SAFE_FREE
 };
 
 static VALUE
@@ -932,21 +936,23 @@ static VALUE
 rational_value(const char *node_val, int base, int seen_point)
 {
     VALUE lit;
-    char* val = strdup(node_val);
     if (seen_point > 0) {
-        int len = (int)(strlen(val));
-        char *point = &val[seen_point];
+        size_t len = strlen(node_val);
+        while (len > 0 && node_val[len-1] == '0') --len;
+        VALUE anchor;
+        char *val = ALLOCV_N(char, anchor, len);
         size_t fraclen = len-seen_point-1;
-        memmove(point, point+1, fraclen+1);
+        memcpy(val, node_val, seen_point);
+        memcpy(&val[seen_point], &node_val[seen_point+1], fraclen);
+        val[len-1] = '\0';
 
         lit = rb_rational_new(integer_value(val, base), rb_int_positive_pow(10, fraclen));
+
+        ALLOCV_END(anchor);
     }
     else {
-        lit = rb_rational_raw1(integer_value(val, base));
+        lit = rb_rational_raw1(integer_value(node_val, base));
     }
-
-    free(val);
-
     return lit;
 }
 
@@ -1061,7 +1067,7 @@ rb_node_regx_string_val(const NODE *node)
 VALUE
 rb_node_line_lineno_val(const NODE *node)
 {
-    return INT2FIX(node->nd_loc.beg_pos.lineno);
+    return INT2NUM(node->nd_loc.beg_pos.lineno);
 }
 
 VALUE
@@ -1089,6 +1095,36 @@ parser_aset_script_lines_for(VALUE path, rb_parser_ary_t *lines)
     if (rb_hash_lookup(hash, path) == Qnil) return;
     script_lines = rb_parser_build_script_lines_from(lines);
     rb_hash_aset(hash, path, script_lines);
+}
+
+/* The source hash API hashes the source that parse.y reads. Code parsed by
+ * prism is hashed by prism itself (see pm_parser_checksum), and the two are
+ * never compared with each other, so they need not use the same algorithm.
+ *
+ * This currently computes FNV-1a, but the algorithm is an implementation
+ * detail. The hash values are only ever compared against hashes computed by the
+ * same interpreter, so the algorithm can be changed freely between releases. */
+void
+rb_source_hash_init(rb_source_hash_state_t *state)
+{
+    state->hash = 0xcbf29ce484222325; /* FNV-1a offset basis */
+}
+
+void
+rb_source_hash_update(rb_source_hash_state_t *state, const uint8_t *ptr, size_t len)
+{
+    uint64_t hash = state->hash;
+    for (size_t i = 0; i < len; i++) {
+        hash = (hash ^ ptr[i]) * 0x100000001b3; /* FNV-1a prime */
+    }
+    state->hash = hash;
+}
+
+uint64_t
+rb_source_hash_finalize(const rb_source_hash_state_t *state)
+{
+    /* A hash of 0 means no source hash, so remap it to another value. */
+    return state->hash == 0 ? 1 : state->hash;
 }
 
 VALUE

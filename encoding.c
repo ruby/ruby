@@ -56,7 +56,7 @@ int rb_encdb_alias(const char *alias, const char *orig);
 #pragma GCC visibility pop
 #endif
 
-static ID id_encoding;
+static ID id_encoding, id_i_name;
 VALUE rb_cEncoding;
 
 #define ENCODING_LIST_CAPA 256
@@ -97,6 +97,9 @@ static rb_encoding *global_enc_ascii,
                    *global_enc_utf_8,
                    *global_enc_us_ascii;
 
+static int filesystem_encindex = ENCINDEX_ASCII_8BIT;
+static rb_atomic_t locale_alias_registered;
+
 #define GLOBAL_ENC_TABLE_LOCKING(tbl) \
     for (struct enc_table *tbl = &global_enc_table, **locking = &tbl; \
          locking; \
@@ -120,11 +123,12 @@ static rb_encoding *global_enc_ascii,
 static const rb_data_type_t encoding_data_type = {
     "encoding",
     {0, 0, 0,},
-    0, 0, RUBY_TYPED_FREE_IMMEDIATELY | RUBY_TYPED_WB_PROTECTED
+    0, 0, RUBY_TYPED_THREAD_SAFE_FREE | RUBY_TYPED_WB_PROTECTED
 };
 
-#define is_data_encoding(obj) (RTYPEDDATA_P(obj) && RTYPEDDATA_TYPE(obj) == &encoding_data_type)
-#define is_obj_encoding(obj) (RB_TYPE_P((obj), T_DATA) && is_data_encoding(obj))
+#define is_encoding_type(obj) (RTYPEDDATA_TYPE(obj) == &encoding_data_type)
+#define is_data_encoding(obj) is_encoding_type(obj)
+#define is_obj_encoding(obj) (rbimpl_obj_typeddata_p(obj) && is_encoding_type(obj))
 
 int
 rb_data_is_encoding(VALUE obj)
@@ -136,6 +140,7 @@ static VALUE
 enc_new(rb_encoding *encoding)
 {
     VALUE enc = TypedData_Wrap_Struct(rb_cEncoding, &encoding_data_type, (void *)encoding);
+    rb_ivar_set(enc, id_i_name, rb_fstring_cstr(encoding->name));
     RB_OBJ_SET_FROZEN_SHAREABLE(enc);
     return enc;
 }
@@ -153,7 +158,7 @@ enc_list_update(int index, rb_raw_encoding *encoding)
         /* initialize encoding data */
         rb_ary_store(new_list, index, enc_new(encoding));
         rb_ary_freeze(new_list);
-        FL_SET_RAW(new_list, RUBY_FL_SHAREABLE);
+        RB_OBJ_SET_SHAREABLE(new_list);
         RUBY_ATOMIC_VALUE_SET(rb_encoding_list, new_list);
     }
 }
@@ -222,7 +227,7 @@ enc_check_encoding(VALUE obj)
     if (!is_obj_encoding(obj)) {
         return -1;
     }
-    return check_encoding(RDATA(obj)->data);
+    return check_encoding(RTYPEDDATA_GET_DATA(obj));
 }
 
 NORETURN(static void not_encoding(VALUE enc));
@@ -240,7 +245,7 @@ must_encoding(VALUE enc)
     if (index < 0) {
         not_encoding(enc);
     }
-    return DATA_PTR(enc);
+    return RTYPEDDATA_GET_DATA(enc);
 }
 
 static rb_encoding *
@@ -328,7 +333,7 @@ str_to_encoding(VALUE enc)
 rb_encoding *
 rb_to_encoding(VALUE enc)
 {
-    if (enc_check_encoding(enc) >= 0) return RDATA(enc)->data;
+    if (enc_check_encoding(enc) >= 0) return RTYPEDDATA_GET_DATA(enc);
     return str_to_encoding(enc);
 }
 
@@ -336,17 +341,39 @@ rb_encoding *
 rb_find_encoding(VALUE enc)
 {
     int idx;
-    if (enc_check_encoding(enc) >= 0) return RDATA(enc)->data;
+    if (enc_check_encoding(enc) >= 0) return RTYPEDDATA_GET_DATA(enc);
     idx = str_find_encindex(enc);
     if (idx < 0) return NULL;
     return rb_enc_from_index(idx);
+}
+
+/* The table helpers run under the VM lock, where raising is not allowed (creating
+ * the exception calls Ruby code), so they return these and the caller raises with
+ * enc_raise_error() after leaving the locked section. */
+enum {
+    ENC_ERR_INVALID_NAME = -1, /* left to the caller, as handling differs */
+    ENC_ERR_TABLE_FULL = -2,
+    ENC_ERR_ALREADY_REGISTERED = -3,
+};
+
+static void
+enc_raise_error(int err, const char *name)
+{
+    ASSERT_vm_unlocking();
+
+    switch (err) {
+      case ENC_ERR_TABLE_FULL:
+        rb_raise(rb_eEncodingError, "too many encoding (> %d)", ENCODING_LIST_CAPA);
+      case ENC_ERR_ALREADY_REGISTERED:
+        rb_raise(rb_eArgError, "encoding %s is already registered", name);
+    }
 }
 
 static int
 enc_table_expand(struct enc_table *enc_table, int newsize)
 {
     if (newsize > ENCODING_LIST_CAPA) {
-        rb_raise(rb_eEncodingError, "too many encoding (> %d)", ENCODING_LIST_CAPA);
+        return ENC_ERR_TABLE_FULL;
     }
     return newsize;
 }
@@ -424,11 +451,13 @@ enc_register(struct enc_table *enc_table, const char *name, rb_encoding *encodin
 {
     ASSERT_vm_locking();
 
-    if (!valid_encoding_name_p(name)) return -1;
+    if (!valid_encoding_name_p(name)) return ENC_ERR_INVALID_NAME;
 
     int index = enc_table->count;
+    int count = enc_table_expand(enc_table, index + 1);
+    if (count < 0) return count;
 
-    enc_table->count = enc_table_expand(enc_table, index + 1);
+    enc_table->count = count;
     return enc_register_at(enc_table, index, name, encoding);
 }
 
@@ -456,6 +485,7 @@ int
 rb_enc_register(const char *name, rb_encoding *encoding)
 {
     int index;
+    bool define_const = false;
 
     GLOBAL_ENC_TABLE_LOCKING(enc_table) {
         index = enc_registered(enc_table, name);
@@ -469,14 +499,17 @@ rb_enc_register(const char *name, rb_encoding *encoding)
                 enc_load_from_base(enc_table, index, encoding);
             }
             else {
-                rb_raise(rb_eArgError, "encoding %s is already registered", name);
+                index = ENC_ERR_ALREADY_REGISTERED;
             }
         }
         else {
             index = enc_register(enc_table, name, encoding);
-            set_encoding_const(name, rb_enc_from_index(index));
+            define_const = true;
         }
     }
+
+    enc_raise_error(index, name);
+    if (define_const) set_encoding_const(name, rb_enc_from_index(index));
     return index;
 }
 
@@ -507,24 +540,29 @@ rb_enc_registered(const char *name)
 void
 rb_encdb_declare(const char *name)
 {
+    int idx;
+
     GLOBAL_ENC_TABLE_LOCKING(enc_table) {
-        int idx = enc_registered(enc_table, name);
+        idx = enc_registered(enc_table, name);
         if (idx < 0) {
             idx = enc_register(enc_table, name, 0);
         }
-        set_encoding_const(name, rb_enc_from_index(idx));
     }
+
+    enc_raise_error(idx, name);
+    set_encoding_const(name, rb_enc_from_index(idx));
 }
 
-static void
+static int
 enc_check_addable(struct enc_table *enc_table, const char *name)
 {
     if (enc_registered(enc_table, name) >= 0) {
-        rb_raise(rb_eArgError, "encoding %s is already registered", name);
+        return ENC_ERR_ALREADY_REGISTERED;
     }
     else if (!valid_encoding_name_p(name)) {
-        rb_raise(rb_eArgError, "invalid encoding name: %s", name);
+        return ENC_ERR_INVALID_NAME;
     }
+    return 0;
 }
 
 static rb_encoding*
@@ -566,13 +604,13 @@ rb_enc_set_dummy(int index)
 static int
 enc_replicate(struct enc_table *enc_table, const char *name, rb_encoding *encoding)
 {
-    int idx;
+    int idx = enc_check_addable(enc_table, name);
+    if (idx < 0) return idx;
 
-    enc_check_addable(enc_table, name);
     idx = enc_register(enc_table, name, encoding);
-    if (idx < 0) rb_raise(rb_eArgError, "invalid encoding name: %s", name);
+    if (idx < 0) return idx;
+
     set_base_encoding(enc_table, idx, encoding);
-    set_encoding_const(name, rb_enc_from_index(idx));
     return idx;
 }
 
@@ -587,10 +625,6 @@ enc_replicate_with_index(struct enc_table *enc_table, const char *name, rb_encod
     }
     if (idx >= 0) {
         set_base_encoding(enc_table, idx, origenc);
-        set_encoding_const(name, rb_enc_from_index(idx));
-    }
-    else {
-        rb_raise(rb_eArgError, "failed to replicate encoding");
     }
     return idx;
 }
@@ -607,9 +641,17 @@ rb_encdb_replicate(const char *name, const char *orig)
         if (origidx < 0) {
             origidx = enc_register(enc_table, orig, 0);
         }
-        r = enc_replicate_with_index(enc_table, name, rb_enc_from_index(origidx), idx);
+        if (origidx < 0) {
+            r = origidx;
+        }
+        else {
+            r = enc_replicate_with_index(enc_table, name, rb_enc_from_index(origidx), idx);
+        }
     }
 
+    enc_raise_error(r, name);
+    if (r < 0) rb_raise(rb_eArgError, "failed to replicate encoding");
+    set_encoding_const(name, rb_enc_from_index(r));
     return r;
 }
 
@@ -620,10 +662,15 @@ rb_define_dummy_encoding(const char *name)
 
     GLOBAL_ENC_TABLE_LOCKING(enc_table) {
         index = enc_replicate(enc_table, name, rb_ascii8bit_encoding());
-        rb_encoding *enc = enc_table->list[index].enc;
-        ENC_SET_DUMMY((rb_raw_encoding *)enc);
+        if (index >= 0) {
+            rb_encoding *enc = enc_table->list[index].enc;
+            ENC_SET_DUMMY((rb_raw_encoding *)enc);
+        }
     }
 
+    enc_raise_error(index, name);
+    if (index < 0) rb_raise(rb_eArgError, "invalid encoding name: %s", name);
+    set_encoding_const(name, rb_enc_from_index(index));
     return index;
 }
 
@@ -636,10 +683,15 @@ rb_encdb_dummy(const char *name)
         index = enc_replicate_with_index(enc_table, name,
                                          rb_ascii8bit_encoding(),
                                          enc_registered(enc_table, name));
-        rb_encoding *enc = enc_table->list[index].enc;
-        ENC_SET_DUMMY((rb_raw_encoding *)enc);
+        if (index >= 0) {
+            rb_encoding *enc = enc_table->list[index].enc;
+            ENC_SET_DUMMY((rb_raw_encoding *)enc);
+        }
     }
 
+    enc_raise_error(index, name);
+    if (index < 0) rb_raise(rb_eArgError, "failed to replicate encoding");
+    set_encoding_const(name, rb_enc_from_index(index));
     return index;
 }
 
@@ -666,11 +718,30 @@ enc_dummy_p(VALUE enc)
  * call-seq:
  *   enc.ascii_compatible? -> true or false
  *
- * Returns whether ASCII-compatible or not.
+ * Returns whether the encoding is ASCII-compatible.
+ *
+ * An encoding is ASCII-compatible if it encodes every ASCII character as its
+ * single US-ASCII byte (0x00..0x7F). This means a string containing only
+ * ASCII characters is valid and has the same meaning in any ASCII-compatible
+ * encoding, which is why such strings can be concatenated with, or
+ * interpolated into, strings of any ASCII-compatible encoding.
  *
  *   Encoding::UTF_8.ascii_compatible?     #=> true
+ *   Encoding::Shift_JIS.ascii_compatible? #=> true
  *   Encoding::UTF_16BE.ascii_compatible?  #=> false
  *
+ * It does *not* mean that a byte in the 0x00..0x7F range is always an ASCII
+ * character. Several ASCII-compatible encodings, such as Shift_JIS,
+ * Windows-31J, Big5, GBK and GB18030, use bytes in that range as the
+ * non-leading bytes of multibyte characters. For instance, the second byte of
+ * <tt>"表"</tt> in Shift_JIS is 0x5C, which also represents <tt>"\\"</tt>:
+ *
+ *   s = "表".encode(Encoding::Shift_JIS)
+ *   s.bytes                #=> [149, 92]
+ *   s.include?("\\")       #=> false
+ *   s.b.include?("\\")     #=> true
+ *
+ * As a consequence, it isn't safe to scan the bytes as if they were ASCII-characters.
  */
 static VALUE
 enc_ascii_compatible_p(VALUE enc)
@@ -705,12 +776,12 @@ enc_alias_internal(struct enc_table *enc_table, const char *alias, int idx)
                       enc_dup_name);
 }
 
+/* Sets *added when the alias is new; the caller then defines its constant. */
 static int
-enc_alias(struct enc_table *enc_table, const char *alias, int idx)
+enc_alias(struct enc_table *enc_table, const char *alias, int idx, bool *added)
 {
-    if (!valid_encoding_name_p(alias)) return -1;
-    if (!enc_alias_internal(enc_table, alias, idx))
-        set_encoding_const(alias, enc_from_index(enc_table, idx));
+    if (!valid_encoding_name_p(alias)) return ENC_ERR_INVALID_NAME;
+    *added = !enc_alias_internal(enc_table, alias, idx);
     return idx;
 }
 
@@ -718,34 +789,47 @@ int
 rb_enc_alias(const char *alias, const char *orig)
 {
     int idx, r;
+    bool added = false;
+
     GLOBAL_ENC_TABLE_LOCKING(enc_table) {
-        enc_check_addable(enc_table, alias); // can raise
+        r = enc_check_addable(enc_table, alias);
     }
+    enc_raise_error(r, alias);
+    if (r < 0) rb_raise(rb_eArgError, "invalid encoding name: %s", alias);
 
     idx = rb_enc_find_index(orig);
     if (idx < 0) return -1;
 
     GLOBAL_ENC_TABLE_LOCKING(enc_table) {
-        r = enc_alias(enc_table, alias, idx);
+        r = enc_alias(enc_table, alias, idx, &added);
     }
 
+    if (added) set_encoding_const(alias, rb_enc_from_index(idx));
     return r;
 }
 
 int
 rb_encdb_alias(const char *alias, const char *orig)
 {
-    int r;
+    int idx, r;
+    bool added = false;
 
     GLOBAL_ENC_TABLE_LOCKING(enc_table) {
-        int idx = enc_registered(enc_table, orig);
+        idx = enc_registered(enc_table, orig);
 
         if (idx < 0) {
             idx = enc_register(enc_table, orig, 0);
         }
-        r = enc_alias(enc_table, alias, idx);
+        if (idx < 0) {
+            r = idx;
+        }
+        else {
+            r = enc_alias(enc_table, alias, idx, &added);
+        }
     }
 
+    enc_raise_error(r, orig);
+    if (added) set_encoding_const(alias, rb_enc_from_index(idx));
     return r;
 }
 
@@ -912,7 +996,7 @@ rb_enc_find_index(const char *name)
 }
 
 int
-rb_enc_find_index2(const char *name, long len)
+rb_enc_find_index2(const char *name, rb_len_t len)
 {
     char buf[ENCODING_NAMELEN_MAX+1];
 
@@ -1193,6 +1277,47 @@ enc_compatible_latter(VALUE str1, VALUE str2, int idx1, int idx2)
     return 0;
 }
 
+rb_encoding *
+rb_enc_check_multi_str(rb_encoding *enc1, int *cr, VALUE str2)
+{
+    RUBY_ASSERT(*cr != ENC_CODERANGE_UNKNOWN);
+
+    if (RSTRING_LEN(str2) == 0) {
+        return enc1;
+    }
+
+    int idx2 = enc_get_index_str(str2);
+    rb_encoding *enc2 = rb_enc_from_index(idx2);
+
+    int cr1 = *cr;
+
+    if (enc1 == enc2) {
+        if (cr1 == ENC_CODERANGE_7BIT) {
+            *cr = rb_enc_str_coderange(str2);
+        }
+        return enc1;
+    }
+
+    if (!rb_enc_asciicompat(enc1) || !rb_enc_asciicompat(enc2)) {
+        rb_raise(rb_eEncCompatError, "incompatible character encodings: %s and %s",
+                 rb_enc_inspect_name(enc1),
+                 rb_enc_inspect_name(enc2));
+    }
+
+    if (enc2 == global_enc_us_ascii || rb_enc_str_asciionly_p(str2)) {
+        return enc1;
+    }
+
+    if (enc1 == global_enc_us_ascii || cr1 == ENC_CODERANGE_7BIT) {
+        *cr = rb_enc_str_coderange(str2);
+        return enc2;
+    }
+
+    rb_raise(rb_eEncCompatError, "incompatible character encodings: %s and %s",
+             rb_enc_inspect_name(enc1),
+             rb_enc_inspect_name(enc2));
+}
+
 static rb_encoding*
 enc_compatible_str(VALUE str1, VALUE str2)
 {
@@ -1342,10 +1467,10 @@ enc_inspect(VALUE self)
 {
     rb_encoding *enc;
 
-    if (!is_data_encoding(self)) {
+    if (!is_obj_encoding(self)) { /* do not resolve autoload */
         not_encoding(self);
     }
-    if (!(enc = DATA_PTR(self)) || rb_enc_from_index(rb_enc_to_index(enc)) != enc) {
+    if (!(enc = RTYPEDDATA_GET_DATA(self)) || rb_enc_from_index(rb_enc_to_index(enc)) != enc) {
         rb_raise(rb_eTypeError, "broken Encoding");
     }
 
@@ -1356,20 +1481,6 @@ enc_inspect(VALUE self)
                           rb_enc_autoload_p(enc) ? " (autoload)" : "");
 }
 
-/*
- * call-seq:
- *   enc.name -> string
- *   enc.to_s -> string
- *
- * Returns the name of the encoding.
- *
- *   Encoding::UTF_8.name      #=> "UTF-8"
- */
-static VALUE
-enc_name(VALUE self)
-{
-    return rb_fstring_cstr(rb_enc_name((rb_encoding*)DATA_PTR(self)));
-}
 
 static int
 enc_names_i(st_data_t name, st_data_t idx, st_data_t args)
@@ -1513,7 +1624,7 @@ static VALUE
 enc_dump(int argc, VALUE *argv, VALUE self)
 {
     rb_check_arity(argc, 0, 1);
-    return enc_name(self);
+    return rb_attr_get(self, id_i_name);
 }
 
 /* :nodoc: */
@@ -1578,15 +1689,16 @@ rb_locale_encindex(void)
 
     if (idx < 0) idx = ENCINDEX_UTF_8;
 
-    GLOBAL_ENC_TABLE_LOCKING(enc_table) {
-        if (enc_registered(enc_table, "locale") < 0) {
+    if (!RUBY_ATOMIC_LOAD(locale_alias_registered)) {
+        GLOBAL_ENC_TABLE_LOCKING(enc_table) {
+            if (enc_registered(enc_table, "locale") < 0) {
 # if defined _WIN32
-            void Init_w32_codepage(void);
-            Init_w32_codepage();
+                void Init_w32_codepage(void);
+                Init_w32_codepage();
 # endif
-            GLOBAL_ENC_TABLE_LOCKING(enc_table) {
                 enc_alias_internal(enc_table, "locale", idx);
             }
+            RUBY_ATOMIC_SET(locale_alias_registered, 1);
         }
     }
 
@@ -1602,12 +1714,7 @@ rb_locale_encoding(void)
 int
 rb_filesystem_encindex(void)
 {
-    int idx;
-    GLOBAL_ENC_TABLE_LOCKING(enc_table) {
-        idx = enc_registered(enc_table, "filesystem");
-    }
-    if (idx < 0) idx = ENCINDEX_ASCII_8BIT;
-    return idx;
+    return filesystem_encindex;
 }
 
 rb_encoding *
@@ -1659,7 +1766,9 @@ enc_set_default_encoding(struct default_encoding *def, VALUE encoding, const cha
         }
 
         if (def == &default_external) {
-            enc_alias_internal(enc_table, "filesystem", Init_enc_set_filesystem_encoding());
+            int fs_idx = Init_enc_set_filesystem_encoding();
+            enc_alias_internal(enc_table, "filesystem", fs_idx);
+            filesystem_encindex = fs_idx;
         }
     }
 
@@ -1955,10 +2064,10 @@ static VALUE
 rb_enc_aliases(VALUE klass)
 {
     VALUE aliases[2];
-    aliases[0] = rb_hash_new();
     aliases[1] = rb_ary_new();
 
     GLOBAL_ENC_TABLE_LOCKING(enc_table) {
+        aliases[0] = rb_hash_new_capa(st_table_size(enc_table->names));
         st_foreach(enc_table->names, rb_enc_aliases_enc_i, (st_data_t)aliases);
     }
 
@@ -2002,12 +2111,19 @@ Init_Encoding(void)
     VALUE list;
     int i;
 
+    id_i_name = rb_intern_const("@name");
     rb_cEncoding = rb_define_class("Encoding", rb_cObject);
     rb_define_alloc_func(rb_cEncoding, enc_s_alloc);
     rb_undef_method(CLASS_OF(rb_cEncoding), "new");
-    rb_define_method(rb_cEncoding, "to_s", enc_name, 0);
+
+    /* The name of the encoding.
+     *
+     *   Encoding::UTF_8.name      #=> "UTF-8"
+     */
+    rb_attr(rb_cEncoding, rb_intern("name"), TRUE, FALSE, Qfalse);
+    rb_define_alias(rb_cEncoding, "to_s", "name");
+
     rb_define_method(rb_cEncoding, "inspect", enc_inspect, 0);
-    rb_define_method(rb_cEncoding, "name", enc_name, 0);
     rb_define_method(rb_cEncoding, "names", enc_names, 0);
     rb_define_method(rb_cEncoding, "dummy?", enc_dummy_p, 0);
     rb_define_method(rb_cEncoding, "ascii_compatible?", enc_ascii_compatible_p, 0);

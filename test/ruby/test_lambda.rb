@@ -50,6 +50,51 @@ class TestLambdaParameters < Test::Unit::TestCase
     assert_raise(ArgumentError){ ->(a,b=1){ }.call(1,2,3) }
   end
 
+  def test_redo_in_parameter_default
+    f = Module.new.module_eval(<<~RUBY)
+      ->(jump, x = (class C; redo; end if jump)) do
+        class C; next :body; end if jump
+        x
+      end
+    RUBY
+    assert_equal(:body, f.call(true, :given))
+    assert_nil(f.call(false))
+    error = assert_raise_with_message(LocalJumpError, "unexpected redo") { f.call(true) }
+    assert_equal(:redo, error.reason)
+    assert_nil(error.exit_value)
+  end
+
+  def test_next_in_keyword_default
+    make_lambda = -> do
+      ->(jump, x: (next :value if jump)) { x }
+    end
+    f = make_lambda.call
+    assert_equal(:given, f.call(true, x: :given))
+    assert_nil(f.call(false))
+    error = assert_raise_with_message(LocalJumpError, "unexpected next") { f.call(true) }
+    assert_equal(:next, error.reason)
+    assert_equal(:value, error.exit_value)
+  end
+
+  def test_for_index_in_parameter_default
+    target = {}
+    f = ->(jump, x = (for target[(next :index if jump)] in [1]; end)) { x }
+    assert_equal([1], f.call(false))
+    error = assert_raise(LocalJumpError) { f.call(true) }
+    assert_equal(:index, error.exit_value)
+  end
+
+  def test_loop_in_parameter_default
+    visits = 0
+    f = ->(x = (while visits.zero?
+                  visits += 1
+                  redo if visits == 1
+                  next
+                end)) { x }
+    assert_nil(f.call)
+    assert_equal(2, visits)
+  end
+
   def test_call_rest_and_opt
     assert_equal([1,2,3,[]], ->(a,b=2,c=3,*d){ [a,b,c,d] }.call(1))
     assert_equal([1,2,3,[]], ->(a,b=0,c=3,*d){ [a,b,c,d] }.call(1,2))
@@ -163,7 +208,7 @@ class TestLambdaParameters < Test::Unit::TestCase
   end
 
   def test_proc_inside_lambda_toplevel
-    assert_separately [], <<~RUBY
+    assert_ruby_status [], <<~RUBY
       lambda{
         $g = proc{ return :pr }
       }.call
@@ -276,27 +321,27 @@ class TestLambdaParameters < Test::Unit::TestCase
   end
 
   def test_do_lambda_source_location
-    exp = [__LINE__ + 1, 12, __LINE__ + 5, 7]
+    exp_lineno = __LINE__ + 1
     lmd = ->(x,
              y,
              z) do
       #
     end
-    file, *loc = lmd.source_location
+    file, lineno = lmd.source_location
     assert_match(/^#{ Regexp.quote(__FILE__) }$/, file)
-    assert_equal(exp, loc)
+    assert_equal(exp_lineno, lineno, "must be at the `->`")
   end
 
   def test_brace_lambda_source_location
-    exp = [__LINE__ + 1, 12, __LINE__ + 5, 5]
+    exp_lineno = __LINE__ + 1
     lmd = ->(x,
              y,
              z) {
       #
     }
-    file, *loc = lmd.source_location
+    file, lineno = lmd.source_location
     assert_match(/^#{ Regexp.quote(__FILE__) }$/, file)
-    assert_equal(exp, loc)
+    assert_equal(exp_lineno, lineno, "must be at the `->`")
   end
 
   def test_not_orphan_return

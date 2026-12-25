@@ -33,9 +33,9 @@ ossl_evp_pkey_free(void *ptr)
 const rb_data_type_t ossl_evp_pkey_type = {
     "OpenSSL/EVP_PKEY",
     {
-	0, ossl_evp_pkey_free,
+        0, ossl_evp_pkey_free,
     },
-    0, 0, RUBY_TYPED_FREE_IMMEDIATELY | RUBY_TYPED_WB_PROTECTED,
+    0, 0, RUBY_TYPED_THREAD_SAFE_FREE | RUBY_TYPED_WB_PROTECTED,
 };
 
 static VALUE
@@ -72,8 +72,8 @@ ossl_pkey_wrap(EVP_PKEY *pkey)
 
     obj = rb_protect(pkey_wrap0, (VALUE)pkey, &status);
     if (status) {
-	EVP_PKEY_free(pkey);
-	rb_jump_tag(status);
+        EVP_PKEY_free(pkey);
+        rb_jump_tag(status);
     }
 
     return obj;
@@ -83,8 +83,9 @@ ossl_pkey_wrap(EVP_PKEY *pkey)
 # include <openssl/decoder.h>
 
 static EVP_PKEY *
-ossl_pkey_read(BIO *bio, const char *input_type, int selection, VALUE pass)
+ossl_pkey_read(BIO *bio, int from_pem, int selection, VALUE pass)
 {
+    const char *input_type = from_pem ? "PEM" : "DER";
     void *ppass = (void *)pass;
     OSSL_DECODER_CTX *dctx;
     EVP_PKEY *pkey = NULL;
@@ -101,7 +102,7 @@ ossl_pkey_read(BIO *bio, const char *input_type, int selection, VALUE pass)
     while (1) {
         if (OSSL_DECODER_from_bio(dctx, bio) == 1)
             goto out;
-        if (BIO_eof(bio))
+        if (!from_pem || BIO_eof(bio))
             break;
         pos2 = BIO_tell(bio);
         if (pos2 < 0 || pos2 <= pos)
@@ -119,9 +120,6 @@ EVP_PKEY *
 ossl_pkey_read_generic(BIO *bio, VALUE pass)
 {
     EVP_PKEY *pkey = NULL;
-    /* First check DER, then check PEM. */
-    const char *input_types[] = {"DER", "PEM"};
-    int input_type_num = (int)(sizeof(input_types) / sizeof(char *));
     /*
      * Non-zero selections to try to decode.
      *
@@ -169,9 +167,10 @@ ossl_pkey_read_generic(BIO *bio, VALUE pass)
     int selection_num = (int)(sizeof(selections) / sizeof(int));
     int i, j;
 
-    for (i = 0; i < input_type_num; i++) {
+    /* First check DER, then check PEM. */
+    for (i = 0; i <= 1; i++) {
         for (j = 0; j < selection_num; j++) {
-            pkey = ossl_pkey_read(bio, input_types[i], selections[j], pass);
+            pkey = ossl_pkey_read(bio, i, selections[j], pass);
             if (pkey) {
                 goto out;
             }
@@ -188,23 +187,23 @@ ossl_pkey_read_generic(BIO *bio, VALUE pass)
     EVP_PKEY *pkey;
 
     if ((pkey = d2i_PrivateKey_bio(bio, NULL)))
-	goto out;
+        goto out;
     OSSL_BIO_reset(bio);
     if ((pkey = d2i_PKCS8PrivateKey_bio(bio, NULL, ossl_pem_passwd_cb, ppass)))
-	goto out;
+        goto out;
     OSSL_BIO_reset(bio);
     if ((pkey = d2i_PUBKEY_bio(bio, NULL)))
-	goto out;
+        goto out;
     OSSL_BIO_reset(bio);
     /* PEM_read_bio_PrivateKey() also parses PKCS #8 formats */
     if ((pkey = PEM_read_bio_PrivateKey(bio, NULL, ossl_pem_passwd_cb, ppass)))
-	goto out;
+        goto out;
     OSSL_BIO_reset(bio);
     if ((pkey = PEM_read_bio_PUBKEY(bio, NULL, NULL, NULL)))
-	goto out;
+        goto out;
     OSSL_BIO_reset(bio);
     if ((pkey = PEM_read_bio_Parameters(bio, NULL)))
-	goto out;
+        goto out;
 
   out:
     return pkey;
@@ -213,19 +212,17 @@ ossl_pkey_read_generic(BIO *bio, VALUE pass)
 
 /*
  *  call-seq:
- *     OpenSSL::PKey.read(string [, pwd ]) -> PKey
- *     OpenSSL::PKey.read(io [, pwd ]) -> PKey
+ *     OpenSSL::PKey.read(input [, pwd ]) -> PKey
+ *     OpenSSL::PKey.read(input) { pwd } -> PKey
  *
- * Reads a DER or PEM encoded string from _string_ or _io_ and returns an
- * instance of the appropriate PKey class.
+ * Reads a DER- or PEM-encoded private key, public key, or key parameters from
+ * _input_ and returns it as an OpenSSL::PKey::PKey or one of its subclasses.
  *
  * === Parameters
- * * _string_ is a DER- or PEM-encoded string containing an arbitrary private
- *   or public key.
- * * _io_ is an instance of IO containing a DER- or PEM-encoded
- *   arbitrary private or public key.
- * * _pwd_ is an optional password in case _string_ or _io_ is an encrypted
- *   PEM resource.
+ * * _input_ is a String or an IO object. If it is an IO object, its entire
+ *   content is read.
+ * * _pwd_ is the password for an encrypted private key. If neither _pwd_ nor
+ *   a block is provided, \OpenSSL may prompt for the password on the terminal.
  */
 static VALUE
 ossl_pkey_new_from_data(int argc, VALUE *argv, VALUE self)
@@ -239,14 +236,13 @@ ossl_pkey_new_from_data(int argc, VALUE *argv, VALUE self)
     pkey = ossl_pkey_read_generic(bio, ossl_pem_passwd_value(pass));
     BIO_free(bio);
     if (!pkey)
-	ossl_raise(ePKeyError, "Could not parse PKey");
+        ossl_raise(ePKeyError, "Could not parse PKey");
     return ossl_pkey_wrap(pkey);
 }
 
-static VALUE
-pkey_ctx_apply_options_i(RB_BLOCK_CALL_FUNC_ARGLIST(i, ctx_v))
+static int
+pkey_ctx_apply_options_i(VALUE key, VALUE value, VALUE ctx_v)
 {
-    VALUE key = rb_ary_entry(i, 0), value = rb_ary_entry(i, 1);
     EVP_PKEY_CTX *ctx = (EVP_PKEY_CTX *)ctx_v;
 
     if (SYMBOL_P(key))
@@ -256,7 +252,7 @@ pkey_ctx_apply_options_i(RB_BLOCK_CALL_FUNC_ARGLIST(i, ctx_v))
     if (EVP_PKEY_CTX_ctrl_str(ctx, StringValueCStr(key), StringValueCStr(value)) <= 0)
         ossl_raise(ePKeyError, "EVP_PKEY_CTX_ctrl_str(ctx, %+"PRIsVALUE", %+"PRIsVALUE")",
                    key, value);
-    return Qnil;
+    return ST_CONTINUE;
 }
 
 static VALUE
@@ -265,8 +261,7 @@ pkey_ctx_apply_options0(VALUE args_v)
     VALUE *args = (VALUE *)args_v;
     Check_Type(args[1], T_HASH);
 
-    rb_block_call(args[1], rb_intern("each"), 0, NULL,
-                  pkey_ctx_apply_options_i, args[0]);
+    rb_hash_foreach(args[1], pkey_ctx_apply_options_i, args[0]);
     return Qnil;
 }
 
@@ -283,6 +278,7 @@ pkey_ctx_apply_options(EVP_PKEY_CTX *ctx, VALUE options, int *state)
 struct pkey_blocking_generate_arg {
     EVP_PKEY_CTX *ctx;
     EVP_PKEY *pkey;
+    struct ossl_err_state es;
     int state;
     unsigned int yield: 1;
     unsigned int genparam: 1;
@@ -323,10 +319,15 @@ static int
 pkey_gen_cb(EVP_PKEY_CTX *ctx)
 {
     struct pkey_blocking_generate_arg *arg = EVP_PKEY_CTX_get_app_data(ctx);
+    struct ossl_err_state es;
     int state;
 
+    if (arg->state)
+        return 0;
     if (arg->yield) {
+        ossl_err_state_save(&es);
         rb_protect(pkey_gen_cb_yield, (VALUE)ctx, &state);
+        ossl_err_state_restore(&es);
         if (state) {
             arg->state = state;
             return 0;
@@ -334,7 +335,9 @@ pkey_gen_cb(EVP_PKEY_CTX *ctx)
     }
     if (arg->interrupted) {
         arg->interrupted = 0;
+        ossl_err_state_save(&es);
         state = (int)(VALUE)rb_thread_call_with_gvl(call_check_ints, NULL);
+        ossl_err_state_restore(&es);
         if (state) {
             arg->state = state;
             return 0;
@@ -354,12 +357,14 @@ static void *
 pkey_blocking_gen(void *ptr)
 {
     struct pkey_blocking_generate_arg *arg = ptr;
+    int ret;
 
-    if (arg->genparam && EVP_PKEY_paramgen(arg->ctx, &arg->pkey) <= 0)
-        return NULL;
-    if (!arg->genparam && EVP_PKEY_keygen(arg->ctx, &arg->pkey) <= 0)
-        return NULL;
-    return arg->pkey;
+    if (arg->genparam)
+        ret = EVP_PKEY_paramgen(arg->ctx, &arg->pkey);
+    else
+        ret = EVP_PKEY_keygen(arg->ctx, &arg->pkey);
+    ossl_err_state_save(&arg->es);
+    return (void *)(intptr_t)ret;
 }
 
 static VALUE
@@ -368,6 +373,7 @@ pkey_generate(int argc, VALUE *argv, VALUE self, int genparam)
     EVP_PKEY_CTX *ctx;
     VALUE alg, options;
     struct pkey_blocking_generate_arg gen_arg = { 0 };
+    void *ret;
     int state;
 
     rb_scan_args(argc, argv, "11", &alg, &options);
@@ -428,21 +434,24 @@ pkey_generate(int argc, VALUE *argv, VALUE self, int genparam)
     gen_arg.yield = rb_block_given_p();
     EVP_PKEY_CTX_set_app_data(ctx, &gen_arg);
     EVP_PKEY_CTX_set_cb(ctx, pkey_gen_cb);
-    if (gen_arg.yield)
-        pkey_blocking_gen(&gen_arg);
-    else
-        rb_thread_call_without_gvl(pkey_blocking_gen, &gen_arg,
-                                   pkey_blocking_gen_stop, &gen_arg);
-    EVP_PKEY_CTX_free(ctx);
-    if (!gen_arg.pkey) {
-        if (gen_arg.state) {
-            ossl_clear_error();
-            rb_jump_tag(gen_arg.state);
-        }
-        else {
-            ossl_raise(ePKeyError, genparam ? "EVP_PKEY_paramgen" : "EVP_PKEY_keygen");
-        }
+    if (gen_arg.yield) {
+        ret = pkey_blocking_gen(&gen_arg);
     }
+    else {
+        ret = ossl_nogvl(pkey_blocking_gen, &gen_arg, pkey_blocking_gen_stop,
+                         &gen_arg, &state);
+        if (state)
+            gen_arg.state = state;
+    }
+    ossl_err_state_restore(&gen_arg.es);
+    EVP_PKEY_CTX_free(ctx);
+    if (gen_arg.state) {
+        EVP_PKEY_free(gen_arg.pkey);
+        ossl_clear_error();
+        rb_jump_tag(gen_arg.state);
+    }
+    if ((int)(intptr_t)ret != 1)
+        ossl_raise(ePKeyError, genparam ? "EVP_PKEY_paramgen" : "EVP_PKEY_keygen");
 
     return ossl_pkey_wrap(gen_arg.pkey);
 }
@@ -516,34 +525,34 @@ ossl_pkey_check_public_key(const EVP_PKEY *pkey)
     const BIGNUM *n, *e, *pubkey;
 
     if (EVP_PKEY_missing_parameters(pkey))
-	ossl_raise(ePKeyError, "parameters missing");
+        ossl_raise(ePKeyError, "parameters missing");
 
     ptr = EVP_PKEY_get0(pkey);
     switch (EVP_PKEY_base_id(pkey)) {
       case EVP_PKEY_RSA:
-	RSA_get0_key(ptr, &n, &e, NULL);
-	if (n && e)
-	    return;
-	break;
+        RSA_get0_key(ptr, &n, &e, NULL);
+        if (n && e)
+            return;
+        break;
       case EVP_PKEY_DSA:
-	DSA_get0_key(ptr, &pubkey, NULL);
-	if (pubkey)
-	    return;
-	break;
+        DSA_get0_key(ptr, &pubkey, NULL);
+        if (pubkey)
+            return;
+        break;
       case EVP_PKEY_DH:
-	DH_get0_key(ptr, &pubkey, NULL);
-	if (pubkey)
-	    return;
-	break;
+        DH_get0_key(ptr, &pubkey, NULL);
+        if (pubkey)
+            return;
+        break;
 #if !defined(OPENSSL_NO_EC)
       case EVP_PKEY_EC:
-	if (EC_KEY_get0_public_key(ptr))
-	    return;
-	break;
+        if (EC_KEY_get0_public_key(ptr))
+            return;
+        break;
 #endif
       default:
-	/* unsupported type; assuming ok */
-	return;
+        /* unsupported type; assuming ok */
+        return;
     }
     ossl_raise(ePKeyError, "public key missing");
 #endif
@@ -601,16 +610,18 @@ ossl_pkey_alloc(VALUE klass)
 
 /*
  *  call-seq:
- *      PKeyClass.new -> self
+ *      PKey.new
  *
- * Because PKey is an abstract class, actually calling this method explicitly
- * will raise a NotImplementedError.
+ * OpenSSL::PKey::PKey cannot be instantiated directly.
+ *
+ * Use OpenSSL::PKey.read to load an existing key, or
+ * OpenSSL::PKey.generate_key to generate a new one.
  */
 static VALUE
 ossl_pkey_initialize(VALUE self)
 {
     if (rb_obj_is_instance_of(self, cPKey)) {
-	ossl_raise(rb_eTypeError, "OpenSSL::PKey::PKey can't be instantiated directly");
+        ossl_raise(rb_eTypeError, "OpenSSL::PKey::PKey can't be instantiated directly");
     }
     return self;
 }
@@ -622,10 +633,8 @@ ossl_pkey_initialize_copy(VALUE self, VALUE other)
 {
     EVP_PKEY *pkey, *pkey_other;
 
-    TypedData_Get_Struct(self, EVP_PKEY, &ossl_evp_pkey_type, pkey);
+    ossl_want_uninitialized(self, &ossl_evp_pkey_type);
     TypedData_Get_Struct(other, EVP_PKEY, &ossl_evp_pkey_type, pkey_other);
-    if (pkey)
-        rb_raise(rb_eTypeError, "pkey already initialized");
     if (pkey_other) {
         pkey = EVP_PKEY_dup(pkey_other);
         if (!pkey)
@@ -773,6 +782,96 @@ ossl_pkey_inspect(VALUE self)
     return str;
 }
 
+#ifdef HAVE_EVP_PKEY_GET_PARAMS
+/*
+ * call-seq:
+ *    pkey.get_param(key) -> String or OpenSSL::BN
+ *
+ * Gets a parameter from the key. This is a low-level interface to OpenSSL's
+ * EVP_PKEY_get_params() function, available in OpenSSL 3.0 or later.
+ *
+ * Check the relevant EVP_PKEY-* man page, or the documentation for the OpenSSL
+ * provider in use, for the supported parameter keys and their return types.
+ *
+ * See the man page EVP_PKEY_get_params(3) for details.
+ */
+static VALUE
+ossl_pkey_get_param(VALUE self, VALUE keyv)
+{
+    EVP_PKEY *pkey;
+    const OSSL_PARAM *gettable_params, *p;
+    OSSL_PARAM params[] = {
+        { NULL, 0, NULL, 0, OSSL_PARAM_UNMODIFIED },
+        OSSL_PARAM_END,
+    };
+    VALUE ret, tmp = 0;
+
+    GetPKey(self, pkey);
+    gettable_params = EVP_PKEY_gettable_params(pkey);
+    if (!gettable_params)
+        ossl_raise(ePKeyError, "EVP_PKEY_gettable_params");
+    p = OSSL_PARAM_locate_const(gettable_params, StringValueCStr(keyv));
+    if (!p)
+        ossl_raise(ePKeyError, "unrecognized OSSL_PARAM key: %"PRIsVALUE, keyv);
+
+    params[0].key = p->key;
+    params[0].data_type = p->data_type;
+    if (!EVP_PKEY_get_params(pkey, params))
+        ossl_raise(ePKeyError, "EVP_PKEY_get_params");
+    if (!OSSL_PARAM_modified(&params[0]))
+        ossl_raise(ePKeyError, "OSSL_PARAM_modified");
+
+    switch (p->data_type) {
+      case OSSL_PARAM_INTEGER:
+      case OSSL_PARAM_UNSIGNED_INTEGER:
+        ret = ossl_bn_new(BN_value_one());
+        params[0].data_size =
+            params[0].return_size > 0 ? params[0].return_size : 1;
+        params[0].data = ALLOCV(tmp, params[0].data_size);
+        break;
+      case OSSL_PARAM_UTF8_STRING:
+      case OSSL_PARAM_OCTET_STRING:
+        ret = rb_str_new(NULL, params[0].return_size);
+        if (p->data_type == OSSL_PARAM_UTF8_STRING)
+            rb_enc_associate_index(ret, rb_utf8_encindex());
+        params[0].data_size = params[0].return_size;
+        params[0].data = RSTRING_PTR(ret);
+        break;
+      default:
+        /*
+         * As of OpenSSL 4.0, the following data types are defined, but are
+         * not actually used in EVP_PKEY_gettable_params(). So leave them
+         * unimplemented for now:
+         *   - OSSL_PARAM_REAL (double)
+         *   - OSSL_PARAM_UTF8_PTR (C string)
+         *   - OSSL_PARAM_OCTET_PTR (arbitrary pointer?)
+         */
+        ossl_raise(ePKeyError, "unsupported OSSL_PARAM data type %d for key %s",
+                   p->data_type, p->key);
+    }
+    if (!EVP_PKEY_get_params(pkey, params))
+        ossl_raise(ePKeyError, "EVP_PKEY_get_params");
+
+    switch (p->data_type) {
+      case OSSL_PARAM_INTEGER:
+      case OSSL_PARAM_UNSIGNED_INTEGER: {
+        BIGNUM *bn = GetBNPtr(ret);
+        if (!OSSL_PARAM_get_BN(&params[0], &bn))
+            ossl_raise(eOSSLError, "OSSL_PARAM_get_BN");
+        break;
+      }
+      case OSSL_PARAM_UTF8_STRING:
+      case OSSL_PARAM_OCTET_STRING:
+        rb_str_set_len(ret, params[0].return_size);
+        break;
+    }
+    ALLOCV_END(tmp);
+    return ret;
+}
+#else
+#define ossl_pkey_get_param rb_f_notimplement
+#endif
+
 /*
  * call-seq:
  *    pkey.to_text -> string
@@ -822,25 +921,25 @@ ossl_pkey_export_traditional(int argc, VALUE *argv, VALUE self, int to_der)
     rb_scan_args(argc, argv, "02", &cipher, &pass);
     if (!NIL_P(cipher)) {
         enc = ossl_evp_cipher_fetch(cipher, &cipher_holder);
-	pass = ossl_pem_passwd_value(pass);
+        pass = ossl_pem_passwd_value(pass);
     }
 
     bio = BIO_new(BIO_s_mem());
     if (!bio)
-	ossl_raise(ePKeyError, "BIO_new");
+        ossl_raise(ePKeyError, "BIO_new");
     if (to_der) {
-	if (!i2d_PrivateKey_bio(bio, pkey)) {
-	    BIO_free(bio);
-	    ossl_raise(ePKeyError, "i2d_PrivateKey_bio");
-	}
+        if (!i2d_PrivateKey_bio(bio, pkey)) {
+            BIO_free(bio);
+            ossl_raise(ePKeyError, "i2d_PrivateKey_bio");
+        }
     }
     else {
-	if (!PEM_write_bio_PrivateKey_traditional(bio, pkey, enc, NULL, 0,
-						  ossl_pem_passwd_cb,
-						  (void *)pass)) {
-	    BIO_free(bio);
-	    ossl_raise(ePKeyError, "PEM_write_bio_PrivateKey_traditional");
-	}
+        if (!PEM_write_bio_PrivateKey_traditional(bio, pkey, enc, NULL, 0,
+                                                  ossl_pem_passwd_cb,
+                                                  (void *)pass)) {
+            BIO_free(bio);
+            ossl_raise(ePKeyError, "PEM_write_bio_PrivateKey_traditional");
+        }
     }
     return ossl_membio2str(bio);
 }
@@ -856,30 +955,30 @@ do_pkcs8_export(int argc, VALUE *argv, VALUE self, int to_der)
     GetPKey(self, pkey);
     rb_scan_args(argc, argv, "02", &cipher, &pass);
     if (argc > 0) {
-	/*
-	 * TODO: EncryptedPrivateKeyInfo actually has more options.
-	 * Should they be exposed?
-	 */
+        /*
+         * TODO: EncryptedPrivateKeyInfo actually has more options.
+         * Should they be exposed?
+         */
         enc = ossl_evp_cipher_fetch(cipher, &cipher_holder);
-	pass = ossl_pem_passwd_value(pass);
+        pass = ossl_pem_passwd_value(pass);
     }
 
     bio = BIO_new(BIO_s_mem());
     if (!bio)
-	ossl_raise(ePKeyError, "BIO_new");
+        ossl_raise(ePKeyError, "BIO_new");
     if (to_der) {
-	if (!i2d_PKCS8PrivateKey_bio(bio, pkey, enc, NULL, 0,
-				     ossl_pem_passwd_cb, (void *)pass)) {
-	    BIO_free(bio);
-	    ossl_raise(ePKeyError, "i2d_PKCS8PrivateKey_bio");
-	}
+        if (!i2d_PKCS8PrivateKey_bio(bio, pkey, enc, NULL, 0,
+                                     ossl_pem_passwd_cb, (void *)pass)) {
+            BIO_free(bio);
+            ossl_raise(ePKeyError, "i2d_PKCS8PrivateKey_bio");
+        }
     }
     else {
-	if (!PEM_write_bio_PKCS8PrivateKey(bio, pkey, enc, NULL, 0,
-					   ossl_pem_passwd_cb, (void *)pass)) {
-	    BIO_free(bio);
-	    ossl_raise(ePKeyError, "PEM_write_bio_PKCS8PrivateKey");
-	}
+        if (!PEM_write_bio_PKCS8PrivateKey(bio, pkey, enc, NULL, 0,
+                                           ossl_pem_passwd_cb, (void *)pass)) {
+            BIO_free(bio);
+            ossl_raise(ePKeyError, "PEM_write_bio_PKCS8PrivateKey");
+        }
     }
     return ossl_membio2str(bio);
 }
@@ -963,18 +1062,18 @@ ossl_pkey_export_spki(VALUE self, int to_der)
     ossl_pkey_check_public_key(pkey);
     bio = BIO_new(BIO_s_mem());
     if (!bio)
-	ossl_raise(ePKeyError, "BIO_new");
+        ossl_raise(ePKeyError, "BIO_new");
     if (to_der) {
-	if (!i2d_PUBKEY_bio(bio, pkey)) {
-	    BIO_free(bio);
-	    ossl_raise(ePKeyError, "i2d_PUBKEY_bio");
-	}
+        if (!i2d_PUBKEY_bio(bio, pkey)) {
+            BIO_free(bio);
+            ossl_raise(ePKeyError, "i2d_PUBKEY_bio");
+        }
     }
     else {
-	if (!PEM_write_bio_PUBKEY(bio, pkey)) {
-	    BIO_free(bio);
-	    ossl_raise(ePKeyError, "PEM_write_bio_PUBKEY");
-	}
+        if (!PEM_write_bio_PUBKEY(bio, pkey)) {
+            BIO_free(bio);
+            ossl_raise(ePKeyError, "PEM_write_bio_PUBKEY");
+        }
     }
     return ossl_membio2str(bio);
 }
@@ -1044,9 +1143,9 @@ ossl_pkey_raw_public_key(VALUE self)
  *
  * == Example
  *   x509 = OpenSSL::X509::Certificate.new(pem_encoded_certificate)
- *   rsa_key = OpenSSL::PKey::RSA.new(pem_encoded_private_key)
+ *   privkey = OpenSSL::PKey.read(pem_encoded_private_key)
  *
- *   rsa_key.compare?(x509.public_key) => true | false
+ *   privkey.compare?(x509.public_key) #=> true or false
  */
 static VALUE
 ossl_pkey_compare(VALUE self, VALUE other)
@@ -1104,7 +1203,7 @@ ossl_pkey_compare(VALUE self, VALUE other)
  *   signature = pkey.sign("SHA256", data, signopts)
  *
  *   # Creates a copy of the RSA key pkey, but without the private components
- *   pub_key = pkey.public_key
+ *   pub_key = OpenSSL::PKey.read(pkey.public_to_der)
  *   puts pub_key.verify("SHA256", signature, data, signopts) # => true
  */
 static VALUE
@@ -1143,11 +1242,11 @@ ossl_pkey_sign(int argc, VALUE *argv, VALUE self)
         EVP_MD_CTX_free(ctx);
         ossl_raise(ePKeyError, "EVP_DigestSign");
     }
-    if (siglen > LONG_MAX) {
+    if (siglen > RB_LEN_MAX) {
         EVP_MD_CTX_free(ctx);
         rb_raise(ePKeyError, "signature would be too large");
     }
-    sig = ossl_str_new(NULL, (long)siglen, &state);
+    sig = ossl_str_new(NULL, (rb_len_t)siglen, &state);
     if (state) {
         EVP_MD_CTX_free(ctx);
         rb_jump_tag(state);
@@ -1262,7 +1361,7 @@ ossl_pkey_verify(int argc, VALUE *argv, VALUE self)
  *   signature = pkey.sign_raw("SHA256", hash, signopts)
  *
  *   # Creates a copy of the RSA key pkey, but without the private components
- *   pub_key = pkey.public_key
+ *   pub_key = OpenSSL::PKey.read(pkey.public_to_der)
  *   puts pub_key.verify_raw("SHA256", signature, hash, signopts) # => true
  */
 static VALUE
@@ -1304,11 +1403,11 @@ ossl_pkey_sign_raw(int argc, VALUE *argv, VALUE self)
         EVP_PKEY_CTX_free(ctx);
         ossl_raise(ePKeyError, "EVP_PKEY_sign");
     }
-    if (outlen > LONG_MAX) {
+    if (outlen > RB_LEN_MAX) {
         EVP_PKEY_CTX_free(ctx);
         rb_raise(ePKeyError, "signature would be too large");
     }
-    sig = ossl_str_new(NULL, (long)outlen, &state);
+    sig = ossl_str_new(NULL, (rb_len_t)outlen, &state);
     if (state) {
         EVP_PKEY_CTX_free(ctx);
         rb_jump_tag(state);
@@ -1445,7 +1544,7 @@ ossl_pkey_verify_recover(int argc, VALUE *argv, VALUE self)
         EVP_PKEY_CTX_free(ctx);
         ossl_raise(ePKeyError, "EVP_PKEY_verify_recover");
     }
-    out = ossl_str_new(NULL, (long)outlen, &state);
+    out = ossl_str_new(NULL, (rb_len_t)outlen, &state);
     if (state) {
         EVP_PKEY_CTX_free(ctx);
         rb_jump_tag(state);
@@ -1496,9 +1595,11 @@ ossl_pkey_derive(int argc, VALUE *argv, VALUE self)
         EVP_PKEY_CTX_free(ctx);
         ossl_raise(ePKeyError, "EVP_PKEY_derive");
     }
-    if (keylen > LONG_MAX)
+    if (keylen > RB_LEN_MAX) {
+        EVP_PKEY_CTX_free(ctx);
         rb_raise(ePKeyError, "derived key would be too large");
-    str = ossl_str_new(NULL, (long)keylen, &state);
+    }
+    str = ossl_str_new(NULL, (rb_len_t)keylen, &state);
     if (state) {
         EVP_PKEY_CTX_free(ctx);
         rb_jump_tag(state);
@@ -1511,6 +1612,122 @@ ossl_pkey_derive(int argc, VALUE *argv, VALUE self)
     rb_str_set_len(str, keylen);
     return str;
 }
+
+#ifdef HAVE_EVP_PKEY_ENCAPSULATE_INIT
+/*
+ * call-seq:
+ *    pkey.encapsulate -> [ciphertext, shared_secret]
+ *
+ * Performs a key encapsulation operation using the public components of
+ * _pkey_.
+ *
+ * See also the man page EVP_PKEY_encapsulate(3).
+ */
+static VALUE
+ossl_pkey_encapsulate(VALUE self)
+{
+    EVP_PKEY *pkey;
+    EVP_PKEY_CTX *ctx;
+    VALUE ciphertext, shared_secret;
+    size_t ciphertextlen, shared_secretlen;
+    int state;
+
+    GetPKey(self, pkey);
+    ctx = EVP_PKEY_CTX_new(pkey, /* engine */NULL);
+    if (!ctx)
+        ossl_raise(ePKeyError, "EVP_PKEY_CTX_new");
+    if (EVP_PKEY_encapsulate_init(ctx, NULL) <= 0) {
+        EVP_PKEY_CTX_free(ctx);
+        ossl_raise(ePKeyError, "EVP_PKEY_encapsulate_init");
+    }
+    if (EVP_PKEY_encapsulate(ctx, NULL, &ciphertextlen, NULL, &shared_secretlen) <= 0) {
+        EVP_PKEY_CTX_free(ctx);
+        ossl_raise(ePKeyError, "EVP_PKEY_encapsulate");
+    }
+    if (ciphertextlen > RB_LEN_MAX || shared_secretlen > RB_LEN_MAX) {
+        EVP_PKEY_CTX_free(ctx);
+        rb_raise(ePKeyError, "encapsulated data would be too large");
+    }
+    ciphertext = ossl_str_new(NULL, (rb_len_t)ciphertextlen, &state);
+    if (state) {
+        EVP_PKEY_CTX_free(ctx);
+        rb_jump_tag(state);
+    }
+    shared_secret = ossl_str_new(NULL, (rb_len_t)shared_secretlen, &state);
+    if (state) {
+        EVP_PKEY_CTX_free(ctx);
+        rb_jump_tag(state);
+    }
+    if (EVP_PKEY_encapsulate(ctx,
+                             (unsigned char *)RSTRING_PTR(ciphertext),
+                             &ciphertextlen,
+                             (unsigned char *)RSTRING_PTR(shared_secret),
+                             &shared_secretlen) <= 0) {
+        EVP_PKEY_CTX_free(ctx);
+        ossl_raise(ePKeyError, "EVP_PKEY_encapsulate");
+    }
+    EVP_PKEY_CTX_free(ctx);
+    rb_str_set_len(ciphertext, ciphertextlen);
+    rb_str_set_len(shared_secret, shared_secretlen);
+    return rb_assoc_new(ciphertext, shared_secret);
+}
+
+/*
+ * call-seq:
+ *    pkey.decapsulate(ciphertext) -> shared_secret
+ *
+ * Performs a key decapsulation operation using the private components of
+ * _pkey_.
+ *
+ * See also the man page EVP_PKEY_decapsulate(3).
+ */
+static VALUE
+ossl_pkey_decapsulate(VALUE self, VALUE ciphertext)
+{
+    EVP_PKEY *pkey;
+    EVP_PKEY_CTX *ctx;
+    VALUE shared_secret;
+    size_t shared_secretlen;
+    int state;
+
+    GetPKey(self, pkey);
+    StringValue(ciphertext);
+
+    ctx = EVP_PKEY_CTX_new(pkey, /* engine */NULL);
+    if (!ctx)
+        ossl_raise(ePKeyError, "EVP_PKEY_CTX_new");
+    if (EVP_PKEY_decapsulate_init(ctx, NULL) <= 0) {
+        EVP_PKEY_CTX_free(ctx);
+        ossl_raise(ePKeyError, "EVP_PKEY_decapsulate_init");
+    }
+    if (EVP_PKEY_decapsulate(ctx, NULL, &shared_secretlen,
+                             (unsigned char *)RSTRING_PTR(ciphertext),
+                             RSTRING_LEN(ciphertext)) <= 0) {
+        EVP_PKEY_CTX_free(ctx);
+        ossl_raise(ePKeyError, "EVP_PKEY_decapsulate");
+    }
+    if (shared_secretlen > RB_LEN_MAX) {
+        EVP_PKEY_CTX_free(ctx);
+        rb_raise(ePKeyError, "decapsulated data would be too large");
+    }
+    shared_secret = ossl_str_new(NULL, (rb_len_t)shared_secretlen, &state);
+    if (state) {
+        EVP_PKEY_CTX_free(ctx);
+        rb_jump_tag(state);
+    }
+    if (EVP_PKEY_decapsulate(ctx,
+                             (unsigned char *)RSTRING_PTR(shared_secret),
+                             &shared_secretlen,
+                             (unsigned char *)RSTRING_PTR(ciphertext),
+                             RSTRING_LEN(ciphertext)) <= 0) {
+        EVP_PKEY_CTX_free(ctx);
+        ossl_raise(ePKeyError, "EVP_PKEY_decapsulate");
+    }
+    EVP_PKEY_CTX_free(ctx);
+    rb_str_set_len(shared_secret, shared_secretlen);
+    return shared_secret;
+}
+#endif
 
 /*
  * call-seq:
@@ -1568,11 +1785,11 @@ ossl_pkey_encrypt(int argc, VALUE *argv, VALUE self)
         EVP_PKEY_CTX_free(ctx);
         ossl_raise(ePKeyError, "EVP_PKEY_encrypt");
     }
-    if (outlen > LONG_MAX) {
+    if (outlen > RB_LEN_MAX) {
         EVP_PKEY_CTX_free(ctx);
         rb_raise(ePKeyError, "encrypted data would be too large");
     }
-    str = ossl_str_new(NULL, (long)outlen, &state);
+    str = ossl_str_new(NULL, (rb_len_t)outlen, &state);
     if (state) {
         EVP_PKEY_CTX_free(ctx);
         rb_jump_tag(state);
@@ -1631,11 +1848,11 @@ ossl_pkey_decrypt(int argc, VALUE *argv, VALUE self)
         EVP_PKEY_CTX_free(ctx);
         ossl_raise(ePKeyError, "EVP_PKEY_decrypt");
     }
-    if (outlen > LONG_MAX) {
+    if (outlen > RB_LEN_MAX) {
         EVP_PKEY_CTX_free(ctx);
         rb_raise(ePKeyError, "decrypted data would be too large");
     }
-    str = ossl_str_new(NULL, (long)outlen, &state);
+    str = ossl_str_new(NULL, (rb_len_t)outlen, &state);
     if (state) {
         EVP_PKEY_CTX_free(ctx);
         rb_jump_tag(state);
@@ -1658,11 +1875,6 @@ void
 Init_ossl_pkey(void)
 {
 #undef rb_intern
-#if 0
-    mOSSL = rb_define_module("OpenSSL");
-    eOSSLError = rb_define_class_under(mOSSL, "OpenSSLError", rb_eStandardError);
-#endif
-
     /* Document-module: OpenSSL::PKey
      *
      * == Asymmetric Public Key Algorithms
@@ -1691,14 +1903,10 @@ Init_ossl_pkey(void)
      * previously computed. The signature is valid if and only if the
      * decrypted signature is equal to this message digest.
      *
-     * The PKey module offers support for three popular public/private key
-     * algorithms:
-     * * RSA (OpenSSL::PKey::RSA)
-     * * DSA (OpenSSL::PKey::DSA)
-     * * Elliptic Curve Cryptography (OpenSSL::PKey::EC)
-     * Each of these implementations is in fact a sub-class of the abstract
-     * PKey class which offers the interface for supporting digital signatures
-     * in the form of PKey#sign and PKey#verify.
+     * All keys are represented by OpenSSL::PKey::PKey, which provides the
+     * operations common to all algorithms, such as PKey#sign and PKey#verify
+     * for digital signatures. Some algorithms have a subclass that provides
+     * algorithm-specific methods. See OpenSSL::PKey::PKey for the list.
      *
      * == Diffie-Hellman Key Exchange
      *
@@ -1718,7 +1926,7 @@ Init_ossl_pkey(void)
 
     /* Document-class: OpenSSL::PKey::PKeyError
      *
-     * Raised when errors occur during PKey#sign or PKey#verify.
+     * Raised when a PKey operation fails.
      *
      * Before version 4.0.0, OpenSSL::PKey::PKeyError had the following
      * subclasses. These subclasses have been removed and the constants are
@@ -1733,12 +1941,19 @@ Init_ossl_pkey(void)
 
     /* Document-class: OpenSSL::PKey::PKey
      *
-     * An abstract class that bundles signature creation (PKey#sign) and
-     * validation (PKey#verify) that is common to all implementations except
-     * OpenSSL::PKey::DH
-     * * OpenSSL::PKey::RSA
+     * Represents a private key, a public key, or key parameters of a public
+     * key algorithm.
+     *
+     * Keys of the following algorithms are instances of the corresponding
+     * subclass, which provides algorithm-specific methods:
+     *
+     * * OpenSSL::PKey::DH
      * * OpenSSL::PKey::DSA
      * * OpenSSL::PKey::EC
+     * * OpenSSL::PKey::RSA
+     *
+     * Keys of other algorithms, such as Ed25519 or ML-KEM, are direct
+     * instances of OpenSSL::PKey::PKey.
      */
     cPKey = rb_define_class_under(mPKey, "PKey", rb_cObject);
 
@@ -1757,6 +1972,7 @@ Init_ossl_pkey(void)
 #endif
     rb_define_method(cPKey, "oid", ossl_pkey_oid, 0);
     rb_define_method(cPKey, "inspect", ossl_pkey_inspect, 0);
+    rb_define_method(cPKey, "get_param", ossl_pkey_get_param, 1);
     rb_define_method(cPKey, "to_text", ossl_pkey_to_text, 0);
     rb_define_method(cPKey, "private_to_der", ossl_pkey_private_to_der, -1);
     rb_define_method(cPKey, "private_to_pem", ossl_pkey_private_to_pem, -1);
@@ -1772,6 +1988,10 @@ Init_ossl_pkey(void)
     rb_define_method(cPKey, "verify_raw", ossl_pkey_verify_raw, -1);
     rb_define_method(cPKey, "verify_recover", ossl_pkey_verify_recover, -1);
     rb_define_method(cPKey, "derive", ossl_pkey_derive, -1);
+#ifdef HAVE_EVP_PKEY_ENCAPSULATE_INIT
+    rb_define_method(cPKey, "encapsulate", ossl_pkey_encapsulate, 0);
+    rb_define_method(cPKey, "decapsulate", ossl_pkey_decapsulate, 1);
+#endif
     rb_define_method(cPKey, "encrypt", ossl_pkey_encrypt, -1);
     rb_define_method(cPKey, "decrypt", ossl_pkey_decrypt, -1);
 

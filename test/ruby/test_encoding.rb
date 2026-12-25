@@ -116,6 +116,23 @@ class TestEncoding < Test::Unit::TestCase
     end;
   end
 
+  def test_autoload_does_not_swallow_errors
+    assert_separately([], "#{<<~"begin;"}\n#{<<~'end;'}")
+    bug21967 = '[Bug #21967]'
+    begin;
+      [Interrupt, RuntimeError].each do |error|
+        path = Object.new
+        path.define_singleton_method(:to_path) do
+          $LOAD_PATH.delete(self)
+          raise error
+        end
+        $LOAD_PATH.unshift(path)
+        assert_raise(error, bug21967) { Encoding.find("EUC-KR") }
+      end
+      assert_equal("EUC-KR", Encoding.find("EUC-KR").name)
+    end;
+  end
+
   def test_nonascii_library_path
     assert_separately([], "#{<<~"begin;"}\n#{<<~'end;'}".force_encoding("US-ASCII"))
     begin;
@@ -138,7 +155,7 @@ class TestEncoding < Test::Unit::TestCase
   end
 
   def test_ractor_lazy_load_encoding_concurrently
-    assert_ractor("#{<<~"begin;"}\n#{<<~'end;'}")
+    assert_ractor("#{<<~"begin;"}\n#{<<~'end;'}", timeout: 60)
     begin;
       rs = []
       autoload_encodings = Encoding.list.select { |e| e.inspect.include?("(autoload)") }.freeze
@@ -154,7 +171,7 @@ class TestEncoding < Test::Unit::TestCase
         r, _obj = Ractor.select(*rs)
         rs.delete(r)
       end
-      assert rs.empty?
+      assert_empty rs
     end;
   end
 
@@ -173,7 +190,7 @@ class TestEncoding < Test::Unit::TestCase
       r, _obj = Ractor.select(*rs)
       rs.delete(r)
     end
-    assert rs.empty?
+    assert_empty rs
     end;
   end
 end

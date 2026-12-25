@@ -224,17 +224,21 @@ p Foo::Bar
     Kernel.module_eval do
       alias old_require require
     end
-    Ruby::Box.module_eval do
-      alias old_require require
+    if defined?(Ruby::Box)
+      Ruby::Box.module_eval do
+        alias old_require require
+      end
     end
     called_with = []
     Kernel.send :define_method, :require do |path|
       called_with << path
       old_require path
     end
-    Ruby::Box.send :define_method, :require do |path|
-      called_with << path
-      old_require path
+    if defined?(Ruby::Box)
+      Ruby::Box.send :define_method, :require do |path|
+        called_with << path
+        old_require path
+      end
     end
     yield called_with
   ensure
@@ -243,10 +247,12 @@ p Foo::Bar
       alias require old_require
       undef old_require
     end
-    Ruby::Box.module_eval do
-      undef require
-      alias require old_require
-      undef old_require
+    if defined?(Ruby::Box)
+      Ruby::Box.module_eval do
+        undef require
+        alias require old_require
+        undef old_require
+      end
     end
   end
 
@@ -420,7 +426,7 @@ p Foo::Bar
         end
       }
     end
-  end if Process.respond_to?(:fork)
+  end if Process.respond_to?(:fork) && ENV["RUBYCI_OPENBSD"] != "1"
 
   def test_autoload_same_file
     Dir.mktmpdir('autoload') do |tmpdir|
@@ -574,7 +580,7 @@ p Foo::Bar
       autoload_path = File.join(tmpdir, "autoload_parallel_race.rb")
       File.write(autoload_path, 'module Foo; end; module Bar; end')
 
-      assert_separately([], <<-RUBY, timeout: 100)
+      assert_ruby_status([], <<-RUBY, timeout: 100)
         autoload_path = #{File.realpath(autoload_path).inspect}
 
         # This should work with no errors or failures.
@@ -598,6 +604,33 @@ p Foo::Bar
     end
   end
 
+  def test_autoload_while_checking_another_autoload
+    Dir.mktmpdir('autoload') do |tmpdir|
+      File.write(File.join(tmpdir, "autoload_a.rb"), "AutoloadA = :a")
+      File.write(File.join(tmpdir, "autoload_b.rb"), "AutoloadB = :b")
+
+      assert_separately(%W[-I #{tmpdir}], <<-RUBY)
+        autoload :AutoloadA, "autoload_a"
+        autoload :AutoloadB, "autoload_b"
+
+        # to_str is called while the autoload of AutoloadA is checked
+        $done = false
+        entry = Object.new
+        def entry.to_str
+          unless $done
+            $done = true
+            $b = AutoloadB
+          end
+          "dummy"
+        end
+        $LOADED_FEATURES << entry
+
+        assert_equal(:a, AutoloadA)
+        assert_equal(:b, $b)
+      RUBY
+    end
+  end
+
   def test_autoload_parent_namespace
     Dir.mktmpdir('autoload') do |tmpdir|
       autoload_path = File.join(tmpdir, "some_const.rb")
@@ -614,9 +647,138 @@ p Foo::Bar
     end
   end
 
+  def test_autoload_relative_toplevel
+    Dir.mktmpdir('autoload_relative') do |tmpdir|
+      main_file = File.join(tmpdir, 'main.rb')
+      module_file = File.join(tmpdir, 'test_module.rb')
+
+      File.write(module_file, <<-RUBY)
+        module AutoloadRelativeTest
+          VERSION = '1.0'
+        end
+      RUBY
+
+      File.write(main_file, <<-RUBY)
+        autoload_relative :AutoloadRelativeTest, 'test_module.rb'
+        puts AutoloadRelativeTest::VERSION
+      RUBY
+
+      assert_in_out_err([main_file], '', ['1.0'], [])
+    end
+  end
+
+  def test_autoload_relative_module_level
+    Dir.mktmpdir('autoload_relative') do |tmpdir|
+      main_file = File.join(tmpdir, 'main_mod.rb')
+      module_file = File.join(tmpdir, 'nested_module.rb')
+
+      File.write(module_file, <<-RUBY)
+        module Container
+          module NestedModule
+            MSG = 'loaded'
+          end
+        end
+      RUBY
+
+      File.write(main_file, <<-RUBY)
+        module Container
+          autoload_relative :NestedModule, 'nested_module.rb'
+        end
+        puts Container::NestedModule::MSG
+      RUBY
+
+      assert_in_out_err([main_file], '', ['loaded'], [])
+    end
+  end
+
+  def test_autoload_relative_query
+    Dir.mktmpdir('autoload_relative') do |tmpdir|
+      main_file = File.join(tmpdir, 'query_test.rb')
+      module_file = File.join(tmpdir, 'query_module.rb')
+
+      File.write(module_file, 'module QueryModule; end')
+
+      File.write(main_file, <<-RUBY)
+        autoload_relative :QueryModule, 'query_module.rb'
+        path = autoload?(:QueryModule)
+        # Use realpath for comparison to handle symlinks (e.g., /var -> /private/var on macOS)
+        real_tmpdir = File.realpath('#{tmpdir}')
+        puts path.start_with?(real_tmpdir) && path.end_with?('query_module.rb')
+      RUBY
+
+      assert_in_out_err([main_file], '', ['true'], [])
+    end
+  end
+
+  def test_autoload_relative_nested_directory
+    Dir.mktmpdir('autoload_relative') do |tmpdir|
+      nested_dir = File.join(tmpdir, 'nested')
+      Dir.mkdir(nested_dir)
+
+      main_file = File.join(tmpdir, 'nested_test.rb')
+      module_file = File.join(nested_dir, 'deep_module.rb')
+
+      File.write(module_file, 'module DeepModule; VALUE = 42; end')
+
+      File.write(main_file, <<-RUBY)
+        autoload_relative :DeepModule, 'nested/deep_module.rb'
+        puts DeepModule::VALUE
+      RUBY
+
+      assert_in_out_err([main_file], '', ['42'], [])
+    end
+  end
+
+  def test_autoload_relative_no_basepath
+    # Test that autoload_relative raises an error when called from eval without file context
+    assert_raise(LoadError) do
+      eval('autoload_relative :TestConst, "test.rb"')
+    end
+  end
+
+  def test_autoload_removed_during_loaded_features_check
+    assert_separately([], <<~'RUBY')
+      m = Module.new
+      m.autoload(:A, "/nonexistent_autoload_uaf_test.rb")
+      removed = false
+      evil = Object.new
+      evil.define_singleton_method(:to_str) do
+        unless removed
+          removed = true
+          m.send(:remove_const, :A)
+        end
+        "/unrelated_feature.rb"
+      end
+      $LOADED_FEATURES << evil
+      assert_raise(NameError) { m::A }
+
+      # Re-registering a different autoload during #to_str must not load the removed one.
+      m2 = Module.new
+      m2.autoload(:B, "/nonexistent_old_autoload_target.rb")
+      swapped = false
+      evil2 = Object.new
+      evil2.define_singleton_method(:to_str) do
+        unless swapped
+          swapped = true
+          m2.send(:remove_const, :B)
+          m2.autoload(:B, "/nonexistent_new_autoload_target.rb")
+        end
+        "/unrelated_feature2.rb"
+      end
+      $LOADED_FEATURES << evil2
+      assert_raise(NameError) { m2::B }
+      err = assert_raise(LoadError) { m2::B }
+      assert_include(err.message, "/nonexistent_new_autoload_target.rb")
+    RUBY
+  end
+
   private
 
   def assert_separately(*args, **kwargs)
-    super(*args, **{ timeout: 60 }.merge(kwargs))
+    super(*args, timeout: 60, **kwargs)
+  end
+
+  def assert_ruby_status(*args, **kwargs)
+    super(*args, timeout: 60, **kwargs)
   end
 end

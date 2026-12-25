@@ -224,6 +224,8 @@ class TestKeywordArguments < Test::Unit::TestCase
     assert_equal([[], {}], skws(*nil, **nil))
 
     assert_equal({}, {**nil})
+    assert_equal({}, {**nil, **nil})
+    assert_equal({}, {**nil, **nil, **nil})
     assert_equal({a: 1}, {a: 1, **nil})
     assert_equal({a: 1}, {**nil, a: 1})
   end
@@ -497,6 +499,7 @@ class TestKeywordArguments < Test::Unit::TestCase
     def self.yo(*a, **kw) = kw
     assert_equal_not_same kw, yo(**kw)
     assert_equal_not_same kw, yo(**kw, **kw)
+    assert_equal_not_same kw, yo(**kw, **kw, **kw, **kw)
 
     singleton_class.send(:remove_method, :yo)
     def self.yo(opts) = opts
@@ -615,7 +618,7 @@ class TestKeywordArguments < Test::Unit::TestCase
     sc = Class.new
     c = sc.new
     def c.m(*args, **kw)
-      super(*args, **kw)
+      super
     end
     sc.class_eval do
       def m(*args)
@@ -4187,8 +4190,44 @@ class TestKeywordArguments < Test::Unit::TestCase
       end
     end
 
-    assert_raise_with_message(TypeError, /expected Hash/, bug13015) do
+    assert_raise_with_message(TypeError, /no implicit conversion of Array into Hash/, bug13015) do
       klass.new(d: 4)
+    end
+  end
+
+  def test_kwrest_overwritten_zsuper_with_keyword
+    bug22527 = '[Bug #22527]'
+
+    base = Class.new do
+      def m(*a, **k) = k
+    end
+
+    klass = Class.new(base) do
+      def m(k: 1, **r)
+        r = yield
+        super
+      end
+    end
+
+    obj = klass.new
+    assert_equal({k: 1}, obj.m { nil }, bug22527)
+    assert_equal({k: 1}, obj.m { nil }, bug22527)
+
+    assert_equal({a: 2, k: 1}, obj.m { {a: 2}.freeze })
+    assert_equal({k: 1}, obj.m { {k: 2} })
+
+    result = obj.m { Class.new(Hash)[a: 2].tap { _1.default = 5 } }
+    assert_instance_of(Hash, result)
+    assert_nil(result.default)
+
+    shared = {a: 2}
+    to_hash = Object.new
+    to_hash.define_singleton_method(:to_hash) { shared }
+    assert_equal({a: 2, k: 1}, obj.m { to_hash })
+    assert_equal({a: 2}, shared)
+
+    assert_raise_with_message(TypeError, /no implicit conversion of Integer into Hash/) do
+      obj.m { 1 }
     end
   end
 
@@ -4268,6 +4307,78 @@ class TestKeywordArguments < Test::Unit::TestCase
     assert_equal(:ok, many_kwargs(d7: :ok)[i], "#{i}: d7"); i+=1
 
     assert_equal(:ok, many_kwargs(e0: :ok)[i], "#{i}: e0"); i+=1
+  end
+
+  def test_many_kwargs_with_integer_refinement
+    assert_separately([], <<~'RUBY')
+      module Ref
+        refine Integer do
+          def ==(other) super; end
+        end
+      end
+
+      # 257 indices guarantee a collision in the 8-bit hint of a small Hash.
+      # Keep both indices above the keyword bitmask limit.
+      indices = (32...289).to_a
+      a, b = indices.combination(2).find { |x, y| (x.hash & 0xff) == (y.hash & 0xff) }
+      expected = (0...289).to_a
+      expected[a] = {}
+      expected[b] = {}
+      params = expected.each_with_index.map { |value, i| "k#{i}: #{value.inspect}" }
+      eval "def victim(#{params.join(', ')}) [#{expected.each_index.map { |i| "k#{i}" }.join(', ')}]; end"
+
+      assert_equal(expected, victim, '[Bug #22335]')
+      assert_equal(expected, victim(k0: 0), '[Bug #22335]')
+      kwargs = {k0: 0}
+      assert_equal(expected, victim(**kwargs), '[Bug #22335]')
+    RUBY
+  end
+
+  def test_many_kwargs_with_gc_while_tracking_unspecified
+    assert_separately([], <<~'RUBY', timeout: 60)
+      # k32 has a non-static default and is past the keyword bitmask limit,
+      # so leaving it unspecified allocates a set during argument setup.
+      params = (0...32).map { |i| "k#{i}: nil" }
+      eval "def victim(#{params.join(', ')}, k32: Object.new) [k1, k32]; end"
+
+      GC.stress = true
+      # Run twice to cover the first call and the cached fast path. The
+      # string passed as k1 has no other reference.
+      results = 2.times.map { victim(k1: "k" + "1")[0] }
+      GC.stress = false
+
+      assert_equal(["k1", "k1"], results, "[Bug #22500]")
+    RUBY
+  end
+
+  def test_kwargs_fastpath_at_stack_limit
+    assert_separately([], <<~'RUBY', timeout: 60)
+      # The keyword fast paths must raise SystemStackError before they
+      # write parameters over the control frames.
+      kws = (0...24).map { |i| "k#{i}: nil" }.join(", ")
+      eval "def kw_only(n, #{kws}) n; end"
+      eval "def opt_kw(n, a = 1, b = 2, c = 3, d = 4, #{kws}) n; end"
+
+      ["kw_only(n)", "kw_only(n, k0: 1)", "opt_kw(n)", "opt_kw(n, k0: 1)"].each_with_index do |call, i|
+        4.times do |pad|
+          # The frame size of the caller changes the distance to the limit.
+          deep = "deep_#{i}_#{pad}"
+          locals = (0...pad).map { |j| "_v#{j} = 0; " }.join
+          eval "def #{deep}(n, limit); #{locals}$depth = n; return #{deep}(n + 1, limit) if n < limit; #{call}; end"
+
+          begin
+            send(deep, 0, Float::INFINITY)
+          rescue SystemStackError
+          end
+          max = $depth
+
+          (max - 32..max).each do |limit|
+            assert_equal(limit, send(deep, 0, limit))
+          rescue SystemStackError
+          end
+        end
+      end
+    RUBY
   end
 
   def test_splat_empty_hash_with_block_passing
@@ -4585,6 +4696,94 @@ class TestKeywordArgumentsSymProcRefinements < Test::Unit::TestCase
     assert_equal([], m_bug20570(*[], **nil))
     assert_equal([1], m_bug20570(*[1], **nil))
     assert_equal([1, 2], m_bug20570(*[1, 2], **nil))
+  end
+
+  def test_keyword_only_method_rejects_positional_after_cache_primed_bug_22099
+    c = Class.new do
+      def bar(a: nil, b: nil)
+        [a, b]
+      end
+    end
+    obj = c.new
+
+    # Prime the per-class call cache with a valid keyword-only call.
+    assert_equal([1, 2], obj.bar(a: 1, b: 2))
+
+    # Different call sites with the same argc/flag but a positional argument
+    # must still raise, not reuse the cached keyword-setup fastpath and bind
+    # the positional value to the first keyword.
+    assert_raise(ArgumentError) { obj.bar(99, a: 0) }
+    assert_raise(ArgumentError) { obj.bar(99, b: 0) }
+
+    # The cache must compare argc and keyword count separately, not their sum.
+    assert_raise(ArgumentError) { obj.bar(7, 8, a: 1) }
+  end
+
+  def test_keyword_call_cache_resolves_keywords_by_name_bug_22099
+    c = Class.new do
+      def bar(a: nil, b: nil, cc: nil)
+        [a, b, cc]
+      end
+    end
+    obj = c.new
+
+    # Call sites sharing argc/flag/keyword-count must still bind each keyword
+    # by name (the cached fastpath reads the keyword names from the live call).
+    assert_equal([1, nil, nil], obj.bar(a: 1))
+    assert_equal([nil, 2, nil], obj.bar(b: 2))
+    assert_equal([nil, nil, 3], obj.bar(cc: 3))
+    assert_equal([1, 2, nil], obj.bar(a: 1, b: 2))
+    assert_equal([8, 9, nil], obj.bar(b: 9, a: 8))
+    assert_raise(ArgumentError) { obj.bar(z: 1) }
+  end
+
+  def test_too_many_keywords_rejected_at_compile_time
+    # The per-class call cache stores the keyword count in an unsigned short
+    # (rb_class_cc_entries_entry.kw_len), so a call site or method may not use
+    # more than that many keyword arguments. It is rejected when compiling.
+    max = 65535
+
+    over_def = "def m(" + Array.new(max + 1) {|i| "k#{i}:" }.join(", ") + "); end"
+    err = assert_raise(SyntaxError) { RubyVM::InstructionSequence.compile(over_def) }
+    assert_match(/too many keyword parameters/, err.message)
+
+    over_call = "m(" + Array.new(max + 1) {|i| "k#{i}: 0" }.join(", ") + ")"
+    err = assert_raise(SyntaxError) { RubyVM::InstructionSequence.compile(over_call) }
+    assert_match(/too many keyword arguments/, err.message)
+
+    # The maximum itself is still accepted.
+    ok_def = "def m(" + Array.new(max) {|i| "k#{i}:" }.join(", ") + "); end"
+    assert_nothing_raised(SyntaxError) { RubyVM::InstructionSequence.compile(ok_def) }
+  end
+
+  # More keyword parameters than fit in the packed parameter word.
+  def test_many_required_keywords
+    params = Array.new(128) {|i| "k#{i}:" }.join(", ")
+    singleton_class.class_eval("def many_required(#{params}) [k0, k127] end")
+    kw = Array.new(128) {|i| [:"k#{i}", i] }.to_h
+
+    assert_equal([0, 127], many_required(**kw))
+    assert_raise_with_message(ArgumentError, "missing keyword: :k127") { many_required(**kw.except(:k127)) }
+    assert_raise_with_message(ArgumentError, "unknown keyword: :x") { many_required(**kw, x: 1) }
+    assert_equal([:keyreq, :k127], method(:many_required).parameters.last)
+  end
+
+  def test_many_optional_keywords
+    params = Array.new(256) {|i| "k#{i}: #{i}" }.join(", ")
+    singleton_class.class_eval("def many_optional(#{params}, k256: two) [k0, k255, k256] end")
+
+    assert_equal([0, 255, 2], many_optional)
+    assert_equal([:a, 255, 2], many_optional(k0: :a))
+    assert_equal([0, :b, :c], many_optional(k255: :b, k256: :c))
+    assert_equal([:key, :k256], method(:many_optional).parameters.last)
+  end
+
+  def test_many_keywords_with_kwrest_and_block
+    params = Array.new(256) {|i| "k#{i}: #{i}" }.join(", ")
+    singleton_class.class_eval("def many_with_kwrest(a, r:, #{params}, **kw, &b) [a, r, k255, kw, b&.call] end")
+
+    assert_equal([1, 2, 255, {}, nil], many_with_kwrest(1, r: 2))
+    assert_equal([1, 2, :x, {z: 3}, :blk], many_with_kwrest(1, r: 2, k255: :x, z: 3) { :blk })
   end
 
   private def one

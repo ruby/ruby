@@ -12,6 +12,7 @@ module Gem::GemcutterUtilities
   ERROR_CODE = 1
   API_SCOPES = [:index_rubygems, :push_rubygem, :yank_rubygem, :add_owner, :remove_owner, :access_webhooks].freeze
   EXCLUSIVELY_API_SCOPES = [:show_dashboard].freeze
+  GEM_SCOPE_COMPATIBLE_API_SCOPES = [:push_rubygem, :yank_rubygem, :add_owner, :remove_owner].freeze
 
   include Gem::Text
 
@@ -48,10 +49,26 @@ module Gem::GemcutterUtilities
       ENV["GEM_HOST_API_KEY"]
     elsif options[:key]
       verify_api_key options[:key]
+    elsif credential_store_key = Gem.configuration.credential_store_api_key_for(host)
+      credential_store_key
     elsif Gem.configuration.api_keys.key?(host)
+      # A plugin can add a key under a spelling that loading the file rewrites.
       Gem.configuration.api_keys[host]
+    elsif Gem.configuration.api_keys.key?(credentials_key = Gem::ConfigFile.normalize_credentials_key(host))
+      Gem.configuration.api_keys[credentials_key]
     else
-      Gem.configuration.rubygems_api_key
+      key = Gem.configuration.rubygems_api_key
+
+      # Once the store has refused to answer, this last resort would hand the
+      # RubyGems.org key to a host that has one of its own, or come away with
+      # nothing and let the caller ask for a password.
+      if !@recognizing_session && Gem.configuration.credential_store_read_failed_for?(host) && (key.nil? || !default_host?)
+        alert_error "The credential store could not be read, so no API key for #{host} could be found. " \
+                    "Make the store readable and run the command again."
+        terminate_interaction ERROR_CODE
+      end
+
+      key
     end
   end
 
@@ -97,15 +114,7 @@ module Gem::GemcutterUtilities
       terminate_interaction(ERROR_CODE)
     end
 
-    if allowed_push_host
-      allowed_host_uri = Gem::URI.parse(allowed_push_host)
-      host_uri         = Gem::URI.parse(self.host)
-
-      unless (host_uri.scheme == allowed_host_uri.scheme) && (host_uri.host == allowed_host_uri.host)
-        alert_error "#{self.host.inspect} is not allowed by the gemspec, which only allows #{allowed_push_host.inspect}"
-        terminate_interaction(ERROR_CODE)
-      end
-    end
+    verify_allowed_push_host(self.host, allowed_push_host) if allowed_push_host
 
     uri = Gem::URI.parse "#{self.host}/#{path}"
     response = request_with_otp(method, uri, &block)
@@ -154,10 +163,21 @@ module Gem::GemcutterUtilities
 
   def sign_in(sign_in_host = nil, scope: nil)
     sign_in_host ||= host
-    return if api_key
-
     pretty_host = pretty_host(sign_in_host)
+    # Stopping because the store cannot be read would close the one command
+    # that can re-authenticate. A flag rather than an argument keeps #api_key
+    # callable with no arguments, as command plugins that override it define it.
+    @recognizing_session = true
+    signed_in = begin
+      api_key
+    ensure
+      @recognizing_session = false
+    end
 
+    if signed_in
+      say "You are already signed in on #{pretty_host}."
+      return
+    end
     say "Enter your #{pretty_host} credentials."
     say "Don't have an account yet? " \
         "Create one at #{sign_in_host}/sign_up"
@@ -184,6 +204,9 @@ module Gem::GemcutterUtilities
 
     with_response response do |resp|
       say "Signed in with API key: #{key_name}."
+      if rubygem_name = all_params[:rubygem_name]
+        say "The API key can only be used for #{rubygem_name}. Run `gem signout` before working with other gems."
+      end
       set_api_key host, resp.body
     end
   end
@@ -195,10 +218,29 @@ module Gem::GemcutterUtilities
   def verify_api_key(key)
     if Gem.configuration.api_keys.key? key
       Gem.configuration.api_keys[key]
+    elsif stored_key = stored_api_key_named(key)
+      stored_key
     else
       alert_error "No such API key. Please add it to your configuration (done automatically on initial `gem push`)."
       terminate_interaction(ERROR_CODE)
     end
+  end
+
+  ##
+  # The default key, when +name+ is the name the credentials file knows it by.
+  # That file renames :rubygems_api_key to :rubygems on the way in, so the name
+  # survives only there, and moving the key into the store would otherwise put
+  # it out of reach of --key.
+  #
+  # Only that one name. The store is keyed by host, and --key names a key, so
+  # looking any other name up there would let --key reach a host's key and send
+  # it somewhere else. The credentials file keeps the two apart by type, since
+  # --key arrives as a Symbol and host entries are strings.
+
+  def stored_api_key_named(name)
+    return nil unless name.to_s == "rubygems"
+
+    Gem.configuration.credential_store_default_api_key
   end
 
   ##
@@ -245,6 +287,16 @@ module Gem::GemcutterUtilities
   end
 
   private
+
+  def verify_allowed_push_host(host, allowed_push_host)
+    allowed_host_uri = Gem::URI.parse(allowed_push_host)
+    host_uri         = Gem::URI.parse(host)
+
+    unless (host_uri.scheme == allowed_host_uri.scheme) && (host_uri.host&.downcase == allowed_host_uri.host&.downcase) && (host_uri.port == allowed_host_uri.port)
+      alert_error "#{host.inspect} is not allowed by the gemspec, which only allows #{allowed_push_host.inspect}"
+      terminate_interaction(ERROR_CODE)
+    end
+  end
 
   def request_with_otp(method, uri, &block)
     request_method = Gem::Net::HTTP.const_get method.to_s.capitalize
@@ -344,11 +396,30 @@ module Gem::GemcutterUtilities
           selected = ask_yes_no(s.to_s, false)
           scope_params[s] = true if selected
         end
+        scope_params.merge!(get_rubygem_scope_params(scope_params))
       end
       say "\n"
     end
 
     scope_params
+  end
+
+  def get_rubygem_scope_params(scope_params)
+    rubygem_scope_params = {}
+    return rubygem_scope_params if (GEM_SCOPE_COMPATIBLE_API_SCOPES & enabled_scopes(scope_params)).empty?
+
+    say "Enter the name of the gem you want to scope this key to."
+    rubygem_name = ask "Gem name [All gems]: "
+
+    unless rubygem_name.nil? || rubygem_name.empty?
+      rubygem_scope_params[:rubygem_name] = rubygem_name
+    end
+
+    rubygem_scope_params
+  end
+
+  def enabled_scopes(scope_params)
+    scope_params.select {|_, v| v }.keys
   end
 
   def default_host?

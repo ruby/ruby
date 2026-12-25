@@ -25,71 +25,27 @@ test_collection_install__mutex_m__config__stdlib_source(RBS::CliTest) running te
 test_collection_install__mutex_m__dependency_no_bundled(RBS::CliTest) running tests without Bundler
 test_collection_install__mutex_m__no_bundled(RBS::CliTest) running tests without Bundler
 test_collection_install__mutex_m__rbs_dependency_and__gem_dependency(RBS::CliTest) running tests without Bundler
+test_collection_install__nongem_stdlib_no_warning(RBS::CliTest) running tests without Bundler
 test_collection_install_frozen(RBS::CliTest) running tests without Bundler
 test_collection_install_gemspec(RBS::CliTest) running tests without Bundler
 test_collection_update(RBS::CliTest) running tests without Bundler
+test_collection_install_without_gemfile(RBS::CliTest) running `RbConfig.ruby`, which is not installed yet
+test_collection_install_without_gemfile_lock(RBS::CliTest) running `RbConfig.ruby`, which is not installed yet
 
 NetSingletonTest depending on external resources
 NetInstanceTest depending on external resources
 TestHTTPRequest depending on external resources
 TestSingletonNetHTTPResponse depending on external resources
 TestInstanceNetHTTPResponse depending on external resources
+test_URI_open(OpenURISingletonTest) depending on external resources
 
 test_TOPDIR(RbConfigSingletonTest) `TOPDIR` is `nil` during CI while RBS type is declared as `String`
 
 ## Unknown failures
 
-# NoMethodError: undefined method 'inspect' for an instance of RBS::UnitTest::Convertibles::ToInt
-test_compile(RegexpSingletonTest)
-test_linear_time?(RegexpSingletonTest)
-test_new(RegexpSingletonTest)
+# Errno::ENOENT: No such file or directory - bundle
+test_collection_install__pathname_set(RBS::CliTest)
+test_collection_install__set_pathname__manifest(RBS::CliTest)
 
-## Failed tests caused by unreleased version of Ruby
-
-# https://github.com/ruby/openssl/pull/774
-test_params(OpenSSLDHTest)
-
-# RBS isn't compatible with RDoc 6.13
-RDocPluginParserTest
-
-# https://github.com/ruby/json/pull/773
-test_load(JSONInstanceTest)
-test_load(JSONSingletonTest)
-
-# https://github.com/ruby/json/pull/775
-test_fast_unparse(JSONInstanceTest)
-test_pretty_unparse(JSONInstanceTest)
-test_restore(JSONInstanceTest)
-test_unparse(JSONInstanceTest)
-test_fast_unparse(JSONSingletonTest)
-test_pretty_unparse(JSONSingletonTest)
-test_restore(JSONSingletonTest)
-test_unparse(JSONSingletonTest)
-
-# https://github.com/ruby/json/pull/779
-test_iconv(JSONSingletonTest)
-
-# https://github.com/ruby/json/pull/774
-test_recurse_proc(JSONInstanceTest)
-test_recurse_proc(JSONSingletonTest)
-
-test_deep_const_get(JSONSingletonTest)
-
-CGITest CGI is retired
-CGISingletonTest CGI is retired
-
-RactorSingletonTest Ractor API was changed https://bugs.ruby-lang.org/issues/21262
-RactorInstanceTest  Ractor API was changed https://bugs.ruby-lang.org/issues/21262
-
-# https://github.com/ruby/fileutils/pull/139
-# https://github.com/ruby/actions/actions/runs/16425309325/job/46414287784
-test_ln_sr(FileUtilsSingletonTest)
-
-# https://github.com/ruby/ruby/pull/14303
-# NoMethodError: undefined method 'respond_to?' for an instance of RBS::UnitTest::Convertibles::ToStr
-test_join(PathnameInstanceTest)
-test_plus(PathnameInstanceTest)
-test_relative_path_from(PathnameInstanceTest)
-test_slash(PathnameInstanceTest)
-test_Pathname(PathnameKernelTest)
-test_initialize(PathnameSingletonTest)
+# json-schema passes the obsolete `quirks_mode` parameter, but json gem v3 rejects it
+RBS::SchemaTest

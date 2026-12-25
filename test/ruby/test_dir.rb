@@ -237,6 +237,344 @@ class TestDir < Test::Unit::TestCase
     assert_raise(IOError) { d.read }
   end
 
+  def test_each_with_close
+    d = Dir.open(@root)
+    assert_raise(IOError) { d.each { d.close } }
+
+    d = Dir.open(@root)
+    assert_raise(IOError) { d.each_child { d.close } }
+
+    d = Dir.open(@root)
+    assert_raise(IOError) { d.scan { |*| d.close } }
+  end
+
+  def test_reinitialize
+    d = Dir.new(@root)
+    assert_raise(TypeError) { d.send(:initialize, @root) }
+    assert_equal(@root, d.path)
+    d.close
+    assert_raise(TypeError) { d.send(:initialize, @root) }
+
+    d = Dir.new(@root).freeze
+    assert_raise(FrozenError) { d.send(:initialize, "/") }
+    assert_equal(@root, d.path)
+    d.close
+
+    d = Dir.allocate.freeze
+    assert_raise(FrozenError) { d.send(:initialize, @root) }
+  ensure
+    d&.close
+  end
+
+  def test_reinitialize_while_iterating
+    d = Dir.new(@root)
+    count = 0
+    assert_raise(TypeError) do
+      d.each { count += 1; d.send(:initialize, @root) }
+    end
+    assert_equal(1, count)
+    d.close
+
+    d = Dir.new(@root)
+    assert_raise(TypeError) do
+      d.each_child { d.send(:initialize, @root) }
+    end
+    d.close
+  end
+
+  def test_mkdir_parents
+    Dir.mktmpdir do |dirname|
+      assert_raise(Errno::EEXIST) {Dir.mkdir(dirname)}
+      assert_raise(Errno::EEXIST) {Dir.mkdir(dirname, parents: false)}
+      assert_nothing_raised(Errno::EEXIST) {Dir.mkdir(dirname, parents: true)}
+      assert_raise(ArgumentError) {Dir.mkdir(dirname, parents: 1)}
+
+      path = dirname + "/a/b/c"
+      assert_raise(Errno::ENOENT) {Dir.mkdir(path)}
+      assert_raise(Errno::ENOENT) {Dir.mkdir(path, parents: false)}
+      assert_nothing_raised(Errno::ENOENT) {Dir.mkdir(path, parents: true)}
+      assert_file.directory?(path)
+    end
+  end
+
+  def test_mkdir_parents_paths
+    Dir.chdir(@root) do
+      ["new", "deep/a/b/c", "repeated//a///b/", "./relative/a/../b"].each do |path|
+        assert_equal(0, Dir.mkdir(path, parents: true), path)
+        assert_file.directory?(path)
+        assert_equal(0, Dir.mkdir(path, parents: true), path)
+      end
+      assert_equal(0, Dir.mkdir(".", parents: true))
+      assert_raise(Errno::ENOENT) {Dir.mkdir("", parents: true)}
+    end
+  end
+
+  def test_mkdir_parents_nonascii_path
+    path = File.join(@root, "日本語/親/子")
+    assert_equal(0, Dir.mkdir(path, parents: true))
+    assert_file.directory?(path)
+    assert_equal(0, Dir.mkdir(path, parents: true))
+  rescue EncodingError => e
+    omit e.message
+  end
+
+  def test_mkdir_parents_file
+    path = File.join(@root, "file")
+    File.write(path, "content")
+    assert_raise(Errno::EEXIST) {Dir.mkdir(path, parents: true)}
+    errors = [Errno::ENOTDIR]
+    errors << Errno::EEXIST if windows?
+    assert_raise(*errors) {Dir.mkdir("#{path}/child", parents: true)}
+    assert_equal("content", File.read(path))
+  end
+
+  def test_mkdir_parents_permissions
+    return if windows?
+    mask = File.umask
+    path = File.join(@root, "parent/child")
+    assert_equal(0, Dir.mkdir(path, 0o700, parents: true))
+    assert_equal(0o777 & ~mask, File.stat(File.dirname(path)).mode & 0o777)
+    assert_equal(0o700 & ~mask, File.stat(path).mode & 0o777)
+    assert_equal(0, Dir.mkdir(path, 0o777, parents: true))
+    assert_equal(0o700 & ~mask, File.stat(path).mode & 0o777)
+  end
+
+  def test_mkdir_perm
+    path = File.join(@root, "keyword")
+    assert_equal(0, Dir.mkdir(path, perm: 0o700))
+    assert_file.directory?(path)
+    assert_equal(0o700 & ~File.umask, File.stat(path).mode & 0o777) unless windows?
+
+    path = File.join(@root, "override")
+    assert_equal(0, Dir.mkdir(path, 0o777, perm: 0o700))
+    assert_file.directory?(path)
+    assert_equal(0o700 & ~File.umask, File.stat(path).mode & 0o777) unless windows?
+  end
+
+  def test_mkdir_perm_conversion
+    path = File.join(@root, "keyword")
+    perm = Object.new
+    def perm.to_int; 0o700; end
+    assert_equal(0, Dir.mkdir(path, perm: perm))
+    assert_file.directory?(path)
+    assert_equal(0o700 & ~File.umask, File.stat(path).mode & 0o777) unless windows?
+    assert_raise(TypeError) {Dir.mkdir(File.join(@root, "invalid"), perm: Object.new)}
+  end
+
+  def test_mkdir_parents_perm
+    path = File.join(@root, "parent/child")
+    assert_equal(0, Dir.mkdir(path, perm: 0o700, parents: true))
+    assert_file.directory?(path)
+    unless windows?
+      mask = File.umask
+      assert_equal(0o777 & ~mask, File.stat(File.dirname(path)).mode & 0o777)
+      assert_equal(0o700 & ~mask, File.stat(path).mode & 0o777)
+    end
+    assert_equal(0, Dir.mkdir(path, perm: 0o777, parents: true))
+    assert_equal(0o700 & ~File.umask, File.stat(path).mode & 0o777) unless windows?
+  end
+
+  def test_mkdir_parents_symlink
+    target = File.join(@root, "target")
+    link = File.join(@root, "link")
+    Dir.mkdir(target)
+    begin
+      File.symlink(target, link)
+    rescue NotImplementedError, Errno::EACCES
+      omit "symlink is not supported"
+    end
+    assert_equal(0, Dir.mkdir(link, parents: true))
+    assert_equal(0, Dir.mkdir("#{link}/a/b", parents: true))
+    assert_file.directory?("#{target}/a/b")
+    File.symlink(File.join(@root, "missing"), "#{link}-dangling")
+    assert_raise(Errno::EEXIST) {Dir.mkdir("#{link}-dangling", parents: true)}
+  end
+
+  def test_mkdir_parents_concurrent
+    path = File.join(@root, "concurrent/a/b/c").freeze
+    threads = 8.times.map do
+      Thread.new {Dir.mkdir(path, parents: true)}
+    end
+    assert_equal([0] * threads.size, threads.map(&:value))
+    assert_file.directory?(path)
+  ensure
+    threads&.each(&:join)
+  end
+
+  def test_rmdir_parents_false
+    path = File.join(@root, "remove/child")
+    Dir.mkdir(path, parents: true)
+    assert_equal(0, Dir.rmdir(path, parents: false))
+    assert_file.not_exist?(path)
+    assert_file.directory?(File.dirname(path))
+  end
+
+  def test_rmdir_parents_argument
+    path = File.join(@root, "remove")
+    Dir.mkdir(path)
+    assert_raise(ArgumentError) {Dir.rmdir(path, parents: 1)}
+    assert_raise(ArgumentError) {Dir.rmdir(path, parents: nil)}
+    assert_raise(ArgumentError) {Dir.rmdir(path, ignore_non_empty: 1)}
+    assert_raise(ArgumentError) {Dir.rmdir(path, ignore_non_empty: nil)}
+    assert_raise(ArgumentError) {Dir.rmdir(path, ignore_non_empty: :invalid)}
+    assert_raise(ArgumentError) {Dir.rmdir(path, ignore_non_empty: "parents")}
+    assert_file.directory?(path)
+  end
+
+  def test_rmdir_parents_relative
+    Dir.chdir(@root) do
+      ["remove/a/b", "./remove/a/b", "remove//a///b/"].each do |path|
+        Dir.mkdir(path, parents: true)
+        assert_equal(0, Dir.rmdir(path, parents: true), path)
+        assert_file.not_exist?("remove")
+        assert_file.directory?(".")
+      end
+    end
+  end
+
+  def test_rmdir_parents_leaf_errors
+    path = File.join(@root, "remove")
+    assert_raise(Errno::ENOENT) {Dir.rmdir(path, parents: true)}
+    Dir.mkdir(path)
+    File.write("#{path}/file", "content")
+    assert_raise(Errno::ENOTEMPTY, Errno::EEXIST) {Dir.rmdir(path, parents: true)}
+    assert_raise(Errno::ENOTDIR) {Dir.rmdir("#{path}/file", parents: true)}
+    assert_equal("content", File.read("#{path}/file"))
+  end
+
+  def test_rmdir_parents_nonempty_parent
+    path = File.join(@root, "remove/a/b")
+    [{}, {ignore_non_empty: false}, {ignore_non_empty: true}, {ignore_non_empty: :parents}].each do |options|
+      Dir.mkdir(path, parents: true)
+      File.write(File.join(@root, "remove/keep"), "content")
+      if options[:ignore_non_empty]
+        assert_equal(0, Dir.rmdir(path, parents: true, **options))
+      else
+        assert_raise(Errno::ENOTEMPTY, Errno::EEXIST) {Dir.rmdir(path, parents: true, **options)}
+      end
+      assert_file.not_exist?(File.dirname(path))
+      assert_equal("content", File.read(File.join(@root, "remove/keep")))
+    end
+  end
+
+  def test_rmdir_ignore_non_empty
+    path = File.join(@root, "remove")
+    Dir.mkdir("#{path}/child", parents: true)
+    [false, true].each do |parents|
+      assert_raise(Errno::ENOTEMPTY, Errno::EEXIST) do
+        Dir.rmdir(path, parents: parents, ignore_non_empty: false)
+      end
+      assert_equal(0, Dir.rmdir(path, parents: parents, ignore_non_empty: true))
+      assert_file.directory?("#{path}/child")
+    end
+    assert_equal(0, Dir.rmdir("#{path}/child", ignore_non_empty: true))
+    assert_file.not_exist?("#{path}/child")
+    assert_file.directory?(path)
+  end
+
+  def test_rmdir_ignore_non_empty_other_errors
+    path = File.join(@root, "remove")
+    [false, true].each do |parents|
+      assert_raise(Errno::ENOENT) do
+        Dir.rmdir(path, parents: parents, ignore_non_empty: true)
+      end
+      File.write(path, "content")
+      assert_raise(Errno::ENOTDIR) do
+        Dir.rmdir(path, parents: parents, ignore_non_empty: true)
+      end
+      assert_equal("content", File.read(path))
+      File.unlink(path)
+    end
+  end
+
+  def test_rmdir_ignore_non_empty_parents_target
+    path = File.join(@root, "remove")
+    [false, true].each do |parents|
+      assert_raise(Errno::ENOENT) do
+        Dir.rmdir(path, parents: parents, ignore_non_empty: :parents)
+      end
+      File.write(path, "content")
+      assert_raise(Errno::ENOTDIR) do
+        Dir.rmdir(path, parents: parents, ignore_non_empty: :parents)
+      end
+      File.unlink(path)
+    end
+    Dir.mkdir("#{path}/child", parents: true)
+    [false, true].each do |parents|
+      assert_raise(Errno::ENOTEMPTY, Errno::EEXIST) do
+        Dir.rmdir(path, parents: parents, ignore_non_empty: :parents)
+      end
+      assert_file.directory?("#{path}/child")
+    end
+    assert_equal(0, Dir.rmdir("#{path}/child", ignore_non_empty: :parents))
+    assert_file.directory?(path)
+  end
+
+  def test_rmdir_ignore_non_empty_missing_parent
+    omit "requires POSIX path resolution" if windows?
+    Dir.chdir(@root) do
+      [false, true, :parents].each do |ignore|
+        Dir.mkdir("remove")
+        # Removing the target makes the parent path "remove/.." disappear.
+        path = "remove/../remove"
+        if ignore == :parents
+          assert_equal(0, Dir.rmdir(path, parents: true, ignore_non_empty: ignore))
+        else
+          assert_raise(Errno::ENOENT) {Dir.rmdir(path, parents: true, ignore_non_empty: ignore)}
+        end
+        assert_file.not_exist?("remove")
+        assert_file.directory?(".")
+      end
+    end
+  end
+
+  def test_rmdir_parents_frozen_path
+    path = File.join(@root, "remove/a/b").freeze
+    original = path.dup
+    Dir.mkdir(path, parents: true)
+    arg = Object.new
+    arg.define_singleton_method(:to_path) {path}
+    assert_equal(0, Dir.rmdir(arg, parents: true, ignore_non_empty: true))
+    assert_equal(original, path)
+    assert_file.not_exist?(File.join(@root, "remove"))
+  end
+
+  def test_rmdir_parents_nonascii_path
+    path = File.join(@root, "日本語/親/子")
+    Dir.mkdir(path, parents: true)
+    assert_equal(0, Dir.rmdir(path, parents: true, ignore_non_empty: true))
+    assert_file.not_exist?(File.join(@root, "日本語"))
+  rescue EncodingError => e
+    omit e.message
+  end
+
+  def test_rmdir_parents_aliases
+    assert_equal(Dir.method(:rmdir), Dir.method(:delete))
+    assert_equal(Dir.method(:rmdir), Dir.method(:unlink))
+    [:delete, :unlink].each do |method|
+      path = File.join(@root, "remove/a/b")
+      Dir.mkdir(path, parents: true)
+      assert_equal(0, Dir.public_send(method, path, parents: true, ignore_non_empty: true))
+      assert_file.not_exist?(File.join(@root, "remove"))
+    end
+  end
+
+  def test_rmdir_parents_permission_error
+    omit "directory permissions are not supported" if windows? || Process.euid == 0
+    parent = File.join(@root, "protected")
+    path = File.join(parent, "a/b")
+    [true, :parents].each do |ignore|
+      Dir.mkdir(path, parents: true)
+      File.chmod(0o500, parent)
+      assert_raise(Errno::EACCES) {Dir.rmdir(path, parents: true, ignore_non_empty: ignore)}
+      assert_file.not_exist?(path)
+      assert_file.directory?(File.dirname(path))
+      File.chmod(0o700, parent)
+    end
+  ensure
+    File.chmod(0o700, parent) if parent && File.directory?(parent)
+  end
+
   def test_glob
     assert_equal((%w(.) + ("a".."z").to_a).map{|f| File.join(@root, f) },
                  Dir.glob(File.join(@root, "*"), File::FNM_DOTMATCH))
@@ -282,28 +620,36 @@ class TestDir < Test::Unit::TestCase
     bug6977 = '[ruby-core:47418]'
     bug8006 = '[ruby-core:53108] [Bug #8006]'
     Dir.chdir(@root) do
-      assert_include(Dir.glob("a/**/*", File::FNM_DOTMATCH), "a/.", bug8006)
+      %w[** ***].each do |recursive|
+        assert_include(Dir.glob("a/#{recursive}/*", File::FNM_DOTMATCH), "a/.", bug8006)
+      end
 
       Dir.mkdir("a/b")
-      assert_not_include(Dir.glob("a/**/*", File::FNM_DOTMATCH), "a/b/.")
+      %w[** ***].each do |recursive|
+        assert_not_include(Dir.glob("a/#{recursive}/*", File::FNM_DOTMATCH), "a/b/.")
+      end
 
       FileUtils.mkdir_p("a/b/c/d/e/f")
-      assert_equal(["a/b/c/d/e/f"], Dir.glob("a/**/e/f"), bug6977)
-      assert_equal(["a/b/c/d/e/f"], Dir.glob("a/**/d/e/f"), bug6977)
-      assert_equal(["a/b/c/d/e/f"], Dir.glob("a/**/c/d/e/f"), bug6977)
-      assert_equal(["a/b/c/d/e/f"], Dir.glob("a/**/b/c/d/e/f"), bug6977)
-      assert_equal(["a/b/c/d/e/f"], Dir.glob("a/**/c/?/e/f"), bug6977)
-      assert_equal(["a/b/c/d/e/f"], Dir.glob("a/**/c/**/d/e/f"), bug6977)
-      assert_equal(["a/b/c/d/e/f"], Dir.glob("a/**/c/**/d/e/f"), bug6977)
+      %w[** ***].each do |recursive|
+        assert_equal(["a/b/c/d/e/f"], Dir.glob("a/#{recursive}/e/f"), bug6977)
+        assert_equal(["a/b/c/d/e/f"], Dir.glob("a/#{recursive}/d/e/f"), bug6977)
+        assert_equal(["a/b/c/d/e/f"], Dir.glob("a/#{recursive}/c/d/e/f"), bug6977)
+        assert_equal(["a/b/c/d/e/f"], Dir.glob("a/#{recursive}/b/c/d/e/f"), bug6977)
+        assert_equal(["a/b/c/d/e/f"], Dir.glob("a/#{recursive}/c/?/e/f"), bug6977)
+        assert_equal(["a/b/c/d/e/f"], Dir.glob("a/#{recursive}/c/#{recursive}/d/e/f"), bug6977)
+        assert_equal(["a/b/c/d/e/f"], Dir.glob("a/#{recursive}/c/#{recursive}/d/e/f"), bug6977)
+      end
 
       bug8283 = '[ruby-core:54387] [Bug #8283]'
       dirs = ["a/.x", "a/b/.y"]
       FileUtils.mkdir_p(dirs)
       dirs.map {|dir| open("#{dir}/z", "w") {}}
-      assert_equal([], Dir.glob("a/**/z"), bug8283)
-      assert_equal(["a/.x/z"], Dir.glob("a/**/.x/z"), bug8283)
-      assert_equal(["a/.x/z"], Dir.glob("a/.x/**/z"), bug8283)
-      assert_equal(["a/b/.y/z"], Dir.glob("a/**/.y/z"), bug8283)
+      %w[** ***].each do |recursive|
+        assert_equal([], Dir.glob("a/#{recursive}/z"), bug8283)
+        assert_equal(["a/.x/z"], Dir.glob("a/#{recursive}/.x/z"), bug8283)
+        assert_equal(["a/.x/z"], Dir.glob("a/.x/#{recursive}/z"), bug8283)
+        assert_equal(["a/b/.y/z"], Dir.glob("a/#{recursive}/.y/z"), bug8283)
+      end
     end
   end
 
@@ -316,11 +662,13 @@ class TestDir < Test::Unit::TestCase
         FileUtils.touch("c/#{path}/a/b/c/c.file")
       end
       bug15540 = '[ruby-core:91110] [Bug #15540]'
-      assert_equal(["c/d/a/", "c/d/a/b/", "c/d/a/b/c/", "c/e/a/", "c/e/a/b/", "c/e/a/b/c/"],
-                   Dir.glob('c/{d,e}/a/**/'), bug15540)
+      %w[** ***].each do |recursive|
+        assert_equal(["c/d/a/", "c/d/a/b/", "c/d/a/b/c/", "c/e/a/", "c/e/a/b/", "c/e/a/b/c/"],
+                     Dir.glob("c/{d,e}/a/#{recursive}/"), bug15540)
 
-      assert_equal(["c/e/a/", "c/e/a/b/", "c/e/a/b/c/", "c/d/a/", "c/d/a/b/", "c/d/a/b/c/"],
-                   Dir.glob('c/{e,d}/a/**/'))
+        assert_equal(["c/e/a/", "c/e/a/b/", "c/e/a/b/c/", "c/d/a/", "c/d/a/b/", "c/d/a/b/c/"],
+                     Dir.glob("c/{e,d}/a/#{recursive}/"))
+      end
     end
   end
 
@@ -330,6 +678,22 @@ class TestDir < Test::Unit::TestCase
       assert_equal(["#{@root}/a", "#{@root}/b"],
                    Dir.glob("{#{@root}/a,#{@root}/b}"), bug15649)
     end
+  end
+
+  def test_glob_starts_with_bracket
+    close = "]"
+    FileUtils.touch("#{@root}/#{close}")
+    FileUtils.touch("#{@root}/#{@dirs[0]}#{close}")
+    Dir.chdir(@root) do
+      assert_equal([close], Dir.glob("[#{close}]"))
+      assert_equal([close], Dir.glob("[]/]"))
+      assert_not_include(Dir.glob("[^#{close}]"), close)
+      assert_not_include(Dir.glob("[!#{close}]"), close)
+    end
+    path = "#{@root}/#{close}"
+    assert_equal([path], Dir.glob("#{@root}/[#{close}]"))
+    assert_not_include(Dir.glob("#{@root}/[^#{close}]"), path)
+    assert_not_include(Dir.glob("#{@root}/[!#{close}]"), path)
   end
 
   def test_glob_recursive_with_brace
@@ -342,7 +706,9 @@ class TestDir < Test::Unit::TestCase
       expected.each do |f|
         File.write(f, "")
       end
-      assert_equal(expected, Dir.glob("**/{dir_a,dir_b/dir}/file"), bug19042)
+      %w[** ***].each do |recursive|
+        assert_equal(expected, Dir.glob("#{recursive}/{dir_a,dir_b/dir}/file"), bug19042)
+      end
     end
   end
 
@@ -392,11 +758,13 @@ class TestDir < Test::Unit::TestCase
     assert_equal(%w[dir/], Dir.chdir(@root) {Dir.glob("*/", base: "a")})
     assert_equal(@dirs, Dir.chdir(@root) {Dir.glob("*/", base: "")})
     assert_equal(@dirs, Dir.chdir(@root) {Dir.glob("*/", base: nil)})
-    assert_equal(dirs, Dir.glob("**/*/", base: @root))
-    assert_equal(dirs, Dir.chdir(@root) {Dir.glob("**/*/", base: ".")})
-    assert_equal(%w[dir/], Dir.chdir(@root) {Dir.glob("**/*/", base: "a")})
-    assert_equal(dirs, Dir.chdir(@root) {Dir.glob("**/*/", base: "")})
-    assert_equal(dirs, Dir.chdir(@root) {Dir.glob("**/*/", base: nil)})
+    %w[** ***].each do |recursive|
+      assert_equal(dirs, Dir.glob("#{recursive}/*/", base: @root))
+      assert_equal(dirs, Dir.chdir(@root) {Dir.glob("#{recursive}/*/", base: ".")})
+      assert_equal(%w[dir/], Dir.chdir(@root) {Dir.glob("#{recursive}/*/", base: "a")})
+      assert_equal(dirs, Dir.chdir(@root) {Dir.glob("#{recursive}/*/", base: "")})
+      assert_equal(dirs, Dir.chdir(@root) {Dir.glob("#{recursive}/*/", base: nil)})
+    end
 
     assert_equal(files, Dir.glob("*/*.c", base: @root, sort: false).sort)
     assert_equal(files, Dir.chdir(@root) {Dir.glob("*/*.c", base: ".", sort: false).sort})
@@ -408,11 +776,13 @@ class TestDir < Test::Unit::TestCase
     assert_equal(%w[dir/], Dir.chdir(@root) {Dir.glob("*/", base: "a", sort: false).sort})
     assert_equal(@dirs, Dir.chdir(@root) {Dir.glob("*/", base: "", sort: false).sort})
     assert_equal(@dirs, Dir.chdir(@root) {Dir.glob("*/", base: nil, sort: false).sort})
-    assert_equal(dirs, Dir.glob("**/*/", base: @root))
-    assert_equal(dirs, Dir.chdir(@root) {Dir.glob("**/*/", base: ".", sort: false).sort})
-    assert_equal(%w[dir/], Dir.chdir(@root) {Dir.glob("**/*/", base: "a", sort: false).sort})
-    assert_equal(dirs, Dir.chdir(@root) {Dir.glob("**/*/", base: "", sort: false).sort})
-    assert_equal(dirs, Dir.chdir(@root) {Dir.glob("**/*/", base: nil, sort: false).sort})
+    %w[** ***].each do |recursive|
+      assert_equal(dirs, Dir.glob("#{recursive}/*/", base: @root, sort: false).sort)
+      assert_equal(dirs, Dir.chdir(@root) {Dir.glob("#{recursive}/*/", base: ".", sort: false).sort})
+      assert_equal(%w[dir/], Dir.chdir(@root) {Dir.glob("#{recursive}/*/", base: "a", sort: false).sort})
+      assert_equal(dirs, Dir.chdir(@root) {Dir.glob("#{recursive}/*/", base: "", sort: false).sort})
+      assert_equal(dirs, Dir.chdir(@root) {Dir.glob("#{recursive}/*/", base: nil, sort: false).sort})
+    end
   end
 
   def test_glob_base_dir
@@ -426,15 +796,19 @@ class TestDir < Test::Unit::TestCase
     assert_equal(%w[foo.c], Dir.chdir(@root) {Dir.open("a") {|d| Dir.glob("*.c", base: d)}})
     assert_equal(@dirs, Dir.open(@root) {|d| Dir.glob("*/", base: d)})
     assert_equal(%w[dir/], Dir.chdir(@root) {Dir.open("a") {|d| Dir.glob("*/", base: d)}})
-    assert_equal(dirs, Dir.open(@root) {|d| Dir.glob("**/*/", base: d)})
-    assert_equal(%w[dir/], Dir.chdir(@root) {Dir.open("a") {|d| Dir.glob("**/*/", base: d)}})
+    %w[** ***].each do |recursive|
+      assert_equal(dirs, Dir.open(@root) {|d| Dir.glob("#{recursive}/*/", base: d)})
+      assert_equal(%w[dir/], Dir.chdir(@root) {Dir.open("a") {|d| Dir.glob("#{recursive}/*/", base: d)}})
+    end
 
     assert_equal(files, Dir.open(@root) {|d| Dir.glob("*/*.c", base: d, sort: false).sort})
     assert_equal(%w[foo.c], Dir.chdir(@root) {Dir.open("a") {|d| Dir.glob("*.c", base: d, sort: false).sort}})
     assert_equal(@dirs, Dir.open(@root) {|d| Dir.glob("*/", base: d, sort: false).sort})
     assert_equal(%w[dir/], Dir.chdir(@root) {Dir.open("a") {|d| Dir.glob("*/", base: d, sort: false).sort}})
-    assert_equal(dirs, Dir.open(@root) {|d| Dir.glob("**/*/", base: d, sort: false).sort})
-    assert_equal(%w[dir/], Dir.chdir(@root) {Dir.open("a") {|d| Dir.glob("**/*/", base: d, sort: false).sort}})
+    %w[** ***].each do |recursive|
+      assert_equal(dirs, Dir.open(@root) {|d| Dir.glob("#{recursive}/*/", base: d, sort: false).sort})
+      assert_equal(%w[dir/], Dir.chdir(@root) {Dir.open("a") {|d| Dir.glob("#{recursive}/*/", base: d, sort: false).sort}})
+    end
   end
 
   def test_glob_ignore_casefold_invalid_encoding
@@ -590,6 +964,22 @@ class TestDir < Test::Unit::TestCase
       assert_empty(entries - Dir.glob("#{wild}/Common*", File::FNM_SHORTNAME), bug10819)
     end
 
+    def test_glob_long_path
+      bug18923 = '[Bug #18923]'
+      # the whole path is longer than MAX_PATH, while each component is
+      # within the 255 chars limit of NTFS
+      deep = File.join(@root, "a" * 200, "b" * 200)
+      begin
+        FileUtils.mkdir_p(deep)
+      rescue SystemCallError
+        omit "long path names are not available"
+      end
+      file = File.join(deep, "c.txt")
+      File.write(file, "")
+      assert_equal([file], Dir.glob(File.join(@root, "**", "*.txt")), bug18923)
+      assert_equal(["c.txt"], Dir.children(deep), bug18923)
+    end
+
     def test_home_windows
       setup_envs(%w[HOME USERPROFILE HOMEDRIVE HOMEPATH])
 
@@ -707,6 +1097,84 @@ class TestDir < Test::Unit::TestCase
     end
   end
 
+  def test_glob_recursive_symlink
+    Dir.mktmpdir do |dirname|
+      FileUtils.mkdir_p("#{dirname}/dir/sub")
+      File.write("#{dirname}/dir/sub/file", "")
+      File.write("#{dirname}/file", "")
+      begin
+        File.symlink('dir', "#{dirname}/link")
+        File.symlink('sub', "#{dirname}/dir/inner")
+        File.symlink('.', "#{dirname}/loop")
+        File.symlink('missing', "#{dirname}/broken")
+        File.symlink('file', "#{dirname}/file-link")
+      rescue NotImplementedError, Errno::EACCES
+        omit 'symlinks are not supported'
+      end
+
+      glob = ->(pattern, **options) {Dir.glob(pattern, base: dirname, **options)}
+      assert_equal(%w[dir/sub/file file], glob.call('**/file'))
+      expected = %w[dir/inner/file dir/sub/file file link/inner/file link/sub/file]
+      %w[***/file **/***/**/file ***//**//file ***/***/file ***/**/***/file].each do |pattern|
+        assert_equal(expected, glob.call(pattern), pattern)
+      end
+      assert_equal(expected, glob.call('***/file', sort: false).sort)
+      assert_equal(expected, glob.call('***/***/{sub/../file,file}'))
+      assert_equal(%w[dir/inner/file dir/sub/file], glob.call('***/dir/***/file'))
+      assert_equal(glob.call('*'), glob.call('***'))
+      %w[****/file d***/file ***r/file].each do |pattern|
+        assert_equal(glob.call(pattern.gsub(/\*+/, '*')), glob.call(pattern))
+      end
+      assert_equal([], glob.call('\\***/file'))
+      assert_equal(%w[/ dir/ dir/inner/ dir/sub/ link/ link/inner/ link/sub/ loop/], glob.call('***/'))
+      assert_equal(expected, glob.call('***/{sub/../file,file}'))
+      assert_equal(expected.map {|path| "loop/#{path}"}, glob.call('loop/***/file'))
+      assert_include(glob.call('***/*'), 'loop')
+      assert_not_include(glob.call('***/*'), 'loop/file')
+      assert_include(glob.call('***/*'), 'broken')
+      assert_include(glob.call('***/*'), 'file-link')
+
+      File.symlink('dir', "#{dirname}/.hidden")
+      assert_equal(expected, glob.call('***/file'))
+      assert_equal(['.hidden/inner/file', '.hidden/sub/file', *expected],
+                   Dir.glob('***/file', File::FNM_DOTMATCH, base: dirname))
+      assert_equal(%w[.hidden/inner/file .hidden/sub/file], glob.call('.hidden/***/file'))
+      assert_equal(expected.map {|path| "#{dirname}/#{path}"}, Dir.glob("#{dirname}/***/file"))
+      assert_equal(expected, Dir.chdir(dirname) {Dir['***/file']})
+      Dir.open(dirname) do |dir|
+        assert_equal(expected, Dir.glob('***/file', base: dir))
+      end
+      Dir.chdir(File.dirname(dirname)) do
+        Dir.open(File.basename(dirname)) do |dir|
+          assert_equal(expected, Dir.glob('***/file', base: dir))
+        end
+      end
+    end
+  end
+
+  def test_glob_recursive_symlink_cycle
+    Dir.mktmpdir do |dirname|
+      %w[a b].each do |name|
+        Dir.mkdir("#{dirname}/#{name}")
+        File.write("#{dirname}/#{name}/file", "")
+      end
+      begin
+        File.symlink('../b', "#{dirname}/a/link")
+        File.symlink('../a', "#{dirname}/b/link")
+      rescue NotImplementedError, Errno::EACCES
+        omit 'symlinks are not supported'
+      end
+
+      expected = %w[a/file a/link/file b/file b/link/file]
+      assert_equal(expected, Dir.glob('***/file', base: dirname))
+      assert_equal(expected, Dir.glob('***/{file,missing/file}', base: dirname))
+      assert_equal(%w[/ a/ a/link/ a/link/link/ b/ b/link/ b/link/link/],
+                   Dir.glob('***/', base: dirname))
+      assert_equal(%w[a/link/link/file a/link/link/link/file],
+                   Dir.glob('a/link/link/***/file', base: dirname))
+    end
+  end
+
   def test_fileno
     Dir.open(".") {|d|
       if d.respond_to? :fileno
@@ -781,5 +1249,54 @@ class TestDir < Test::Unit::TestCase
       ""
     end
     assert_empty(Dir.glob(args))
+  end
+
+  def test_dir_read_close_race
+    assert_separately(["-", @root], "#{<<-"{#"}\n#{<<-'};'}")
+    {#
+      q1 = Thread::Queue.new
+      q2 = Thread::Queue.new
+
+      10.times do
+        d = Dir.open(ARGV[0])
+
+        readers = (0...16).map do
+          Thread.new do
+            Thread.current.abort_on_exception = false
+            Thread.current.report_on_exception = false
+            q2.push(q1.pop)
+            1000.times { d.read or d.rewind }
+          rescue IOError, SystemCallError
+            # IOError or SystemCallError expected when Dir is closed
+          end
+        end
+
+        readers.each {q1.push(true)}
+        readers.each {q2.pop}
+        1000.times do
+          d.close
+          d.pos
+        rescue IOError
+        rescue SystemCallError
+          break
+        else
+        end
+      ensure
+        readers.each {|r| r.kill.join }
+        d.close
+
+        # If we reach here without crash, the race is handled safely
+        assert true, "Dir concurrent access handled without crash"
+      end
+    };
+  end
+
+  def test_dir_each_gc_verify_internal_consistency
+    assert_separately([], "#{<<~"begin;"}\n#{<<~'end;'}")
+    begin;
+      d = Dir.new(".")
+      5.times { GC.start }
+      Thread.new { d.each { GC.verify_internal_consistency; break } }.join
+    end;
   end
 end

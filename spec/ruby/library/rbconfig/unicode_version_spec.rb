@@ -8,10 +8,16 @@ describe "RbConfig::CONFIG['UNICODE_VERSION']" do
     end
   end
 
+  ruby_version_is "4.0"..."4.1" do
+    it "is 17.0.0" do
+      RbConfig::CONFIG['UNICODE_VERSION'].should == "17.0.0"
+    end
+  end
+
   # Caution: ruby_version_is means is_or_later
-  ruby_version_is "3.5" do
-    it "is 16.0.0" do
-      RbConfig::CONFIG['UNICODE_VERSION'].should == "16.0.0"
+  ruby_version_is "4.1" do
+    it "is 18.0.0" do
+      RbConfig::CONFIG['UNICODE_VERSION'].should == "18.0.0"
     end
   end
 end

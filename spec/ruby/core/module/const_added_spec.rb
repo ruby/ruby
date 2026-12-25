@@ -4,7 +4,7 @@ require_relative 'fixtures/const_added'
 
 describe "Module#const_added" do
   it "is a private instance method" do
-    Module.should have_private_instance_method(:const_added)
+    Module.private_instance_methods(false).should.include?(:const_added)
   end
 
   it "returns nil in the default implementation" do
@@ -117,6 +117,7 @@ describe "Module#const_added" do
     end
 
     ScratchPad.recorded.should == [:A, :B]
+    ModuleSpecs::ConstAddedSpecs.send :remove_const, :NamedModule
   end
 
   it "is called when a new class is defined under self" do
@@ -158,6 +159,7 @@ describe "Module#const_added" do
     end
 
     ScratchPad.recorded.should == [:A, :B]
+    ModuleSpecs::ConstAddedSpecs.send :remove_const, :NamedModuleB
   end
 
   it "is called when an autoload is defined" do

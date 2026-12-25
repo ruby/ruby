@@ -320,20 +320,20 @@ class TestSignal < Test::Unit::TestCase
 
     # The parent should be notified about the stop
     _, status = Process.waitpid2(child_pid, Process::WUNTRACED)
-    assert status.stopped?
+    assert_predicate status, :stopped?
 
     # It can be continued
     Process.kill(:CONT, child_pid)
 
     # And the child then runs to completion
     _, status = Process.waitpid2(child_pid)
-    assert status.exited?
-    assert status.success?
+    assert_predicate status, :exited?
+    assert_predicate status, :success?
   end
 
   def test_sigwait_fd_unused
     t = EnvUtil.apply_timeout_scale(0.1)
-    assert_separately([], <<-End)
+    assert_ruby_status([], <<-End)
       tgt = $$
       trap(:TERM) { exit(0) }
       e = "Process.daemon; sleep #{t * 2}; Process.kill(:TERM,\#{tgt})"
@@ -350,4 +350,53 @@ class TestSignal < Test::Unit::TestCase
       loop { sleep }
     End
   end if Process.respond_to?(:kill) && Process.respond_to?(:daemon)
+
+  def test_signal_during_kwarg_call
+    status = assert_in_out_err([], <<~'RUBY', [], [], success: false)
+      Thread.new do
+        sleep 0.1
+        Process.kill("TERM", $$)
+      end
+
+      loop do
+        File.open(IO::NULL, kwarg: true) {}
+      end
+    RUBY
+    assert_predicate(status, :signaled?) if Signal.list.include?("QUIT")
+  end if Process.respond_to?(:kill)
+
+  def test_signal_while_entering_a_blocking_region
+    omit "needs fork" unless Process.respond_to?(:fork)
+    begin
+      require "zlib"
+    rescue LoadError
+      return
+    end
+    assert_separately(["-rzlib"], "#{<<~"begin;"}\n#{<<~'end;'}", timeout: 30)
+    begin;
+      count = 0
+      trap(:USR1) { count += 1 }
+      parent = $$
+      data = Zlib.deflate("a" * 100)
+      child = fork do
+        # the pause lets the parent do more than run its trap handler
+        while Process.ppid == parent
+          Process.kill(:USR1, parent)
+          200.times {}
+        end
+      rescue Errno::ESRCH
+      end
+      begin
+        stop = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 2
+        while Process.clock_gettime(Process::CLOCK_MONOTONIC) < stop
+          sleep 0.000001 # its ubf_clear leaves unblock.arg == NULL
+          Zlib::Inflate.inflate(data)
+        end
+      ensure
+        Process.kill(:KILL, child)
+        Process.wait(child)
+      end
+      assert_operator count, :>, 0
+    end;
+  end
 end

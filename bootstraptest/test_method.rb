@@ -1427,3 +1427,31 @@ assert_equal 'ok', <<~RUBY
 
   test
 RUBY
+
+assert_equal '[1, 2, 3]', %q{
+  def target(*args) = args
+  def x = [1]
+  def forwarder(...) = target(*x, 2, ...)
+  forwarder(3).inspect
+}, '[Bug #21832] post-splat args before forwarding'
+
+assert_equal '[nil, nil]', %q{
+  def self_reading(a = a, kw:) = a
+  def through_binding(a = binding.local_variable_get(:a), kw:) = a
+  [self_reading(kw: 1), through_binding(kw: 1)]
+}, 'nil initialization of optional parameters'
+
+assert_equal '[[nil, 2], [1, nil], [5, nil]]', %q{
+  def first_self_reading(a = a, b = 2, kw:) = [a, b]
+  def last_self_reading(a = 1, b = b, kw:) = [a, b]
+  [first_self_reading(kw: 1), last_self_reading(kw: 1), last_self_reading(5, kw: 1)]
+}, 'nil initialization of optional parameters whose default is optimized away'
+
+assert_equal '[[1, 2, 2, 0, 1], [1, 7, 8, 0, 9], [nil, 1], [5, 2]]', %q{
+  def opt_kw(a, b = 2, c = b, k: 0, j: a) = [a, b, c, k, j]
+  def opt_kw_self_reading(a = a, k:) = [a, k]
+  # repeat so that the cached call path runs too
+  3.times.map {
+    [opt_kw(1), opt_kw(1, 7, 8, j: 9), opt_kw_self_reading(k: 1), opt_kw_self_reading(5, k: 2)]
+  }.uniq.first
+}, 'optional and keyword parameters through the cached fast path'

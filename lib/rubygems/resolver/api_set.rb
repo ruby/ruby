@@ -1,14 +1,14 @@
 # frozen_string_literal: true
 
 ##
-# The global rubygems pool, available via the rubygems.org API.
+# The global rubygems pool, available via the Compact Index API.
 # Returns instances of APISpecification.
 
 class Gem::Resolver::APISet < Gem::Resolver::Set
-  autoload :GemParser, File.expand_path("api_set/gem_parser", __dir__)
+  autoload :GemParser, "rubygems/resolver/api_set/gem_parser"
 
   ##
-  # The URI for the dependency API this APISet uses.
+  # The URI for the Compact Index API this APISet uses.
 
   attr_reader :dep_uri # :nodoc:
 
@@ -23,11 +23,11 @@ class Gem::Resolver::APISet < Gem::Resolver::Set
   attr_reader :uri
 
   ##
-  # Creates a new APISet that will retrieve gems from +uri+ using the RubyGems
-  # API URL +dep_uri+ which is described at
-  # https://guides.rubygems.org/rubygems-org-api
+  # Creates a new APISet that will retrieve gems from +uri+ using the Compact
+  # Index API URL +dep_uri+ which is described at
+  # https://guides.rubygems.org/rubygems-org-compact-index-api
 
-  def initialize(dep_uri = "https://index.rubygems.org/info/")
+  def initialize(dep_uri = "https://index.rubygems.org/info/", versions = {})
     super()
 
     dep_uri = Gem::URI dep_uri unless Gem::URI === dep_uri
@@ -35,7 +35,9 @@ class Gem::Resolver::APISet < Gem::Resolver::Set
     @dep_uri = dep_uri
     @uri     = dep_uri + ".."
 
-    @data   = Hash.new {|h,k| h[k] = [] }
+    @client = nil
+    @data   = versions
+    @unavailable = []
     @source = Gem::Source.new @uri
 
     @to_fetch = []
@@ -70,7 +72,7 @@ class Gem::Resolver::APISet < Gem::Resolver::Set
   def prefetch(reqs)
     return unless @remote
     names = reqs.map {|r| r.dependency.name }
-    needed = names - @data.keys - @to_fetch
+    needed = names - @data.keys - @unavailable - @to_fetch
 
     @to_fetch += needed
   end
@@ -99,41 +101,28 @@ class Gem::Resolver::APISet < Gem::Resolver::Set
   # Return data for all versions of the gem +name+.
 
   def versions(name) # :nodoc:
-    if @data.key?(name)
-      return @data[name]
+    return @data[name] if @data.key?(name)
+    return [] if @unavailable.include?(name)
+
+    infos = begin
+      client.fetch_info(name)
+    rescue Gem::RemoteFetcher::FetchError, Gem::CompactIndexClient::Error
+      @unavailable << name
+      return []
     end
 
-    uri = @dep_uri + name
+    @data[name] = infos.map do |_, number, suffix, dependencies, requirements|
+      suffix ||= "ruby"
+      dependencies = dependencies.map {|dep_name, reqs| [dep_name, reqs.join(", ")] }
+      requirements = requirements.map {|req_name, reqs| [req_name.to_sym, reqs] }.to_h
 
-    begin
-      str = Gem::RemoteFetcher.fetcher.fetch_path uri
-    rescue Gem::RemoteFetcher::FetchError
-      @data[name] = []
-    else
-      lines(str).each do |ver|
-        number, platform, dependencies, requirements = parse_gem(ver)
-
-        platform ||= "ruby"
-        dependencies = dependencies.map {|dep_name, reqs| [dep_name, reqs.join(", ")] }
-        requirements = requirements.map {|req_name, reqs| [req_name.to_sym, reqs] }.to_h
-
-        @data[name] << { name: name, number: number, platform: platform, dependencies: dependencies, requirements: requirements }
-      end
+      { name: name, number: number, suffix: suffix, dependencies: dependencies, requirements: requirements }
     end
-
-    @data[name]
   end
 
   private
 
-  def lines(str)
-    lines = str.split("\n")
-    header = lines.index("---")
-    header ? lines[header + 1..-1] : lines
-  end
-
-  def parse_gem(string)
-    @gem_parser ||= GemParser.new
-    @gem_parser.parse(string)
+  def client # :nodoc:
+    @client ||= @source.compact_index_client
   end
 end

@@ -18,6 +18,7 @@
 #include <float.h>
 #endif
 
+#include <limits.h>
 #include "id.h"
 #include "internal.h"
 #include "internal/class.h"
@@ -28,84 +29,99 @@
 #include "internal/numeric.h"
 #include "internal/range.h"
 #include "internal/rational.h"
+#include "internal/set.h"
 #include "ruby/ruby.h"
 
 /*
  * Document-class: Enumerator
  *
- * A class which allows both internal and external iteration.
+ * \Class \Enumerator supports:
  *
- * An Enumerator can be created by the following methods.
- * - Object#to_enum
- * - Object#enum_for
- * - Enumerator.new
+ * - {External iteration}[rdoc-ref:Enumerator@External+Iteration].
+ * - {Internal iteration}[rdoc-ref:Enumerator@Internal+Iteration].
  *
- * Most methods have two forms: a block form where the contents
- * are evaluated for each item in the enumeration, and a non-block form
- * which returns a new Enumerator wrapping the iteration.
+ * An \Enumerator may be created by the following methods:
  *
- *   enumerator = %w(one two three).each
- *   puts enumerator.class # => Enumerator
+ * - Object#to_enum.
+ * - Object#enum_for.
+ * - Enumerator.new.
  *
- *   enumerator.each_with_object("foo") do |item, obj|
- *     puts "#{obj}: #{item}"
- *   end
+ * In addition, certain Ruby methods return \Enumerator objects:
+ * a Ruby iterator method that accepts a block
+ * may return an \Enumerator if no block is given.
+ * There are many such methods, for example, in classes Array and Hash.
+ * (In the documentation for those classes, search for `new_enumerator`.)
  *
- *   # foo: one
- *   # foo: two
- *   # foo: three
+ * == Internal Iteration
  *
- *   enum_with_obj = enumerator.each_with_object("foo")
- *   puts enum_with_obj.class # => Enumerator
+ * In _internal iteration_, an iterator method drives the iteration
+ * and the caller's block handles the processing;
+ * this example uses method #each_with_index:
  *
- *   enum_with_obj.each do |item, obj|
- *     puts "#{obj}: #{item}"
- *   end
+ *   words = %w[foo bar baz] # => ["foo", "bar", "baz"]
+ *   enumerator = words.each # => #<Enumerator: ...>
+ *   enumerator.each_with_index {|word, i| puts "#{i}: #{word}" }
+ *   0: foo
+ *   1: bar
+ *   2: baz
  *
- *   # foo: one
- *   # foo: two
- *   # foo: three
+ * Iterator methods in class \Enumerator include:
  *
- * This allows you to chain Enumerators together.  For example, you
- * can map a list's elements to strings containing the index
- * and the element as a string via:
+ * - #each:
+ *   passes each item to the block.
+ * - #each_with_index:
+ *   passes each item and its index to the block.
+ * - #each_with_object (aliased as #with_object):
+ *   passes each item and a given object to the block.
+ * - #with_index:
+ *   like #each_with_index, but starting at a given offset (instead of zero).
  *
- *   puts %w[foo bar baz].map.with_index { |w, i| "#{i}:#{w}" }
- *   # => ["0:foo", "1:bar", "2:baz"]
+ * \Class \Enumerator includes module Enumerable,
+ * which provides many more iterator methods.
  *
  * == External Iteration
  *
- * An Enumerator can also be used as an external iterator.
- * For example, Enumerator#next returns the next value of the iterator
- * or raises StopIteration if the Enumerator is at the end.
+ * In _external iteration_, the user's program both drives the iteration
+ * and handles the processing in stream-like fashion;
+ * this example uses method #next:
  *
- *   e = [1,2,3].each   # returns an enumerator object.
- *   puts e.next   # => 1
- *   puts e.next   # => 2
- *   puts e.next   # => 3
- *   puts e.next   # raises StopIteration
+ *   words = %w[foo bar baz]
+ *   enumerator = words.each
+ *   enumerator.next # => "foo"
+ *   enumerator.next # => "bar"
+ *   enumerator.next # => "baz"
+ *   enumerator.next # Raises StopIteration: iteration reached an end
  *
- * +next+, +next_values+, +peek+, and +peek_values+ are the only methods
- * which use external iteration (and Array#zip(Enumerable-not-Array) which uses +next+ internally).
+ * External iteration methods in class \Enumerator include:
  *
- * These methods do not affect other internal enumeration methods,
- * unless the underlying iteration method itself has side-effect, e.g. IO#each_line.
+ * - #feed:
+ *   sets the value that is next to be returned.
+ * - #next:
+ *   returns the next value and increments the position.
+ * - #next_values:
+ *   returns the next value in a 1-element array and increments the position.
+ * - #peek:
+ *   returns the next value but does not increment the position.
+ * - #peek_values:
+ *   returns the next value in a 1-element array but does not increment the position.
+ * - #rewind:
+ *   sets the position to zero.
  *
- * FrozenError will be raised if these methods are called against a frozen enumerator.
- * Since +rewind+ and +feed+ also change state for external iteration,
- * these methods may raise FrozenError too.
+ * Each of these methods raises FrozenError if called from a frozen \Enumerator.
  *
- * External iteration differs *significantly* from internal iteration
- * due to using a Fiber:
- * - The Fiber adds some overhead compared to internal enumeration.
- * - The stacktrace will only include the stack from the Enumerator, not above.
- * - Fiber-local variables are *not* inherited inside the Enumerator Fiber,
- *   which instead starts with no Fiber-local variables.
- * - Fiber storage variables *are* inherited and are designed
- *   to handle Enumerator Fibers. Assigning to a Fiber storage variable
- *   only affects the current Fiber, so if you want to change state
- *   in the caller Fiber of the Enumerator Fiber, you need to use an
- *   extra indirection (e.g., use some object in the Fiber storage
+ * == External Iteration and \Fiber
+ *
+ * External iteration that uses Fiber differs *significantly* from internal iteration:
+ *
+ * - Using \Fiber adds some overhead compared to internal enumeration.
+ * - The stacktrace will only include the stack from the \Enumerator, not above.
+ * - \Fiber-local variables are *not* inherited inside the \Enumerator \Fiber,
+ *   which instead starts with no \Fiber-local variables.
+ * - \Fiber storage variables *are* inherited and are designed
+ *   to handle \Enumerator Fibers. Assigning to a \Fiber storage variable
+ *   only affects the current \Fiber, so if you want to change state
+ *   in the caller \Fiber of the \Enumerator \Fiber, you need to use an
+ *   extra indirection (e.g., use some object in the \Fiber storage
  *   variable and mutate some ivar of it).
  *
  * Concretely:
@@ -125,7 +141,7 @@
  *   e.each { p _1 }
  *   p Fiber[:storage_var] # => 2 (it ran in the same Fiber/"stack" as the current Fiber)
  *
- * == Convert External Iteration to Internal Iteration
+ * == Converting External Iteration to Internal Iteration
  *
  * You can use an external iterator to implement an internal iterator as follows:
  *
@@ -221,9 +237,10 @@ struct yielder {
 struct producer {
     VALUE init;
     VALUE proc;
+    VALUE size;
 };
 
-typedef struct MEMO *lazyenum_proc_func(VALUE, struct MEMO *, VALUE, long);
+typedef struct MEMO *lazyenum_proc_func(VALUE, struct MEMO *, VALUE, rb_len_t);
 typedef VALUE lazyenum_size_func(VALUE, VALUE);
 typedef int lazyenum_precheck_func(VALUE proc_entry);
 typedef struct {
@@ -235,6 +252,8 @@ typedef struct {
 struct proc_entry {
     VALUE proc;
     VALUE memo;
+    VALUE args;
+    ID method;
     const lazyenum_funcs *fn;
 };
 
@@ -245,7 +264,7 @@ static VALUE rb_cEnumChain;
 
 struct enum_chain {
     VALUE enums;
-    long pos;
+    rb_len_t pos;
 };
 
 static VALUE rb_cEnumProduct;
@@ -264,7 +283,7 @@ static const rb_data_type_t enumerator_data_type = {
         NULL, // Nothing allocated externally, so don't need a memsize function
         NULL,
     },
-    0, NULL, RUBY_TYPED_FREE_IMMEDIATELY | RUBY_TYPED_WB_PROTECTED | RUBY_TYPED_DECL_MARKING | RUBY_TYPED_EMBEDDABLE
+    0, NULL, RUBY_TYPED_THREAD_SAFE_FREE | RUBY_TYPED_WB_PROTECTED | RUBY_TYPED_DECL_MARKING | RUBY_TYPED_EMBEDDABLE
 };
 
 static struct enumerator *
@@ -285,6 +304,7 @@ proc_entry_mark_and_move(void *p)
     struct proc_entry *ptr = p;
     rb_gc_mark_and_move(&ptr->proc);
     rb_gc_mark_and_move(&ptr->memo);
+    rb_gc_mark_and_move(&ptr->args);
 }
 
 static const rb_data_type_t proc_entry_data_type = {
@@ -295,7 +315,7 @@ static const rb_data_type_t proc_entry_data_type = {
         NULL, // Nothing allocated externally, so don't need a memsize function
         proc_entry_mark_and_move,
     },
-    0, 0, RUBY_TYPED_FREE_IMMEDIATELY | RUBY_TYPED_WB_PROTECTED | RUBY_TYPED_EMBEDDABLE
+    0, 0, RUBY_TYPED_THREAD_SAFE_FREE | RUBY_TYPED_WB_PROTECTED | RUBY_TYPED_EMBEDDABLE
 };
 
 static struct proc_entry *
@@ -322,7 +342,7 @@ proc_entry_ptr(VALUE proc_entry)
  * If a block is given, it will be used to calculate the size of
  * the enumerator without the need to iterate it (see Enumerator#size).
  *
- * === Examples
+ * Examples:
  *
  *   str = "xyz"
  *
@@ -411,13 +431,19 @@ enumerator_init(VALUE enum_obj, VALUE obj, VALUE meth, int argc, const VALUE *ar
 
     RB_OBJ_WRITE(enum_obj, &ptr->obj, obj);
     ptr->meth = rb_to_id(meth);
-    if (argc) RB_OBJ_WRITE(enum_obj, &ptr->args, rb_ary_new4(argc, argv));
+    if (argc) {
+        RB_OBJ_WRITE(enum_obj, &ptr->args, rb_ary_new4(argc, argv));
+    }
+    else {
+        ptr->args = 0;
+    }
     ptr->fib = 0;
     ptr->dst = Qnil;
     ptr->lookahead = Qundef;
     ptr->feedvalue = Qundef;
     ptr->stop_exc = Qfalse;
     RB_OBJ_WRITE(enum_obj, &ptr->size, size);
+    ptr->procs = 0;
     ptr->size_fn = size_fn;
     ptr->kw_splat = kw_splat;
 
@@ -443,28 +469,31 @@ convert_to_feasible_size_value(VALUE obj)
 
 /*
  * call-seq:
- *   Enumerator.new(size = nil) { |yielder| ... }
+ *   Enumerator.new(size = nil) {|yielder| ... }
  *
- * Creates a new Enumerator object, which can be used as an
- * Enumerable.
+ * Returns a new \Enumerator object that can be used for iteration.
  *
- * Iteration is defined by the given block, in
- * which a "yielder" object, given as block parameter, can be used to
- * yield a value by calling the +yield+ method (aliased as <code><<</code>):
+ * The given block defines the iteration;
+ * it is called with a "yielder" object that can yield an object
+ * via a call to method <tt>yielder.yield</tt>:
  *
- *   fib = Enumerator.new do |y|
- *     a = b = 1
- *     loop do
- *       y << a
- *       a, b = b, a + b
+ *   fib = Enumerator.new do |yielder|
+ *     n = next_n = 1
+ *     while true do
+ *       yielder.yield(n)
+ *       n, next_n = next_n, n + next_n
  *     end
  *   end
  *
  *   fib.take(10) # => [1, 1, 2, 3, 5, 8, 13, 21, 34, 55]
  *
- * The optional parameter can be used to specify how to calculate the size
- * in a lazy fashion (see Enumerator#size). It can either be a value or
- * a callable object.
+ * Parameter +size+ specifies how the size is to be calculated (see #size);
+ * it can either be a value or a callable object:
+ *
+ *   Enumerator.new{}.size          # => nil
+ *   Enumerator.new(42){}.size      # => 42
+ *   Enumerator.new(-> {42}){}.size # => 42
+ *
  */
 static VALUE
 enumerator_initialize(int argc, VALUE *argv, VALUE obj)
@@ -503,7 +532,9 @@ enumerator_init_copy(VALUE obj, VALUE orig)
     ptr1->lookahead  = Qundef;
     ptr1->feedvalue  = Qundef;
     RB_OBJ_WRITE(obj, &ptr1->size, ptr0->size);
+    RB_OBJ_WRITE(obj, &ptr1->procs, ptr0->procs);
     ptr1->size_fn  = ptr0->size_fn;
+    ptr1->kw_splat = ptr0->kw_splat;
 
     return obj;
 }
@@ -573,7 +604,7 @@ enumerator_block_call(VALUE obj, rb_block_call_func *func, VALUE arg)
  * Iterates over the block according to how this Enumerator was constructed.
  * If no block and no arguments are given, returns self.
  *
- * === Examples
+ * Examples:
  *
  *   "Hello, world!".scan(/\w+/)                     #=> ["Hello", "world"]
  *   "Hello, world!".to_enum(:scan, /\w+/).to_a      #=> ["Hello", "world"]
@@ -607,9 +638,9 @@ enumerator_each(int argc, VALUE *argv, VALUE obj)
     if (argc > 0) {
         VALUE args = (e = enumerator_ptr(obj = rb_obj_dup(obj)))->args;
         if (args) {
-#if SIZEOF_INT < SIZEOF_LONG
+#if SIZEOF_INT < SIZEOF_RB_LEN_T
             /* check int range overflow */
-            rb_long2int(RARRAY_LEN(args) + argc);
+            rb_len2int(RARRAY_LEN(args) + argc);
 #endif
             args = rb_ary_dup(args);
             rb_ary_cat(args, argv, argc);
@@ -670,7 +701,7 @@ enumerator_with_index(int argc, VALUE *argv, VALUE obj)
     rb_check_arity(argc, 0, 1);
     RETURN_SIZED_ENUMERATOR(obj, argc, argv, enumerator_enum_size);
     memo = (!argc || NIL_P(memo = argv[0])) ? INT2FIX(0) : rb_to_int(memo);
-    return enumerator_block_call(obj, enumerator_with_index_i, (VALUE)MEMO_NEW(memo, 0, 0));
+    return enumerator_block_call(obj, enumerator_with_index_i, (VALUE)rb_imemo_memo_new(memo, 0, 0));
 }
 
 /*
@@ -710,7 +741,7 @@ enumerator_with_object_i(RB_BLOCK_CALL_FUNC_ARGLIST(val, memo))
  *
  * If no block is given, returns a new Enumerator.
  *
- * === Example
+ * Example:
  *
  *   to_three = Enumerator.new do |y|
  *     3.times do |x|
@@ -818,7 +849,7 @@ get_next_values(VALUE obj, struct enumerator *e)
  * This method can be used to distinguish <code>yield</code> and <code>yield
  * nil</code>.
  *
- * === Example
+ * Example:
  *
  *   o = Object.new
  *   def o.each
@@ -894,7 +925,7 @@ ary2sv(VALUE args, int dup)
  * Returns the next object in the enumerator, and move the internal position
  * forward.  When the position reached at the end, StopIteration is raised.
  *
- * === Example
+ * Example:
  *
  *   a = [1,2,3]
  *   e = a.to_enum
@@ -938,7 +969,7 @@ enumerator_peek_values(VALUE obj)
  *
  * See class-level notes about external iterators.
  *
- * === Example
+ * Example:
  *
  *   o = Object.new
  *   def o.each
@@ -961,7 +992,10 @@ enumerator_peek_values(VALUE obj)
 static VALUE
 enumerator_peek_values_m(VALUE obj)
 {
-    return rb_ary_dup(enumerator_peek_values(obj));
+    VALUE vs = enumerator_peek_values(obj);
+    /* vs may not be an Array if Fiber.yield is called directly in the enumerator */
+    if (!RB_TYPE_P(vs, T_ARRAY)) return vs;
+    return rb_ary_dup(vs);
 }
 
 /*
@@ -974,7 +1008,7 @@ enumerator_peek_values_m(VALUE obj)
  *
  * See class-level notes about external iterators.
  *
- * === Example
+ * Example:
  *
  *   a = [1,2,3]
  *   e = a.to_enum
@@ -1083,7 +1117,8 @@ enumerator_rewind(VALUE obj)
 }
 
 static struct generator *generator_ptr(VALUE obj);
-static VALUE append_method(VALUE obj, VALUE str, ID default_method, VALUE default_args);
+static VALUE append_method(VALUE method, VALUE eargs, VALUE str, ID default_method, VALUE default_args);
+static VALUE append_method_args(VALUE eargs, VALUE str, VALUE default_args);
 
 static VALUE
 inspect_enumerator(VALUE obj, VALUE dummy, int recur)
@@ -1105,7 +1140,7 @@ inspect_enumerator(VALUE obj, VALUE dummy, int recur)
     }
 
     if (e->procs) {
-        long i;
+        rb_len_t i;
 
         eobj = generator_ptr(e->obj)->obj;
         /* In case procs chained enumerator traversing all proc entries manually */
@@ -1117,7 +1152,8 @@ inspect_enumerator(VALUE obj, VALUE dummy, int recur)
         }
         for (i = 0; i < RARRAY_LEN(e->procs); i++) {
             str = rb_sprintf("#<%"PRIsVALUE": %"PRIsVALUE, cname, str);
-            append_method(RARRAY_AREF(e->procs, i), str, e->meth, e->args);
+            struct proc_entry *entry = proc_entry_ptr(RARRAY_AREF(e->procs, i));
+            append_method(ID2SYM(entry->method), entry->args, str, e->meth, e->args);
             rb_str_buf_cat2(str, ">");
         }
         return str;
@@ -1130,7 +1166,7 @@ inspect_enumerator(VALUE obj, VALUE dummy, int recur)
 
     /* (1..100).each_cons(2) => "#<Enumerator: 1..100:each_cons(2)>" */
     str = rb_sprintf("#<%"PRIsVALUE": %+"PRIsVALUE, rb_class_path(cname), eobj);
-    append_method(obj, str, e->meth, e->args);
+    append_method(rb_attr_get(obj, id_method), rb_attr_get(obj, id_arguments), str, e->meth, e->args);
 
     rb_str_buf_cat2(str, ">");
 
@@ -1154,11 +1190,8 @@ kwd_append(VALUE key, VALUE val, VALUE str)
 }
 
 static VALUE
-append_method(VALUE obj, VALUE str, ID default_method, VALUE default_args)
+append_method(VALUE method, VALUE eargs, VALUE str, ID default_method, VALUE default_args)
 {
-    VALUE method, eargs;
-
-    method = rb_attr_get(obj, id_method);
     if (method != Qfalse) {
         if (!NIL_P(method)) {
             Check_Type(method, T_SYMBOL);
@@ -1170,13 +1203,17 @@ append_method(VALUE obj, VALUE str, ID default_method, VALUE default_args)
         rb_str_buf_cat2(str, ":");
         rb_str_buf_append(str, method);
     }
+    return append_method_args(eargs, str, default_args);
+}
 
-    eargs = rb_attr_get(obj, id_arguments);
+static VALUE
+append_method_args(VALUE eargs, VALUE str, VALUE default_args)
+{
     if (NIL_P(eargs)) {
         eargs = default_args;
     }
     if (eargs != Qfalse) {
-        long   argc = RARRAY_LEN(eargs);
+        rb_len_t argc = RARRAY_LEN(eargs);
         const VALUE *argv = RARRAY_CONST_PTR(eargs); /* WB: no new reference */
 
         if (argc > 0) {
@@ -1190,19 +1227,18 @@ append_method(VALUE obj, VALUE str, ID default_method, VALUE default_args)
                 if (all_key) kwds = argv[--argc];
             }
 
-            while (argc--) {
-                VALUE arg = *argv++;
-
-                rb_str_append(str, rb_inspect(arg));
+            for (rb_len_t i = 0; i < argc; i++) {
+                rb_str_append(str, rb_inspect(rb_ary_entry(eargs, i)));
                 rb_str_buf_cat2(str, ", ");
             }
             if (!NIL_P(kwds)) {
                 rb_hash_foreach(kwds, kwd_append, str);
             }
-            rb_str_set_len(str, RSTRING_LEN(str)-2);
+            rb_str_set_len(str, RSTRING_LEN(str)-2); /* drop the last ", " */
             rb_str_buf_cat2(str, ")");
         }
     }
+    RB_GC_GUARD(eargs);
 
     return str;
 }
@@ -1229,6 +1265,24 @@ enumerator_inspect(VALUE obj)
  *   (1..100).to_a.permutation(4).size # => 94109400
  *   loop.size # => Float::INFINITY
  *   (1..100).drop_while.size # => nil
+ *
+ * Note that enumerator size might be inaccurate, and should be rather treated as a hint.
+ * For example, there is no check that the size provided to ::new is accurate:
+ *
+ *   e = Enumerator.new(5) { |y| 2.times { y << it} }
+ *   e.size # => 5
+ *   e.to_a.size # => 2
+ *
+ * Another example is an enumerator created by ::produce without a +size+ argument.
+ * Such enumerators return +Infinity+ for size, but this is inaccurate if the passed
+ * block raises StopIteration:
+ *
+ *   e = Enumerator.produce(1) { it + 1 }
+ *   e.size # => Infinity
+ *
+ *   e = Enumerator.produce(1) { it > 3 ? raise(StopIteration) : it + 1 }
+ *   e.size # => Infinity
+ *   e.to_a.size # => 4
  */
 
 static VALUE
@@ -1242,7 +1296,7 @@ enumerator_size(VALUE obj)
     if (e->procs) {
         struct generator *g = generator_ptr(e->obj);
         VALUE receiver = rb_check_funcall(g->obj, id_size, 0, 0);
-        long i = 0;
+        rb_len_t i = 0;
 
         for (i = 0; i < RARRAY_LEN(e->procs); i++) {
             VALUE proc = RARRAY_AREF(e->procs, i);
@@ -1286,7 +1340,7 @@ static const rb_data_type_t yielder_data_type = {
         NULL,
         yielder_mark_and_move,
     },
-    0, 0, RUBY_TYPED_FREE_IMMEDIATELY | RUBY_TYPED_WB_PROTECTED | RUBY_TYPED_EMBEDDABLE
+    0, 0, RUBY_TYPED_THREAD_SAFE_FREE | RUBY_TYPED_WB_PROTECTED | RUBY_TYPED_EMBEDDABLE
 };
 
 static struct yielder *
@@ -1410,7 +1464,7 @@ static const rb_data_type_t generator_data_type = {
         NULL,
         generator_mark_and_move,
     },
-    0, 0, RUBY_TYPED_FREE_IMMEDIATELY | RUBY_TYPED_WB_PROTECTED | RUBY_TYPED_EMBEDDABLE
+    0, 0, RUBY_TYPED_THREAD_SAFE_FREE | RUBY_TYPED_WB_PROTECTED | RUBY_TYPED_EMBEDDABLE
 };
 
 static struct generator *
@@ -1584,7 +1638,7 @@ lazy_init_block_i(RB_BLOCK_CALL_FUNC_ARGLIST(val, m))
         rb_raise(rb_eArgError, "tried to call lazy " #func " without a block"); \
     }
 
-static VALUE lazy_yielder_result(struct MEMO *result, VALUE yielder, VALUE procs_array, VALUE memos, long i);
+static VALUE lazy_yielder_result(struct MEMO *result, VALUE yielder, VALUE procs_array, VALUE memos, rb_len_t i);
 
 static VALUE
 lazy_init_yielder(RB_BLOCK_CALL_FUNC_ARGLIST(_, m))
@@ -1594,13 +1648,13 @@ lazy_init_yielder(RB_BLOCK_CALL_FUNC_ARGLIST(_, m))
     VALUE memos = rb_attr_get(yielder, id_memo);
     struct MEMO *result;
 
-    result = MEMO_NEW(m, rb_enum_values_pack(argc, argv),
+    result = rb_imemo_memo_new(m, rb_enum_values_pack(argc, argv),
                       argc > 1 ? LAZY_MEMO_PACKED : 0);
     return lazy_yielder_result(result, yielder, procs_array, memos, 0);
 }
 
 static VALUE
-lazy_yielder_yield(struct MEMO *result, long memo_index, int argc, const VALUE *argv)
+lazy_yielder_yield(struct MEMO *result, rb_len_t memo_index, int argc, const VALUE *argv)
 {
     VALUE m = result->v1;
     VALUE yielder = RARRAY_AREF(m, 0);
@@ -1615,7 +1669,7 @@ lazy_yielder_yield(struct MEMO *result, long memo_index, int argc, const VALUE *
 }
 
 static VALUE
-lazy_yielder_result(struct MEMO *result, VALUE yielder, VALUE procs_array, VALUE memos, long i)
+lazy_yielder_result(struct MEMO *result, VALUE yielder, VALUE procs_array, VALUE memos, rb_len_t i)
 {
     int cont = 1;
 
@@ -1644,7 +1698,7 @@ lazy_init_block(RB_BLOCK_CALL_FUNC_ARGLIST(val, m))
 
     rb_ivar_set(val, id_memo, rb_ary_new2(RARRAY_LEN(procs)));
     rb_block_call(RARRAY_AREF(m, 0), id_each, 0, 0,
-                  lazy_init_yielder, rb_ary_new3(2, val, procs));
+                  lazy_init_yielder, rb_obj_hide(rb_ary_new3(2, val, procs)));
     return Qnil;
 }
 
@@ -1667,7 +1721,7 @@ lazy_generator_init(VALUE enumerator, VALUE procs)
     generator = generator_allocate(rb_cGenerator);
 
     rb_block_call(generator, id_initialize, 0, 0,
-                  lazy_init_block, rb_ary_new3(2, obj, procs));
+                  lazy_init_block, rb_obj_hide(rb_ary_new3(2, obj, procs)));
 
     gen_ptr = generator_ptr(generator);
     RB_OBJ_WRITE(generator, &gen_ptr->obj, obj);
@@ -1679,7 +1733,7 @@ static int
 lazy_precheck(VALUE procs)
 {
     if (RTEST(procs)) {
-        long num_procs = RARRAY_LEN(procs), i = num_procs;
+        rb_len_t num_procs = RARRAY_LEN(procs), i = num_procs;
         while (i-- > 0) {
             VALUE proc = RARRAY_AREF(procs, i);
             struct proc_entry *entry = proc_entry_ptr(proc);
@@ -1815,31 +1869,6 @@ lazy_to_a(VALUE self)
 }
 #endif
 
-static void
-lazy_set_args(VALUE lazy, VALUE args)
-{
-    ID id = rb_frame_this_func();
-    rb_ivar_set(lazy, id_method, ID2SYM(id));
-    if (NIL_P(args)) {
-        /* Qfalse indicates that the arguments are empty */
-        rb_ivar_set(lazy, id_arguments, Qfalse);
-    }
-    else {
-        rb_ivar_set(lazy, id_arguments, args);
-    }
-}
-
-#if 0
-static VALUE
-lazy_set_method(VALUE lazy, VALUE args, rb_enumerator_size_func *size_fn)
-{
-    struct enumerator *e = enumerator_ptr(lazy);
-    lazy_set_args(lazy, args);
-    e->size_fn = size_fn;
-    return lazy;
-}
-#endif
-
 static VALUE
 lazy_add_method(VALUE obj, int argc, VALUE *argv, VALUE args, VALUE memo,
                 const lazyenum_funcs *fn)
@@ -1850,17 +1879,17 @@ lazy_add_method(VALUE obj, int argc, VALUE *argv, VALUE args, VALUE memo,
     VALUE new_procs;
     struct enumerator *e = enumerator_ptr(obj);
     struct proc_entry *entry;
-    VALUE entry_obj = TypedData_Make_Struct(rb_cObject, struct proc_entry,
-                                            &proc_entry_data_type, entry);
+    VALUE entry_obj = TypedData_Make_Struct(0, struct proc_entry, &proc_entry_data_type, entry);
     if (rb_block_given_p()) {
         RB_OBJ_WRITE(entry_obj, &entry->proc, rb_block_proc());
     }
     entry->fn = fn;
     RB_OBJ_WRITE(entry_obj, &entry->memo, args);
+    entry->method = rb_frame_this_func();
+    /* Qfalse indicates that the arguments are empty */
+    RB_OBJ_WRITE(entry_obj, &entry->args, NIL_P(memo) ? Qfalse : memo);
 
-    lazy_set_args(entry_obj, memo);
-
-    new_procs = RTEST(e->procs) ? rb_ary_dup(e->procs) : rb_ary_new();
+    new_procs = rb_obj_hide(RTEST(e->procs) ? rb_ary_dup(e->procs) : rb_ary_new());
     new_generator = lazy_generator_init(obj, new_procs);
     rb_ary_push(new_procs, entry_obj);
 
@@ -1890,9 +1919,7 @@ lazy_add_method(VALUE obj, int argc, VALUE *argv, VALUE args, VALUE memo,
  * methods to postpone enumeration and enumerate values only on an
  * as-needed basis.
  *
- * === Example
- *
- * The following program finds pythagorean triples:
+ * The following program finds Pythagorean triples:
  *
  *   def pythagorean_triples
  *     (1..Float::INFINITY).lazy.flat_map {|z|
@@ -1957,7 +1984,7 @@ lazy_to_enum(int argc, VALUE *argv, VALUE self)
 
     if (argc > 0) {
         --argc;
-        meth = *argv++;
+        meth = rb_to_symbol(*argv++);
     }
     if (RTEST((super_meth = rb_hash_aref(lazy_use_super_method, meth)))) {
         meth = super_meth;
@@ -2011,7 +2038,7 @@ lazyenum_yield_values(VALUE proc_entry, struct MEMO *result)
 }
 
 static struct MEMO *
-lazy_map_proc(VALUE proc_entry, struct MEMO *result, VALUE memos, long memo_index)
+lazy_map_proc(VALUE proc_entry, struct MEMO *result, VALUE memos, rb_len_t memo_index)
 {
     VALUE value = lazyenum_yield_values(proc_entry, result);
     LAZY_MEMO_SET_VALUE(result, value);
@@ -2049,40 +2076,36 @@ lazy_map(VALUE obj)
     return lazy_add_method(obj, 0, 0, Qnil, Qnil, &lazy_map_funcs);
 }
 
-struct flat_map_i_arg {
-    struct MEMO *result;
-    long index;
-};
-
 static VALUE
 lazy_flat_map_i(RB_BLOCK_CALL_FUNC_ARGLIST(i, y))
 {
-    struct flat_map_i_arg *arg = (struct flat_map_i_arg *)y;
+    struct MEMO *arg = MEMO_CAST(y);
 
-    return lazy_yielder_yield(arg->result, arg->index, argc, argv);
+    return lazy_yielder_yield(MEMO_CAST(arg->v1), arg->u3.cnt, argc, argv);
 }
 
 static struct MEMO *
-lazy_flat_map_proc(VALUE proc_entry, struct MEMO *result, VALUE memos, long memo_index)
+lazy_flat_map_proc(VALUE proc_entry, struct MEMO *result, VALUE memos, rb_len_t memo_index)
 {
     VALUE value = lazyenum_yield_values(proc_entry, result);
     VALUE ary = 0;
-    const long proc_index = memo_index + 1;
+    const rb_len_t proc_index = memo_index + 1;
     int break_p = LAZY_MEMO_BREAK_P(result);
 
     if (RB_TYPE_P(value, T_ARRAY)) {
         ary = value;
     }
     else if (rb_respond_to(value, id_force) && rb_respond_to(value, id_each)) {
-        struct flat_map_i_arg arg = {.result = result, .index = proc_index};
+        VALUE arg = (VALUE)rb_imemo_memo_new((VALUE)result, Qnil, proc_index);
         LAZY_MEMO_RESET_BREAK(result);
-        rb_block_call(value, id_each, 0, 0, lazy_flat_map_i, (VALUE)&arg);
+        rb_block_call(value, id_each, 0, 0, lazy_flat_map_i, arg);
         if (break_p) LAZY_MEMO_SET_BREAK(result);
+        RB_GC_GUARD(arg);
         return 0;
     }
 
     if (ary || !NIL_P(ary = rb_check_array_type(value))) {
-        long i;
+        rb_len_t i;
         LAZY_MEMO_RESET_BREAK(result);
         for (i = 0; i + 1 < RARRAY_LEN(ary); i++) {
             const VALUE argv = RARRAY_AREF(ary, i);
@@ -2132,7 +2155,7 @@ lazy_flat_map(VALUE obj)
 }
 
 static struct MEMO *
-lazy_select_proc(VALUE proc_entry, struct MEMO *result, VALUE memos, long memo_index)
+lazy_select_proc(VALUE proc_entry, struct MEMO *result, VALUE memos, rb_len_t memo_index)
 {
     VALUE chain = lazyenum_yield(proc_entry, result);
     if (!RTEST(chain)) return 0;
@@ -2150,6 +2173,9 @@ static const lazyenum_funcs lazy_select_funcs = {
  *     lazy.filter   { |obj| block } -> lazy_enumerator
  *
  *  Like Enumerable#select, but chains operation to be lazy-evaluated.
+ *
+ *     (1..Float::INFINITY).lazy.select {|i| i.even? }.first(3)
+ *     #=> [2, 4, 6]
  */
 static VALUE
 lazy_select(VALUE obj)
@@ -2159,7 +2185,7 @@ lazy_select(VALUE obj)
 }
 
 static struct MEMO *
-lazy_filter_map_proc(VALUE proc_entry, struct MEMO *result, VALUE memos, long memo_index)
+lazy_filter_map_proc(VALUE proc_entry, struct MEMO *result, VALUE memos, rb_len_t memo_index)
 {
     VALUE value = lazyenum_yield_values(proc_entry, result);
     if (!RTEST(value)) return 0;
@@ -2190,7 +2216,7 @@ lazy_filter_map(VALUE obj)
 }
 
 static struct MEMO *
-lazy_reject_proc(VALUE proc_entry, struct MEMO *result, VALUE memos, long memo_index)
+lazy_reject_proc(VALUE proc_entry, struct MEMO *result, VALUE memos, rb_len_t memo_index)
 {
     VALUE chain = lazyenum_yield(proc_entry, result);
     if (RTEST(chain)) return 0;
@@ -2206,6 +2232,9 @@ static const lazyenum_funcs lazy_reject_funcs = {
  *     lazy.reject { |obj| block } -> lazy_enumerator
  *
  *  Like Enumerable#reject, but chains operation to be lazy-evaluated.
+ *
+ *     (1..Float::INFINITY).lazy.reject {|i| i.even? }.first(3)
+ *     #=> [1, 3, 5]
  */
 
 static VALUE
@@ -2216,7 +2245,7 @@ lazy_reject(VALUE obj)
 }
 
 static struct MEMO *
-lazy_grep_proc(VALUE proc_entry, struct MEMO *result, VALUE memos, long memo_index)
+lazy_grep_proc(VALUE proc_entry, struct MEMO *result, VALUE memos, rb_len_t memo_index)
 {
     struct proc_entry *entry = proc_entry_ptr(proc_entry);
     VALUE chain = rb_funcall(entry->memo, id_eqq, 1, result->memo_value);
@@ -2225,13 +2254,15 @@ lazy_grep_proc(VALUE proc_entry, struct MEMO *result, VALUE memos, long memo_ind
 }
 
 static struct MEMO *
-lazy_grep_iter_proc(VALUE proc_entry, struct MEMO *result, VALUE memos, long memo_index)
+lazy_grep_iter_proc(VALUE proc_entry, struct MEMO *result, VALUE memos, rb_len_t memo_index)
 {
     struct proc_entry *entry = proc_entry_ptr(proc_entry);
     VALUE value, chain = rb_funcall(entry->memo, id_eqq, 1, result->memo_value);
 
     if (!RTEST(chain)) return 0;
     value = rb_proc_call_with_block(entry->proc, 1, &(result->memo_value), Qnil);
+    /* entry is embedded in proc_entry, which only the procs array references */
+    RB_GC_GUARD(proc_entry);
     LAZY_MEMO_SET_VALUE(result, value);
     LAZY_MEMO_RESET_PACKED(result);
 
@@ -2252,6 +2283,15 @@ static const lazyenum_funcs lazy_grep_funcs = {
  *     lazy.grep(pattern) { |obj| block }  -> lazy_enumerator
  *
  *  Like Enumerable#grep, but chains operation to be lazy-evaluated.
+ *
+ *     (1..Float::INFINITY).lazy.grep(3..8).first(3)
+ *     #=> [3, 4, 5]
+ *
+ *  With a block given, calls the block with each matching element and
+ *  chains the block's return values instead:
+ *
+ *     (1..Float::INFINITY).lazy.grep(3..8) {|i| i * 2 }.first(3)
+ *     #=> [6, 8, 10]
  */
 
 static VALUE
@@ -2263,7 +2303,7 @@ lazy_grep(VALUE obj, VALUE pattern)
 }
 
 static struct MEMO *
-lazy_grep_v_proc(VALUE proc_entry, struct MEMO *result, VALUE memos, long memo_index)
+lazy_grep_v_proc(VALUE proc_entry, struct MEMO *result, VALUE memos, rb_len_t memo_index)
 {
     struct proc_entry *entry = proc_entry_ptr(proc_entry);
     VALUE chain = rb_funcall(entry->memo, id_eqq, 1, result->memo_value);
@@ -2272,13 +2312,14 @@ lazy_grep_v_proc(VALUE proc_entry, struct MEMO *result, VALUE memos, long memo_i
 }
 
 static struct MEMO *
-lazy_grep_v_iter_proc(VALUE proc_entry, struct MEMO *result, VALUE memos, long memo_index)
+lazy_grep_v_iter_proc(VALUE proc_entry, struct MEMO *result, VALUE memos, rb_len_t memo_index)
 {
     struct proc_entry *entry = proc_entry_ptr(proc_entry);
     VALUE value, chain = rb_funcall(entry->memo, id_eqq, 1, result->memo_value);
 
     if (RTEST(chain)) return 0;
     value = rb_proc_call_with_block(entry->proc, 1, &(result->memo_value), Qnil);
+    RB_GC_GUARD(proc_entry);
     LAZY_MEMO_SET_VALUE(result, value);
     LAZY_MEMO_RESET_PACKED(result);
 
@@ -2299,6 +2340,15 @@ static const lazyenum_funcs lazy_grep_v_funcs = {
  *     lazy.grep_v(pattern) { |obj| block }  -> lazy_enumerator
  *
  *  Like Enumerable#grep_v, but chains operation to be lazy-evaluated.
+ *
+ *     (1..Float::INFINITY).lazy.grep_v(3..8).first(5)
+ *     #=> [1, 2, 9, 10, 11]
+ *
+ *  With a block given, calls the block with each non-matching element and
+ *  chains the block's return values instead:
+ *
+ *     (1..Float::INFINITY).lazy.grep_v(3..8) {|i| i * 2 }.first(5)
+ *     #=> [2, 4, 18, 20, 22]
  */
 
 static VALUE
@@ -2322,12 +2372,12 @@ next_stopped(VALUE obj, VALUE _)
 }
 
 static struct MEMO *
-lazy_zip_arrays_func(VALUE proc_entry, struct MEMO *result, VALUE memos, long memo_index)
+lazy_zip_arrays_func(VALUE proc_entry, struct MEMO *result, VALUE memos, rb_len_t memo_index)
 {
     struct proc_entry *entry = proc_entry_ptr(proc_entry);
     VALUE ary, arrays = entry->memo;
     VALUE memo = rb_ary_entry(memos, memo_index);
-    long i, count = NIL_P(memo) ? 0 : NUM2LONG(memo);
+    rb_len_t i, count = NIL_P(memo) ? 0 : NUM2LEN(memo);
 
     ary = rb_ary_new2(RARRAY_LEN(arrays) + 1);
     rb_ary_push(ary, result->memo_value);
@@ -2335,18 +2385,18 @@ lazy_zip_arrays_func(VALUE proc_entry, struct MEMO *result, VALUE memos, long me
         rb_ary_push(ary, rb_ary_entry(RARRAY_AREF(arrays, i), count));
     }
     LAZY_MEMO_SET_VALUE(result, ary);
-    rb_ary_store(memos, memo_index, LONG2NUM(++count));
+    rb_ary_store(memos, memo_index, LEN2NUM(++count));
     return result;
 }
 
 static struct MEMO *
-lazy_zip_func(VALUE proc_entry, struct MEMO *result, VALUE memos, long memo_index)
+lazy_zip_func(VALUE proc_entry, struct MEMO *result, VALUE memos, rb_len_t memo_index)
 {
     struct proc_entry *entry = proc_entry_ptr(proc_entry);
     VALUE arg = rb_ary_entry(memos, memo_index);
     VALUE zip_args = entry->memo;
     VALUE ary, v;
-    long i;
+    rb_len_t i;
 
     if (NIL_P(arg)) {
         arg = rb_ary_new2(RARRAY_LEN(zip_args));
@@ -2400,8 +2450,8 @@ lazy_zip(int argc, VALUE *argv, VALUE obj)
                     rb_raise(rb_eTypeError, "wrong argument type %"PRIsVALUE" (must respond to :each)",
                              rb_obj_class(argv[i]));
                 }
+                rb_ary_push(ary, argv[i]);
             }
-            ary = rb_ary_new4(argc, argv);
             funcs = &lazy_zip_funcs[0];
             break;
         }
@@ -2412,9 +2462,9 @@ lazy_zip(int argc, VALUE *argv, VALUE obj)
 }
 
 static struct MEMO *
-lazy_take_proc(VALUE proc_entry, struct MEMO *result, VALUE memos, long memo_index)
+lazy_take_proc(VALUE proc_entry, struct MEMO *result, VALUE memos, rb_len_t memo_index)
 {
-    long remain;
+    rb_len_t remain;
     struct proc_entry *entry = proc_entry_ptr(proc_entry);
     VALUE memo = rb_ary_entry(memos, memo_index);
 
@@ -2422,19 +2472,19 @@ lazy_take_proc(VALUE proc_entry, struct MEMO *result, VALUE memos, long memo_ind
         memo = entry->memo;
     }
 
-    remain = NUM2LONG(memo);
+    remain = NUM2LEN(memo);
     if (--remain == 0) LAZY_MEMO_SET_BREAK(result);
-    rb_ary_store(memos, memo_index, LONG2NUM(remain));
+    rb_ary_store(memos, memo_index, LEN2NUM(remain));
     return result;
 }
 
 static VALUE
 lazy_take_size(VALUE entry, VALUE receiver)
 {
-    long len = NUM2LONG(RARRAY_AREF(rb_ivar_get(entry, id_arguments), 0));
+    rb_len_t len = NUM2LEN(proc_entry_ptr(entry)->memo);
     if (NIL_P(receiver) || (FIXNUM_P(receiver) && FIX2LONG(receiver) < len))
         return receiver;
-    return LONG2NUM(len);
+    return LEN2NUM(len);
 }
 
 static int
@@ -2458,19 +2508,19 @@ static const lazyenum_funcs lazy_take_funcs = {
 static VALUE
 lazy_take(VALUE obj, VALUE n)
 {
-    long len = NUM2LONG(n);
+    rb_len_t len = NUM2LEN(n);
 
     if (len < 0) {
         rb_raise(rb_eArgError, "attempt to take negative size");
     }
 
-    n = LONG2NUM(len);          /* no more conversion */
+    n = LEN2NUM(len);           /* no more conversion */
 
     return lazy_add_method(obj, 0, 0, n, rb_ary_new3(1, n), &lazy_take_funcs);
 }
 
 static struct MEMO *
-lazy_take_while_proc(VALUE proc_entry, struct MEMO *result, VALUE memos, long memo_index)
+lazy_take_while_proc(VALUE proc_entry, struct MEMO *result, VALUE memos, rb_len_t memo_index)
 {
     VALUE take = lazyenum_yield_values(proc_entry, result);
     if (!RTEST(take)) {
@@ -2501,30 +2551,30 @@ lazy_take_while(VALUE obj)
 static VALUE
 lazy_drop_size(VALUE proc_entry, VALUE receiver)
 {
-    long len = NUM2LONG(RARRAY_AREF(rb_ivar_get(proc_entry, id_arguments), 0));
+    rb_len_t len = NUM2LEN(proc_entry_ptr(proc_entry)->memo);
     if (NIL_P(receiver))
         return receiver;
     if (FIXNUM_P(receiver)) {
         len = FIX2LONG(receiver) - len;
-        return LONG2FIX(len < 0 ? 0 : len);
+        return LEN2NUM(len < 0 ? 0 : len);
     }
-    return rb_funcall(receiver, '-', 1, LONG2NUM(len));
+    return rb_funcall(receiver, '-', 1, LEN2NUM(len));
 }
 
 static struct MEMO *
-lazy_drop_proc(VALUE proc_entry, struct MEMO *result, VALUE memos, long memo_index)
+lazy_drop_proc(VALUE proc_entry, struct MEMO *result, VALUE memos, rb_len_t memo_index)
 {
-    long remain;
+    rb_len_t remain;
     struct proc_entry *entry = proc_entry_ptr(proc_entry);
     VALUE memo = rb_ary_entry(memos, memo_index);
 
     if (NIL_P(memo)) {
         memo = entry->memo;
     }
-    remain = NUM2LONG(memo);
+    remain = NUM2LEN(memo);
     if (remain > 0) {
         --remain;
-        rb_ary_store(memos, memo_index, LONG2NUM(remain));
+        rb_ary_store(memos, memo_index, LEN2NUM(remain));
         return 0;
     }
 
@@ -2545,7 +2595,7 @@ static const lazyenum_funcs lazy_drop_funcs = {
 static VALUE
 lazy_drop(VALUE obj, VALUE n)
 {
-    long len = NUM2LONG(n);
+    rb_len_t len = NUM2LEN(n);
     VALUE argv[2];
     argv[0] = sym_each;
     argv[1] = n;
@@ -2558,7 +2608,7 @@ lazy_drop(VALUE obj, VALUE n)
 }
 
 static struct MEMO *
-lazy_drop_while_proc(VALUE proc_entry, struct MEMO* result, VALUE memos, long memo_index)
+lazy_drop_while_proc(VALUE proc_entry, struct MEMO* result, VALUE memos, rb_len_t memo_index)
 {
     struct proc_entry *entry = proc_entry_ptr(proc_entry);
     VALUE memo = rb_ary_entry(memos, memo_index);
@@ -2594,27 +2644,27 @@ lazy_drop_while(VALUE obj)
 }
 
 static int
-lazy_uniq_check(VALUE chain, VALUE memos, long memo_index)
+lazy_uniq_check(VALUE chain, VALUE memos, rb_len_t memo_index)
 {
-    VALUE hash = rb_ary_entry(memos, memo_index);
+    VALUE set = rb_ary_entry(memos, memo_index);
 
-    if (NIL_P(hash)) {
-        hash = rb_obj_hide(rb_hash_new());
-        rb_ary_store(memos, memo_index, hash);
+    if (NIL_P(set)) {
+        set = rb_obj_hide(rb_set_new());
+        rb_ary_store(memos, memo_index, set);
     }
 
-    return rb_hash_add_new_element(hash, chain, Qfalse);
+    return !rb_set_add_no_check(set, chain);
 }
 
 static struct MEMO *
-lazy_uniq_proc(VALUE proc_entry, struct MEMO *result, VALUE memos, long memo_index)
+lazy_uniq_proc(VALUE proc_entry, struct MEMO *result, VALUE memos, rb_len_t memo_index)
 {
     if (lazy_uniq_check(result->memo_value, memos, memo_index)) return 0;
     return result;
 }
 
 static struct MEMO *
-lazy_uniq_iter_proc(VALUE proc_entry, struct MEMO *result, VALUE memos, long memo_index)
+lazy_uniq_iter_proc(VALUE proc_entry, struct MEMO *result, VALUE memos, rb_len_t memo_index)
 {
     VALUE chain = lazyenum_yield(proc_entry, result);
 
@@ -2647,7 +2697,7 @@ lazy_uniq(VALUE obj)
 }
 
 static struct MEMO *
-lazy_compact_proc(VALUE proc_entry, struct MEMO *result, VALUE memos, long memo_index)
+lazy_compact_proc(VALUE proc_entry, struct MEMO *result, VALUE memos, rb_len_t memo_index)
 {
     if (NIL_P(result->memo_value)) return 0;
     return result;
@@ -2671,7 +2721,7 @@ lazy_compact(VALUE obj)
 }
 
 static struct MEMO *
-lazy_with_index_proc(VALUE proc_entry, struct MEMO* result, VALUE memos, long memo_index)
+lazy_with_index_proc(VALUE proc_entry, struct MEMO* result, VALUE memos, rb_len_t memo_index)
 {
     struct proc_entry *entry = proc_entry_ptr(proc_entry);
     VALUE memo = rb_ary_entry(memos, memo_index);
@@ -2691,7 +2741,7 @@ lazy_with_index_proc(VALUE proc_entry, struct MEMO* result, VALUE memos, long me
         LAZY_MEMO_SET_VALUE(result, rb_ary_new_from_values(2, argv));
         LAZY_MEMO_SET_PACKED(result);
     }
-    rb_ary_store(memos, memo_index, LONG2NUM(NUM2LONG(memo) + 1));
+    rb_ary_store(memos, memo_index, LEN2NUM(NUM2LEN(memo) + 1));
     return result;
 }
 
@@ -2704,6 +2754,31 @@ lazy_with_index_size(VALUE proc, VALUE receiver)
 static const lazyenum_funcs lazy_with_index_funcs = {
     lazy_with_index_proc, lazy_with_index_size,
 };
+
+static VALUE
+lazy_with_index_from(VALUE obj, VALUE memo)
+{
+    return lazy_add_method(obj, 0, 0, memo, rb_ary_new_from_values(1, &memo),
+                           &lazy_with_index_funcs);
+}
+
+/*
+ * call-seq:
+ *   lazy.each_with_index {|(*args), idx| block }
+ *   lazy.each_with_index
+ *
+ * Equals to <tt>with_index(0)</tt>.
+ *
+ * See Enumerator#with_index.
+ */
+static VALUE
+lazy_each_with_index(VALUE obj)
+{
+    if (rb_block_given_p()) {
+        return rb_call_super(0, 0);
+    }
+    return lazy_with_index_from(obj, LONG2NUM(0));
+}
 
 /*
  * call-seq:
@@ -2731,7 +2806,53 @@ lazy_with_index(int argc, VALUE *argv, VALUE obj)
     if (NIL_P(memo))
         memo = LONG2NUM(0);
 
-    return lazy_add_method(obj, 0, 0, memo, rb_ary_new_from_values(1, &memo), &lazy_with_index_funcs);
+    return lazy_with_index_from(obj, memo);
+}
+
+static struct MEMO *
+lazy_tap_each_proc(VALUE proc_entry, struct MEMO *result, VALUE memos, rb_len_t memo_index)
+{
+    struct proc_entry *entry = proc_entry_ptr(proc_entry);
+
+    rb_proc_call_with_block(entry->proc, 1, &result->memo_value, Qnil);
+
+    return result;
+}
+
+static const lazyenum_funcs lazy_tap_each_funcs = {
+    lazy_tap_each_proc, 0,
+};
+
+/*
+ *  call-seq:
+ *     lazy.tap_each { |item| ... } -> lazy_enumerator
+ *
+ *  Passes each element through to the block for side effects only,
+ *  without modifying the element or affecting the enumeration.
+ *  Returns a new lazy enumerator.
+ *
+ *  This is useful for debugging or logging inside lazy chains,
+ *  without breaking laziness or misusing +map+.
+ *
+ *     (1..).lazy
+ *           .tap_each { |x| puts "got #{x}" }
+ *           .select(&:even?)
+ *           .first(3)
+ *     # prints: got 1, got 2, ..., got 6
+ *     # returns: [2, 4, 6]
+ *
+ *  Similar in intent to Java's Stream#peek.
+ */
+
+static VALUE
+lazy_tap_each(VALUE obj)
+{
+    if (!rb_block_given_p())
+    {
+        rb_raise(rb_eArgError, "tried to call lazy tap_each without a block");
+    }
+
+    return lazy_add_method(obj, 0, 0, Qnil, Qnil, &lazy_tap_each_funcs);
 }
 
 #if 0 /* for RDoc */
@@ -2876,6 +2997,7 @@ producer_mark_and_move(void *p)
     struct producer *ptr = p;
     rb_gc_mark_and_move(&ptr->init);
     rb_gc_mark_and_move(&ptr->proc);
+    rb_gc_mark_and_move(&ptr->size);
 }
 
 #define producer_free RUBY_TYPED_DEFAULT_FREE
@@ -2894,7 +3016,7 @@ static const rb_data_type_t producer_data_type = {
         producer_memsize,
         producer_mark_and_move,
     },
-    0, 0, RUBY_TYPED_FREE_IMMEDIATELY | RUBY_TYPED_WB_PROTECTED | RUBY_TYPED_EMBEDDABLE
+    0, 0, RUBY_TYPED_THREAD_SAFE_FREE | RUBY_TYPED_WB_PROTECTED | RUBY_TYPED_EMBEDDABLE
 };
 
 static struct producer *
@@ -2919,12 +3041,13 @@ producer_allocate(VALUE klass)
     obj = TypedData_Make_Struct(klass, struct producer, &producer_data_type, ptr);
     ptr->init = Qundef;
     ptr->proc = Qundef;
+    ptr->size = Qnil;
 
     return obj;
 }
 
 static VALUE
-producer_init(VALUE obj, VALUE init, VALUE proc)
+producer_init(VALUE obj, VALUE init, VALUE proc, VALUE size)
 {
     struct producer *ptr;
 
@@ -2936,6 +3059,7 @@ producer_init(VALUE obj, VALUE init, VALUE proc)
 
     RB_OBJ_WRITE(obj, &ptr->init, init);
     RB_OBJ_WRITE(obj, &ptr->proc, proc);
+    RB_OBJ_WRITE(obj, &ptr->size, size);
 
     return obj;
 }
@@ -2986,12 +3110,18 @@ producer_each(VALUE obj)
 static VALUE
 producer_size(VALUE obj, VALUE args, VALUE eobj)
 {
-    return DBL2NUM(HUGE_VAL);
+    struct producer *ptr = producer_ptr(obj);
+    VALUE size = ptr->size;
+
+    if (NIL_P(size)) return Qnil;
+    if (RB_INTEGER_TYPE_P(size) || RB_FLOAT_TYPE_P(size)) return size;
+
+    return rb_funcall(size, id_call, 0);
 }
 
 /*
  * call-seq:
- *    Enumerator.produce(initial = nil) { |prev| block } -> enumerator
+ *    Enumerator.produce(initial = nil, size: nil) { |prev| block } -> enumerator
  *
  * Creates an infinite enumerator from any block, just called over and
  * over.  The result of the previous iteration is passed to the next one.
@@ -3023,19 +3153,50 @@ producer_size(VALUE obj, VALUE args, VALUE eobj)
  *   PATTERN = %r{\d+|[-/+*]}
  *   Enumerator.produce { scanner.scan(PATTERN) }.slice_after { scanner.eos? }.first
  *   # => ["7", "+", "38", "/", "6"]
+ *
+ * The optional +size+ keyword argument specifies the size of the enumerator,
+ * which can be retrieved by Enumerator#size.  It can be an integer,
+ * +Float::INFINITY+, a callable object (such as a lambda), or +nil+ to
+ * indicate unknown size.  When not specified, the size defaults to
+ * +Float::INFINITY+.
+ *
+ *   # Infinite enumerator
+ *   enum = Enumerator.produce(1, size: Float::INFINITY, &:succ)
+ *   enum.size  # => Float::INFINITY
+ *
+ *   # Finite enumerator with known/computable size
+ *   abs_dir = File.expand_path("./baz") # => "/foo/bar/baz"
+ *   traverser = Enumerator.produce(abs_dir, size: -> { abs_dir.count("/") + 1 }) {
+ *     raise StopIteration if it == "/"
+ *     File.dirname(it)
+ *   }
+ *   traverser.size  # => 4
+ *
+ *   # Finite enumerator with unknown size
+ *   calendar = Enumerator.produce(Date.today, size: nil) {
+ *     it.monday? ? raise(StopIteration) : it + 1
+ *   }
+ *   calendar.size  # => nil
  */
 static VALUE
 enumerator_s_produce(int argc, VALUE *argv, VALUE klass)
 {
-    VALUE init, producer;
+    VALUE init, producer, opts, size;
+    ID keyword_ids[1];
 
     if (!rb_block_given_p()) rb_raise(rb_eArgError, "no block given");
 
-    if (rb_scan_args(argc, argv, "01", &init) == 0) {
+    keyword_ids[0] = rb_intern("size");
+    rb_scan_args_kw(RB_SCAN_ARGS_LAST_HASH_KEYWORDS, argc, argv, "01:", &init, &opts);
+    rb_get_kwargs(opts, keyword_ids, 0, 1, &size);
+
+    size = UNDEF_P(size) ? DBL2NUM(HUGE_VAL) : convert_to_feasible_size_value(size);
+
+    if (argc == 0 || (argc == 1 && !NIL_P(opts))) {
         init = Qundef;
     }
 
-    producer = producer_init(producer_allocate(rb_cEnumProducer), init, rb_block_proc());
+    producer = producer_init(producer_allocate(rb_cEnumProducer), init, rb_block_proc(), size);
 
     return rb_enumeratorize_with_size_kw(producer, sym_each, 0, 0, producer_size, RB_NO_KEYWORDS);
 }
@@ -3073,7 +3234,7 @@ static const rb_data_type_t enum_chain_data_type = {
         enum_chain_memsize,
         enum_chain_mark_and_move,
     },
-    0, 0, RUBY_TYPED_FREE_IMMEDIATELY | RUBY_TYPED_WB_PROTECTED
+    0, 0, RUBY_TYPED_THREAD_SAFE_FREE | RUBY_TYPED_WB_PROTECTED
 };
 
 static struct enum_chain *
@@ -3132,7 +3293,7 @@ enum_chain_initialize(VALUE obj, VALUE enums)
 static VALUE
 new_enum_chain(VALUE enums)
 {
-    long i;
+    rb_len_t i;
     VALUE obj = enum_chain_initialize(enum_chain_allocate(rb_cEnumChain), enums);
 
     for (i = 0; i < RARRAY_LEN(enums); i++) {
@@ -3167,7 +3328,7 @@ static VALUE
 enum_chain_total_size(VALUE enums)
 {
     VALUE total = INT2FIX(0);
-    long i;
+    rb_len_t i;
 
     for (i = 0; i < RARRAY_LEN(enums); i++) {
         VALUE size = enum_size(RARRAY_AREF(enums, i));
@@ -3229,7 +3390,7 @@ enum_chain_each(int argc, VALUE *argv, VALUE obj)
 {
     VALUE enums, block;
     struct enum_chain *objptr;
-    long i;
+    rb_len_t i;
 
     RETURN_SIZED_ENUMERATOR(obj, argc, argv, argc > 0 ? enum_chain_enum_no_size : enum_chain_enum_size);
 
@@ -3258,7 +3419,7 @@ enum_chain_rewind(VALUE obj)
 {
     struct enum_chain *objptr = enum_chain_ptr(obj);
     VALUE enums = objptr->enums;
-    long i;
+    rb_len_t i;
 
     for (i = objptr->pos; 0 <= i && i < RARRAY_LEN(enums); objptr->pos = --i) {
         rb_check_funcall(RARRAY_AREF(enums, i), id_rewind, 0, 0);
@@ -3333,24 +3494,6 @@ enumerator_plus(VALUE obj, VALUE eobj)
 }
 
 /*
- * call-seq:
- *   e.to_set -> set
- *
- * Returns a set generated from this enumerator.
- *
- *   e = Enumerator.new { |y| y << 1 << 1 << 2 << 3 << 5 }
- *   e.to_set #=> #<Set: {1, 2, 3, 5}>
- */
-static VALUE enumerator_to_set(int argc, VALUE *argv, VALUE obj)
-{
-    VALUE size = rb_funcall(obj, id_size, 0);
-    if (RB_TYPE_P(size, T_FLOAT) && RFLOAT_VALUE(size) == INFINITY) {
-        rb_raise(rb_eArgError, "cannot convert an infinite enumerator to a set");
-    }
-    return rb_call_super(argc, argv);
-}
-
-/*
  * Document-class: Enumerator::Product
  *
  * Enumerator::Product generates a Cartesian product of any number of
@@ -3406,7 +3549,7 @@ static const rb_data_type_t enum_product_data_type = {
         enum_product_memsize,
         enum_product_mark_and_move,
     },
-    0, 0, RUBY_TYPED_FREE_IMMEDIATELY | RUBY_TYPED_WB_PROTECTED
+    0, 0, RUBY_TYPED_THREAD_SAFE_FREE | RUBY_TYPED_WB_PROTECTED
 };
 
 static struct enum_product *
@@ -3490,7 +3633,7 @@ enum_product_total_size(VALUE enums)
 {
     VALUE total = INT2FIX(1);
     VALUE sizes = rb_ary_hidden_new(RARRAY_LEN(enums));
-    long i;
+    rb_len_t i;
 
     for (i = 0; i < RARRAY_LEN(enums); i++) {
         VALUE size = enum_size(RARRAY_AREF(enums, i));
@@ -3538,58 +3681,60 @@ enum_product_enum_size(VALUE obj, VALUE args, VALUE eobj)
 }
 
 struct product_state {
-    VALUE  obj;
-    VALUE  block;
-    int    argc;
-    VALUE *argv;
-    int    index;
+    VALUE obj;
+    VALUE block;
+    VALUE enums;
+    VALUE args;
 };
 
-static VALUE product_each(VALUE, struct product_state *);
+static void product_each(VALUE, long);
 
 static VALUE
-product_each_i(RB_BLOCK_CALL_FUNC_ARGLIST(value, state))
+product_each_i(RB_BLOCK_CALL_FUNC_ARGLIST(value, data))
 {
-    struct product_state *pstate = (struct product_state *)state;
-    pstate->argv[pstate->index++] = value;
+    struct MEMO *memo = MEMO_CAST(data);
+    long index = memo->u3.cnt;
 
-    VALUE val = product_each(pstate->obj, pstate);
-    pstate->index--;
-    return val;
+    rb_ary_store(MEMO_FOR(struct product_state, memo->v1)->args, index, value);
+    product_each(memo->v1, index + 1);
+    return MEMO_FOR(struct product_state, memo->v1)->obj;
 }
 
-static VALUE
-product_each(VALUE obj, struct product_state *pstate)
+static void
+product_each(VALUE state, long index)
 {
-    struct enum_product *ptr = enum_product_ptr(obj);
-    VALUE enums = ptr->enums;
+    struct product_state *pstate = MEMO_FOR(struct product_state, state);
 
-    if (pstate->index < pstate->argc) {
-        VALUE eobj = RARRAY_AREF(enums, pstate->index);
+    if (index < RARRAY_LEN(pstate->enums)) {
+        VALUE eobj = RARRAY_AREF(pstate->enums, index);
+        VALUE data = (VALUE)rb_imemo_memo_new(state, Qnil, index);
 
-        rb_block_call(eobj, id_each_entry, 0, NULL, product_each_i, (VALUE)pstate);
+        rb_block_call(eobj, id_each_entry, 0, NULL, product_each_i, data);
+        RB_GC_GUARD(data);
     }
     else {
-        rb_funcall(pstate->block, id_call, 1, rb_ary_new_from_values(pstate->argc, pstate->argv));
+        rb_funcall(pstate->block, id_call, 1, rb_ary_dup(pstate->args));
     }
-
-    return obj;
 }
 
 static VALUE
 enum_product_run(VALUE obj, VALUE block)
 {
     struct enum_product *ptr = enum_product_ptr(obj);
-    int argc = RARRAY_LENINT(ptr->enums);
-    struct product_state state = {
+    VALUE enums = ptr->enums;
+    VALUE args = rb_ary_hidden_new_fill(RARRAY_LEN(enums));
+    VALUE state;
+
+    *NEW_MEMO_FOR(struct product_state, state) = (struct product_state) {
         .obj = obj,
         .block = block,
-        .index = 0,
-        .argc = argc,
-        .argv = ALLOCA_N(VALUE, argc),
+        .enums = enums,
+        .args = args,
     };
 
-    return product_each(obj, &state);
+    product_each(state, 0);
+    RB_GC_GUARD(state);
+    return obj;
 }
 
 /*
@@ -3625,7 +3770,7 @@ enum_product_rewind(VALUE obj)
 {
     struct enum_product *ptr = enum_product_ptr(obj);
     VALUE enums = ptr->enums;
-    long i;
+    rb_len_t i;
 
     for (i = 0; i < RARRAY_LEN(enums); i++) {
         rb_check_funcall(RARRAY_AREF(enums, i), id_rewind, 0, 0);
@@ -3736,7 +3881,7 @@ static const rb_data_type_t arith_seq_data_type = {
         NULL,
     },
     .parent = &enumerator_data_type,
-    .flags = RUBY_TYPED_FREE_IMMEDIATELY | RUBY_TYPED_WB_PROTECTED | RUBY_TYPED_DECL_MARKING | RUBY_TYPED_EMBEDDABLE
+    .flags = RUBY_TYPED_THREAD_SAFE_FREE | RUBY_TYPED_WB_PROTECTED | RUBY_TYPED_DECL_MARKING | RUBY_TYPED_EMBEDDABLE
 };
 
 static VALUE
@@ -3862,7 +4007,7 @@ rb_arithmetic_sequence_extract(VALUE obj, rb_arithmetic_sequence_components_t *c
 }
 
 VALUE
-rb_arithmetic_sequence_beg_len_step(VALUE obj, long *begp, long *lenp, long *stepp, long len, int err)
+rb_arithmetic_sequence_beg_len_step(VALUE obj, rb_len_t *begp, rb_len_t *lenp, rb_len_t *stepp, rb_len_t len, int err)
 {
     RBIMPL_NONNULL_ARG(begp);
     RBIMPL_NONNULL_ARG(lenp);
@@ -3873,13 +4018,13 @@ rb_arithmetic_sequence_beg_len_step(VALUE obj, long *begp, long *lenp, long *ste
         return Qfalse;
     }
 
-    long step = NIL_P(aseq.step) ? 1 : NUM2LONG(aseq.step);
+    rb_len_t step = NIL_P(aseq.step) ? 1 : NUM2LEN(aseq.step);
     *stepp = step;
 
     if (step < 0) {
         if (aseq.exclude_end && !NIL_P(aseq.end)) {
             /* Handle exclusion before range reversal */
-            aseq.end = LONG2NUM(NUM2LONG(aseq.end) + 1);
+            aseq.end = LEN2NUM(NUM2LEN(aseq.end) + 1);
 
             /* Don't exclude the previous beginning */
             aseq.exclude_end = 0;
@@ -3911,10 +4056,10 @@ static VALUE
 arith_seq_take(VALUE self, VALUE num)
 {
     VALUE b, e, s, ary;
-    long n;
+    rb_len_t n;
     int x;
 
-    n = NUM2LONG(num);
+    n = NUM2LEN(num);
     if (n < 0) {
         rb_raise(rb_eArgError, "attempt to take negative size");
     }
@@ -3949,7 +4094,7 @@ arith_seq_take(VALUE self, VALUE num)
         long i = FIX2LONG(b);
         long end = FIX2LONG(e);
         long unit = FIX2LONG(s);
-        long len;
+        rb_len_t len;
 
         if (unit >= 0) {
             if (!x) end += 1;
@@ -3959,7 +4104,7 @@ arith_seq_take(VALUE self, VALUE num)
             ary = rb_ary_new_capa((n < len) ? n : len);
             while (n > 0 && i < end) {
                 rb_ary_push(ary, LONG2FIX(i));
-                if (i + unit < i) break;
+                if (i > LONG_MAX - unit) break;
                 i += unit;
                 --n;
             }
@@ -3972,7 +4117,7 @@ arith_seq_take(VALUE self, VALUE num)
             ary = rb_ary_new_capa((n < len) ? n : len);
             while (n > 0 && i > end) {
                 rb_ary_push(ary, LONG2FIX(i));
-                if (i + unit > i) break;
+                if (i < LONG_MIN - unit) break;
                 i += unit;
                 --n;
             }
@@ -3986,10 +4131,10 @@ arith_seq_take(VALUE self, VALUE num)
         double beg = NUM2DBL(b);
         double end = NIL_P(e) ? (unit < 0 ? -1 : 1)*HUGE_VAL : NUM2DBL(e);
         double len = ruby_float_step_size(beg, end, unit, x);
-        long i;
+        rb_len_t i;
 
         if (n > len)
-            n = (long)len;
+            n = (rb_len_t)len;
 
         if (isinf(unit)) {
             if (len > 0) {
@@ -4159,7 +4304,7 @@ arith_seq_last(int argc, VALUE *argv, VALUE self)
 {
     VALUE b, e, s, len_1, len, last, nv, ary;
     int last_is_adjusted;
-    long n;
+    rb_len_t n;
 
     e = arith_seq_end(self);
     if (NIL_P(e)) {
@@ -4201,7 +4346,7 @@ arith_seq_last(int argc, VALUE *argv, VALUE self)
     if (RTEST(rb_int_gt(nv, len))) {
         nv = len;
     }
-    n = NUM2LONG(nv);
+    n = NUM2LEN(nv);
     if (n < 0) {
         rb_raise(rb_eArgError, "negative array size");
     }
@@ -4227,7 +4372,7 @@ static VALUE
 arith_seq_inspect(VALUE self)
 {
     struct enumerator *e;
-    VALUE eobj, str, eargs;
+    VALUE eobj, str;
     int range_p;
 
     TypedData_Get_Struct(self, struct enumerator, &enumerator_data_type, e);
@@ -4241,39 +4386,7 @@ arith_seq_inspect(VALUE self)
     str = rb_sprintf("(%s%"PRIsVALUE"%s.", range_p ? "(" : "", eobj, range_p ? ")" : "");
 
     rb_str_buf_append(str, rb_id2str(e->meth));
-
-    eargs = rb_attr_get(eobj, id_arguments);
-    if (NIL_P(eargs)) {
-        eargs = e->args;
-    }
-    if (eargs != Qfalse) {
-        long argc = RARRAY_LEN(eargs);
-        const VALUE *argv = RARRAY_CONST_PTR(eargs); /* WB: no new reference */
-
-        if (argc > 0) {
-            VALUE kwds = Qnil;
-
-            rb_str_buf_cat2(str, "(");
-
-            if (RB_TYPE_P(argv[argc-1], T_HASH)) {
-                int all_key = TRUE;
-                rb_hash_foreach(argv[argc-1], key_symbol_p, (VALUE)&all_key);
-                if (all_key) kwds = argv[--argc];
-            }
-
-            while (argc--) {
-                VALUE arg = *argv++;
-
-                rb_str_append(str, rb_inspect(arg));
-                rb_str_buf_cat2(str, ", ");
-            }
-            if (!NIL_P(kwds)) {
-                rb_hash_foreach(kwds, kwd_append, str);
-            }
-            rb_str_set_len(str, RSTRING_LEN(str)-2); /* drop the last ", " */
-            rb_str_buf_cat2(str, ")");
-        }
-    }
+    append_method_args(rb_attr_get(eobj, id_arguments), str, e->args);
 
     rb_str_buf_cat2(str, ")");
 
@@ -4413,10 +4526,10 @@ arith_seq_each(VALUE self)
 
 /*
  * call-seq:
- *   aseq.size -> num or nil
+ *   aseq.size -> num
  *
  * Returns the number of elements in this arithmetic sequence if it is a finite
- * sequence.  Otherwise, returns <code>nil</code>.
+ * sequence. Otherwise, returns Float::INFINITY.
  */
 static VALUE
 arith_seq_size(VALUE self)
@@ -4482,8 +4595,6 @@ arith_seq_size(VALUE self)
 void
 InitVM_Enumerator(void)
 {
-    ID id_private = rb_intern_const("private");
-
     rb_define_method(rb_mKernel, "to_enum", obj_to_enum, -1);
     rb_define_method(rb_mKernel, "enum_for", obj_to_enum, -1);
 
@@ -4506,7 +4617,6 @@ InitVM_Enumerator(void)
     rb_define_method(rb_cEnumerator, "rewind", enumerator_rewind, 0);
     rb_define_method(rb_cEnumerator, "inspect", enumerator_inspect, 0);
     rb_define_method(rb_cEnumerator, "size", enumerator_size, 0);
-    rb_define_method(rb_cEnumerator, "to_set", enumerator_to_set, -1);
     rb_define_method(rb_cEnumerator, "+", enumerator_plus, 1);
     rb_define_method(rb_mEnumerable, "chain", enum_chain, -1);
 
@@ -4514,42 +4624,36 @@ InitVM_Enumerator(void)
     rb_cLazy = rb_define_class_under(rb_cEnumerator, "Lazy", rb_cEnumerator);
     rb_define_method(rb_mEnumerable, "lazy", enumerable_lazy, 0);
 
-    rb_define_alias(rb_cLazy, "_enumerable_map", "map");
-    rb_define_alias(rb_cLazy, "_enumerable_collect", "collect");
-    rb_define_alias(rb_cLazy, "_enumerable_flat_map", "flat_map");
-    rb_define_alias(rb_cLazy, "_enumerable_collect_concat", "collect_concat");
-    rb_define_alias(rb_cLazy, "_enumerable_select", "select");
-    rb_define_alias(rb_cLazy, "_enumerable_find_all", "find_all");
-    rb_define_alias(rb_cLazy, "_enumerable_filter", "filter");
-    rb_define_alias(rb_cLazy, "_enumerable_filter_map", "filter_map");
-    rb_define_alias(rb_cLazy, "_enumerable_reject", "reject");
-    rb_define_alias(rb_cLazy, "_enumerable_grep", "grep");
-    rb_define_alias(rb_cLazy, "_enumerable_grep_v", "grep_v");
-    rb_define_alias(rb_cLazy, "_enumerable_zip", "zip");
-    rb_define_alias(rb_cLazy, "_enumerable_take", "take");
-    rb_define_alias(rb_cLazy, "_enumerable_take_while", "take_while");
-    rb_define_alias(rb_cLazy, "_enumerable_drop", "drop");
-    rb_define_alias(rb_cLazy, "_enumerable_drop_while", "drop_while");
-    rb_define_alias(rb_cLazy, "_enumerable_uniq", "uniq");
-    rb_define_private_method(rb_cLazy, "_enumerable_with_index", enumerator_with_index, -1);
+    lazy_use_super_method = rb_ident_hash_new_capa(19);
+    rb_vm_register_global_object(lazy_use_super_method);
+#define define_lazy_alias(name) do { \
+        ID name_super = rb_intern_const("_enumerable_" name); \
+        ID name_orig = rb_intern_const(name); \
+        rb_add_alias(rb_cLazy, name_super, name_orig, METHOD_VISI_PRIVATE); \
+        rb_hash_aset(lazy_use_super_method, ID2SYM(name_orig), ID2SYM(name_super)); \
+    } while (0)
 
-    rb_funcall(rb_cLazy, id_private, 1, sym("_enumerable_map"));
-    rb_funcall(rb_cLazy, id_private, 1, sym("_enumerable_collect"));
-    rb_funcall(rb_cLazy, id_private, 1, sym("_enumerable_flat_map"));
-    rb_funcall(rb_cLazy, id_private, 1, sym("_enumerable_collect_concat"));
-    rb_funcall(rb_cLazy, id_private, 1, sym("_enumerable_select"));
-    rb_funcall(rb_cLazy, id_private, 1, sym("_enumerable_find_all"));
-    rb_funcall(rb_cLazy, id_private, 1, sym("_enumerable_filter"));
-    rb_funcall(rb_cLazy, id_private, 1, sym("_enumerable_filter_map"));
-    rb_funcall(rb_cLazy, id_private, 1, sym("_enumerable_reject"));
-    rb_funcall(rb_cLazy, id_private, 1, sym("_enumerable_grep"));
-    rb_funcall(rb_cLazy, id_private, 1, sym("_enumerable_grep_v"));
-    rb_funcall(rb_cLazy, id_private, 1, sym("_enumerable_zip"));
-    rb_funcall(rb_cLazy, id_private, 1, sym("_enumerable_take"));
-    rb_funcall(rb_cLazy, id_private, 1, sym("_enumerable_take_while"));
-    rb_funcall(rb_cLazy, id_private, 1, sym("_enumerable_drop"));
-    rb_funcall(rb_cLazy, id_private, 1, sym("_enumerable_drop_while"));
-    rb_funcall(rb_cLazy, id_private, 1, sym("_enumerable_uniq"));
+    define_lazy_alias("map");
+    define_lazy_alias("collect");
+    define_lazy_alias("flat_map");
+    define_lazy_alias("collect_concat");
+    define_lazy_alias("select");
+    define_lazy_alias("find_all");
+    define_lazy_alias("filter");
+    define_lazy_alias("filter_map");
+    define_lazy_alias("reject");
+    define_lazy_alias("grep");
+    define_lazy_alias("grep_v");
+    define_lazy_alias("zip");
+    define_lazy_alias("take");
+    define_lazy_alias("take_while");
+    define_lazy_alias("drop");
+    define_lazy_alias("drop_while");
+    define_lazy_alias("uniq");
+    define_lazy_alias("with_index");
+    define_lazy_alias("each_with_index");
+
+    rb_obj_freeze(lazy_use_super_method);
 
     rb_define_method(rb_cLazy, "initialize", lazy_initialize, -1);
     rb_define_method(rb_cLazy, "to_enum", lazy_to_enum, -1);
@@ -4580,28 +4684,8 @@ InitVM_Enumerator(void)
     rb_define_method(rb_cLazy, "uniq", lazy_uniq, 0);
     rb_define_method(rb_cLazy, "compact", lazy_compact, 0);
     rb_define_method(rb_cLazy, "with_index", lazy_with_index, -1);
-
-    lazy_use_super_method = rb_hash_new_with_size(18);
-    rb_hash_aset(lazy_use_super_method, sym("map"), sym("_enumerable_map"));
-    rb_hash_aset(lazy_use_super_method, sym("collect"), sym("_enumerable_collect"));
-    rb_hash_aset(lazy_use_super_method, sym("flat_map"), sym("_enumerable_flat_map"));
-    rb_hash_aset(lazy_use_super_method, sym("collect_concat"), sym("_enumerable_collect_concat"));
-    rb_hash_aset(lazy_use_super_method, sym("select"), sym("_enumerable_select"));
-    rb_hash_aset(lazy_use_super_method, sym("find_all"), sym("_enumerable_find_all"));
-    rb_hash_aset(lazy_use_super_method, sym("filter"), sym("_enumerable_filter"));
-    rb_hash_aset(lazy_use_super_method, sym("filter_map"), sym("_enumerable_filter_map"));
-    rb_hash_aset(lazy_use_super_method, sym("reject"), sym("_enumerable_reject"));
-    rb_hash_aset(lazy_use_super_method, sym("grep"), sym("_enumerable_grep"));
-    rb_hash_aset(lazy_use_super_method, sym("grep_v"), sym("_enumerable_grep_v"));
-    rb_hash_aset(lazy_use_super_method, sym("zip"), sym("_enumerable_zip"));
-    rb_hash_aset(lazy_use_super_method, sym("take"), sym("_enumerable_take"));
-    rb_hash_aset(lazy_use_super_method, sym("take_while"), sym("_enumerable_take_while"));
-    rb_hash_aset(lazy_use_super_method, sym("drop"), sym("_enumerable_drop"));
-    rb_hash_aset(lazy_use_super_method, sym("drop_while"), sym("_enumerable_drop_while"));
-    rb_hash_aset(lazy_use_super_method, sym("uniq"), sym("_enumerable_uniq"));
-    rb_hash_aset(lazy_use_super_method, sym("with_index"), sym("_enumerable_with_index"));
-    rb_obj_freeze(lazy_use_super_method);
-    rb_vm_register_global_object(lazy_use_super_method);
+    rb_define_method(rb_cLazy, "each_with_index", lazy_each_with_index, 0);
+    rb_define_method(rb_cLazy, "tap_each", lazy_tap_each, 0);
 
 #if 0 /* for RDoc */
     rb_define_method(rb_cLazy, "to_a", lazy_to_a, 0);
@@ -4616,7 +4700,7 @@ InitVM_Enumerator(void)
     rb_eStopIteration = rb_define_class("StopIteration", rb_eIndexError);
     rb_define_method(rb_eStopIteration, "result", stop_result, 0);
 
-    /* Generator */
+    /* :nodoc: Generator */
     rb_cGenerator = rb_define_class_under(rb_cEnumerator, "Generator", rb_cObject);
     rb_include_module(rb_cGenerator, rb_mEnumerable);
     rb_define_alloc_func(rb_cGenerator, generator_allocate);
@@ -4624,7 +4708,7 @@ InitVM_Enumerator(void)
     rb_define_method(rb_cGenerator, "initialize_copy", generator_init_copy, 1);
     rb_define_method(rb_cGenerator, "each", generator_each, -1);
 
-    /* Yielder */
+    /* :nodoc: Yielder */
     rb_cYielder = rb_define_class_under(rb_cEnumerator, "Yielder", rb_cObject);
     rb_define_alloc_func(rb_cYielder, yielder_allocate);
     rb_define_method(rb_cYielder, "initialize", yielder_initialize, 0);
@@ -4632,7 +4716,7 @@ InitVM_Enumerator(void)
     rb_define_method(rb_cYielder, "<<", yielder_yield_push, 1);
     rb_define_method(rb_cYielder, "to_proc", yielder_to_proc, 0);
 
-    /* Producer */
+    /* :nodoc: Producer */
     rb_cEnumProducer = rb_define_class_under(rb_cEnumerator, "Producer", rb_cObject);
     rb_define_alloc_func(rb_cEnumProducer, producer_allocate);
     rb_define_method(rb_cEnumProducer, "each", producer_each, 0);

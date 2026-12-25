@@ -2,12 +2,17 @@
 
 require_relative "package/tar_test_case"
 
-unless Gem::Package::TarTestCase.instance_methods.include?(:assert_ractor)
+unless Gem::Package::TarTestCase.method_defined?(:assert_ractor)
   require "core_assertions"
   Gem::Package::TarTestCase.include Test::Unit::CoreAssertions
 end
 
 class TestGemPackageTarHeaderRactor < Gem::Package::TarTestCase
+  def setup
+    super
+    pend "Ruby::Box ignores $VERBOSE=, so assert_ractor cannot keep the Ractor experimental warning out of the child stderr (https://bugs.ruby-lang.org/issues/22282)" if ruby_box_enabled?
+  end
+
   SETUP = <<~RUBY
     header = {
       name: "x",

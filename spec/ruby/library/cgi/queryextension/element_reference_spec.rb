@@ -1,6 +1,6 @@
 require_relative '../../../spec_helper'
 
-ruby_version_is ""..."3.5" do
+ruby_version_is ""..."4.0" do
   require 'cgi'
 
   describe "CGI::QueryExtension#[]" do
@@ -24,7 +24,7 @@ ruby_version_is ""..."3.5" do
     end
 
     it "returns a String" do
-      @cgi["one"].should be_kind_of(String)
+      @cgi["one"].should.is_a?(String)
     end
   end
 end

@@ -104,6 +104,8 @@ starter_accents = composition_starters & accent_array
 decomposition_table.each do |k, v|
   accent_array << k if starter_accents.include? v.first
   accent_array << k if starter_accents.include? decomposition_table[v.first]&.first
+  # include characters that decompose so that the first part is an accent (Tibetan)
+  accent_array << k if combining_class[v.first]
 end
 
 hangul_no_trailing = []

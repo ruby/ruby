@@ -1,6 +1,6 @@
 require_relative '../../spec_helper'
 
-ruby_version_is ""..."3.5" do
+ruby_version_is ""..."4.0" do
   require 'cgi'
 
   describe "CGI#out" do
@@ -48,7 +48,7 @@ ruby_version_is ""..."3.5" do
     end
 
     it "raises a LocalJumpError" do
-      -> { @cgi.out }.should raise_error(LocalJumpError)
+      -> { @cgi.out }.should.raise(LocalJumpError)
     end
   end
 end

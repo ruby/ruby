@@ -9,21 +9,10 @@
 #include "internal.h"
 #include "internal/hash.h"
 #include "internal/variable.h"
+#include "internal/vm.h"
 #include "ruby/memory_view.h"
 #include "ruby/util.h"
-#include "vm_sync.h"
-
-#if SIZEOF_INTPTR_T == SIZEOF_LONG_LONG
-#   define INTPTR2NUM LL2NUM
-#   define UINTPTR2NUM ULL2NUM
-#elif SIZEOF_INTPTR_T == SIZEOF_LONG
-#   define INTPTR2NUM LONG2NUM
-#   define UINTPTR2NUM ULONG2NUM
-#else
-#   define INTPTR2NUM INT2NUM
-#   define UINTPTR2NUM UINT2NUM
-#endif
-
+#include "ractor_core.h"
 
 #define STRUCT_ALIGNOF(T, result) do { \
     (result) = RUBY_ALIGNOF(T); \
@@ -44,18 +33,15 @@ exported_object_registry_mark_key_i(st_data_t key, st_data_t value, st_data_t da
 static void
 exported_object_registry_mark(void *ptr)
 {
-    // Don't use RB_VM_LOCK_ENTER here.  It is unnecessary during GC.
     st_foreach(exported_object_table, exported_object_registry_mark_key_i, 0);
 }
 
 static void
 exported_object_registry_free(void *ptr)
 {
-    RB_VM_LOCKING() {
-        st_clear(exported_object_table);
-        st_free_table(exported_object_table);
-        exported_object_table = NULL;
-    }
+    st_clear(exported_object_table);
+    st_free_table(exported_object_table);
+    exported_object_table = NULL;
 }
 
 const rb_data_type_t rb_memory_view_exported_object_registry_data_type = {
@@ -65,14 +51,12 @@ const rb_data_type_t rb_memory_view_exported_object_registry_data_type = {
         exported_object_registry_free,
         0,
     },
-    0, 0, RUBY_TYPED_FREE_IMMEDIATELY
+    0, 0, RUBY_TYPED_FREE_IMMEDIATELY | RUBY_TYPED_WB_PROTECTED
 };
 
 static int
 exported_object_add_ref(st_data_t *key, st_data_t *val, st_data_t arg, int existing)
 {
-    ASSERT_vm_locking();
-
     if (existing) {
         *val += 1;
     }
@@ -85,8 +69,6 @@ exported_object_add_ref(st_data_t *key, st_data_t *val, st_data_t arg, int exist
 static int
 exported_object_dec_ref(st_data_t *key, st_data_t *val, st_data_t arg, int existing)
 {
-    ASSERT_vm_locking();
-
     if (existing) {
         *val -= 1;
         if (*val == 0) {
@@ -97,20 +79,27 @@ exported_object_dec_ref(st_data_t *key, st_data_t *val, st_data_t arg, int exist
 }
 
 static void
+check_main_ractor(void)
+{
+    if (!rb_ractor_main_p()) {
+        rb_raise(rb_eRactorIsolationError, "can not use MemoryView from non-main Ractor");
+    }
+}
+
+static void
 register_exported_object(VALUE obj)
 {
-    RB_VM_LOCKING() {
-        st_update(exported_object_table, (st_data_t)obj, exported_object_add_ref, 0);
-    }
+    RUBY_ASSERT(rb_ractor_main_p());
+    st_update(exported_object_table, (st_data_t)obj, exported_object_add_ref, 0);
+    RB_OBJ_WRITTEN(rb_memory_view_exported_object_registry, Qundef, obj);
 }
 
 static void
 unregister_exported_object(VALUE obj)
 {
-    RB_VM_LOCKING() {
-        if (exported_object_table)
-            st_update(exported_object_table, (st_data_t)obj, exported_object_dec_ref, 0);
-    }
+    RUBY_ASSERT(rb_ractor_main_p());
+    if (exported_object_table)
+        st_update(exported_object_table, (st_data_t)obj, exported_object_dec_ref, 0);
 }
 
 // MemoryView
@@ -124,13 +113,14 @@ static const rb_data_type_t memory_view_entry_data_type = {
         0,
         0,
     },
-    0, 0, RUBY_TYPED_FREE_IMMEDIATELY
+    0, 0, RUBY_TYPED_THREAD_SAFE_FREE
 };
 
 /* Register memory view functions for the given class */
 bool
 rb_memory_view_register(VALUE klass, const rb_memory_view_entry_t *entry)
 {
+    check_main_ractor();
     Check_Type(klass, T_CLASS);
     VALUE entry_obj = rb_ivar_lookup(klass, id_memory_view, Qnil);
     if (! NIL_P(entry_obj)) {
@@ -153,6 +143,12 @@ rb_memory_view_is_row_major_contiguous(const rb_memory_view_t *view)
     const ssize_t *strides = view->strides;
     ssize_t n = view->item_size;
     ssize_t i;
+    if (!strides) {
+        return true;
+    }
+    if (ndim == 1) {
+        return strides[0] == n;
+    }
     for (i = ndim - 1; i >= 0; --i) {
         if (strides[i] != n) return false;
         n *= shape[i];
@@ -167,13 +163,37 @@ rb_memory_view_is_column_major_contiguous(const rb_memory_view_t *view)
     const ssize_t ndim = view->ndim;
     const ssize_t *shape = view->shape;
     const ssize_t *strides = view->strides;
-    ssize_t n = view->item_size;
     ssize_t i;
-    for (i = 0; i < ndim; ++i) {
-        if (strides[i] != n) return false;
-        n *= shape[i];
+    if (strides) {
+        ssize_t n = view->item_size;
+        if (ndim == 1) {
+            return strides[0] == n;
+        }
+        for (i = 0; i < ndim; ++i) {
+            if (strides[i] != n) return false;
+            n *= shape[i];
+        }
+        return true;
     }
-    return true;
+    else {
+        if (ndim == 1) {
+            return true;
+        }
+        if (!shape) {
+            return false;
+        }
+
+        bool trivial = true;
+        for (i = 0; i < ndim; ++i) {
+            if (shape[i] > 1) {
+                if (!trivial) {
+                    return false;
+                }
+                trivial = false;
+            }
+        }
+        return true;
+    }
 }
 
 /* Initialize strides array to represent the specified contiguous array. */
@@ -446,6 +466,12 @@ rb_memory_view_parse_item_format(const char *format,
         ssize_t i = 0, offset = 0;
         const char *p = format;
         while (*p) {
+            // ignore spaces
+            if (ISSPACE(*p)) {
+                while (ISSPACE(*p)) ++p;
+                continue;
+            }
+
             const int type_char = *p;
 
             bool native_size_p;
@@ -802,6 +828,7 @@ lookup_memory_view_entry(VALUE klass)
 bool
 rb_memory_view_available_p(VALUE obj)
 {
+    check_main_ractor();
     VALUE klass = CLASS_OF(obj);
     const rb_memory_view_entry_t *entry = lookup_memory_view_entry(klass);
     if (entry)
@@ -814,6 +841,7 @@ rb_memory_view_available_p(VALUE obj)
 bool
 rb_memory_view_get(VALUE obj, rb_memory_view_t* view, int flags)
 {
+    check_main_ractor();
     VALUE klass = CLASS_OF(obj);
     const rb_memory_view_entry_t *entry = lookup_memory_view_entry(klass);
     if (entry) {
@@ -836,6 +864,7 @@ rb_memory_view_get(VALUE obj, rb_memory_view_t* view, int flags)
 bool
 rb_memory_view_release(rb_memory_view_t* view)
 {
+    check_main_ractor();
     const rb_memory_view_entry_t *entry = view->_memory_view_entry;
     if (entry) {
         bool rv = true;
@@ -845,7 +874,7 @@ rb_memory_view_release(rb_memory_view_t* view)
         if (rv) {
             unregister_exported_object(view->obj);
             view->obj = Qnil;
-            xfree((void *)view->item_desc.components);
+            SIZED_FREE_N((rb_memory_view_item_component_t *)view->item_desc.components, view->item_desc.length);
         }
         return rv;
     }

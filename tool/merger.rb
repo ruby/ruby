@@ -65,7 +65,8 @@ class << Merger = Object.new
     if teeny
       v[2].succ!
     end
-    if pl != '-1' # trunk does not have patchlevel
+    # We stopped bumping RUBY_PATCHLEVEL at Ruby 4.0.0.
+    if Integer(v[0]) <= 3
       pl.succ!
     end
 
@@ -113,7 +114,13 @@ class << Merger = Object.new
         abort 'no relname is given and not in a release branch even if this is patch release'
       end
     end
-    tagname = "v#{v.join('_')}#{("_#{pl}" if v[0] < "2" || (v[0] == "2" && v[1] < "1") || /^(?:preview|rc)/ =~ pl)}"
+    if /^(?:preview|rc)/ =~ pl
+      tagname = "v#{v.join('.')}-#{pl}"
+    elsif Integer(v[0]) >= 4
+      tagname = "v#{v.join('.')}"
+    else
+      tagname = "v#{v.join('_')}"
+    end
 
     unless execute('git', 'diff', '--exit-code')
       abort 'uncommitted changes'
@@ -135,10 +142,12 @@ class << Merger = Object.new
     unless relname
       raise ArgumentError, 'relname is not specified'
     end
-    if /^v/ !~ relname
-      tagname = "v#{relname.gsub(/[.-]/, '_')}"
-    else
+    if relname.start_with?('v')
       tagname = relname
+    elsif Integer(relname.split('.', 2).first) >= 4
+      tagname = "v#{relname}"
+    else
+      tagname = "v#{relname.gsub(/[.-]/, '_')}"
     end
 
     execute('git', 'tag', '-d', tagname)
@@ -247,7 +256,7 @@ else
   revstr = ARGV[0].gsub(%r!https://github\.com/ruby/ruby/commit/|https://bugs\.ruby-lang\.org/projects/ruby-master/repository/git/revisions/!, '')
   revstr = revstr.delete('^, :\-0-9a-fA-F')
   revs = revstr.split(/[,\s]+/)
-  commit_message = ''
+  commit_messages = []
 
   revs.each do |rev|
     git_rev = nil
@@ -274,14 +283,16 @@ else
       tickets += patch.scan(/\[(?:Bug|Feature|Misc) #(\d+)\]/i).map(&:first)
     end
 
-    message = "#{(patch[/^Subject: (.*)\n---\n /m, 1] || "Message not found for revision: #{git_rev}\n")}"
+    full_rev = patch[/\AFrom (\h{40}) /, 1] || git_rev
+    message = patch[/^Subject: (.*)\n---\n /m, 1] || "Message not found for revision: #{git_rev}\n"
     message.gsub!(/\G(.*)\n( .*)/, "\\1\\2")
-    message = "\n\n#{message}"
+    message.sub!(/\A\[PATCH[^\]]*\] /, '')
 
     puts '+ git apply'
     IO.popen(['git', 'apply', '--3way'], 'wb') { |f| f.write(patch) }
 
-    commit_message << message.sub(/\A-+\nr.*/, '').sub(/\n-+\n\z/, '').gsub(/^./, "\t\\&")
+    # Same as the message `git cherry-pick -x` makes
+    commit_messages << "#{message.rstrip}\n\n(cherry picked from commit #{full_rev})"
   end
 
   if Merger.diff.empty?
@@ -290,8 +301,10 @@ else
 
   Merger.version_up
   f = Tempfile.new 'merger.rb'
-  f.printf "merge revision(s) %s:%s", revs.join(', '), tickets.map{|num| " [Backport ##{num}]"}.join
-  f.write commit_message
+  commit_message = commit_messages.join("\n\n")
+  tickets = tickets.uniq.reject { |num| commit_message.include?("##{num}]") }
+  commit_message << "\n\n#{tickets.map { |num| "[Backport ##{num}]" }.join(' ')}" unless tickets.empty?
+  f.puts commit_message
   f.flush
   f.close
 

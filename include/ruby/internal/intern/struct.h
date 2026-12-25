@@ -207,8 +207,6 @@ VALUE rb_struct_define_without_accessor_under(VALUE outer, const char *class_nam
 /**
  * Defines an anonymous data class.
  *
- * @endinternal
- *
  * @param[in]  super           Superclass  of the  defining  class.   Must be  a
  *                             descendant of ::rb_cData, or 0 as ::rb_cData.
  * @param[in]  ...             Arbitrary number of  `const char*`, terminated by

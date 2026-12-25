@@ -1051,6 +1051,19 @@ class TestM17N < Test::Unit::TestCase
     assert_equal("\u3044\u3046\u3044\u3046", a)
   end
 
+  def test_lone_caret_charset_in_wide_encoding
+    # A lone "^" is a literal caret, not negation. It used to be treated as
+    # negation when "^" encodes to more than one byte.
+    %w[UTF-16LE UTF-16BE UTF-32LE UTF-32BE].each do |enc|
+      caret = "^".encode(enc)
+      assert_equal(1, "a^b".encode(enc).count(caret), enc)
+      assert_equal("ab".encode(enc), "a^b".encode(enc).delete(caret), enc)
+      assert_equal("aab".encode(enc), "aab".encode(enc).squeeze(caret), enc)
+      assert_equal("a^b".encode(enc), "a^^b".encode(enc).squeeze(caret), enc)
+      assert_equal(2, "a^b".encode(enc).count("^a".encode(enc)), enc)
+    end
+  end
+
   def test_include?
     assert_equal(false, e("\xa1\xa2\xa3\xa4").include?(e("\xa3")))
     s = e("\xa3\xb0\xa3\xb1\xa3\xb2\xa3\xb3\xa3\xb4")
@@ -1088,6 +1101,29 @@ class TestM17N < Test::Unit::TestCase
     each_encoding("abcdef", "def") do |str, substr|
       assert_equal(3, str.index(substr), bug11488)
     end
+  end
+
+  def test_byterindex_match_inside_char
+    # "\x95\\" is a single character whose trail byte is "\\"
+    assert_equal(2, s("C:\\\x95\\").byterindex("\\"))
+    assert_nil(s("\x95\\").byterindex("\\"))
+  end
+
+  def test_rindex_first_byte_repeated_in_char
+    # "\x81\x81" is a single character whose bytes are both "\x81"
+    assert_equal(0, s("\x81\x81A").rindex(s("\x81\x81")))
+    assert_equal(0, s("\x81\x81A").byterindex(s("\x81\x81")))
+    assert_equal(1, s("\x81\x81\x81\x81A").rindex(s("\x81\x81A")))
+    assert_equal(2, s("\x81\x81\x81\x81A").byterindex(s("\x81\x81A")))
+  end
+
+  def test_rindex_does_not_set_coderange_from_other_encoding
+    nul = "\0".encode("UTF-32BE")
+    str = String.new("", encoding: "UTF-32BE")
+    assert_nil(str.rindex("a".encode("EUC-JP")))
+    assert_not_predicate(str, :ascii_only?)
+    str << 0
+    assert_equal(1, {nul => 1}[str])
   end
 
   def test_next
@@ -1223,6 +1259,72 @@ class TestM17N < Test::Unit::TestCase
     assert_equal(expected, actual)
   end
 
+  def test_each_line_separator_inside_char
+    # characters whose non-first byte is the same as the separator
+    [
+      [s("\x83\x5C"), "\\"],
+      ["\x83\x5C".force_encoding("Shift_JIS"), "\\"],
+      ["\x81\x40".force_encoding("GBK"), "@"],
+      ["\xA4\x40".force_encoding("Big5"), "@"],
+      ["\x81\x30\x81\x30".force_encoding("GB18030"), "0"],
+    ].each do |c, sep|
+      msg = c.encoding.name
+      str = "a#{c}b#{sep}c"
+      assert_equal(["a#{c}b#{sep}", "c"], str.lines(sep), msg)
+      assert_equal(["a#{c}b", "c"], str.lines(sep, chomp: true), msg)
+      str = "a#{c}"
+      assert_equal([str], str.lines(sep), msg)
+      assert_equal([str], str.lines(sep, chomp: true), msg)
+      str = "#{c}#{c}#{sep}d"
+      assert_equal(["#{c}#{c}#{sep}", "d"], str.lines(sep), msg)
+      str = "a#{c}Zb#{sep}Zc"
+      assert_equal(["a#{c}Zb#{sep}Z", "c"], str.lines("#{sep}Z"), msg)
+    end
+
+    str = s("a\x83\x5Cb\\c")
+    expected = [s("a\x83\x5Cb\\"), s("c")]
+    assert_equal(expected, str.each_line("\\").to_a)
+    actual = []
+    assert_same(str, str.each_line("\\") {|line| actual << line })
+    assert_equal(expected, actual)
+    actual = []
+    assert_same(str, str.lines("\\") {|line| actual << line })
+    assert_equal(expected, actual)
+  end
+
+  def test_joining_empty_ascii_incompatible_string_keeps_7bit
+    empty = "".encode("UTF-16LE")
+    h = {"ab" => 1}
+    [
+      "ab" + empty,
+      empty + "ab",
+      empty.ljust(2, "ab"),
+      empty.rjust(2, "ab"),
+    ].each do |str|
+      assert_predicate(str, :ascii_only?)
+      assert_equal("ab".hash, str.hash)
+      assert_equal(1, h[str])
+    end
+  end
+
+  def test_justify_default_pad_in_ascii_incompatible_encoding
+    %w[UTF-16LE UTF-16BE UTF-32LE UTF-32BE].each do |enc|
+      str = "a".encode(enc)
+      assert_equal("  a".encode(enc), str.rjust(3), enc)
+      assert_equal("a  ".encode(enc), str.ljust(3), enc)
+      assert_equal(" a  ".encode(enc), str.center(4), enc)
+    end
+  end
+
+  def test_justify_with_ascii_part_of_pad_is_ascii_only
+    h = {"ab" => 1, "ba" => 1, "bab" => 1}
+    ["a".ljust(2, "b\u00e9"), "a".rjust(2, "b\u00e9"), "a".center(3, "b\u00e9")].each do |str|
+      assert_predicate(str, :ascii_only?)
+      assert_equal(1, h[str])
+    end
+    assert_not_predicate("a".ljust(3, "b\u00e9"), :ascii_only?)
+  end
+
   def test_each_char
     a = [e("\xa4\xa2"), "b", e("\xa4\xa4"), "c"]
     s = "\xa4\xa2b\xa4\xa4c".force_encoding("euc-jp")
@@ -1234,6 +1336,11 @@ class TestM17N < Test::Unit::TestCase
     assert_equal(Encoding::ASCII_8BIT, "".force_encoding("US-ASCII").concat(0xA2).encoding)
     assert_equal("A\x84\x31\xA4\x39".force_encoding("GB18030"),
                  "A".force_encoding("GB18030") << 0x8431A439)
+
+    s = "\x81\x30".force_encoding("GB18030")
+    assert_not_predicate(s, :valid_encoding?)
+    s << s
+    assert_predicate(s, :valid_encoding?)
   end
 
   def test_regexp_match
@@ -1252,6 +1359,9 @@ class TestM17N < Test::Unit::TestCase
     each_encoding("abc\0def", "\0", "abc", "def") do |str, sep, *expected|
       assert_equal(expected, str.split(sep, -1))
     end
+
+    str = s("\u{30bd 30d5 30c8}")
+    assert_equal [str], str.split("@")
   end
 
   def test_nonascii_method_name
@@ -1311,7 +1421,7 @@ class TestM17N < Test::Unit::TestCase
   end
 
   def test_env
-    if RUBY_PLATFORM =~ /bccwin|mswin|mingw/
+    if RUBY_PLATFORM =~ /mswin|mingw/
       env_encoding = Encoding::UTF_8
     else
       env_encoding = Encoding.find("locale")
@@ -1457,6 +1567,14 @@ class TestM17N < Test::Unit::TestCase
 
   def test_euc_tw
     assert_equal("a", "a\x8e\xa2\xa1\xa1".force_encoding("euc-tw").chop)
+  end
+
+  def test_chop_invalid_byte_in_japanese_encodings
+    %w[EUC-JP Shift_JIS Windows-31J CP51932 eucJP-ms].each do |enc|
+      s = "a\x80".force_encoding(enc)
+      assert_equal("a", s.chop, enc)
+      assert_equal(1, s.byterindex("", 1), enc)
+    end
   end
 
   def test_valid_encoding
@@ -1639,6 +1757,25 @@ class TestM17N < Test::Unit::TestCase
     assert_equal(e("\xA4\xA2\xA2\xAE"), e("\xA4\xA2\xA4").scrub(e("\xA2\xAE")))
   end
 
+  def test_scrub_replace_argument_converted_under_gc_stress
+    # The replacement is converted with #to_str to a new string, which only
+    # the pointer to its contents refers to while the result grows.
+    repl = Object.new
+    def repl.to_str = "ab" * 10
+    str = u("a\xff" * 50)
+    assert_equal("a#{repl.to_str}" * 50, EnvUtil.under_gc_stress {str.scrub(repl)})
+  end
+
+  def test_scrub_replace_block_new_string_under_gc_stress
+    # The block returns a new string, which only the pointer to its contents
+    # refers to while the result grows. In an encoding not ASCII-compatible,
+    # the string is not used after it is appended.
+    str = ("a\x00\x00\xd8".b * 50).force_encoding("UTF-16LE")
+    repl = ("ab" * 10).encode("UTF-16LE")
+    expected = ("a".encode("UTF-16LE") + repl) * 50
+    assert_equal(expected, EnvUtil.under_gc_stress {str.scrub {repl.dup}})
+  end
+
   def test_scrub_replace_block
     assert_equal("\u3042<e381>", u("\xE3\x81\x82\xE3\x81").scrub{|x|'<'+x.unpack('H*')[0]+'>'})
     assert_raise(Encoding::CompatibilityError){ u("\xE3\x81\x82\xE3\x81").scrub{e("\xA4\xA2")} }
@@ -1729,5 +1866,20 @@ class TestM17N < Test::Unit::TestCase
   def test_greek_capital_gap
     bug12204 = '[ruby-core:74478] [Bug #12204] GREEK CAPITAL RHO and SIGMA'
     assert_equal("\u03A3", "\u03A1".succ, bug12204)
+  end
+
+  def test_emacs_mule_codepoint_with_low_byte
+    # [Bug #22516]
+    %w[Emacs-Mule stateless-ISO-2022-JP].each do |name|
+      enc = Encoding.find(name)
+      [0x01018000, 0x018000, 0x0180a0, 0x8f00b6, 0x9000a0, 0x8141].each do |code|
+        assert_raise(RangeError) { "".force_encoding(enc) << code }
+        assert_raise(RangeError) { code.chr(enc) }
+        assert_raise(ArgumentError) { format(("a" * 100 + "%c").force_encoding(enc), code) }
+      end
+      # too big for format
+      assert_raise(RangeError) { "".force_encoding(enc) << 0x9c00a0a0 }
+      assert_raise(RangeError) { 0x9c00a0a0.chr(enc) }
+    end
   end
 end

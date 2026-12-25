@@ -103,7 +103,7 @@ static inline void coroutine_initialize(
 #if defined(_WIN32)
     // save top address of stack as base in TEB
     context->stack_pointer[0x00 / 8] = (char*)stack + size;
-    // save botton address of stack as limit and deallocation stack in TEB
+    // save bottom address of stack as limit and deallocation stack in TEB
     context->stack_pointer[0x08 / 8] = stack;
     context->stack_pointer[0x10 / 8] = stack;
 #endif

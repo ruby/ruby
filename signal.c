@@ -212,7 +212,7 @@ signm2signo(VALUE *sig_ptr, int negative, int exit, int *prefix_ptr)
     const struct signals *sigs;
     VALUE vsig = *sig_ptr;
     const char *nm;
-    long len, nmlen;
+    rb_len_t len, nmlen;
     int prefix = 0;
 
     if (RB_SYMBOL_P(vsig)) {
@@ -245,7 +245,7 @@ signm2signo(VALUE *sig_ptr, int negative, int exit, int *prefix_ptr)
         if (memcmp(nm + prefix, signame_prefix, signame_prefix_len) == 0)
             prefix += signame_prefix_len;
     }
-    if (len <= (long)prefix) {
+    if (len <= (rb_len_t)prefix) {
         goto unsupported;
     }
 
@@ -762,7 +762,7 @@ rb_get_next_signal(void)
 #if defined SIGSEGV || defined SIGBUS || defined SIGILL || defined SIGFPE
 static const char *received_signal;
 # define clear_received_signal() do { \
-    if (GET_VM() != NULL) rb_gc_enable(); \
+    if (GET_VM() != NULL) rb_gc_local_enable(); \
     received_signal = 0; \
 } while (0)
 #else
@@ -770,15 +770,15 @@ static const char *received_signal;
 #endif
 
 #if defined(USE_SIGALTSTACK) || defined(_WIN32)
-# if defined __HAIKU__
-#   define USE_UCONTEXT_REG 1
-# elif !(defined(HAVE_UCONTEXT_H) && (defined __i386__ || defined __x86_64__ || defined __amd64__))
-# elif defined __linux__
-#   define USE_UCONTEXT_REG 1
-# elif defined __APPLE__
-#   define USE_UCONTEXT_REG 1
-# elif defined __FreeBSD__
-#   define USE_UCONTEXT_REG 1
+# if !defined(HAVE_UCONTEXT_H)
+# elif defined __i386__ || defined __x86_64__ || defined __amd64__
+#   if defined __HAIKU__ || defined __linux__ || defined __APPLE__ || defined __FreeBSD__
+#     define USE_UCONTEXT_REG 1
+#   endif
+# elif defined __aarch64__
+#   if defined __linux__ || defined __APPLE__
+#     define USE_UCONTEXT_REG 1
+#   endif
 # endif
 #if defined(HAVE_PTHREAD_SIGMASK)
 # define ruby_sigunmask pthread_sigmask
@@ -801,13 +801,18 @@ reset_sigmask(int sig)
 #endif
 }
 
+int ruby_stack_overflowed_p(const rb_execution_context_t *, const void *);
+
 # ifdef USE_UCONTEXT_REG
 static void
 check_stack_overflow(int sig, const uintptr_t addr, const ucontext_t *ctx)
 {
     const DEFINE_MCONTEXT_PTR(mctx, ctx);
 # if defined __linux__
-#   if defined REG_RSP
+#   if defined __aarch64__
+    const uintptr_t sp = mctx->sp;
+    const uintptr_t bp = mctx->regs[29]; /* frame pointer */
+#   elif defined REG_RSP
     const greg_t sp = mctx->gregs[REG_RSP];
     const greg_t bp = mctx->gregs[REG_RBP];
 #   else
@@ -815,13 +820,11 @@ check_stack_overflow(int sig, const uintptr_t addr, const ucontext_t *ctx)
     const greg_t bp = mctx->gregs[REG_EBP];
 #   endif
 # elif defined __APPLE__
-#   include <AvailabilityMacros.h>
-#   if defined(MAC_OS_X_VERSION_10_5) && MAC_OS_X_VERSION_MAX_ALLOWED >= MAC_OS_X_VERSION_10_5
-#     define MCTX_SS_REG(reg) __ss.__##reg
-#   else
-#     define MCTX_SS_REG(reg) ss.reg
-#   endif
-#   if defined(__LP64__)
+#   define MCTX_SS_REG(reg) __ss.__##reg
+#   if defined __aarch64__
+    const uintptr_t sp = mctx->MCTX_SS_REG(sp);
+    const uintptr_t bp = mctx->MCTX_SS_REG(fp);
+#   elif defined(__LP64__)
     const uintptr_t sp = mctx->MCTX_SS_REG(rsp);
     const uintptr_t bp = mctx->MCTX_SS_REG(rbp);
 #   else
@@ -849,12 +852,18 @@ check_stack_overflow(int sig, const uintptr_t addr, const ucontext_t *ctx)
     const uintptr_t sp_page = (uintptr_t)sp / pagesize;
     const uintptr_t bp_page = (uintptr_t)bp / pagesize;
     const uintptr_t fault_page = addr / pagesize;
+    rb_execution_context_t *ec = rb_current_execution_context(false);
+    if (!ec) return;
 
-    /* SP in ucontext is not decremented yet when `push` failed, so
-     * the fault page can be the next. */
+    /* SP in ucontext is not decremented yet when `push` (or a pre-indexed
+     * store on aarch64) failed, so the fault page can be the next.
+     * Comparing with SP detects a stack overflow in a frame larger than the
+     * guard page, which can fault far below it.  Comparing with the stack
+     * bounds detects a fault in the guard page far below SP, as with stack
+     * probes ahead of SP for a large frame (e.g. ___chkstk_darwin). */
     if (sp_page == fault_page || sp_page == fault_page + 1 ||
-        (sp_page <= fault_page && fault_page <= bp_page)) {
-        rb_execution_context_t *ec = GET_EC();
+        (sp_page <= fault_page && fault_page <= bp_page) ||
+        ruby_stack_overflowed_p(ec, (const void *)addr)) {
         ruby_stack_overflow_critical_level crit = rb_stack_overflow_signal;
         int uplevel = roomof(pagesize, sizeof(*ec->tag)) / 2; /* XXX: heuristic */
         while ((uintptr_t)ec->tag->buf / pagesize <= fault_page + 1) {
@@ -876,13 +885,11 @@ check_stack_overflow(int sig, const uintptr_t addr, const ucontext_t *ctx)
 static void
 check_stack_overflow(int sig, const void *addr)
 {
-    int ruby_stack_overflowed_p(const rb_thread_t *, const void *);
     rb_execution_context_t *ec = rb_current_execution_context(false);
     if (!ec) return;
-    rb_thread_t *th = rb_ec_thread_ptr(ec);
-    if (ruby_stack_overflowed_p(th, addr)) {
+    if (ruby_stack_overflowed_p(ec, addr)) {
         reset_sigmask(sig);
-        rb_ec_stack_overflow(th->ec, 1);
+        rb_ec_stack_overflow(ec, 1);
     }
 }
 # endif
@@ -896,7 +903,41 @@ check_stack_overflow(int sig, const void *addr)
 #   else
 #     define CHECK_STACK_OVERFLOW_() check_stack_overflow(sig, FAULT_ADDRESS)
 #   endif
-#   define MESSAGE_FAULT_ADDRESS " at %p", FAULT_ADDRESS
+
+/* Only the si_code values whose siginfo_t carries a sender pid; SI_TIMER and
+ * SI_SIGIO overlay si_tid/si_band at si_pid's offset. */
+static bool
+is_user_generated(const siginfo_t *info)
+{
+    int code = info->si_code;
+    if (code == SI_USER) return true;
+#   ifdef SI_QUEUE
+    if (code == SI_QUEUE) return true;
+#   endif
+#   ifdef SI_TKILL
+    if (code == SI_TKILL) return true;
+#   endif
+    return code == 0;
+}
+
+static const char *
+signal_sender_message(const siginfo_t *info)
+{
+    /* check_reserved_signal_ lets only the first fatal signal get this far. */
+    static char buf[64];
+
+    if (info && is_user_generated(info)) {
+        rb_pid_t pid = info->si_pid;
+        if (pid == getpid()) return "";
+        /* si_pid is 0 when the sender is not visible in our PID namespace. */
+        if (pid == 0) return " (sent by another process)";
+        snprintf(buf, sizeof(buf), " (sent by pid %"PRI_PIDT_PREFIX"d)", pid);
+        return buf;
+    }
+    return "";
+}
+
+#   define MESSAGE_FAULT_ADDRESS " at %p%s", FAULT_ADDRESS, signal_sender_message(info)
 #   define SIGNAL_FROM_USER_P() ((info)->si_code == SI_USER)
 #   define CHECK_STACK_OVERFLOW() (SIGNAL_FROM_USER_P() ? (void)0 : CHECK_STACK_OVERFLOW_())
 # endif
@@ -946,6 +987,20 @@ sigsegv(int sig SIGINFO_ARG)
     check_reserved_signal("SEGV");
     CHECK_STACK_OVERFLOW();
     rb_bug_for_fatal_signal(default_sigsegv_handler, sig, SIGINFO_CTX, "Segmentation fault" MESSAGE_FAULT_ADDRESS);
+}
+#endif
+
+#ifdef SIGABRT
+
+static sighandler_t default_sigabrt_handler;
+NORETURN(static ruby_sigaction_t sigabrt);
+
+static void
+sigabrt(int sig SIGINFO_ARG)
+{
+    check_reserved_signal("ABRT");
+    CHECK_STACK_OVERFLOW();
+    rb_bug_for_fatal_signal(default_sigabrt_handler, sig, SIGINFO_CTX, "Aborted" MESSAGE_FAULT_ADDRESS);
 }
 #endif
 
@@ -1006,8 +1061,20 @@ check_reserved_signal_(const char *name, size_t name_len, int signo)
 #if __has_feature(address_sanitizer) || \
     __has_feature(memory_sanitizer) || \
     defined(HAVE_VALGRIND_MEMCHECK_H)
-        ruby_posix_signal(signo, SIG_DFL);
+# define SANITIZING true
+#else
+# define SANITIZING false
 #endif
+
+#ifdef SIGABRT
+// Avoid infinite loop when already aborting
+# define RECURSIVE (signo == SIGABRT)
+#else
+# define RECURSIVE false
+#endif
+        if (SANITIZING || RECURSIVE) ruby_signal(signo, SIG_DFL);
+# undef SANITIZING
+# undef RECURSIVE
         W(name, name_len);
         W(msg1, sizeof(msg1));
         W(prev, strlen(prev));
@@ -1020,7 +1087,7 @@ check_reserved_signal_(const char *name, size_t name_len, int signo)
     }
 
     if (GET_VM() != NULL) {
-        rb_gc_disable_no_rest();
+        rb_gc_local_disable_no_rest();
     }
 }
 #endif
@@ -1052,7 +1119,7 @@ signal_exec(VALUE cmd, int sig)
     EC_PUSH_TAG(ec);
     if ((state = EC_EXEC_TAG()) == TAG_NONE) {
         VALUE signum = INT2NUM(sig);
-        rb_eval_cmd_kw(cmd, rb_ary_new3(1, signum), RB_NO_KEYWORDS);
+        rb_eval_cmd_call_kw(cmd, 1, &signum, RB_NO_KEYWORDS);
     }
     EC_POP_TAG();
     ec = GET_EC();
@@ -1086,7 +1153,7 @@ rb_signal_exec(rb_thread_t *th, int sig)
     if (cmd == 0) {
         switch (sig) {
           case SIGINT:
-            rb_interrupt();
+            rb_threadptr_interrupt_raise(th);
             break;
 #ifdef SIGHUP
           case SIGHUP:
@@ -1193,7 +1260,7 @@ trap_handler(VALUE *cmd, int sig)
         }
         if (!NIL_P(command)) {
             const char *cptr;
-            long len;
+            rb_len_t len;
             StringValue(command);
             *cmd = command;
             RSTRING_GETMEM(command, cptr, len);
@@ -1237,11 +1304,6 @@ trap_handler(VALUE *cmd, int sig)
                 }
                 break;
             }
-        }
-        else {
-            rb_proc_t *proc;
-            GetProcPtr(*cmd, proc);
-            (void)proc;
         }
     }
 
@@ -1337,31 +1399,36 @@ reserved_signal_p(int signo)
 
 /*
  * call-seq:
- *   Signal.trap( signal, command ) -> obj
- *   Signal.trap( signal ) {| | block } -> obj
+ *   Signal.trap(signal, command) -> obj
+ *   Signal.trap(signal) { ... } -> obj
  *
- * Specifies the handling of signals. The first parameter is a signal
- * name (a string such as ``SIGALRM'', ``SIGUSR1'', and so on) or a
- * signal number. The characters ``SIG'' may be omitted from the
- * signal name. The command or block specifies code to be run when the
+ * Specifies the handling of signals. Returns the previous handler for
+ * the given signal.
+ *
+ * Argument +signal+ is a signal name (a string or symbol such
+ * as +SIGALRM+ or +SIGUSR1+) or an integer signal number. When +signal+
+ * is a string or symbol, the leading characters +SIG+ may be omitted.
+ *
+ * Argument +command+ or block provided specifies code to be run when the
  * signal is raised.
- * If the command is the string ``IGNORE'' or ``SIG_IGN'', the signal
- * will be ignored.
- * If the command is ``DEFAULT'' or ``SIG_DFL'', the Ruby's default handler
- * will be invoked.
- * If the command is ``EXIT'', the script will be terminated by the signal.
- * If the command is ``SYSTEM_DEFAULT'', the operating system's default
- * handler will be invoked.
- * Otherwise, the given command or block will be run.
- * The special signal name ``EXIT'' or signal number zero will be
- * invoked just prior to program termination.
- * trap returns the previous handler for the given signal.
+ *
+ * Argument +command+ may also be a string or symbol with the following special
+ * values:
+ *
+ * - +IGNORE+, +SIG_IGN+: the signal will be ignored.
+ * - +DEFAULT+, +SIG_DFL+: Ruby's default handler will be invoked.
+ * - +EXIT+: the process will be terminated by the signal.
+ * - +SYSTEM_DEFAULT+: the operating system's default handler will be invoked.
+ *
+ * The special signal name +EXIT+ or signal number zero will be
+ * invoked just prior to program termination:
  *
  *     Signal.trap(0, proc { puts "Terminating: #{$$}" })
  *     Signal.trap("CLD")  { puts "Child died" }
  *     fork && Process.wait
  *
- * <em>produces:</em>
+ * Outputs:
+ *
  *     Terminating: 27461
  *     Child died
  *     Terminating: 27460
@@ -1395,7 +1462,7 @@ sig_trap(int argc, VALUE *argv, VALUE _)
 
     if (rb_obj_is_proc(cmd) &&
         !rb_ractor_main_p() && !rb_ractor_shareable_p(cmd)) {
-        cmd = rb_proc_isolate(cmd);
+        cmd = rb_proc_ractor_make_shareable(rb_proc_dup(cmd), Qnil);
     }
 
     return trap(sig, func, cmd);
@@ -1557,6 +1624,10 @@ Init_signal(void)
 #ifdef SIGSEGV
         RB_ALTSTACK_INIT(GET_VM()->main_altstack, rb_allocate_sigaltstack());
         force_install_sighandler(SIGSEGV, (sighandler_t)sigsegv, &default_sigsegv_handler);
+#endif
+
+#ifdef SIGABRT
+        force_install_sighandler(SIGABRT, (sighandler_t)sigabrt, &default_sigabrt_handler);
 #endif
     }
 #ifdef SIGPIPE

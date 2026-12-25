@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 require 'test/unit'
 require 'open-uri'
+require 'tmpdir'
 require_relative 'utils'
 begin
   require 'openssl'
@@ -106,6 +107,114 @@ class TestOpenURISSL < Test::Unit::TestCase
         assert_equal("proxy", f.read)
       }
     }
+  end
+
+  PQC_HOST = '127.0.0.1'
+  PQC_GROUP = 'X25519MLKEM768'
+
+  def test_pqc
+    creds = self.class.pqc_credentials
+    omit "ML-KEM and ML-DSA are not negotiable in this environment" unless creds
+    ctx = self.class.pqc_server_context(creds)
+    TCPServer.open(PQC_HOST, 0) do |tcp|
+      server = Thread.new do
+        sock = tcp.accept
+        ssl = OpenSSL::SSL::SSLSocket.new(sock, ctx)
+        ssl.accept
+        ssl.gets("\r\n\r\n")
+        ssl.write "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 3\r\nConnection: close\r\n\r\nddd"
+        [ssl.group, ssl.sigalg]
+      ensure
+        sock&.close
+      end
+      server.report_on_exception = false
+      Dir.mktmpdir do |dir|
+        cacert_filename = "#{dir}/cacert.pem"
+        File.write(cacert_filename, creds[:ca_cert].to_pem)
+        URI.open("https://#{PQC_HOST}:#{tcp.addr[1]}/data", :ssl_ca_cert => cacert_filename) {|f|
+          assert_equal("200", f.status[0])
+          assert_equal("ddd", f.read)
+        }
+        assert_equal([PQC_GROUP, "mldsa65"], server.value)
+      ensure
+        server.kill
+      end
+    end
+  end
+
+  # ML-KEM and ML-DSA need OpenSSL 3.5 and the openssl gem 4.0, and a system
+  # crypto policy can still keep them out of the default configuration, so
+  # probe the same handshake on a loopback before relying on them.
+  def self.pqc_credentials
+    return @pqc_credentials if defined?(@pqc_credentials)
+    @pqc_credentials = begin
+      creds = issue_pqc_credentials
+      creds if pqc_handshake?(creds)
+    rescue OpenSSL::OpenSSLError, NoMethodError, TypeError, SystemCallError
+      nil
+    end
+  end
+
+  def self.issue_pqc_credentials
+    ca_key = OpenSSL::PKey.generate_key("ML-DSA-65")
+    ca_cert = issue_pqc_cert(1, "/CN=Ruby PQC Test CA", ca_key, nil, ca_key)
+    server_key = OpenSSL::PKey.generate_key("ML-DSA-65")
+    server_cert = issue_pqc_cert(2, "/CN=#{PQC_HOST}", server_key, ca_cert, ca_key)
+    {ca_cert: ca_cert, server_cert: server_cert, server_key: server_key}
+  end
+
+  def self.issue_pqc_cert(serial, subject, key, issuer_cert, issuer_key)
+    cert = OpenSSL::X509::Certificate.new
+    cert.version = 2
+    cert.serial = serial
+    cert.subject = OpenSSL::X509::Name.parse(subject)
+    cert.issuer = issuer_cert ? issuer_cert.subject : cert.subject
+    cert.public_key = key
+    cert.not_before = Time.now - 60
+    cert.not_after = Time.now + 3600
+    ef = OpenSSL::X509::ExtensionFactory.new(issuer_cert || cert, cert)
+    if issuer_cert
+      cert.add_extension(ef.create_extension("subjectAltName", "IP:#{PQC_HOST}"))
+    else
+      cert.add_extension(ef.create_extension("basicConstraints", "CA:TRUE", true))
+      cert.add_extension(ef.create_extension("keyUsage", "keyCertSign,cRLSign", true))
+    end
+    cert.sign(issuer_key, nil)
+    cert
+  end
+
+  def self.pqc_server_context(creds)
+    ctx = OpenSSL::SSL::SSLContext.new
+    ctx.cert = creds[:server_cert]
+    ctx.key = creds[:server_key]
+    ctx.groups = PQC_GROUP
+    ctx
+  end
+
+  def self.pqc_handshake?(creds)
+    sctx = pqc_server_context(creds)
+    cctx = OpenSSL::SSL::SSLContext.new
+    cctx.cert_store = OpenSSL::X509::Store.new.tap {|s| s.add_cert(creds[:ca_cert]) }
+    cctx.verify_mode = OpenSSL::SSL::VERIFY_PEER
+    TCPServer.open(PQC_HOST, 0) do |tcp|
+      server = Thread.new do
+        sock = tcp.accept
+        OpenSSL::SSL::SSLSocket.new(sock, sctx).accept
+      rescue OpenSSL::OpenSSLError, SystemCallError
+      ensure
+        sock&.close
+      end
+      begin
+        sock = TCPSocket.new(PQC_HOST, tcp.addr[1])
+        OpenSSL::SSL::SSLSocket.new(sock, cctx).connect
+        true
+      rescue OpenSSL::OpenSSLError, SystemCallError
+        false
+      ensure
+        sock&.close
+        server.kill unless server.join(5)
+      end
+    end
   end
 
 end if defined?(OpenSSL::SSL)

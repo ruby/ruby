@@ -5,7 +5,7 @@ require_relative "test_helper"
 return if RUBY_PLATFORM !~ /linux/
 return if RUBY_PLATFORM =~ /powerpc64le/
 
-module Prism
+module Ruby::Prism
   #
   #  examine a prism dll or static archive for expected external symbols.
   #  these tests only work on a linux system right now.
@@ -26,7 +26,7 @@ module Prism
     end
 
     def global_objdump_symbols(path)
-      objdump(path).select { |line| line[17] == "g" }
+      objdump(path).grep(/\A\h+ g/)
     end
 
     def hidden_global_objdump_symbols(path)
@@ -44,11 +44,11 @@ module Prism
     end
 
     def global_nm_symbols(path)
-      nm(path).select { |line| line[17] == "T" }
+      nm(path).grep(/\A\h+ T /)
     end
 
     def local_nm_symbols(path)
-      nm(path).select { |line| line[17] == "t" }
+      nm(path).grep(/\A\h+ t /)
     end
 
     # dig the symbol name out of each line. works for both `objdump` and `nm` output.

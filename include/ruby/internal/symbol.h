@@ -38,6 +38,7 @@
 #include "ruby/internal/dllexport.h"
 #include "ruby/internal/has/builtin.h"
 #include "ruby/internal/value.h"
+#include "ruby/atomic.h"
 
 #define RB_ID2SYM      rb_id2sym           /**< @alias{rb_id2sym} */
 #define RB_SYM2ID      rb_sym2id           /**< @alias{rb_sym2id} */
@@ -98,15 +99,14 @@ ID rb_intern(const char *name);
  *             is up  to you to avoid  memory leaks.  Think twice  before using
  *             it.
  */
-ID rb_intern2(const char *name, long len);
+ID rb_intern2(const char *name, rb_len_t len);
 
 /**
- * Identical to  rb_intern(), except  it takes an instance of ::rb_cString.
+ * Identical to rb_intern(), except it takes a `T_STRING` object.
  *
  * @param[in]  str               The name of the id.
- * @pre        `str` must either be an instance of ::rb_cSymbol, or an instance
- *             of ::rb_cString, or responds to `#to_str` method.
- * @exception  rb_eTypeError     Can't convert `str` into ::rb_cString.
+ * @pre        `rb_type(str)` must be `T_STRING`.
+ * @exception  rb_eEncodingError `str` contains invalid character(s).
  * @exception  rb_eRuntimeError  Too many symbols.
  * @return     A (possibly new) id whose value is the given str.
  * @note       These   days  Ruby   internally   has  two   kinds  of   symbols
@@ -166,29 +166,34 @@ RBIMPL_ATTR_NONNULL(())
  *                 of ::rb_cSymbol, or an instance of ::rb_cString, or responds
  *                 to `#to_str` method.
  * @exception      rb_eTypeError      Can't convert `*namep` into ::rb_cString.
- * @exception      rb_eEncodingError  Given string is non-ASCII.
+ * @exception      rb_eEncodingError  Given string contains invalid character(s).
  * @retval         0                  No such id ever existed in the history.
  * @retval         otherwise          The id that represents the given name.
  * @post           The object  that `*namep`  points to  is a  converted result
  *                 object, which  is always an instance  of either ::rb_cSymbol
  *                 or ::rb_cString.
+ * @see            rb_str_to_str
  * @see            https://bugs.ruby-lang.org/issues/5072
- *
- * @internal
- *
- * @shyouhei doesn't know why this has to raise rb_eEncodingError.
  */
 ID rb_check_id(volatile VALUE *namep);
 
 /**
- * @copydoc rb_intern_str()
+ * Identical to rb_intern_str(), except it tries to convert the parameter object
+ * to an instance of ::rb_cString or its subclasses.
  *
- * @internal
- *
- * :FIXME:  Can anyone  tell us  what is  the difference  between this  one and
- * rb_intern_str()?  As far as @shyouhei reads the implementation it seems what
- * rb_to_id() does is  is just waste some CPU time,  then call rb_intern_str().
- * He hopes he is wrong.
+ * @param[in]  str               The name of the id.
+ * @pre        `str` must either be an  instance of ::rb_cSymbol, or an instance
+ *             of ::rb_cString, or responds to `#to_str` method.
+ * @exception  rb_eTypeError     Can't convert `str` into ::rb_cString.
+ * @exception  rb_eEncodingError Given string contains invalid character(s).
+ * @exception  rb_eRuntimeError  Too many symbols.
+ * @return     A (possibly new) id whose value is the given str.
+ * @note       These   days  Ruby   internally   has  two   kinds  of   symbols
+ *             (static/dynamic).   Symbols created  using  this function  would
+ *             become static ones;  i.e. would never be  garbage collected.  It
+ *             is up  to you to avoid  memory leaks.  Think twice  before using
+ *             it.
+ * @see        rb_str_to_str
  */
 ID rb_to_id(VALUE str);
 
@@ -245,22 +250,19 @@ RBIMPL_ATTR_NONNULL(())
  *                 of ::rb_cSymbol, or an instance of ::rb_cString, or responds
  *                 to `#to_str` method.
  * @exception      rb_eTypeError      Can't convert `*namep` into ::rb_cString.
- * @exception      rb_eEncodingError  Given string is non-ASCII.
+ * @exception      rb_eEncodingError  Given string contains invalid character(s).
  * @retval         RUBY_Qnil          No such id ever existed in the history.
  * @retval         otherwise          The id that represents the given name.
  * @post           The object  that `*namep`  points to  is a  converted result
  *                 object, which  is always an instance  of either ::rb_cSymbol
  *                 or ::rb_cString.
  * @see            https://bugs.ruby-lang.org/issues/5072
- *
- * @internal
- *
- * @shyouhei doesn't know why this has to raise rb_eEncodingError.
+ * @see            rb_str_to_str
  */
 VALUE rb_check_symbol(volatile VALUE *namep);
 RBIMPL_SYMBOL_EXPORT_END()
 
-RBIMPL_ATTR_PURE()
+RBIMPL_ATTR_NOALIAS()
 RBIMPL_ATTR_NONNULL(())
 /**
  * This  is a  "tiny  optimisation" over  rb_intern().  If  you  pass a  string
@@ -284,7 +286,7 @@ static inline ID
 rb_intern_const(const char *str)
 {
     size_t len = strlen(str);
-    return rb_intern2(str, RBIMPL_CAST((long)len));
+    return rb_intern2(str, RBIMPL_CAST((rb_len_t)len));
 }
 
 RBIMPL_ATTR_NOALIAS()
@@ -297,11 +299,18 @@ RBIMPL_ATTR_NONNULL(())
 static inline ID
 rbimpl_intern_const(ID *ptr, const char *str)
 {
-    while (! *ptr) {
-        *ptr = rb_intern_const(str);
+    /* Any Ractor may fill in the cache, so it is accessed atomically.  They
+     * all store the same ID.  The release store pairs with the acquire load
+     * so that whoever sees the ID also sees its entry in the symbol table. */
+    volatile VALUE *cache = RBIMPL_CAST((volatile VALUE *)ptr);
+    ID id = RBIMPL_CAST((ID)rbimpl_atomic_value_load(cache, RBIMPL_ATOMIC_ACQUIRE));
+
+    if (! id) {
+        id = rb_intern_const(str);
+        rbimpl_atomic_value_store(cache, RBIMPL_CAST((VALUE)id), RBIMPL_ATOMIC_RELEASE);
     }
 
-    return *ptr;
+    return id;
 }
 
 /**

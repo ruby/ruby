@@ -3,12 +3,18 @@ $VERBOSE = false
 if (opt = ENV["RUBYOPT"]) and (opt = opt.dup).sub!(/(?:\A|\s)-w(?=\z|\s)/, '')
   ENV["RUBYOPT"] = opt
 end
+# The specs assert the output of the ruby processes they spawn verbatim.  See
+# tool/test/init.rb for why the switch goes where it does.
+rubyopt = ENV["RUBYOPT"].to_s.split - ["-W:no-experimental"]
+rubyopt.insert(rubyopt.index("-") || rubyopt.size, "-W:no-experimental")
+ENV["RUBYOPT"] = rubyopt.join(" ")
 
 # Enable constant leak checks by ruby/mspec
 ENV["CHECK_CONSTANT_LEAKS"] ||= "true"
 
 require "./rbconfig" unless defined?(RbConfig)
 require_relative "../tool/test-coverage" if ENV.key?("COVERAGE")
+require_relative "../tool/lib/test/jobserver"
 load File.dirname(__FILE__) + '/ruby/default.mspec'
 OBJDIR = File.expand_path("spec/ruby/optional/capi/ext") unless defined?(OBJDIR)
 class MSpecScript
@@ -16,7 +22,8 @@ class MSpecScript
 
   builddir = Dir.pwd
   srcdir = ENV['SRCDIR']
-  srcdir ||= File.read("Makefile", encoding: "US-ASCII")[/^\s*srcdir\s*=\s*(.+)/i, 1] rescue nil
+  makefile = File.exist?("Makefile") ? "Makefile" : "GNUmakefile"
+  srcdir ||= File.read(makefile, encoding: "US-ASCII")[/^\s*srcdir\s*=\s*(.+)/i, 1] rescue nil
   config = RbConfig::CONFIG
 
   # The default implementation to run the specs.
@@ -50,34 +57,10 @@ end
 
 module MSpecScript::JobServer
   def cores(max = 1)
-    if max > 1 and /(?:\A|\s)--jobserver-(?:auth|fds)=(\d+),(\d+)/ =~ ENV["MAKEFLAGS"]
-      cores = 1
-      begin
-        r = IO.for_fd($1.to_i(10), "rb", autoclose: false)
-        w = IO.for_fd($2.to_i(10), "wb", autoclose: false)
-        jobtokens = r.read_nonblock(max - 1)
-        cores = jobtokens.size
-        if cores > 0
-          cores += 1
-          jobserver = w
-          w = nil
-          at_exit {
-            jobserver.print(jobtokens)
-            jobserver.close
-          }
-          MSpecScript::JobServer.module_eval do
-            remove_method :cores
-            define_method(:cores) do
-              cores
-            end
-          end
-          return cores
-        end
-      rescue Errno::EBADF
-      ensure
-        r&.close
-        w&.close
-      end
+    MSpecScript::JobServer.remove_method :cores
+    if cores = Test::JobServer.max_jobs(max)
+      MSpecScript::JobServer.define_method(:cores) { cores }
+      return cores
     end
     super
   end
@@ -85,6 +68,38 @@ end
 
 class MSpecScript
   prepend JobServer
+end
+
+if ENV["RUBY_BOX"] == "1"
+  # Ruby::Box prints this at startup of every child process when RUBY_BOX=1
+  # is inherited from the environment.
+  module MSpecScript::StripBoxExperimentalWarning
+    WARNING = /^.*: warning: Ruby::Box is experimental, and the behavior may change in the future!\nSee https:\/\/docs\.ruby-lang\.org\/\S+ for known issues, etc\.\n/
+
+    # At load time this would resolve RUBY_EXE before mspec exports the flags.
+    def setup_env
+      super
+      require "mspec/helpers/ruby_exe"
+      Object.class_eval do
+        # Not a prepend, which the Module ancestor specs would see.
+        alias_method :ruby_exe_with_box_warning, :ruby_exe
+        private :ruby_exe_with_box_warning
+
+        private def ruby_exe(code = :not_given, opts = {})
+          output = ruby_exe_with_box_warning(code, opts)
+          if code != :not_given and !opts[:env]&.any? {|k,| k.to_s == "RUBY_BOX"}
+            # on the bytes, since the output is not always valid in its encoding
+            output = output.b.gsub(WARNING, "").force_encoding(output.encoding)
+          end
+          output
+        end
+      end
+    end
+  end
+
+  class MSpecScript
+    prepend StripBoxExperimentalWarning
+  end
 end
 
 require 'mspec/runner/formatters/dotted'

@@ -36,6 +36,21 @@ class Test_String_Fstring < Test::Unit::TestCase
     assert_equal Encoding::ASCII_8BIT, Bug::String.rb_enc_str_new(nil).encoding
   end
 
+  def test_hash_ignores_coderange
+    assert_separately([], <<~'RUBY')
+      require '-test-/string'
+      fstr = Bug::String.fstring("fstring coderange " * 20)
+      Bug::String.fstring_corrupt_coderange(fstr)
+      literal = "fstring coderange literal".freeze
+      Bug::String.fstring_corrupt_coderange(literal)
+      # Enough live entries to resize the table, which checks each entry's hash in debug builds
+      keep = Array.new(300_000) { |i| Bug::String.fstring("fstring coderange #{i}") }
+      assert_same fstr, Bug::String.fstring("fstring coderange " * 20)
+      assert_same literal, Bug::String.fstring("fstring coderange literal")
+      keep.clear
+    RUBY
+  end
+
   def test_instance_variable
     str = __method__.to_s * 3
     str.instance_variable_set(:@test, 42)

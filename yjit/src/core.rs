@@ -34,7 +34,7 @@ use crate::invariants::*;
 pub const MAX_CTX_TEMPS: usize = 8;
 
 // Maximum number of local variable types or registers we keep track of
-const MAX_CTX_LOCALS: usize = 8;
+pub const MAX_CTX_LOCALS: usize = 8;
 
 /// An index into `ISEQ_BODY(iseq)->iseq_encoded`. Points
 /// to a YARV instruction or an instruction operand.
@@ -435,7 +435,7 @@ impl RegMapping {
 
         // If not, pick any other available register. Like default indexes, prefer
         // lower indexes for Stack, and higher indexes for Local.
-        let mut index_temps = self.0.iter().enumerate();
+        let mut index_temps = self.0[..num_regs].iter().enumerate();
         match opnd {
             RegOpnd::Stack(_) => index_temps.find(|(_, reg_opnd)| reg_opnd.is_none()),
             RegOpnd::Local(_) => index_temps.rev().find(|(_, reg_opnd)| reg_opnd.is_none()),
@@ -460,8 +460,10 @@ impl fmt::Debug for RegMapping {
     }
 }
 
-/// Maximum value of the chain depth (should fit in 5 bits)
-const CHAIN_DEPTH_MAX: u8 = 0b11111; // 31
+/// Maximum value of the chain depth (should fit in 9 bits)
+const CHAIN_DEPTH_MAX: u16 = 256;
+const DEFERRED_FLAG: u8 = 1 << 0;
+const RETURN_LANDING_FLAG: u8 = 1 << 1;
 
 /// Code generation context
 /// Contains information we can use to specialize/optimize code
@@ -478,14 +480,11 @@ pub struct Context {
     reg_mapping: RegMapping,
 
     // Depth of this block in the sidechain (eg: inline-cache chain)
-    // 6 bits, max 63
-    chain_depth: u8,
+    // 9 bits, max 256
+    chain_depth: u16,
 
-    // Whether this code is the target of a JIT-to-JIT Ruby return ([Self::is_return_landing])
-    is_return_landing: bool,
-
-    // Whether the compilation of this code has been deferred ([Self::is_deferred])
-    is_deferred: bool,
+    // Return-landing and deferred flags
+    flags: u8,
 
     // Type we track for self
     self_type: Type,
@@ -580,9 +579,9 @@ impl BitVector {
         self.push_uint(val as u64, 8);
     }
 
-    fn push_u5(&mut self, val: u8) {
-        assert!(val <= 0b11111);
-        self.push_uint(val as u64, 5);
+    fn push_u9(&mut self, val: u16) {
+        assert!(val <= 0b1_1111_1111);
+        self.push_uint(val as u64, 9);
     }
 
     fn push_u4(&mut self, val: u8) {
@@ -654,8 +653,8 @@ impl BitVector {
         self.read_uint(bit_idx, 8) as u8
     }
 
-    fn read_u5(&self, bit_idx: &mut usize) -> u8 {
-        self.read_uint(bit_idx, 5) as u8
+    fn read_u9(&self, bit_idx: &mut usize) -> u16 {
+        self.read_uint(bit_idx, 9) as u16
     }
 
     fn read_u4(&self, bit_idx: &mut usize) -> u8 {
@@ -1053,17 +1052,17 @@ impl Context {
             }
         }
 
-        bits.push_bool(self.is_deferred);
-        bits.push_bool(self.is_return_landing);
+        bits.push_bool(self.is_deferred());
+        bits.push_bool(self.is_return_landing());
 
         // The chain depth is most often 0 or 1
         if self.chain_depth < 2 {
             bits.push_u1(0);
-            bits.push_u1(self.chain_depth);
+            bits.push_u1(self.chain_depth.try_into().unwrap());
 
         } else {
             bits.push_u1(1);
-            bits.push_u5(self.chain_depth);
+            bits.push_u9(self.chain_depth);
         }
 
         // Encode the self type if known
@@ -1154,13 +1153,17 @@ impl Context {
             }
         }
 
-        ctx.is_deferred = bits.read_bool(&mut idx);
-        ctx.is_return_landing = bits.read_bool(&mut idx);
+        if bits.read_bool(&mut idx) {
+            ctx.flags |= DEFERRED_FLAG;
+        }
+        if bits.read_bool(&mut idx) {
+            ctx.flags |= RETURN_LANDING_FLAG;
+        }
 
         if bits.read_u1(&mut idx) == 0 {
-            ctx.chain_depth = bits.read_u1(&mut idx)
+            ctx.chain_depth = bits.read_u1(&mut idx).into()
         } else {
-            ctx.chain_depth = bits.read_u5(&mut idx)
+            ctx.chain_depth = bits.read_u9(&mut idx);
         }
 
         loop {
@@ -1755,8 +1758,8 @@ pub struct IseqPayload {
     // List of ISEQ entry codes
     pub entries: Vec<EntryRef>,
 
-    // Blocks that are invalidated but are not yet deallocated.
-    // The code GC will free them later.
+    /// Blocks that are invalidated but are not yet deallocated.
+    /// The code GC will free them later. See [Self::delayed_deallocation].
     pub dead_blocks: Vec<BlockRef>,
 }
 
@@ -1769,12 +1772,41 @@ impl IseqPayload {
         // Turn it into an iterator that owns the blocks and return
         version_map.into_iter().flatten()
     }
+
+    /// Get or create all blocks for a particular place in an iseq.
+    fn get_or_create_version_list(&mut self, insn_idx: usize) -> &mut VersionList {
+        if insn_idx >= self.version_map.len() {
+            self.version_map.resize(insn_idx + 1, VersionList::default());
+        }
+
+        return self.version_map.get_mut(insn_idx).unwrap();
+    }
+
+    // We cannot deallocate blocks immediately after invalidation since patching
+    // the code for setting up return addresses does not affect outstanding return
+    // addresses that are on stack and will use invalidated branch pointers when
+    // hit. Example:
+    //   def foo(n)
+    //     if n == 2
+    //       # 1.times.each to create a cfunc frame to preserve the JIT frame
+    //       # which will return to a stub housed in an invalidated block
+    //       return 1.times.each { Object.define_method(:foo) {} }
+    //     end
+    //
+    //     foo(n + 1) # The block for this call houses the return branch stub
+    //   end
+    //   p foo(1)
+    pub fn delayed_deallocation(&mut self, blockref: BlockRef) {
+        block_assumptions_free(blockref);
+        unsafe { blockref.as_ref() }.set_iseq_null();
+        self.dead_blocks.push(blockref);
+    }
 }
 
 /// Get the payload for an iseq. For safety it's up to the caller to ensure the returned `&mut`
 /// upholds aliasing rules and that the argument is a valid iseq.
 pub fn get_iseq_payload(iseq: IseqPtr) -> Option<&'static mut IseqPayload> {
-    let payload = unsafe { rb_iseq_get_yjit_payload(iseq) };
+    let payload = unsafe { rb_iseq_get_jit_payload(iseq) };
     let payload: *mut IseqPayload = payload.cast();
     unsafe { payload.as_mut() }
 }
@@ -1784,7 +1816,7 @@ pub fn get_or_create_iseq_payload(iseq: IseqPtr) -> &'static mut IseqPayload {
     type VoidPtr = *mut c_void;
 
     let payload_non_null = unsafe {
-        let payload = rb_iseq_get_yjit_payload(iseq);
+        let payload = rb_iseq_get_jit_payload(iseq);
         if payload.is_null() {
             // Increment the compiled iseq count
             incr_counter!(compiled_iseq_count);
@@ -1795,7 +1827,7 @@ pub fn get_or_create_iseq_payload(iseq: IseqPtr) -> &'static mut IseqPayload {
             // We allocate in those cases anyways.
             let new_payload = IseqPayload::default();
             let new_payload = Box::into_raw(Box::new(new_payload));
-            rb_iseq_set_yjit_payload(iseq, new_payload as VoidPtr);
+            rb_iseq_set_jit_payload(iseq, new_payload as VoidPtr);
 
             new_payload
         } else {
@@ -1814,22 +1846,24 @@ pub fn get_or_create_iseq_payload(iseq: IseqPtr) -> &'static mut IseqPayload {
 pub fn for_each_iseq<F: FnMut(IseqPtr)>(mut callback: F) {
     unsafe extern "C" fn callback_wrapper(iseq: IseqPtr, data: *mut c_void) {
         // SAFETY: points to the local below
-        let callback: &mut &mut dyn FnMut(IseqPtr) -> bool = unsafe { std::mem::transmute(&mut *data) };
-        callback(iseq);
+        let callback: *mut *mut dyn FnMut(IseqPtr) -> bool = data.cast();
+        unsafe { (**callback)(iseq) };
     }
-    let mut data: &mut dyn FnMut(IseqPtr) = &mut callback;
-    unsafe { rb_jit_for_each_iseq(Some(callback_wrapper), (&mut data) as *mut _ as *mut c_void) };
+    let mut data: *mut dyn FnMut(IseqPtr) = &mut callback;
+    let data: *mut *mut dyn FnMut(IseqPtr) = &mut data;
+    unsafe { rb_jit_for_each_iseq(Some(callback_wrapper), data.cast()) };
 }
 
 /// Iterate over all on-stack ISEQs
 pub fn for_each_on_stack_iseq<F: FnMut(IseqPtr)>(mut callback: F) {
     unsafe extern "C" fn callback_wrapper(iseq: IseqPtr, data: *mut c_void) {
         // SAFETY: points to the local below
-        let callback: &mut &mut dyn FnMut(IseqPtr) -> bool = unsafe { std::mem::transmute(&mut *data) };
-        callback(iseq);
+        let callback: *mut *mut dyn FnMut(IseqPtr) -> bool = data.cast();
+        unsafe { (**callback)(iseq) };
     }
-    let mut data: &mut dyn FnMut(IseqPtr) = &mut callback;
-    unsafe { rb_jit_cont_each_iseq(Some(callback_wrapper), (&mut data) as *mut _ as *mut c_void) };
+    let mut data: *mut dyn FnMut(IseqPtr) = &mut callback;
+    let data: *mut *mut dyn FnMut(IseqPtr) = &mut data;
+    unsafe { rb_jit_cont_each_iseq(Some(callback_wrapper), data.cast()) };
 }
 
 /// Iterate over all on-stack ISEQ payloads
@@ -1863,14 +1897,15 @@ pub fn for_each_off_stack_iseq_payload<F: FnMut(&mut IseqPayload)>(mut callback:
     }
 }
 
-/// Free the per-iseq payload
+/// Free the per-iseq payload. ISEQs are shareable, so sweeping one only happens during
+/// global GC or when there's 1 Ractor so it doesn't have to be protected by a lock.
 #[no_mangle]
 pub extern "C" fn rb_yjit_iseq_free(iseq: IseqPtr) {
     // Free invariants for the ISEQ
     iseq_free_invariants(iseq);
 
     let payload = {
-        let payload = unsafe { rb_iseq_get_yjit_payload(iseq) };
+        let payload = unsafe { rb_iseq_get_jit_payload(iseq) };
         if payload.is_null() {
             // Nothing to free.
             return;
@@ -1933,19 +1968,13 @@ pub extern "C" fn rb_yjit_iseq_mark(payload: *mut c_void) {
         for block in versions {
             // SAFETY: all blocks inside version_map are initialized.
             let block = unsafe { block.as_ref() };
-            mark_block(block, cb, false);
+            mark_block(block, cb);
         }
-    }
-    // Mark dead blocks, since there could be stubs pointing at them
-    for blockref in &payload.dead_blocks {
-        // SAFETY: dead blocks come from version_map, which only have initialized blocks
-        let block = unsafe { blockref.as_ref() };
-        mark_block(block, cb, true);
     }
 
     return;
 
-    fn mark_block(block: &Block, cb: &CodeBlock, dead: bool) {
+    fn mark_block(block: &Block, cb: &CodeBlock) {
         unsafe { rb_gc_mark_movable(block.iseq.get().into()) };
 
         // Mark method entry dependencies
@@ -1977,19 +2006,16 @@ pub extern "C" fn rb_yjit_iseq_mark(payload: *mut c_void) {
         });
 
         // Mark references to objects in generated code.
-        // Skip for dead blocks since they shouldn't run.
-        if !dead {
-            for offset in block.gc_obj_offsets.iter() {
-                let value_address: *const u8 = cb.get_ptr(offset.as_usize()).raw_ptr(cb);
-                // Creating an unaligned pointer is well defined unlike in C.
-                let value_address = value_address as *const VALUE;
+        for offset in block.gc_obj_offsets.iter() {
+            let value_address: *const u8 = cb.get_ptr(offset.as_usize()).raw_ptr(cb);
+            // Creating an unaligned pointer is well defined unlike in C.
+            let value_address = value_address as *const VALUE;
 
-                // SAFETY: these point to YJIT's code buffer
-                unsafe {
-                    let object = value_address.read_unaligned();
-                    rb_gc_mark_movable(object);
-                };
-            }
+            // SAFETY: these point to YJIT's code buffer
+            unsafe {
+                let object = value_address.read_unaligned();
+                rb_gc_mark_movable(object);
+            };
         }
     }
 }
@@ -1998,7 +2024,7 @@ pub extern "C" fn rb_yjit_iseq_mark(payload: *mut c_void) {
 /// This is a mirror of [rb_yjit_iseq_mark].
 #[no_mangle]
 pub extern "C" fn rb_yjit_iseq_update_references(iseq: IseqPtr) {
-    let payload = unsafe { rb_iseq_get_yjit_payload(iseq) };
+    let payload = unsafe { rb_iseq_get_jit_payload(iseq) };
     let payload = if payload.is_null() {
         // Nothing to update.
         return;
@@ -2025,19 +2051,13 @@ pub extern "C" fn rb_yjit_iseq_update_references(iseq: IseqPtr) {
         for version in versions {
             // SAFETY: all blocks inside version_map are initialized
             let block = unsafe { version.as_ref() };
-            block_update_references(block, cb, false);
+            block_update_references(block, cb);
         }
-    }
-    // Update dead blocks, since there could be stubs pointing at them
-    for blockref in &payload.dead_blocks {
-        // SAFETY: dead blocks come from version_map, which only have initialized blocks
-        let block = unsafe { blockref.as_ref() };
-        block_update_references(block, cb, true);
     }
 
     return;
 
-    fn block_update_references(block: &Block, cb: &mut CodeBlock, dead: bool) {
+    fn block_update_references(block: &Block, cb: &mut CodeBlock) {
         block.iseq.set(unsafe { rb_gc_location(block.iseq.get().into()) }.as_iseq());
 
         // Update method entry dependencies
@@ -2075,29 +2095,24 @@ pub extern "C" fn rb_yjit_iseq_update_references(iseq: IseqPtr) {
         });
 
         // Update references to objects in generated code.
-        // Skip for dead blocks since they shouldn't run and
-        // so there is no potential of writing over invalidation jumps
-        if !dead {
-            for offset in block.gc_obj_offsets.iter() {
-                let offset_to_value = offset.as_usize();
-                let value_code_ptr = cb.get_ptr(offset_to_value);
-                let value_ptr: *const u8 = value_code_ptr.raw_ptr(cb);
-                // Creating an unaligned pointer is well defined unlike in C.
-                let value_ptr = value_ptr as *mut VALUE;
+        for offset in block.gc_obj_offsets.iter() {
+            let offset_to_value = offset.as_usize();
+            let value_code_ptr = cb.get_ptr(offset_to_value);
+            let value_ptr: *const u8 = value_code_ptr.raw_ptr(cb);
+            // Creating an unaligned pointer is well defined unlike in C.
+            let value_ptr = value_ptr as *mut VALUE;
 
-                // SAFETY: these point to YJIT's code buffer
-                let object = unsafe { value_ptr.read_unaligned() };
-                let new_addr = unsafe { rb_gc_location(object) };
+            // SAFETY: these point to YJIT's code buffer
+            let object = unsafe { value_ptr.read_unaligned() };
+            let new_addr = unsafe { rb_gc_location(object) };
 
-                // Only write when the VALUE moves, to be copy-on-write friendly.
-                if new_addr != object {
-                    // SAFETY: Since we already set code memory writable before the compacting phase,
-                    // we can use raw memory accesses directly.
-                    unsafe { value_ptr.write_unaligned(new_addr); }
-                }
+            // Only write when the VALUE moves, to be copy-on-write friendly.
+            if new_addr != object {
+                // SAFETY: Since we already set code memory writable before the compacting phase,
+                // we can use raw memory accesses directly.
+                unsafe { value_ptr.write_unaligned(new_addr); }
             }
         }
-
     }
 }
 
@@ -2138,21 +2153,6 @@ fn get_version_list(blockid: BlockId) -> Option<&'static mut VersionList> {
         },
         _ => None
     }
-}
-
-/// Get or create all blocks for a particular place in an iseq.
-fn get_or_create_version_list(blockid: BlockId) -> &'static mut VersionList {
-    let payload = get_or_create_iseq_payload(blockid.iseq);
-    let insn_idx = blockid.idx.as_usize();
-
-    // Expand the version map as necessary
-    if insn_idx >= payload.version_map.len() {
-        payload
-            .version_map
-            .resize(insn_idx + 1, VersionList::default());
-    }
-
-    return payload.version_map.get_mut(insn_idx).unwrap();
 }
 
 /// Take all of the blocks for a particular place in an iseq
@@ -2343,15 +2343,21 @@ unsafe fn add_block_version(blockref: BlockRef, cb: &CodeBlock) {
     // Function entry blocks must have stack size 0
     debug_assert!(!(block.iseq_range.start == 0 && Context::decode(block.ctx).stack_size > 0));
 
-    let version_list = get_or_create_version_list(block.get_blockid());
+    // Use a single payload reference for both version_map and pages access
+    // to avoid mutable aliasing UB from multiple get_iseq_payload calls.
+    let iseq_payload = get_or_create_iseq_payload(block.iseq.get());
+    let insn_idx = block.get_blockid().idx.as_usize();
 
-    // If this the first block being compiled with this block id
-    if version_list.len() == 0 {
-        incr_counter!(compiled_blockid_count);
+    {
+        let version_list = iseq_payload.get_or_create_version_list(insn_idx);
+
+        if version_list.is_empty() {
+            incr_counter!(compiled_blockid_count);
+        }
+
+        version_list.push(blockref);
+        version_list.shrink_to_fit();
     }
-
-    version_list.push(blockref);
-    version_list.shrink_to_fit();
 
     // By writing the new block to the iseq, the iseq now
     // contains new references to Ruby objects. Run write barriers.
@@ -2376,7 +2382,6 @@ unsafe fn add_block_version(blockref: BlockRef, cb: &CodeBlock) {
     }
 
     // Mark code pages for code GC
-    let iseq_payload = get_iseq_payload(block.iseq.get()).unwrap();
     for page in cb.addrs_to_pages(block.start_addr, block.end_addr.get()) {
         iseq_payload.pages.insert(page);
     }
@@ -2419,7 +2424,9 @@ impl<'a> JITState<'a> {
             // Pending branches => actual branches
             outgoing: MutableBranchList(Cell::new(self.pending_outgoing.into_iter().map(|pending_out| {
                 let pending_out = Rc::try_unwrap(pending_out)
-                    .ok().expect("all PendingBranchRefs should be unique when ready to construct a Block");
+                    .unwrap_or_else(|rc| panic!(
+                        "PendingBranchRef should be unique when ready to construct a Block. \
+                         strong={} weak={}", Rc::strong_count(&rc), Rc::weak_count(&rc)));
                 pending_out.into_branch(NonNull::new(blockref as *mut Block).expect("no null from Box"))
             }).collect()))
         });
@@ -2441,8 +2448,8 @@ impl<'a> JITState<'a> {
         for cme in unsafe { blockref.as_ref() }.cme_dependencies.iter() {
             track_method_lookup_stability_assumption(blockref, cme.get());
         }
-        if let Some(idlist) = self.stable_constant_names_assumption {
-            track_stable_constant_names_assumption(blockref, idlist);
+        if let Some(const_path) = self.stable_constant_names_assumption {
+            track_stable_constant_names_assumption(blockref, const_path);
         }
         for klass in self.no_singleton_class_assumptions {
             track_no_singleton_class_assumption(blockref, klass);
@@ -2491,6 +2498,11 @@ impl Block {
     // Push an incoming branch ref and shrink the vector
     fn push_incoming(&self, branch: BranchRef) {
         self.incoming.push(branch);
+    }
+
+    /// Mark this block as dead by setting its iseq to null.
+    pub fn set_iseq_null(&self) {
+        self.iseq.replace(ptr::null());
     }
 
     // Compute the size of the block code
@@ -2549,13 +2561,13 @@ impl Context {
         self.reg_mapping = reg_mapping;
     }
 
-    pub fn get_chain_depth(&self) -> u8 {
+    pub fn get_chain_depth(&self) -> u16 {
         self.chain_depth
     }
 
     pub fn reset_chain_depth_and_defer(&mut self) {
         self.chain_depth = 0;
-        self.is_deferred = false;
+        self.flags &= !DEFERRED_FLAG;
     }
 
     pub fn increment_chain_depth(&mut self) {
@@ -2566,23 +2578,23 @@ impl Context {
     }
 
     pub fn set_as_return_landing(&mut self) {
-        self.is_return_landing = true;
+        self.flags |= RETURN_LANDING_FLAG;
     }
 
     pub fn clear_return_landing(&mut self) {
-        self.is_return_landing = false;
+        self.flags &= !RETURN_LANDING_FLAG;
     }
 
     pub fn is_return_landing(&self) -> bool {
-        self.is_return_landing
+        self.flags & RETURN_LANDING_FLAG != 0
     }
 
     pub fn mark_as_deferred(&mut self) {
-        self.is_deferred = true;
+        self.flags |= DEFERRED_FLAG;
     }
 
     pub fn is_deferred(&self) -> bool {
-        self.is_deferred
+        self.flags & DEFERRED_FLAG != 0
     }
 
     /// Get an operand for the adjusted stack pointer address
@@ -3154,7 +3166,7 @@ fn gen_block_series_body(
             for blockref in batch {
                 remove_block_version(&blockref);
                 // SAFETY: block was well connected because it was in a version_map
-                unsafe { free_block(blockref, false) };
+                unsafe { free_block(blockref, true) };
             }
 
             // Stop compiling
@@ -3308,7 +3320,7 @@ pub fn new_pending_entry() -> PendingEntryRef {
 }
 
 c_callable! {
-    /// Generated code calls this function with the SysV calling convention.
+    /// Generated code calls this function with the C calling convention.
     /// See [gen_entry_stub].
     fn entry_stub_hit(entry_ptr: *const c_void, ec: EcPtr) -> *const u8 {
         with_compile_time(|| {
@@ -3441,12 +3453,6 @@ fn regenerate_branch(cb: &mut CodeBlock, branch: &Branch) {
         branch.get_target_address(1).map(|addr| Target::CodePtr(addr)),
     );
 
-    // If the entire block is the branch and the block could be invalidated,
-    // we need to pad to ensure there is room for invalidation patching.
-    if branch.start_addr == block.start_addr && branch_terminates_block && block.entry_exit.is_some() {
-        asm.pad_inval_patch();
-    }
-
     // Rewrite the branch
     let old_write_pos = cb.get_write_pos();
     let old_dropped_bytes = cb.has_dropped_bytes();
@@ -3501,7 +3507,7 @@ fn new_pending_branch(jit: &mut JITState, gen_fn: BranchGenFn) -> PendingBranchR
 }
 
 c_callable! {
-    /// Generated code calls this function with the SysV calling convention.
+    /// Generated code calls this function with the C calling convention.
     /// See [gen_branch_stub].
     fn branch_stub_hit(
         branch_ptr: *const c_void,
@@ -3561,8 +3567,6 @@ fn branch_stub_hit_body(branch_ptr: *const c_void, target_idx: u32, ec: EcPtr) -
         let original_interp_sp = get_cfp_sp(cfp);
 
         let running_iseq = get_cfp_iseq(cfp);
-        assert_eq!(running_iseq, target_blockid.iseq as _, "each stub expects a particular iseq");
-
         let reconned_pc = rb_iseq_pc_at_idx(running_iseq, target_blockid.idx.into());
         let reconned_sp = original_interp_sp.offset(target_ctx.sp_offset.into());
         // Unlike in the interpreter, our `leave` doesn't write to the caller's
@@ -3598,6 +3602,7 @@ fn branch_stub_hit_body(branch_ptr: *const c_void, target_idx: u32, ec: EcPtr) -
             return CodegenGlobals::get_stub_exit_code().raw_ptr(cb);
         }
 
+        assert_eq!(running_iseq, target_blockid.iseq as _, "live stubs expects a particular iseq");
         (cfp, original_interp_sp)
     };
 
@@ -3608,8 +3613,16 @@ fn branch_stub_hit_body(branch_ptr: *const c_void, target_idx: u32, ec: EcPtr) -
     if block.is_none() {
         let branch_old_shape = branch.gen_fn.get_shape();
 
-        // If the new block can be generated right after the branch (at cb->write_pos)
-        if cb.get_write_ptr() == branch.end_addr.get() {
+        // If the write pointer sits right after the branch, attempt
+        // shrinking one side of the branch to be a fallthrough.
+        if cb.get_write_ptr() == branch.end_addr.get() && {
+                // SAFETY: No cell mutation here.
+                let housing_block = unsafe { branch.block.get().as_ref() };
+                let code_size_except_branch = housing_block.code_size().saturating_sub(branch.code_size());
+                // Don't shrink the branch if that may leave the block too small for invalidation.
+                housing_block.entry_exit.is_none() || code_size_except_branch >= cb.jmp_ptr_bytes()
+            }
+        {
             // This branch should be terminating its block
             assert!(branch.end_addr == unsafe { branch.block.get().as_ref() }.end_addr);
 
@@ -3707,6 +3720,9 @@ fn delete_empty_defer_block(branch: &Branch, new_block: &Block, target_ctx: Cont
     if target_ctx.is_deferred() &&
         target_blockid == housing_block.get_blockid() &&
         housing_block.outgoing.len() == 1 &&
+        // We are only changing metadata here, so to keep it accurate,
+        // the new block must happen to sit exactly where the empty block is.
+        housing_block.start_addr == new_block.start_addr &&
         {
             // The block is empty when iseq_range is one instruction long.
             let range = &housing_block.iseq_range;
@@ -3782,6 +3798,7 @@ fn gen_branch_stub(
     //
     // Bake pointer to Branch into output code.
     // We make sure the block housing the branch is still alive when branch_stub_hit() is running.
+    // This relies on the trampoline doing its ccall first, before register allocation can reuse C_ARG_OPNDS.
     asm.mov(C_ARG_OPNDS[0], branch_struct_address.into());
     asm.mov(C_ARG_OPNDS[1], target_idx.into());
 
@@ -3946,6 +3963,13 @@ pub fn gen_direct_jump(jit: &mut JITState, ctx: &Context, target0: BlockId, asm:
         BranchTarget::Block(blockref)
     } else {
         // The branch is effectively empty (a noop)
+
+        // Optimization: If we need to pad the block so it's large enough for invalidation, pad
+        // before the zero-width fallthrough branch, pushing the branch to the end of the block,
+        // allowing the branch to expand in case the continuation block is invalidated.
+        if jit.block_entry_exit.is_some() {
+            asm.pad_inval_patch();
+        }
         asm_comment!(asm, "gen_direct_jmp: fallthrough");
         asm.mark_branch_start(&branch);
         asm.mark_branch_end(&branch);
@@ -4296,35 +4320,14 @@ pub fn invalidate_block_version(blockref: &BlockRef) {
     // in this function before we removed it, so it's well connected.
     unsafe { remove_from_graph(*blockref) };
 
-    delayed_deallocation(*blockref);
+    if let Some(payload) = get_iseq_payload(id_being_invalidated.iseq) {
+        payload.delayed_deallocation(*blockref);
+    }
 
     ocb.unwrap().mark_all_executable();
     cb.mark_all_executable();
 
     incr_counter!(invalidation_count);
-}
-
-// We cannot deallocate blocks immediately after invalidation since patching the code for setting
-// up return addresses does not affect outstanding return addresses that are on stack and will use
-// invalidated branch pointers when hit. Example:
-//   def foo(n)
-//     if n == 2
-//       # 1.times.each to create a cfunc frame to preserve the JIT frame
-//       # which will return to a stub housed in an invalidated block
-//       return 1.times.each { Object.define_method(:foo) {} }
-//     end
-//
-//     foo(n + 1) # The block for this call houses the return branch stub
-//   end
-//   p foo(1)
-pub fn delayed_deallocation(blockref: BlockRef) {
-    block_assumptions_free(blockref);
-
-    let block = unsafe { blockref.as_ref() };
-    // Set null ISEQ on the block to signal that it's dead.
-    let iseq = block.iseq.replace(ptr::null());
-    let payload = get_iseq_payload(iseq).unwrap();
-    payload.dead_blocks.push(blockref);
 }
 
 trait RefUnchecked {
@@ -4366,6 +4369,7 @@ mod tests {
         // Check that we can store types in 4 bits,
         // and all local types in 32 bits
         assert_eq!(mem::size_of::<Type>(), 1);
+        assert_eq!(mem::size_of::<Context>(), 56);
         assert!(Type::BlockParamProxy as usize <= 0b1111);
         assert!(MAX_CTX_LOCALS * 4 <= 32);
     }

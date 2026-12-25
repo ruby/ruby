@@ -208,13 +208,39 @@ class TestAlias < Test::Unit::TestCase
     begin;
       bug = ARGV[0]
 
-      m = Module.new do
-        alias orig_to_s to_s
+      m = EnvUtil.suppress_warning do
+        Module.new do
+          alias orig_to_s to_s
+        end
       end
 
       o = Object.new.extend(m)
       assert_equal(o.to_s, o.orig_to_s, bug)
     end;
+  end
+
+  def test_alias_fallback_to_object_is_deprecated
+    bug22276 = '[ruby-core:126537] [Bug #22276]'
+    message = /the fallback to Object for alias of 'to_s' in module '.*' is deprecated and will be removed in Ruby 4\.3/
+
+    m = nil
+    assert_deprecated_warning(message) do
+      m = Module.new { alias orig_to_s to_s }
+    end
+    o = Object.new.extend(m)
+    assert_equal(o.to_s, o.orig_to_s, bug22276)
+
+    assert_deprecated_warning(message) do
+      Module.new { alias_method :orig_to_s, :to_s }
+    end
+
+    assert_warning('', bug22276) do
+      EnvUtil.deprecation_warning do
+        Module.new { def foo; end; alias bar foo }
+        Module.new { include Comparable; alias in_range? between? }
+        Class.new { alias to_str to_s }
+      end
+    end
   end
 
   class C0; def foo; end; end
@@ -275,6 +301,31 @@ class TestAlias < Test::Unit::TestCase
     assert(C2.new.respond_to?(:system))
   end
 
+  def test_realias_same_original_resets_visibility
+    c = Class.new do
+      def foo = 1
+      alias_method :bar, :foo
+      private :bar
+    end
+    o = c.new
+    call = ->(x) { x.bar }
+    2.times { assert_raise(NoMethodError) { call.(o) } }
+    c.class_eval { alias_method :bar, :foo }
+    assert_send([c, :public_method_defined?, :bar])
+    2.times { assert_equal(1, call.(o)) }
+  end
+
+  def test_realias_same_definition_after_cache_clear
+    a = Class.new(Class.new { def m = [:p] }) { def m = [:a, *super] }
+    b = Class.new(a)
+    c = Class.new(b)
+    b.define_method(:n, a.instance_method(:m))
+    b.send(:private, :n)
+    c.new.send(:n)
+    b.alias_method :n, :m
+    assert_equal([:a, :p], b.new.n)
+  end
+
   def test_alias_memory_leak
     assert_no_memory_leak([], "#{<<~"begin;"}", "#{<<~'end;'}", rss: true)
     begin;
@@ -326,6 +377,37 @@ class TestAlias < Test::Unit::TestCase
           define_method :foo, original_foo
         end
       }
+    end;
+  end
+
+  def test_alias_bmethod_in_multi_ractor_mode
+    # rb_method_definition_eq() used to dispatch Proc#== for bmethods, but
+    # rb_method_entry_make() calls it under the VM lock, where rb_vm_check_ints()
+    # must not run.
+    assert_ractor("#{<<~"begin;"}\n#{<<~'end;'}")
+    begin;
+      $-w = nil
+      Ractor.new {}.join # leave single-ractor mode so the VM lock is taken
+      obj = Object.new
+      obj.define_singleton_method(:a) { 1 }
+      obj.define_singleton_method(:b) { 2 }
+      obj.singleton_class.alias_method :a, :b
+      assert_equal 2, obj.a
+    end;
+  end
+
+  def test_alias_object_method_in_module_and_refine
+    assert_separately([], "#{<<~"begin;"}\n#{<<~'end;'}")
+    begin;
+      Warning[:deprecated] = false
+      m = Module.new { alias_method :my_id, :__id__; alias_method :my_id2, :__id__ }
+      c = Class.new { include m }
+      Class.new(c)
+      o = c.new
+      assert_equal o.__id__, o.my_id
+      Process.warmup
+      r = Module.new { refine(c) { def my_id = :refined; def my_id2 = :refined2 } }
+      assert_equal [:refined, :refined2], Module.new { using r; break [o.my_id, o.my_id2] }
     end;
   end
 

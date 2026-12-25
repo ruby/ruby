@@ -62,6 +62,22 @@ class TestGemCommandsContentsCommand < Gem::TestCase
     assert_equal "", @ui.error
   end
 
+  def test_execute_bad_gem_with_spec_dir
+    @cmd.options[:args] = %w[foo]
+    @cmd.options[:specdirs] = [@gemhome]
+
+    assert_raise Gem::MockGemUi::TermError do
+      use_ui @ui do
+        @cmd.execute
+      end
+    end
+
+    assert_match(/Unable to find gem 'foo' in specified path/, @ui.output)
+    assert_match(/Directories searched:/, @ui.output)
+    assert_match(File.join(@gemhome, "specifications", Gem.ruby_abi), @ui.output)
+    assert_equal "", @ui.error
+  end
+
   def test_execute_exact_match
     @cmd.options[:args] = %w[foo]
     gem "foo"
@@ -90,6 +106,47 @@ class TestGemCommandsContentsCommand < Gem::TestCase
     refute_match(/Rakefile/, @ui.output)
 
     assert_equal "", @ui.error
+  end
+
+  def test_files_in_gem_with_glob_metacharacters_in_install_path
+    base_dir = File.join @tempdir, "dir[1]"
+    spec = util_spec "foo"
+    spec.loaded_from = File.join base_dir, "specifications", spec.spec_name
+
+    write_file File.join(spec.full_gem_path, "lib", "foo.rb")
+
+    files = @cmd.files_in_gem spec
+
+    assert_includes files, [spec.full_gem_path, "lib/foo.rb"]
+  end
+
+  def test_files_in_gem_lib_only_stays_inside_gem_dir_with_extensions
+    @cmd.options[:lib_only] = true
+
+    spec = util_spec "foo" do |s|
+      s.extensions = %w[ext/foo/extconf.rb]
+    end
+
+    write_file File.join(spec.full_gem_path, "lib", "foo.rb")
+    write_file File.join(spec.extension_dir, "foo.so")
+
+    files = @cmd.files_in_gem spec
+
+    assert_includes files, [spec.full_gem_path, "lib/foo.rb"]
+    files.each do |_prefix, relative|
+      refute File.absolute_path?(relative), "#{relative} escapes the gem directory"
+    end
+  end
+
+  def test_files_in_gem_lib_only_without_require_paths
+    @cmd.options[:lib_only] = true
+
+    spec = util_spec "foo"
+    spec.require_paths = []
+
+    write_file File.join(spec.full_gem_path, "lib", "foo.rb")
+
+    assert_empty @cmd.files_in_gem(spec)
   end
 
   def test_execute_missing_single
@@ -221,6 +278,35 @@ lib/foo.rb
     assert_equal expected, @ui.output
 
     assert_equal "", @ui.error
+  end
+
+  def test_execute_control_characters_in_file_name
+    pend "Windows does not allow control characters in file names" if Gem.win_platform?
+
+    @cmd.options[:args] = %w[foo]
+
+    spec = quick_gem "foo", 2
+    write_file File.join("gems", spec.full_name, "lib", "\e[2J\e]0;title\a\rok\n.rb")
+
+    use_ui @ui do
+      @cmd.execute
+    end
+
+    expected = File.join(@gemhome, "gems", spec.full_name, "lib", ".[2J.]0;title..ok..rb")
+    assert_equal "#{expected}\n", @ui.output
+    assert_equal "", @ui.error
+  end
+
+  def test_show_files_invalid_encoding
+    @cmd.options[:prefix] = false
+
+    use_ui @ui do
+      File.stub(:directory?, false) do
+        @cmd.show_files [[@tempdir, "lib/\xFF\xC2\x9B2J\e[2J.rb".dup.force_encoding(Encoding::UTF_8)]]
+      end
+    end
+
+    assert_equal "lib/\u{FFFD}.2J.[2J.rb\n", @ui.output
   end
 
   def test_execute_default_gem

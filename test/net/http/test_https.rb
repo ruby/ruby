@@ -7,6 +7,8 @@ rescue LoadError
   # should skip this test
 end
 
+return unless defined?(OpenSSL::SSL)
+
 class TestNetHTTPS < Test::Unit::TestCase
   include TestNetHTTPUtils
 
@@ -19,7 +21,6 @@ class TestNetHTTPS < Test::Unit::TestCase
   CA_CERT = OpenSSL::X509::Certificate.new(read_fixture("cacert.pem"))
   SERVER_KEY = OpenSSL::PKey.read(read_fixture("server.key"))
   SERVER_CERT = OpenSSL::X509::Certificate.new(read_fixture("server.crt"))
-  DHPARAMS = OpenSSL::PKey::DH.new(read_fixture("dhparams.pem"))
   TEST_STORE = OpenSSL::X509::Store.new.tap {|s| s.add_cert(CA_CERT) }
 
   CONFIG = {
@@ -29,25 +30,16 @@ class TestNetHTTPS < Test::Unit::TestCase
     'ssl_enable' => true,
     'ssl_certificate' => SERVER_CERT,
     'ssl_private_key' => SERVER_KEY,
-    'ssl_tmp_dh_callback' => proc { DHPARAMS },
   }
 
   def test_get
     http = Net::HTTP.new(HOST, config("port"))
     http.use_ssl = true
     http.cert_store = TEST_STORE
-    certs = []
-    http.verify_callback = Proc.new do |preverify_ok, store_ctx|
-      certs << store_ctx.current_cert
-      preverify_ok
-    end
     http.request_get("/") {|res|
       assert_equal($test_net_http_data, res.body)
+      assert_equal(SERVER_CERT.to_der, http.peer_cert.to_der)
     }
-    # TODO: OpenSSL 1.1.1h seems to yield only SERVER_CERT; need to check the incompatibility
-    certs.zip([CA_CERT, SERVER_CERT][-certs.size..-1]) do |actual, expected|
-      assert_equal(expected.to_der, actual.to_der)
-    end
   end
 
   def test_get_SNI
@@ -55,18 +47,10 @@ class TestNetHTTPS < Test::Unit::TestCase
     http.ipaddr = config('host')
     http.use_ssl = true
     http.cert_store = TEST_STORE
-    certs = []
-    http.verify_callback = Proc.new do |preverify_ok, store_ctx|
-      certs << store_ctx.current_cert
-      preverify_ok
-    end
     http.request_get("/") {|res|
       assert_equal($test_net_http_data, res.body)
+      assert_equal(SERVER_CERT.to_der, http.peer_cert.to_der)
     }
-    # TODO: OpenSSL 1.1.1h seems to yield only SERVER_CERT; need to check the incompatibility
-    certs.zip([CA_CERT, SERVER_CERT][-certs.size..-1]) do |actual, expected|
-      assert_equal(expected.to_der, actual.to_der)
-    end
   end
 
   def test_get_SNI_proxy
@@ -78,11 +62,6 @@ class TestNetHTTPS < Test::Unit::TestCase
         http.ipaddr = "192.0.2.1"
         http.use_ssl = true
         http.cert_store = TEST_STORE
-        certs = []
-        http.verify_callback = Proc.new do |preverify_ok, store_ctx|
-          certs << store_ctx.current_cert
-          preverify_ok
-        end
         begin
           http.start
         rescue EOFError
@@ -114,11 +93,6 @@ class TestNetHTTPS < Test::Unit::TestCase
       http.ipaddr = config('host')
       http.use_ssl = true
       http.cert_store = TEST_STORE
-      certs = []
-      http.verify_callback = Proc.new do |preverify_ok, store_ctx|
-        certs << store_ctx.current_cert
-        preverify_ok
-      end
       @log_tester = lambda {|_| }
       assert_raise(OpenSSL::SSL::SSLError){ http.start }
     end
@@ -135,10 +109,6 @@ class TestNetHTTPS < Test::Unit::TestCase
   end
 
   def test_session_reuse
-    # FIXME: The new_session_cb is known broken for clients in OpenSSL 1.1.0h.
-    # See https://github.com/openssl/openssl/pull/5967 for details.
-    omit if OpenSSL::OPENSSL_LIBRARY_VERSION.include?('OpenSSL 1.1.0h')
-
     http = Net::HTTP.new(HOST, config("port"))
     http.use_ssl = true
     http.cert_store = TEST_STORE
@@ -165,9 +135,6 @@ class TestNetHTTPS < Test::Unit::TestCase
   end
 
   def test_session_reuse_but_expire
-    # FIXME: The new_session_cb is known broken for clients in OpenSSL 1.1.0h.
-    omit if OpenSSL::OPENSSL_LIBRARY_VERSION.include?('OpenSSL 1.1.0h')
-
     http = Net::HTTP.new(HOST, config("port"))
     http.use_ssl = true
     http.cert_store = TEST_STORE
@@ -181,7 +148,7 @@ class TestNetHTTPS < Test::Unit::TestCase
     http.get("/")
 
     socket = http.instance_variable_get(:@socket).io
-    assert_equal false, socket.session_reused?, "NOTE: OpenSSL library version is #{OpenSSL::OPENSSL_LIBRARY_VERSION}"
+    assert !socket.session_reused?, "NOTE: OpenSSL library version is #{OpenSSL::OPENSSL_LIBRARY_VERSION}"
 
     http.finish
   end
@@ -240,6 +207,21 @@ class TestNetHTTPS < Test::Unit::TestCase
     assert_match(/certificate verify failed/, ex.message)
   end
 
+  def test_verify_callback
+    http = Net::HTTP.new(HOST, config("port"))
+    http.use_ssl = true
+    http.cert_store = TEST_STORE
+    certs = []
+    http.verify_callback = Proc.new {|preverify_ok, store_ctx|
+      certs << store_ctx.current_cert
+      preverify_ok
+    }
+    http.request_get("/") {|res|
+      assert_equal($test_net_http_data, res.body)
+    }
+    assert_equal(SERVER_CERT.to_der, certs.last.to_der)
+  end
+
   def test_timeout_during_SSL_handshake
     bug4246 = "expected the SSL connection to have timed out but have not. [ruby-core:34203]"
 
@@ -275,9 +257,7 @@ class TestNetHTTPS < Test::Unit::TestCase
     http = Net::HTTP.new(HOST, config("port"))
     http.use_ssl = true
     http.max_version = :SSL2
-    http.verify_callback = Proc.new do |preverify_ok, store_ctx|
-      true
-    end
+    http.cert_store = TEST_STORE
     @log_tester = lambda {|_| }
     ex = assert_raise(OpenSSL::SSL::SSLError){
       http.request_get("/") {|res| }
@@ -286,7 +266,25 @@ class TestNetHTTPS < Test::Unit::TestCase
     assert_match(re_msg, ex.message)
   end
 
-end if defined?(OpenSSL::SSL)
+  def test_ractor
+    assert_ractor(<<~RUBY, require: 'net/https')
+      expected = #{$test_net_http_data.dump}.b
+      ret = Ractor.new {
+        host = #{HOST.dump}
+        port = #{config('port')}
+        ca_cert_pem = #{CA_CERT.to_pem.dump}
+        cert_store = OpenSSL::X509::Store.new.tap { |s|
+          s.add_cert(OpenSSL::X509::Certificate.new(ca_cert_pem))
+        }
+        Net::HTTP.start(host, port, use_ssl: true, cert_store: cert_store) { |http|
+          res = http.get('/')
+          res.body
+        }
+      }.value
+      assert_equal expected, ret
+    RUBY
+  end if defined?(Ractor) && Ractor.method_defined?(:value)
+end
 
 class TestNetHTTPSIdentityVerifyFailure < Test::Unit::TestCase
   include TestNetHTTPUtils
@@ -300,7 +298,6 @@ class TestNetHTTPSIdentityVerifyFailure < Test::Unit::TestCase
   CA_CERT = OpenSSL::X509::Certificate.new(read_fixture("cacert.pem"))
   SERVER_KEY = OpenSSL::PKey.read(read_fixture("server.key"))
   SERVER_CERT = OpenSSL::X509::Certificate.new(read_fixture("server.crt"))
-  DHPARAMS = OpenSSL::PKey::DH.new(read_fixture("dhparams.pem"))
   TEST_STORE = OpenSSL::X509::Store.new.tap {|s| s.add_cert(CA_CERT) }
 
   CONFIG = {
@@ -310,7 +307,6 @@ class TestNetHTTPSIdentityVerifyFailure < Test::Unit::TestCase
     'ssl_enable' => true,
     'ssl_certificate' => SERVER_CERT,
     'ssl_private_key' => SERVER_KEY,
-    'ssl_tmp_dh_callback' => proc { DHPARAMS },
   }
 
   def test_identity_verify_failure
@@ -326,4 +322,134 @@ class TestNetHTTPSIdentityVerifyFailure < Test::Unit::TestCase
     re_msg = /certificate verify failed|hostname \"#{HOST_IP}\" does not match/
     assert_match(re_msg, ex.message)
   end
-end if defined?(OpenSSL::SSL)
+end
+
+class TestNetHTTPSPQC < Test::Unit::TestCase
+  include TestNetHTTPUtils
+
+  HOST = 'localhost'
+  HOST_IP = '127.0.0.1'
+  GROUP = 'X25519MLKEM768'
+
+  CONFIG = {
+    'host' => HOST,
+    'proxy_host' => nil,
+    'proxy_port' => nil,
+    'ssl_enable' => true,
+  }
+
+  # ML-KEM and ML-DSA need OpenSSL 3.5 and the openssl gem 4.0, and a system
+  # crypto policy can still keep them out of the default configuration, so
+  # probe the same handshake on a loopback before relying on them.
+  def self.pqc_credentials
+    return @pqc_credentials if defined?(@pqc_credentials)
+    @pqc_credentials = begin
+      creds = issue_credentials
+      creds if pqc_handshake?(creds)
+    rescue OpenSSL::OpenSSLError, NoMethodError, TypeError, SystemCallError
+      nil
+    end
+  end
+
+  def self.issue_credentials
+    ca_key = OpenSSL::PKey.generate_key("ML-DSA-65")
+    ca_cert = issue_cert(1, "/CN=Ruby PQC Test CA", ca_key, nil, ca_key)
+    server_key = OpenSSL::PKey.generate_key("ML-DSA-65")
+    server_cert = issue_cert(2, "/CN=#{HOST}", server_key, ca_cert, ca_key)
+    client_key = OpenSSL::PKey.generate_key("ML-DSA-65")
+    client_cert = issue_cert(3, "/CN=client", client_key, ca_cert, ca_key)
+    store = OpenSSL::X509::Store.new.tap {|s| s.add_cert(ca_cert) }
+    {store: store, server_cert: server_cert, server_key: server_key,
+     client_cert: client_cert, client_key: client_key}
+  end
+
+  def self.issue_cert(serial, subject, key, issuer_cert, issuer_key)
+    cert = OpenSSL::X509::Certificate.new
+    cert.version = 2
+    cert.serial = serial
+    cert.subject = OpenSSL::X509::Name.parse(subject)
+    cert.issuer = issuer_cert ? issuer_cert.subject : cert.subject
+    cert.public_key = key
+    cert.not_before = Time.now - 60
+    cert.not_after = Time.now + 3600
+    ef = OpenSSL::X509::ExtensionFactory.new(issuer_cert || cert, cert)
+    if issuer_cert
+      cert.add_extension(ef.create_extension("subjectAltName", "DNS:#{HOST}"))
+    else
+      cert.add_extension(ef.create_extension("basicConstraints", "CA:TRUE", true))
+      cert.add_extension(ef.create_extension("keyUsage", "keyCertSign,cRLSign", true))
+    end
+    cert.sign(issuer_key, nil)
+    cert
+  end
+
+  def self.pqc_handshake?(creds)
+    sctx = OpenSSL::SSL::SSLContext.new
+    sctx.cert = creds[:server_cert]
+    sctx.key = creds[:server_key]
+    sctx.groups = GROUP
+    sctx.cert_store = creds[:store]
+    sctx.verify_mode = OpenSSL::SSL::VERIFY_PEER | OpenSSL::SSL::VERIFY_FAIL_IF_NO_PEER_CERT
+    cctx = OpenSSL::SSL::SSLContext.new
+    cctx.cert = creds[:client_cert]
+    cctx.key = creds[:client_key]
+    cctx.cert_store = creds[:store]
+    cctx.verify_mode = OpenSSL::SSL::VERIFY_PEER
+    TCPServer.open(HOST_IP, 0) do |tcp|
+      server = Thread.new do
+        sock = tcp.accept
+        OpenSSL::SSL::SSLSocket.new(sock, sctx).accept
+        true
+      rescue OpenSSL::OpenSSLError, SystemCallError
+        false
+      ensure
+        sock&.close
+      end
+      begin
+        sock = TCPSocket.new(HOST_IP, tcp.addr[1])
+        OpenSSL::SSL::SSLSocket.new(sock, cctx).connect
+        # TLS 1.3 finishes the client side before the server has checked the
+        # client certificate, so the server decides.
+        server.join(5)&.value
+      rescue OpenSSL::OpenSSLError, SystemCallError
+        false
+      ensure
+        sock&.close
+        server.kill unless server.join(5)
+      end
+    end
+  end
+
+  def setup
+    creds = self.class.pqc_credentials
+    omit "ML-KEM and ML-DSA are not negotiable in this environment" unless creds
+    CONFIG['ssl_certificate'] = creds[:server_cert]
+    CONFIG['ssl_private_key'] = creds[:server_key]
+    CONFIG['ssl_context_params'] = {
+      groups: GROUP,
+      cert_store: creds[:store],
+      verify_mode: OpenSSL::SSL::VERIFY_PEER | OpenSSL::SSL::VERIFY_FAIL_IF_NO_PEER_CERT,
+    }
+    super
+  end
+
+  def teardown
+    super if @server
+  end
+
+  def test_get
+    creds = self.class.pqc_credentials
+    http = Net::HTTP.new(HOST, config("port"))
+    http.use_ssl = true
+    http.cert_store = creds[:store]
+    http.cert = creds[:client_cert]
+    http.key = creds[:client_key]
+    http.start {
+      socket = http.instance_variable_get(:@socket).io
+      assert_equal(GROUP, socket.group)
+      assert_equal("mldsa65", socket.peer_sigalg)
+      assert_equal(creds[:server_cert].to_der, http.peer_cert.to_der)
+      assert_equal($test_net_http_data, http.get("/").body)
+    }
+  end
+end

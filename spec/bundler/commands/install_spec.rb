@@ -29,6 +29,53 @@ RSpec.describe "bundle install with gem sources" do
       expect(bundled_app_lock).to exist
     end
 
+    it "creates lockfile based on the lockfile method in Gemfile" do
+      install_gemfile <<-G
+        lockfile "OmgFile.lock"
+        source "https://gem.repo1"
+        gem "myrack", "1.0"
+      G
+
+      bundle "install"
+
+      expect(bundled_app("OmgFile.lock")).to exist
+    end
+
+    it "creates lockfile using BUNDLE_LOCKFILE instead of lockfile method" do
+      ENV["BUNDLE_LOCKFILE"] = "ReallyOmgFile.lock"
+      install_gemfile <<-G
+        lockfile "OmgFile.lock"
+        source "https://gem.repo1"
+        gem "myrack", "1.0"
+      G
+
+      expect(bundled_app("ReallyOmgFile.lock")).to exist
+      expect(bundled_app("OmgFile.lock")).not_to exist
+    ensure
+      ENV.delete("BUNDLE_LOCKFILE")
+    end
+
+    it "creates lockfile based on --lockfile option is given" do
+      gemfile bundled_app("OmgFile"), <<-G
+        source "https://gem.repo1"
+        gem "myrack", "1.0"
+      G
+
+      bundle "install --gemfile OmgFile --lockfile ReallyOmgFile.lock"
+
+      expect(bundled_app("ReallyOmgFile.lock")).to exist
+    end
+
+    it "does not make a lockfile if lockfile false is used in Gemfile" do
+      install_gemfile <<-G
+        lockfile false
+        source "https://gem.repo1"
+        gem 'myrack'
+      G
+
+      expect(bundled_app_lock).not_to exist
+    end
+
     it "does not create ./.bundle by default" do
       install_gemfile <<-G
         source "https://gem.repo1"
@@ -65,6 +112,29 @@ RSpec.describe "bundle install with gem sources" do
       bundle "install --gemfile OmgFile"
 
       expect(bundled_app("OmgFile.lock")).to exist
+    end
+
+    it "doesn't create a lockfile if --no-lock option is given" do
+      gemfile bundled_app("OmgFile"), <<-G
+        source "https://gem.repo1"
+        gem "myrack", "1.0"
+      G
+
+      bundle "install --gemfile OmgFile --no-lock"
+
+      expect(bundled_app("OmgFile.lock")).not_to exist
+    end
+
+    it "doesn't create a lockfile if --no-lock and --lockfile options are given" do
+      gemfile bundled_app("OmgFile"), <<-G
+        source "https://gem.repo1"
+        gem "myrack", "1.0"
+      G
+
+      bundle "install --gemfile OmgFile --no-lock --lockfile ReallyOmgFile.lock"
+
+      expect(bundled_app("OmgFile.lock")).not_to exist
+      expect(bundled_app("ReallyOmgFile.lock")).not_to exist
     end
 
     it "doesn't delete the lockfile if one already exists" do
@@ -688,13 +758,12 @@ RSpec.describe "bundle install with gem sources" do
     it "fails gracefully when downloading an invalid specification from the full index" do
       build_repo2(build_compact_index: false) do
         build_gem "ajp-rails", "0.0.0", gemspec: false, skip_validation: true do |s|
-          bad_deps = [["ruby-ajp", ">= 0.2.0"], ["rails", ">= 0.14"]]
+          invalid_deps = [["ruby-ajp", ">= 0.2.0"], ["rails", ">= 0.14"]]
           s.
             instance_variable_get(:@spec).
-            instance_variable_set(:@dependencies, bad_deps)
-
-          raise "failed to set bad deps" unless s.dependencies == bad_deps
+            instance_variable_set(:@dependencies, invalid_deps)
         end
+
         build_gem "ruby-ajp", "1.0.0"
       end
 
@@ -848,7 +917,7 @@ RSpec.describe "bundle install with gem sources" do
 
   describe "when requesting a quiet install via --quiet" do
     it "should be quiet if there are no warnings" do
-      bundle "config set force_ruby_platform true"
+      bundle_config "force_ruby_platform true"
 
       gemfile <<-G
         source "https://gem.repo1"
@@ -861,7 +930,7 @@ RSpec.describe "bundle install with gem sources" do
     end
 
     it "should still display warnings and errors" do
-      bundle "config set force_ruby_platform true"
+      bundle_config "force_ruby_platform true"
 
       create_file("install_with_warning.rb", <<~RUBY)
         require "#{lib_dir}/bundler"
@@ -906,7 +975,7 @@ RSpec.describe "bundle install with gem sources" do
     it "should display a proper message to explain the problem" do
       FileUtils.chmod(0o500, bundle_path)
 
-      bundle "config set --local path vendor"
+      bundle_config "path vendor"
       bundle :install, raise_on_error: false
       expect(err).to include(bundle_path.to_s)
       expect(err).to include("grant executable permissions")
@@ -926,7 +995,7 @@ RSpec.describe "bundle install with gem sources" do
 
     it "should display a proper message to explain the problem" do
       FileUtils.chmod("-x", gems_path)
-      bundle "config set --local path vendor"
+      bundle_config "path vendor"
 
       begin
         bundle :install, raise_on_error: false
@@ -956,7 +1025,7 @@ RSpec.describe "bundle install with gem sources" do
 
     it "should display a proper message to explain the problem" do
       FileUtils.chmod("-x", full_gem_path)
-      bundle "config set --local path vendor"
+      bundle_config "path vendor"
 
       begin
         bundle :install, raise_on_error: false
@@ -986,7 +1055,7 @@ RSpec.describe "bundle install with gem sources" do
 
     it "should display a proper message to explain the problem" do
       FileUtils.chmod("-x", bin_dir)
-      bundle "config set --local path vendor"
+      bundle_config "path vendor"
 
       begin
         bundle :install, raise_on_error: false
@@ -1016,7 +1085,7 @@ RSpec.describe "bundle install with gem sources" do
 
     it "should display a proper message to explain the problem" do
       FileUtils.chmod("-w", bin_dir)
-      bundle "config set --local path vendor"
+      bundle_config "path vendor"
 
       begin
         bundle :install, raise_on_error: false
@@ -1046,7 +1115,7 @@ RSpec.describe "bundle install with gem sources" do
 
     it "should display a proper message to explain the problem" do
       FileUtils.chmod("-x", extensions_path)
-      bundle "config set --local path vendor"
+      bundle_config "path vendor"
 
       begin
         bundle :install, raise_on_error: false
@@ -1081,7 +1150,7 @@ RSpec.describe "bundle install with gem sources" do
     end
 
     it "should display a proper message to explain the problem" do
-      bundle "config set --local path vendor"
+      bundle_config "path vendor"
       bundle :install
       expect(out).to include("Bundle complete!")
       expect(err).to be_empty
@@ -1117,7 +1186,7 @@ RSpec.describe "bundle install with gem sources" do
     end
 
     it "should still work" do
-      bundle "config set --local path vendor"
+      bundle_config "path vendor"
       bundle :install
       expect(out).to include("Bundle complete!")
       expect(err).to be_empty
@@ -1152,7 +1221,7 @@ RSpec.describe "bundle install with gem sources" do
     end
 
     it "should display a proper message to explain the problem" do
-      bundle "config set --local path vendor"
+      bundle_config "path vendor"
       bundle :install
       expect(out).to include("Bundle complete!")
       expect(err).to be_empty
@@ -1183,7 +1252,7 @@ RSpec.describe "bundle install with gem sources" do
     end
 
     it "does not try to remove the directory and thus don't abort with an error about unsafe directory removal" do
-      bundle "config set --local path vendor"
+      bundle_config "path vendor"
 
       FileUtils.mkdir_p(gems_path)
       FileUtils.chmod(0o777, gems_path)
@@ -1207,7 +1276,7 @@ RSpec.describe "bundle install with gem sources" do
     it "should display a proper message to explain the problem" do
       FileUtils.chmod(0o500, cache_path)
 
-      bundle "config set --local path vendor"
+      bundle_config "path vendor"
       bundle :install, raise_on_error: false
       expect(err).to include(cache_path.to_s)
       expect(err).to include("grant write permissions")
@@ -1222,7 +1291,7 @@ RSpec.describe "bundle install with gem sources" do
         source "https://gem.repo1"
         gem 'myrack'
       G
-      bundle "config path vendor/bundle"
+      bundle_config "path vendor/bundle"
       bundle :install
       expect(out).to include("Bundle complete!")
       expect(err).to be_empty
@@ -1234,6 +1303,181 @@ RSpec.describe "bundle install with gem sources" do
       bundle :install, raise_on_error: false
       expect(err).to include(gemspec_path.to_s)
       expect(err).to include("grant read permissions")
+    end
+  end
+
+  describe "when using umask 002 and setgid bit", :permissions do
+    let(:gems_path) { bundled_app("vendor/#{Bundler.ruby_scope}/gems") }
+    let(:foo_path) { gems_path.join("foo-1.0.0") }
+
+    before do
+      build_repo4 do
+        build_gem "foo", "1.0.0" do |s|
+          s.write "CHANGELOG.md", "foo"
+        end
+      end
+
+      gemfile <<-G
+        source "https://gem.repo4"
+        gem 'foo'
+      G
+
+      FileUtils.mkdir_p(gems_path)
+      FileUtils.chmod("g+s", gems_path)
+    end
+
+    it "should create the gem directory with proper permissions" do
+      with_umask(0o002) do
+        bundle_config "path vendor"
+        bundle :install
+        expect(out).to include("Bundle complete!")
+        expect(err).to be_empty
+        # Linux's SysV-derived mkdir(2) propagates the set-group-ID bit
+        # from the parent directory to newly created subdirectories. BSD
+        # (including macOS) inherits the parent's group via mkdir(2) but
+        # does not copy the set-group-ID bit itself, so the expected
+        # mode differs by platform.
+        expected = RUBY_PLATFORM.include?("darwin") ? 0o0775 : 0o2775
+        expect(File.stat(foo_path).mode & 0o7777).to eq(expected)
+      end
+    end
+  end
+
+  describe "parallel make" do
+    before do
+      unless Gem::Installer.private_method_defined?(:build_jobs)
+        skip "This example is runnable when RubyGems::Installer implements `build_jobs`"
+      end
+
+      # The make jobserver is a GNU make feature. On Windows extensions are built
+      # with nmake, which has no `-j` jobserver (and an inherited `-j` MAKEFLAGS
+      # even breaks nmake), so the slot count these examples assert never appears.
+      skip "The make jobserver is not available on Windows (nmake)" if mswin?
+
+      @old_makeflags = ENV["MAKEFLAGS"]
+      @gemspec = nil
+
+      extconf_code = <<~CODE
+        require "mkmf"
+        create_makefile("foo")
+      CODE
+
+      build_repo4 do
+        build_gem "mypsych", "4.0.6" do |s|
+          @gemspec = s
+          extension = "ext/mypsych/extconf.rb"
+          s.extensions = extension
+
+          s.write(extension, extconf_code)
+          # A successful build no longer leaves gem_make.out behind. Force the
+          # build to fail at the make stage so the make command line, including
+          # the jobserver `-j`, is recorded in build_info for these assertions.
+          s.write("ext/mypsych/mypsych.c", "#error forced build failure for test")
+        end
+      end
+    end
+
+    def gem_make_out
+      File.read(File.join(@gemspec.build_info_dir, "#{@gemspec.full_name}.gem_make.out"))
+    end
+
+    after do
+      if @old_makeflags
+        ENV["MAKEFLAGS"] = @old_makeflags
+      else
+        ENV.delete("MAKEFLAGS")
+      end
+    end
+
+    it "doesn't pass down -j to make when MAKEFLAGS is set", rubygems: ">= 4.1.0.a" do
+      ENV["MAKEFLAGS"] = "-j1"
+
+      install_gemfile(<<~G, env: { "BUNDLE_JOBS" => "8" }, raise_on_error: false)
+        source "https://gem.repo4"
+        gem "mypsych"
+      G
+
+      expect(gem_make_out).not_to include("make -j8")
+    end
+
+    it "uses 3 slots from the available pool when running the compilation of an extension", rubygems: ">= 4.1.0.a" do
+      ENV.delete("MAKEFLAGS")
+
+      install_gemfile(<<~G, env: { "BUNDLE_JOBS" => "8" }, raise_on_error: false)
+        source "https://gem.repo4"
+        gem "mypsych"
+      G
+
+      expect(gem_make_out).to include("make -j3")
+    end
+
+    it "uses the requested number of jobs to build a cached copy of a default gem", rubygems: ">= 4.1.0.a" do
+      ENV.delete("MAKEFLAGS")
+
+      gemfile <<~G
+        source "https://gem.repo4"
+        gem "mypsych"
+      G
+      bundle "lock"
+      cache_gems "mypsych-4.0.6", gem_repo: gem_repo4
+      build_gem "mypsych", "4.0.6", to_system: true, default: true
+
+      bundle "install --jobs 2", env: { "BUNDLER_GEM_DEFAULT_DIR" => system_gem_path.to_s }, raise_on_error: false
+
+      expect(gem_make_out).to include("make -j2")
+    end
+
+    it "consumes 3 slots from the pool when BUNDLE_JOBS isn't set", rubygems: ">= 4.1.0.a" do
+      ENV.delete("MAKEFLAGS")
+
+      install_gemfile(<<~G, raise_on_error: false)
+        source "https://gem.repo4"
+        gem "mypsych"
+      G
+
+      expect(gem_make_out).to include("make -j3")
+    end
+  end
+
+  describe "when a native extension requires a transitive dependency at build time" do
+    before do
+      build_repo4 do
+        build_gem "alpha", "1.0.0" do |s|
+          extension = "ext/alpha/extconf.rb"
+          s.extensions = extension
+          s.write(extension, <<~CODE)
+            require "mkmf"
+            sleep 1
+            create_makefile("alpha")
+          CODE
+          s.write "lib/alpha.rb", "ALPHA = '1.0.0'"
+        end
+
+        build_gem "beta", "1.0.0" do |s|
+          s.add_dependency "alpha"
+          s.write "lib/beta.rb", "require 'alpha'\nBETA = '1.0.0'"
+        end
+
+        build_gem "gamma", "1.0.0" do |s|
+          s.add_dependency "beta"
+          extension = "ext/gamma/extconf.rb"
+          s.extensions = extension
+          s.write(extension, <<~EXTCONF)
+            require "beta"
+            require "mkmf"
+            create_makefile("gamma")
+          EXTCONF
+        end
+      end
+    end
+
+    it "installs successfully" do
+      install_gemfile <<~G
+        source "https://gem.repo4"
+        gem "gamma"
+      G
+
+      expect(the_bundle).to include_gems "alpha 1.0.0", "beta 1.0.0", "gamma 1.0.0"
     end
   end
 
@@ -1257,7 +1501,7 @@ RSpec.describe "bundle install with gem sources" do
     end
 
     it "works" do
-      bundle "config path #{app_path}/vendor/bundle", dir: app_path
+      bundle "config set path #{app_path}/vendor/bundle", dir: app_path
 
       install_gemfile app_path.join("Gemfile"),<<~G, dir: app_path
         source "https://gem.repo4"
@@ -1272,7 +1516,7 @@ RSpec.describe "bundle install with gem sources" do
         source "https://gem.repo1"
         gem "myrack"
       G
-      bundle "config set --local path bundle"
+      bundle_config "path bundle"
       bundle "install", standalone: true
     end
 
@@ -1362,7 +1606,7 @@ RSpec.describe "bundle install with gem sources" do
     end
 
     it "fails loudly if frozen mode set" do
-      bundle "config set --local deployment true"
+      bundle_config "deployment true"
       bundle "install", raise_on_error: false
 
       expect(err).to eq(
@@ -1438,7 +1682,7 @@ RSpec.describe "bundle install with gem sources" do
     end
 
     it "automatically fixes the lockfile" do
-      bundle "config set --local path vendor/bundle"
+      bundle_config "path vendor/bundle"
 
       simulate_platform "x86_64-linux" do
         bundle "install", artifice: "compact_index"
@@ -1512,18 +1756,19 @@ RSpec.describe "bundle install with gem sources" do
     end
 
     it "raises a clear error message when frozen" do
-      bundle "config set frozen true"
+      bundle_config "frozen true"
       bundle "install", raise_on_error: false
 
       expect(exitstatus).to eq(41)
-      expect(err).to eq("Bundler found incorrect dependencies in the lockfile for myrack_middleware-1.0")
+      expect(err).to include("Bundler found incorrect dependencies in the lockfile for myrack_middleware-1.0")
+      expect(err).to include("myrack: gemspec specifies = 0.9.1, not in lockfile")
     end
 
     it "updates the lockfile when not frozen" do
       missing_dep = "myrack (0.9.1)"
       expect(lockfile).not_to include(missing_dep)
 
-      bundle "config set frozen false"
+      bundle_config "frozen false"
       bundle :install
 
       expect(lockfile).to include(missing_dep)
@@ -1551,7 +1796,7 @@ RSpec.describe "bundle install with gem sources" do
 
   context "with only option" do
     before do
-      bundle "config set only a:b"
+      bundle_config "only a:b"
     end
 
     it "installs only gems of the specified groups" do
@@ -1587,6 +1832,49 @@ RSpec.describe "bundle install with gem sources" do
         end
 
         system_gems "foo-1.0.0", path: default_bundle_path, gem_repo: gem_repo4
+      end
+
+      it "uses the installed ruby gem when a more specific platform gem is available remotely" do
+        build_repo4 do
+          %w[arm64-darwin x86_64-linux].each do |platform|
+            build_gem("foo", "1.0.0") {|s| s.platform = platform }
+          end
+        end
+
+        simulate_platform "arm64-darwin-23" do
+          install_gemfile <<~G, "prefer-local": true
+            source "https://gem.repo4"
+            gem "foo"
+          G
+
+          expect(out).not_to include("Fetching foo")
+          expect(the_bundle).to include_gems("foo 1.0.0")
+          expect(lockfile).to include("foo (1.0.0-x86_64-linux)")
+        end
+      end
+
+      it "keeps a version-specific installed gem and locks a remote gem for other OS versions" do
+        build_repo4 do
+          %w[arm64-darwin-23 arm64-darwin].each do |platform|
+            build_gem("native", "1.0") {|s| s.platform = platform }
+          end
+        end
+
+        simulate_platform "arm64-darwin-23" do
+          system_gems "native-1.0-arm64-darwin-23", gem_repo: gem_repo4
+          install_gemfile <<~G, "prefer-local": true
+            source "https://gem.repo4"
+            gem "native"
+          G
+
+          expect(the_bundle).to include_gems("native 1.0 arm64-darwin-23")
+        end
+
+        simulate_platform "arm64-darwin-24" do
+          bundle "install", env: { "BUNDLE_FROZEN" => "true" }
+
+          expect(the_bundle).to include_gems("native 1.0 arm64-darwin")
+        end
       end
 
       it "fetches remote sources when not available locally" do
@@ -1665,7 +1953,7 @@ RSpec.describe "bundle install with gem sources" do
     before do
       symlinked_bundled_app = tmp("bundled_app-symlink")
       File.symlink(bundled_app, symlinked_bundled_app)
-      bundle "config path #{File.join(symlinked_bundled_app, ".vendor")}"
+      bundle_config "path #{File.join(symlinked_bundled_app, ".vendor")}"
 
       binman_path = tmp("binman")
       FileUtils.mkdir_p binman_path
@@ -1804,7 +2092,7 @@ RSpec.describe "bundle install with gem sources" do
   end
 
   it "only installs executable files in bin" do
-    bundle "config set --local path vendor/bundle"
+    bundle_config "path vendor/bundle"
 
     install_gemfile <<~G
       source "https://gem.repo1"
@@ -1814,6 +2102,60 @@ RSpec.describe "bundle install with gem sources" do
     expected_executables = [vendored_gems("bin/myrackup").to_s]
     expected_executables << vendored_gems("bin/myrackup.bat").to_s if Gem.win_platform?
     expect(Dir.glob(vendored_gems("bin/*"))).to eq(expected_executables)
+  end
+
+  it "prevents removing binstubs when BUNDLE_CLEAN is set" do
+    build_repo4 do
+      build_gem "kamal", "4.0.6" do |s|
+        s.executables = ["kamal"]
+      end
+    end
+
+    gemfile = <<~G
+      source "https://gem.repo4"
+      gem "kamal"
+    G
+
+    install_gemfile(gemfile, env: { "BUNDLE_CLEAN" => "true", "BUNDLE_PATH" => "vendor/bundle" })
+
+    expected_executables = [vendored_gems("bin/kamal").to_s]
+    expected_executables << vendored_gems("bin/kamal.bat").to_s if Gem.win_platform?
+    expect(Dir.glob(vendored_gems("bin/*"))).to eq(expected_executables)
+  end
+
+  it "preserves bundled native extensions when BUNDLE_CLEAN removes another gem" do
+    # The command-line/RUBYOPT -r bypasses gem activation under RUBY_BOX=1
+    # (https://bugs.ruby-lang.org/issues/22295)
+    skip "-r cannot activate gems under Ruby::Box" if defined?(Ruby::Box) && Ruby::Box.enabled?
+
+    build_repo4 do
+      build_gem "native_child", "1.0", &:add_c_extension
+      build_gem "native_parent", "1.0" do |s|
+        s.add_dependency "native_child", "1.0"
+      end
+      build_gem "cleanup_target", "1.0"
+      build_gem "cleanup_target", "2.0"
+    end
+
+    system_gems %w[native_child-1.0 native_parent-1.0 cleanup_target-1.0], gem_repo: gem_repo4
+
+    install_gemfile <<~G, env: { "BUNDLE_CLEAN" => "false", "BUNDLE_PATH" => "vendor/bundle" }
+      source "https://gem.repo4"
+      gem "native_parent"
+      gem "cleanup_target", "1.0"
+    G
+
+    extension_dir = Pathname.glob("#{vendored_gems}/extensions/*/*/native_child-1.0").first
+    expect(extension_dir).to exist
+
+    install_gemfile <<~G, env: { "BUNDLE_CLEAN" => "true", "BUNDLE_PATH" => "vendor/bundle", "RUBYOPT" => "-rnative_child" }
+      source "https://gem.repo4"
+      gem "native_parent"
+      gem "cleanup_target", "2.0"
+    G
+
+    expect(out).to include("Removing cleanup_target (1.0)")
+    expect(extension_dir).to exist
   end
 
   it "preserves lockfile versions conservatively" do

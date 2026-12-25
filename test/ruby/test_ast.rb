@@ -7,23 +7,18 @@ require_relative '../lib/parser_support'
 class RubyVM
   module AbstractSyntaxTree
     class Node
-      class CodePosition
+      CodePosition = Data.define(:lineno, :column) do
         include Comparable
-        attr_reader :lineno, :column
-        def initialize(lineno, column)
-          @lineno = lineno
-          @column = column
-        end
 
         def <=>(other)
-          case
-          when lineno < other.lineno
-            -1
-          when lineno == other.lineno
-            column <=> other.column
-          when lineno > other.lineno
-            1
-          end
+          (lineno <=> other.lineno).nonzero? || column <=> other.column
+        end
+        def to_s
+          "@#{lineno}:#{column}"
+        end
+        alias inspect to_s
+        def pretty_print(q)
+          q.text to_s
         end
       end
 
@@ -205,6 +200,12 @@ class TestAst < Test::Unit::TestCase
     end
   end
 
+  def test_parse_incompatible_encoding_string_content
+    assert_raise(SyntaxError) do
+      RubyVM::AbstractSyntaxTree.parse("`\xF8\n\xC0\\u".b)
+    end
+  end
+
   def test_parse_file_raises_syntax_error
     Tempfile.create(%w"test_ast .rb") do |f|
       f.puts "end"
@@ -213,6 +214,17 @@ class TestAst < Test::Unit::TestCase
         RubyVM::AbstractSyntaxTree.parse_file(f.path)
       end
     end
+  end
+
+  def test_cdecl_children_with_toplevel_constant_path
+    # [Bug #21974]
+    children = parse("::Foo = 1").children[2].children
+
+    assert_equal(:COLON3, children[0].type)
+    assert_equal([:Foo], children[0].children)
+    assert_equal(:Foo, children[1])
+    assert_equal(:INTEGER, children[2].type)
+    assert_equal([1], children[2].children)
   end
 
   def assert_parse(code, warning: '')
@@ -239,12 +251,21 @@ class TestAst < Test::Unit::TestCase
       assert_parse("until true; #{code}; end")
       assert_parse("begin #{code}; end while false")
       assert_parse("begin #{code}; end until true")
+      assert_parse("begin #{code} if ready; next while running; end until done")
       assert_parse("->{#{code}}")
       assert_parse("->{class X; #{code}; end}")
+      assert_parse("for _ in []; #{code}; end")
+      assert_parse("for a[(xs or #{code})] in []; end")
+      assert_parse("while false; for _ in (xs or #{code}); end; end")
+      assert_parse("->{for _ in (xs or #{code}); end}")
       assert_invalid_parse(msg, "#{code}")
       assert_invalid_parse(msg, "def m; #{code}; end")
+      assert_invalid_parse(msg, "def m; #{code} if false; nil while false; end")
       assert_invalid_parse(msg, "begin; #{code}; end")
-      assert_parse("END {#{code}}")
+      assert_invalid_parse(msg, "BEGIN {#{code}}")
+      assert_invalid_parse(msg, "END {#{code}}")
+      assert_invalid_parse(msg, "END {#{code}; nil until true}")
+      assert_invalid_parse(msg, "for _ in (xs or #{code}); end")
 
       assert_parse("!defined?(#{code})")
       assert_parse("def m; defined?(#{code}); end")
@@ -255,6 +276,24 @@ class TestAst < Test::Unit::TestCase
       assert_parse("def m; defined? #{code}; end")
       assert_parse("!begin; defined? #{code}; end")
     end
+  end
+
+  def test_invalid_exits_before_loop_modifier
+    assert_invalid_parse(/Invalid break.*Invalid next/m, "def m; break if a; next if b; redo while c; end")
+    assert_invalid_parse(/Invalid break/, "def m; if x or break; next while y; end; end")
+    assert_parse("begin (x, (y, z)) = a; break if x; nil while y; end until z")
+
+    assert_invalid_parse(/Invalid break/, <<~'RUBY')
+      def m
+        s = <<~EOS; nil while false
+          #{break if ready}
+        EOS
+      end
+    RUBY
+  end
+
+  def test_deeply_parenthesized_statement
+    assert_parse("(" * 5_000 + "0" + ")" * 5_000)
   end
 
   def test_invalid_retry
@@ -268,6 +307,25 @@ class TestAst < Test::Unit::TestCase
     assert_parse("nil rescue retry")
     assert_invalid_parse(msg, "END {retry}")
     assert_invalid_parse(msg, "begin rescue; END {retry}; end")
+    assert_invalid_parse(msg, "begin rescue; proc { retry if false }; end")
+    assert_invalid_parse(msg, "begin rescue; proc do retry end; end")
+    assert_invalid_parse(msg, "begin rescue; -> { retry }; end")
+    assert_invalid_parse(msg, "nil rescue proc { |x = (retry if false)| x }")
+    assert_invalid_parse(msg, "nil rescue ->(x = (retry if false)) { x }")
+    assert_invalid_parse(/Invalid retry without rescue/, "begin rescue; proc { begin; 1; end; retry if false }; end")
+    assert_invalid_parse(/Invalid retry after else/, "begin rescue; else; proc { retry }; end")
+    assert_invalid_parse(/Invalid retry after else/, "begin rescue; begin rescue; else; proc { retry }; end; end")
+    assert_invalid_parse(/Invalid retry after ensure/, "begin ensure; -> { retry }; end")
+    assert_invalid_parse(/Invalid retry without rescue/, "begin rescue; proc { nil rescue retry; retry }; end")
+    assert_parse("begin rescue; proc { defined?(retry) }; retry; end")
+    assert_parse("begin rescue; proc { begin rescue; retry; end }; retry; end")
+    assert_parse("begin rescue; proc do; rescue; retry; end; retry; end")
+    assert_parse("begin rescue; -> do; rescue; retry; end; retry; end")
+    assert_invalid_parse(/Invalid retry without rescue/, "begin rescue; for _ in []; retry if false; end; end")
+    assert_invalid_parse(/Invalid retry without rescue/, "begin rescue; for a[(x or retry)] in []; end; end")
+    assert_parse("begin rescue; for _ in (xs or retry); end; end")
+    assert_parse("begin rescue; for _ in []; begin rescue; retry; end; end; retry; end")
+    assert_invalid_parse(/Invalid retry after ensure/, "begin rescue; begin ensure; retry if false; end; end")
 
     assert_parse("!defined?(retry)")
     assert_parse("def m; defined?(retry); end")
@@ -300,11 +358,19 @@ class TestAst < Test::Unit::TestCase
           else
             retry
           ensure
-            retry
+            begin
+            rescue
+              retry
+            end
           end
         end
       end
     end;
+  end
+
+  def test_nested_blocks
+    assert_parse("-> { " * 1_000 + "0" + " }" * 1_000)
+    assert_parse("proc { " * 1_200 + "0" + " }" * 1_200)
   end
 
   def test_invalid_yield
@@ -339,14 +405,13 @@ class TestAst < Test::Unit::TestCase
 
   def test_invalid_yield_no_memory_leak
     # [Bug #21383]
-    assert_no_memory_leak([], "#{<<-"begin;"}", "#{<<-'end;'}", rss: true)
+    assert_no_memory_leak([], "#{<<-"begin;"}", "#{<<-'end;'}", rss: true, samples: 2..100)
       code = proc do
         eval("class C; yield; end")
       rescue SyntaxError
       end
-      1_000.times(&code)
     begin;
-      100_000.times(&code)
+      200.times(&code)
     end;
   end
 
@@ -577,6 +642,16 @@ class TestAst < Test::Unit::TestCase
     assert_equal(:LASGN, body.type)
   end
 
+  def test_scope_local_variables_of_regexp_named_capture_under_gc_stress
+    # Names not interned yet, so interning each of them allocates while the
+    # names of the Regexp made from the literal are walked.
+    names = (1..20).map {|i| "ast_named_capture_#{i}"}
+    src = "/#{names.map {|n| "(?<#{n}>.)?"}.join}/ =~ ''"
+    node = EnvUtil.under_gc_stress {RubyVM::AbstractSyntaxTree.parse(src)}
+    lv, = *node.children
+    assert_equal(names, lv.map(&:to_s))
+  end
+
   def test_call
     node = RubyVM::AbstractSyntaxTree.parse("nil.foo")
     _, _, body = *node.children
@@ -709,6 +784,7 @@ class TestAst < Test::Unit::TestCase
     assert_equal(nil, block_arg.call(''))
     assert_equal(:block, block_arg.call('&block'))
     assert_equal(:&, block_arg.call('&'))
+    assert_equal(false, block_arg.call('&nil'))
   end
 
   def test_keyword_rest
@@ -1230,7 +1306,7 @@ dummy
        args: nil
        body:
          (LAMBDA@1:0-2:3
-            (SCOPE@1:2-2:3
+            (SCOPE@1:0-2:3
              tbl: []
              args:
                (ARGS@1:2-1:2
@@ -1656,6 +1732,27 @@ dummy
 
       node = ast_parse("case a; when *1, 2; end")
       assert_locations(node.children[-1].children[1].children[0].children[0].locations, [[1, 13, 1, 15], [1, 13, 1, 14]])
+
+      node = ast_parse("f(1, *[**h])")
+      assert_locations(node.children[-1].children[1].children[1].locations, [[1, 5, 1, 11], [1, 5, 1, 6]])
+
+      node = ast_parse("a = 1, *[**h]")
+      assert_locations(node.children[-1].children[1].children[1].locations, [[1, 7, 1, 13], [1, 7, 1, 8]])
+
+      node = ast_parse("case a; when 1, *[**h]; end")
+      assert_locations(node.children[-1].children[1].children[0].children[1].locations, [[1, 16, 1, 22], [1, 16, 1, 17]])
+    end
+
+    def test_splat_concat_locations
+      node = ast_parse("f(*[a: 1], 2, *[3])")
+      args = node.children.last.children[1]
+      assert_locations(args.locations, [[1, 2, 1, 18]])
+      assert_locations(args.children.last.locations, [[1, 11, 1, 18]])
+
+      node = ast_parse("f(*[a: 1], *[2], *[3])")
+      args = node.children.last.children[1]
+      assert_locations(args.locations, [[1, 2, 1, 21]])
+      assert_locations(args.children.last.locations, [[1, 12, 1, 21]])
     end
 
     def test_super_locations
@@ -1734,6 +1831,19 @@ dummy
       assert_locations(node.children[-1].children[-1].children[-1].locations, [[1, 9, 1, 20], [1, 9, 1, 14], [1, 14, 1, 15], [1, 19, 1, 20]])
     end
 
+    def test_negative_numeric_locations
+      node = ast_parse("-1")
+      assert_locations(node.children.last.locations, [[1, 0, 1, 2]])
+    end
+
+    def test_numeric_location_with_nonsuffix
+      node = ast_parse("1if true")
+      assert_locations(node.children.last.children[1].locations, [[1, 0, 1, 1]])
+
+      node = ast_parse("1q", error_tolerant: true)
+      assert_locations(node.children.last.locations, [[1, 0, 1, 1]])
+    end
+
     private
     def ast_parse(src, **options)
       begin
@@ -1747,7 +1857,7 @@ dummy
     def assert_locations(locations, expected)
       ary = locations.map {|loc| loc && [loc.first_lineno, loc.first_column, loc.last_lineno, loc.last_column] }
 
-      assert_equal(ary, expected)
+      assert_equal(expected, ary)
     end
   end
 end

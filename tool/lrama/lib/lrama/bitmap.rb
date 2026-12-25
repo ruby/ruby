@@ -3,7 +3,10 @@
 
 module Lrama
   module Bitmap
-    # @rbs (Array[Integer] ary) -> Integer
+    # @rbs!
+    #   type bitmap = Integer
+
+    # @rbs (Array[Integer] ary) -> bitmap
     def self.from_array(ary)
       bit = 0
 
@@ -14,21 +17,45 @@ module Lrama
       bit
     end
 
-    # @rbs (Integer int) -> Array[Integer]
+    # @rbs (Integer int) -> bitmap
+    def self.from_integer(int)
+      1 << int
+    end
+
+    # @rbs (bitmap int) -> Array[Integer]
     def self.to_array(int)
       a = [] #: Array[Integer]
-      i = 0
-
-      while int > 0 do
-        if int & 1 == 1
-          a << i
-        end
-
-        i += 1
-        int >>= 1
+      while int > 0
+        bit = int & -int
+        a << bit.bit_length - 1
+        int ^= bit
       end
 
       a
+    end
+
+    # @rbs (bitmap int) { (Integer) -> void } -> void
+    def self.each(int)
+      while int > 0
+        bit = int & -int
+        yield bit.bit_length - 1
+        int ^= bit
+      end
+    end
+
+    # @rbs (bitmap int) { (Integer) -> bool } -> bool
+    def self.any?(int)
+      while int > 0
+        bit = int & -int
+        return true if yield(bit.bit_length - 1)
+        int ^= bit
+      end
+      false
+    end
+
+    # @rbs (bitmap int, Integer size) -> Array[bool]
+    def self.to_bool_array(int, size)
+      Array.new(size) { |i| int[i] == 1 }
     end
   end
 end

@@ -1,6 +1,9 @@
 require_relative "version"
 
 module ErrorHighlight
+  autoload :PrismCompat, File.expand_path("prism_compat", __dir__)
+  private_constant :PrismCompat
+
   # Identify the code fragment where a given exception occurred.
   #
   # Options:
@@ -28,7 +31,7 @@ module ErrorHighlight
   # Currently, ErrorHighlight.spot only supports a single-line code fragment.
   # Therefore, if the return value is not nil, first_lineno and last_lineno will have
   # the same value. If the relevant code fragment spans multiple lines
-  # (e.g., Array#[] of +ary[(newline)expr(newline)]+), the method will return nil.
+  # (e.g., Array#[] of <tt>ary[(newline)expr(newline)]</tt>), the method will return nil.
   # This restriction may be removed in the future.
   def self.spot(obj, **opts)
     case obj
@@ -54,24 +57,18 @@ module ErrorHighlight
 
       return nil unless Thread::Backtrace::Location === loc
 
-      node =
-        begin
-          RubyVM::AbstractSyntaxTree.of(loc, keep_script_lines: true)
-        rescue RuntimeError => error
-          # RubyVM::AbstractSyntaxTree.of raises an error with a message that
-          # includes "prism" when the ISEQ was compiled with the prism compiler.
-          # In this case, we'll try to parse again with prism instead.
-          raise unless error.message.include?("prism")
-          prism_find(loc)
-        end
+      node = find_node_from_loc(loc)
 
       Spotter.new(node, **opts).spot
 
-    when RubyVM::AbstractSyntaxTree::Node, Prism::Node
-      Spotter.new(obj, **opts).spot
-
     else
-      raise TypeError, "Exception is expected"
+      if (defined?(RubyVM::AbstractSyntaxTree::Node) && RubyVM::AbstractSyntaxTree::Node === obj) || # CRuby only
+         PrismCompat::Prism::Node === obj ||
+         (defined?(::Prism::Node) && ::Prism::Node === obj)
+        Spotter.new(obj, **opts).spot
+      else
+        raise TypeError, "Exception is expected"
+      end
     end
 
   rescue SyntaxError,
@@ -81,17 +78,37 @@ module ErrorHighlight
     return nil
   end
 
+  def self.find_node_from_loc(loc)
+    if loc.respond_to?(:syntax_tree)
+      return loc.syntax_tree
+    end
+
+    # Without Thread::Backtrace::Location#syntax_tree, nodes can only be located through RubyVM, which is CRuby-only
+    return nil unless defined?(RubyVM::AbstractSyntaxTree)
+
+    begin
+      RubyVM::AbstractSyntaxTree.of(loc, keep_script_lines: true)
+    rescue RuntimeError => error
+      # RubyVM::AbstractSyntaxTree.of raises an error with a message that
+      # includes "prism" when the ISEQ was compiled with the prism compiler.
+      # In this case, we'll try to parse again with prism instead.
+      raise unless error.message.include?("prism")
+      prism_find(loc)
+    end
+  end
+
+  private_class_method :find_node_from_loc
+
   # Accepts a Thread::Backtrace::Location object and returns a Prism::Node
   # corresponding to the backtrace location in the source code.
   def self.prism_find(location)
-    require "prism"
-    return nil if Prism::VERSION < "1.0.0"
+    return unless PrismCompat.compatible?
 
     absolute_path = location.absolute_path
     return unless absolute_path
 
     node_id = RubyVM::AbstractSyntaxTree.node_id_for_backtrace_location(location)
-    Prism.parse_file(absolute_path).value.breadth_first_search { |node| node.node_id == node_id }
+    PrismCompat::Prism.parse_file(absolute_path).value.breadth_first_search { |node| node.node_id == node_id }
   end
 
   private_class_method :prism_find
@@ -158,9 +175,9 @@ module ErrorHighlight
 
         begin
           subnodes << node if node.name == @name
-        end while (node = node.parent).is_a?(Prism::ConstantPathNode)
+        end while (node = node.parent)&.type == :constant_path_node
 
-        if node.is_a?(Prism::ConstantReadNode) && node.name == @name
+        if node&.type == :constant_read_node && node.name == @name
           subnodes << node
         end
 
@@ -235,17 +252,21 @@ module ErrorHighlight
         spot_op_cdecl
 
       when :DEFN
-        raise NotImplementedError if @point_type != :name
+        # There is nothing to highlight for the arguments of a method
+        # definition, so just return nil instead of raising.
+        return nil if @point_type != :name
         spot_defn
 
       when :DEFS
-        raise NotImplementedError if @point_type != :name
+        return nil if @point_type != :name
         spot_defs
 
       when :LAMBDA
+        return nil if @point_type != :name
         spot_lambda
 
-      when :ITER
+      when :ITER, :SCOPE
+        return nil if @point_type != :name
         spot_iter
 
       when :call_node
@@ -294,7 +315,12 @@ module ErrorHighlight
         when :name
           prism_spot_def_for_name
         when :args
-          raise NotImplementedError
+          # There is nothing to highlight for the arguments of a method
+          # definition (e.g. an ArgumentError for a missing required keyword
+          # is spotted with point_type: :args). Return nil instead of raising
+          # NotImplementedError, which would otherwise escape
+          # Exception#detailed_message / #full_message.
+          return nil
         end
 
       when :lambda_node
@@ -302,7 +328,8 @@ module ErrorHighlight
         when :name
           prism_spot_lambda_for_name
         when :args
-          raise NotImplementedError
+          # See the comment for :def_node above.
+          return nil
         end
 
       when :block_node
@@ -310,7 +337,8 @@ module ErrorHighlight
         when :name
           prism_spot_block_for_name
         when :args
-          raise NotImplementedError
+          # See the comment for :def_node above.
+          return nil
         end
 
       end
@@ -694,7 +722,7 @@ module ErrorHighlight
     #   define_method :foo do
     #                      ^^
     def spot_iter
-      _nd_fcall, nd_scope = @node.children
+      nd_scope = @node.type == :SCOPE ? @node : @node.children[1]
       fetch_line(nd_scope.first_lineno)
       if @snippet.match(/\G(?:do\b|\{)/, nd_scope.first_column)
         @beg_column = $~.begin(0)
@@ -913,7 +941,7 @@ module ErrorHighlight
     #       ^^^
     def prism_spot_def_for_name
       location = @node.name_loc
-      location = location.join(@node.operator_loc) if @node.operator_loc
+      location = @node.operator_loc.join(location) if @node.operator_loc
       prism_location(location)
     end
 

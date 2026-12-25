@@ -5,13 +5,42 @@
 #include "ruby.h"
 #include "ruby/encoding.h"
 #include "ruby/re.h"
+#include "ruby/util.h"
+#ifdef HAVE_RB_EXT_RACTOR_SAFE
+# include "ruby/atomic.h"
+# include "ruby/ractor.h"
+# ifndef RUBY_ATOMIC_PTR_LOAD /* before Ruby 3.3 */
+#  define RUBY_ATOMIC_PTR_LOAD(var) (*(volatile VALUE *)&(var))
+# endif
+#else /* no Ractors before Ruby 3.0 */
+# define RUBY_ATOMIC_PTR_LOAD(var) (var)
+# define RUBY_ATOMIC_VALUE_CAS(var, oldval, newval) ((var) = (newval), (oldval))
+#endif
+#ifndef HAVE_RB_RACTOR_MAKE_SHAREABLE /* before Ruby 3.0, and TruffleRuby */
+# define rb_ractor_make_shareable(obj) rb_obj_freeze(obj)
+#endif
+
+#ifndef HAVE_RB_LEN_T
+typedef long rb_len_t;
+# define LEN2NUM LONG2NUM
+# define NUM2LEN NUM2LONG
+#endif
+
 #include <ctype.h>
+
+#ifndef HAVE_RB_CATEGORY_WARN
+#define rb_category_warn(category, fmt) rb_warn(fmt)
+#endif
 
 #undef strncasecmp
 #define strncasecmp STRNCASECMP
 
+#ifndef HAVE_RB_INT_POSITIVE_POW
 RUBY_EXTERN VALUE rb_int_positive_pow(long x, unsigned long y);
+#endif
+#ifndef HAVE_RUBY_SCAN_DIGITS
 RUBY_EXTERN unsigned long ruby_scan_digits(const char *str, ssize_t len, int base, size_t *retlen, int *overflow);
+#endif
 
 /* #define TIGHT_PARSER */
 
@@ -275,21 +304,21 @@ s3e(VALUE hash, VALUE y, VALUE m, VALUE d, int bc)
 #define EOS "\\s*\\z"
 #endif
 
-static VALUE
-regcomp(const char *source, long len, int opt)
+static void
+regcomp(VALUE *pat, const char *source, long len, int opt)
 {
-    VALUE pat;
+    VALUE re = rb_reg_new(source, len, opt);
 
-    pat = rb_reg_new(source, len, opt);
-    rb_obj_freeze(pat);
-    rb_gc_register_mark_object(pat);
-    return pat;
+    rb_ractor_make_shareable(re);
+    /* another Ractor may have stored one first */
+    if (NIL_P(RUBY_ATOMIC_VALUE_CAS(*pat, Qnil, re)))
+	rb_gc_register_mark_object(re);
 }
 
 #define REGCOMP(pat,opt) \
 do { \
-    if (NIL_P(pat)) \
-	pat = regcomp(pat##_source, sizeof pat##_source - 1, opt); \
+    if (NIL_P((VALUE)RUBY_ATOMIC_PTR_LOAD(pat))) \
+	regcomp(&pat, pat##_source, sizeof pat##_source - 1, opt); \
 } while (0)
 
 #define REGCOMP_0(pat) REGCOMP(pat, 0)
@@ -330,7 +359,7 @@ subx(VALUE str, VALUE rep, VALUE pat, VALUE hash, int (*cb)(VALUE, VALUE))
 
 	be = f_begin(m, INT2FIX(0));
 	en = f_end(m, INT2FIX(0));
-	f_aset2(str, be, LONG2NUM(NUM2LONG(en) - NUM2LONG(be)), rep);
+	f_aset2(str, be, LEN2NUM(NUM2LEN(en) - NUM2LEN(be)), rep);
 	(*cb)(m, hash);
     }
 
@@ -367,7 +396,7 @@ do { \
 #include "zonetab.h"
 
 static int
-str_end_with_word(const char *s, long l, const char *w)
+str_end_with_word(const char *s, rb_len_t l, const char *w)
 {
     int n = (int)strlen(w);
     if (l <= n || !isspace((unsigned char)s[l - n - 1])) return 0;
@@ -376,10 +405,10 @@ str_end_with_word(const char *s, long l, const char *w)
     return n;
 }
 
-static long
-shrunk_size(const char *s, long l)
+static rb_len_t
+shrunk_size(const char *s, rb_len_t l)
 {
-    long i, ni;
+    rb_len_t i, ni;
     int sp = 0;
     for (i = ni = 0; i < l; ++i) {
 	if (!isspace((unsigned char)s[i])) {
@@ -394,10 +423,10 @@ shrunk_size(const char *s, long l)
     return ni < l ? ni : 0;
 }
 
-static long
-shrink_space(char *d, const char *s, long l)
+static rb_len_t
+shrink_space(char *d, const char *s, rb_len_t l)
 {
-    long i, ni;
+    rb_len_t i, ni;
     int sp = 0;
     for (i = ni = 0; i < l; ++i) {
 	if (!isspace((unsigned char)s[i])) {
@@ -413,11 +442,14 @@ shrink_space(char *d, const char *s, long l)
 }
 
 VALUE
-date_zone_to_diff(VALUE str)
+date_zone_to_diff_frac(VALUE str, int *fracp, long *whole)
 {
     VALUE offset = Qnil;
-    long l = RSTRING_LEN(str);
+    rb_len_t l = RSTRING_LEN(str);
     const char *s = RSTRING_PTR(str);
+
+    *fracp = 0;
+    *whole = 0;
 
     {
 	int dst = 0;
@@ -444,7 +476,7 @@ date_zone_to_diff(VALUE str)
 
 	{
 	    const char *zn = s;
-	    long sl = shrunk_size(s, l);
+	    rb_len_t sl = shrunk_size(s, l);
 	    char shrunk_buff[MAX_WORD_LENGTH]; /* no terminator to be added */
 	    const struct zone *z = 0;
 
@@ -533,6 +565,8 @@ date_zone_to_diff(VALUE str)
 			    offset = rb_rational_num(offset);
 			}
 		    }
+		    *fracp = 1;
+		    *whole = hour * 3600;
 		    goto ok;
 		}
 		else if (l > 2) {
@@ -545,6 +579,11 @@ date_zone_to_diff(VALUE str)
 			min  = ruby_scan_digits(&s[2 - l % 2], 2, 10, &n, &ov);
 		    if (l >= 5)
 			sec  = ruby_scan_digits(&s[4 - l % 2], 2, 10, &n, &ov);
+
+		    if (out_of_range(hour, 0, 23) ||
+			out_of_range(min, 0, 59) ||
+			out_of_range(sec, 0, 59))
+			return Qnil;
 		}
 		sec += min * 60 + hour * 3600;
 		if (sign) sec = -sec;
@@ -555,6 +594,19 @@ date_zone_to_diff(VALUE str)
     }
     RB_GC_GUARD(str);
   ok:
+    return offset;
+}
+
+VALUE
+date_zone_to_diff(VALUE str)
+{
+    int frac;
+    long whole;
+    VALUE offset = date_zone_to_diff_frac(str, &frac, &whole);
+
+    if (frac)
+	rb_category_warn(RB_WARN_CATEGORY_DEPRECATED, "decimal hour in a zone offset is deprecated"
+			 " and will be ignored in a future version");
     return offset;
 }
 
@@ -630,7 +682,7 @@ parse_time2_cb(VALUE m, VALUE hash)
 
     if (!NIL_P(f))
 	f = rb_rational_new2(str2num(f),
-			     f_expt(INT2FIX(10), LONG2NUM(RSTRING_LEN(f))));
+			     f_expt(INT2FIX(10), LEN2NUM(RSTRING_LEN(f))));
 
     p = rb_reg_nth_match(5, m);
 
@@ -796,7 +848,7 @@ static int
 check_year_width(VALUE y)
 {
     const char *s;
-    long l;
+    rb_len_t l;
 
     l = RSTRING_LEN(y);
     if (l < 2) return 0;
@@ -1750,9 +1802,9 @@ parse_mday(VALUE str, VALUE hash)
 }
 
 static int
-n2i(const char *s, long f, long w)
+n2i(const char *s, rb_len_t f, rb_len_t w)
 {
-    long e, i;
+    rb_len_t e, i;
     int v;
 
     e = f + w;
@@ -1769,7 +1821,7 @@ parse_ddd_cb(VALUE m, VALUE hash)
 {
     VALUE s1, s2, s3, s4, s5;
     const char *cs2, *cs3, *cs5;
-    long l2, l3, l4, l5;
+    rb_len_t l2, l3, l4, l5;
 
     s1 = rb_reg_nth_match(1, m);
     s2 = rb_reg_nth_match(2, m);
@@ -1929,7 +1981,7 @@ parse_ddd_cb(VALUE m, VALUE hash)
 
 	set_hash("sec_fraction",
 		 rb_rational_new2(str2num(s4),
-				  f_expt(INT2FIX(10), LONG2NUM(l4))));
+				  f_expt(INT2FIX(10), LEN2NUM(l4))));
     }
     if (!NIL_P(s5)) {
 	cs5 = RSTRING_PTR(s5);
@@ -2092,7 +2144,7 @@ parse_wday_and_time(VALUE str, VALUE hash)
 static unsigned
 have_invalid_char_p(VALUE s)
 {
-    long i;
+    rb_len_t i;
 
     for (i = 0; i < RSTRING_LEN(s); i++)
 	if (iscntrl((unsigned char)RSTRING_PTR(s)[i]) &&
@@ -2112,7 +2164,7 @@ static unsigned
 check_class(VALUE s)
 {
     unsigned flags;
-    long i;
+    rb_len_t i;
 
     flags = 0;
     for (i = 0; i < RSTRING_LEN(s); i++) {
@@ -2320,10 +2372,20 @@ sec_fraction(VALUE f)
 {
     return rb_rational_new2(str2num(f),
 			    f_expt(INT2FIX(10),
-				   LONG2NUM(RSTRING_LEN(f))));
+				   LEN2NUM(RSTRING_LEN(f))));
 }
 
 #define SNUM 14
+
+#ifndef rb_streql_lit
+static inline int
+rb_streql_cstr(VALUE str, const char *lit, size_t len)
+{
+    if ((size_t)RSTRING_LEN(str) != len) return 0;
+    return memcmp(RSTRING_PTR(str), lit, len) == 0;
+}
+#define rb_streql_lit(str, lit) rb_streql_cstr(str, lit, sizeof(lit "") - 1)
+#endif
 
 static int
 iso8601_ext_datetime_cb(VALUE m, VALUE hash)
@@ -2339,14 +2401,14 @@ iso8601_ext_datetime_cb(VALUE m, VALUE hash)
 
     if (!NIL_P(s[1])) {
 	if (!NIL_P(s[3])) set_hash("mday", str2num(s[3]));
-	if (strcmp(RSTRING_PTR(s[1]), "-") != 0) {
+	if (!rb_streql_lit(s[1], "-")) {
 	    y = str2num(s[1]);
 	    if (RSTRING_LEN(s[1]) < 4)
 		y = comp_year69(y);
 	    set_hash("year", y);
 	}
 	if (NIL_P(s[2])) {
-	    if (strcmp(RSTRING_PTR(s[1]), "-") != 0)
+	    if (!rb_streql_lit(s[1], "-"))
 		return 0;
 	}
 	else
@@ -2425,14 +2487,14 @@ iso8601_bas_datetime_cb(VALUE m, VALUE hash)
 
     if (!NIL_P(s[3])) {
 	set_hash("mday", str2num(s[3]));
-	if (strcmp(RSTRING_PTR(s[1]), "--") != 0) {
+	if (!rb_streql_lit(s[1], "--")) {
 	    y = str2num(s[1]);
 	    if (RSTRING_LEN(s[1]) < 4)
 		y = comp_year69(y);
 	    set_hash("year", y);
 	}
 	if (*RSTRING_PTR(s[2]) == '-') {
-	    if (strcmp(RSTRING_PTR(s[1]), "--") != 0)
+	    if (!rb_streql_lit(s[1], "--"))
 		return 0;
 	}
 	else
@@ -2580,7 +2642,11 @@ date__iso8601(VALUE str)
 }
 
 #undef SNUM
-#define SNUM 8
+#define SNUM 9
+
+#ifndef HAVE_RB_CATEGORY_WARN
+#define rb_category_warn(category, fmt) rb_warn(fmt)
+#endif
 
 static int
 rfc3339_cb(VALUE m, VALUE hash)
@@ -2594,16 +2660,24 @@ rfc3339_cb(VALUE m, VALUE hash)
 	    s[i] = rb_reg_nth_match(i, m);
     }
 
+    {
+	int c = RSTRING_PTR(s[4])[0];
+	if (c != 't' && c != 'T' && c != ' ')
+	    rb_category_warn(RB_WARN_CATEGORY_DEPRECATED,
+			     "Invalid RFC3339 date time separator provided, "
+			     "this will raise an error in a future version.");
+    }
+
     set_hash("year", str2num(s[1]));
     set_hash("mon", str2num(s[2]));
     set_hash("mday", str2num(s[3]));
-    set_hash("hour", str2num(s[4]));
-    set_hash("min", str2num(s[5]));
-    set_hash("sec", str2num(s[6]));
-    set_hash("zone", s[8]);
-    set_hash("offset", date_zone_to_diff(s[8]));
-    if (!NIL_P(s[7]))
-	set_hash("sec_fraction", sec_fraction(s[7]));
+    set_hash("hour", str2num(s[5]));
+    set_hash("min", str2num(s[6]));
+    set_hash("sec", str2num(s[7]));
+    set_hash("zone", s[9]);
+    set_hash("offset", date_zone_to_diff(s[9]));
+    if (!NIL_P(s[8]))
+	set_hash("sec_fraction", sec_fraction(s[8]));
 
     return 1;
 }
@@ -2613,7 +2687,7 @@ rfc3339(VALUE str, VALUE hash)
 {
     static const char pat_source[] =
 	"\\A\\s*(-?\\d{4})-(\\d{2})-(\\d{2})"
-	"(?:t|\\s)"
+	"(t|\\s)"
 	"(\\d{2}):(\\d{2}):(\\d{2})(?:\\.(\\d+))?"
 	"(z|[-+]\\d{2}:\\d{2})\\s*\\z";
     static VALUE pat = Qnil;

@@ -47,31 +47,24 @@ vm_exec_core(rb_execution_context_t *ec)
 #if defined(__GNUC__) && defined(__i386__)
     DECL_SC_REG(const VALUE *, pc, "di");
     DECL_SC_REG(rb_control_frame_t *, cfp, "si");
-#define USE_MACHINE_REGS 1
 
 #elif defined(__GNUC__) && defined(__x86_64__)
     DECL_SC_REG(const VALUE *, pc, "14");
     DECL_SC_REG(rb_control_frame_t *, cfp, "15");
-#define USE_MACHINE_REGS 1
 
 #elif defined(__GNUC__) && (defined(__powerpc64__) || defined(__POWERPC__))
     DECL_SC_REG(const VALUE *, pc, "14");
     DECL_SC_REG(rb_control_frame_t *, cfp, "15");
-#define USE_MACHINE_REGS 1
 
 #elif defined(__GNUC__) && defined(__aarch64__)
     DECL_SC_REG(const VALUE *, pc, "19");
     DECL_SC_REG(rb_control_frame_t *, cfp, "20");
-#define USE_MACHINE_REGS 1
 
 #else
     register rb_control_frame_t *reg_cfp;
     const VALUE *reg_pc;
-#define USE_MACHINE_REGS 0
 
 #endif
-
-#if USE_MACHINE_REGS
 
 #undef  RESTORE_REGS
 #define RESTORE_REGS() \
@@ -86,12 +79,15 @@ vm_exec_core(rb_execution_context_t *ec)
 #define GET_PC() (reg_pc)
 #undef  SET_PC
 #define SET_PC(x) (reg_cfp->pc = VM_REG_PC = (x))
-#endif
 
 #if OPT_TOKEN_THREADED_CODE || OPT_DIRECT_THREADED_CODE
 #include "vmtc.inc"
     if (UNLIKELY(ec == 0)) {
+#if OPT_DIRECT_THREADED_CODE
+        return (VALUE)insns_offset_table;
+#else
         return (VALUE)insns_address_table;
+#endif
     }
 #endif
     reg_cfp = ec->cfp;
@@ -109,11 +105,28 @@ vm_exec_core(rb_execution_context_t *ec)
     goto first;
 }
 
+#if OPT_DIRECT_THREADED_CODE
+const void **
+rb_vm_get_insns_address_table(void)
+{
+    static const void *encoded_insns[VM_INSTRUCTION_SIZE];
+
+    if (!encoded_insns[0]) {
+        const int *offsets = (const int *)vm_exec_core(0);
+        for (int i = 0; i < VM_INSTRUCTION_SIZE; i++) {
+            if (offsets[i] == 0) rb_bug("instruction %d handler is at the dispatch base", i);
+            encoded_insns[i] = (const void *)vm_insn_unpack_insn((VALUE)offsets[i]);
+        }
+    }
+    return encoded_insns;
+}
+#else
 const void **
 rb_vm_get_insns_address_table(void)
 {
     return (const void **)vm_exec_core(0);
 }
+#endif
 
 #else /* OPT_CALL_THREADED_CODE */
 

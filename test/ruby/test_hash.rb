@@ -1,7 +1,6 @@
 # -*- coding: us-ascii -*-
 # frozen_string_literal: false
 require 'test/unit'
-EnvUtil.suppress_warning {require 'continuation'}
 
 class TestHash < Test::Unit::TestCase
   def test_hash
@@ -178,10 +177,16 @@ class TestHash < Test::Unit::TestCase
     assert_equal('default', h['spurious'])
   end
 
+  def test_s_new_kw_splat
+    assert_instance_of(@cls, @cls.new(**nil))
+    assert_equal('default', @cls.new('default', **nil).default)
+    assert_equal('default', @cls.new('default', **{capacity: 16}).default)
+  end
+
   def test_st_literal_memory_leak
-    assert_no_memory_leak([], "", "#{<<~"begin;"}\n#{<<~'end;'}", rss: true)
+    assert_no_memory_leak([], "", "#{<<~"begin;"}\n#{<<~'end;'}", rss: true, samples: 5)
     begin;
-      1_000_000.times do
+      200_000.times do
         # >8 element hashes are ST allocated rather than AR allocated
         {a: 1, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7, h: 8, i: 9}
       end
@@ -465,10 +470,10 @@ class TestHash < Test::Unit::TestCase
   def test_each_value
     res = []
     @cls[].each_value { |v| res << v }
-    assert_equal(0, [].length)
+    assert_equal(0, res.length)
 
     @h.each_value { |v| res << v }
-    assert_equal(0, [].length)
+    assert_equal(@h.size, res.length)
 
     expected = []
     @h.each { |k, v| expected << v }
@@ -617,7 +622,10 @@ class TestHash < Test::Unit::TestCase
   end
 
   def hash_hint hv
-    hv & 0xff
+    hint = hv & 0xff
+    # hash.c's ar_do_hash_hint() substitutes RHASH_AR_CLEARED_HINT (0x00)
+    # with RHASH_AR_SUBSTITUTION_HINT (0x01), so those two alias.
+    hint == 0 ? 1 : hint
   end
 
   def test_rehash
@@ -963,6 +971,14 @@ class TestHash < Test::Unit::TestCase
     h.default_proc = ->(_,_){ true }
     assert_equal(true, h[:nope])
     h = @cls[]
+    assert_nil(h.default_proc)
+  end
+
+  def test_default_proc_set_to_proc_freezes_receiver
+    h = @cls[]
+    obj = Object.new
+    obj.define_singleton_method(:to_proc) { h.freeze; proc {} }
+    assert_raise(FrozenError) { h.default_proc = obj }
     assert_nil(h.default_proc)
   end
 
@@ -1327,6 +1343,11 @@ class TestHash < Test::Unit::TestCase
     assert_equal({1=>8, 2=>4, 3=>4, 5=>7}, h1.merge(h2, h3) {|k, v1, v2| k + v1 + v2 })
   end
 
+  def test_merge_during_gc
+    hash = @cls[a: 1, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7, h: 8]
+    assert_equal(9, EnvUtil.under_gc_stress(0x04) { hash.merge(i: 9) }[:i])
+  end
+
   def test_merge_on_identhash
     h = @cls[1=>2,3=>4,5=>6]
     h.compare_by_identity
@@ -1406,83 +1427,6 @@ class TestHash < Test::Unit::TestCase
     assert_raise(ArgumentError){ a.flatten(1, 2) }
   end
 
-  def test_callcc
-    omit 'requires callcc support' unless respond_to?(:callcc)
-
-    h = @cls[1=>2]
-    c = nil
-    f = false
-    h.each { callcc {|c2| c = c2 } }
-    unless f
-      f = true
-      c.call
-    end
-    assert_raise(RuntimeError) { h.each { h.rehash } }
-
-    h = @cls[1=>2]
-    c = nil
-    assert_raise(RuntimeError) do
-      h.each { callcc {|c2| c = c2 } }
-      h.clear
-      c.call
-    end
-  end
-
-  def test_callcc_iter_level
-    omit 'requires callcc support' unless respond_to?(:callcc)
-
-    bug9105 = '[ruby-dev:47803] [Bug #9105]'
-    h = @cls[1=>2, 3=>4]
-    c = nil
-    f = false
-    h.each {callcc {|c2| c = c2}}
-    unless f
-      f = true
-      c.call
-    end
-    assert_nothing_raised(RuntimeError, bug9105) do
-      h.each {|i, j|
-        h.delete(i);
-        assert_not_equal(false, i, bug9105)
-      }
-    end
-  end
-
-  def test_callcc_escape
-    omit 'requires callcc support' unless respond_to?(:callcc)
-
-    bug9105 = '[ruby-dev:47803] [Bug #9105]'
-    assert_nothing_raised(RuntimeError, bug9105) do
-      h=@cls[]
-      cnt=0
-      c = callcc {|cc|cc}
-      h[cnt] = true
-      h.each{|i|
-        cnt+=1
-        c.call if cnt == 1
-      }
-    end
-  end
-
-  def test_callcc_reenter
-    omit 'requires callcc support' unless respond_to?(:callcc)
-
-    bug9105 = '[ruby-dev:47803] [Bug #9105]'
-    assert_nothing_raised(RuntimeError, bug9105) do
-      h = @cls[1=>2,3=>4]
-      c = nil
-      f = false
-      h.each { |i|
-        callcc {|c2| c = c2 } unless c
-        h.delete(1) if f
-      }
-      unless f
-        f = true
-        c.call
-      end
-    end
-  end
-
   def test_threaded_iter_level
     bug9105 = '[ruby-dev:47807] [Bug #9105]'
     h = @cls[1=>2]
@@ -1515,10 +1459,10 @@ class TestHash < Test::Unit::TestCase
   end
 
   def test_compare_by_identy_memory_leak
-    assert_no_memory_leak([], "", "#{<<~"begin;"}\n#{<<~'end;'}", "[Bug #20145]", rss: true)
+    assert_no_memory_leak([], "", "#{<<~"begin;"}\n#{<<~'end;'}", "[Bug #20145]", rss: true, samples: 5)
     begin;
       h = { 1 => 2 }.compare_by_identity
-      1_000_000.times do
+      200_000.times do
         h.select { false }
       end
     end;
@@ -1773,6 +1717,12 @@ class TestHash < Test::Unit::TestCase
     assert_equal(false, h2.compare_by_identity?)
   end
 
+  def test_transform_keys_bang_block_freezes_receiver
+    h = @cls[a: 1, b: 2]
+    assert_raise(FrozenError) { h.transform_keys! { |k| h.freeze; k.to_s } }
+    assert_equal({a: 1, b: 2}, h)
+  end
+
   def test_transform_keys_bang
     x = @cls[a: 1, b: 2, c: 3]
     y = x.transform_keys! {|k| :"#{k}!" }
@@ -1923,6 +1873,12 @@ class TestHash < Test::Unit::TestCase
     assert o.any_other_name(h, rec)
   end
 
+  def test_singleton_new
+    assert_raise TypeError do
+      @cls.new.singleton_class.new
+    end
+  end
+
   class TestSubHash < TestHash
     class SubHash < Hash
     end
@@ -1958,10 +1914,23 @@ class TestHashOnly < Test::Unit::TestCase
       end
     end
     obj.hash_calls = 0
-    hash = {obj => 42}
+
+    ar_hash = {obj => 42}
     assert_equal(1, obj.hash_calls)
-    yield hash
+    yield ar_hash
     assert_equal(1, obj.hash_calls)
+
+    st_hash = {a:1, b:2, c:3, d:4, e:5, f:6, g:7, h:8, obj => 42}
+    assert_equal(2, obj.hash_calls)
+    yield st_hash
+    assert_equal(2, obj.hash_calls)
+
+    st_hash.keys.first(8).each do |key|
+      st_hash.delete(key)
+    end
+    assert_equal(2, obj.hash_calls)
+    yield st_hash
+    assert_equal(2, obj.hash_calls)
   end
 
   def test_select_reject_will_not_rehash
@@ -1974,9 +1943,9 @@ class TestHashOnly < Test::Unit::TestCase
   end
 
   def test_st_literal_memory_leak
-    assert_no_memory_leak([], "", "#{<<~"begin;"}\n#{<<~'end;'}", rss: true)
+    assert_no_memory_leak([], "", "#{<<~"begin;"}\n#{<<~'end;'}", rss: true, samples: 5)
     begin;
-      1_000_000.times do
+      200_000.times do
         # >8 element hashes are ST allocated rather than AR allocated
         {a: 1, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7, h: 8, i: 9}
       end
@@ -2075,17 +2044,14 @@ class TestHashOnly < Test::Unit::TestCase
   end
 
   def test_rehash_memory_leak
-    assert_no_memory_leak([], <<~PREP, <<~CODE, rss: true)
+    assert_no_memory_leak([], <<~PREP, <<~CODE, rss: true, samples: 2..100)
       ar_hash = 1.times.map { |i| [i, i] }.to_h
       st_hash = 10.times.map { |i| [i, i] }.to_h
-
-      code = proc do
+    PREP
+      10_000.times do
         ar_hash.rehash
         st_hash.rehash
       end
-      1_000.times(&code)
-    PREP
-      1_000_000.times(&code)
     CODE
   end
 
@@ -2107,6 +2073,69 @@ class TestHashOnly < Test::Unit::TestCase
     assert_equal(h2, h1)
   end
 
+  def test_replace_ar_with_st
+    # AR hash
+    h1 = { a: 1, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7 }
+    # ST hash
+    h2 = { a: 1, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7, h: 8, i: 9 }
+    # Replace AR hash with ST hash
+    h1.replace(h2)
+    assert_equal(h2, h1)
+  end
+
+  def test_replace_in_eql_during_lookup
+    h = (0...20).to_h { [_1, _1] }
+    k = Class.new do
+      define_method(:hash) { 1 }
+      define_method(:eql?) { |_| h.replace({a: 1}); false }
+    end
+    h[k.new] = 1
+    assert_nil(h[k.new])
+    assert_equal({a: 1}, h)
+  end
+
+  def test_replace_same_size_in_eql_during_lookup
+    k = Class.new do
+      attr_reader :id
+      def initialize(id, &blk) = (@id = id; @blk = blk)
+      def hash = 1
+      def eql?(o)
+        if (blk = @blk)
+          @blk = nil
+          blk.call
+        end
+        self.class === o && o.id == id
+      end
+    end
+    h1 = Hash.new(capacity: 32)
+    h2 = Hash.new(capacity: 32)
+    10.times { |i| h1[i] = i; h2[i] = i }
+    10.times { |i| h1[k.new(i)] = i }
+    h2[k.new(:target)] = :found
+    9.times { |i| h2[k.new(i + 100)] = i }
+    assert_equal(:found, h1[k.new(:target) { h1.replace(h2) }])
+  end
+
+  def test_replace_ar_with_ar
+    # AR hash
+    h1 = { a: 1, b: 2 }
+    # AR hash
+    h2 = { a: 1 }
+    # Replace AR hash with AR hash
+    h1.replace(h2)
+    assert_equal(h2, h1)
+  end
+
+  def test_replace_st_with_st
+    # ST hash
+    h1 = { a: 1, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7, h: 8, i: 9 }
+    # ST hash
+    h2 = { a: 9, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7, h: 8, i: 9 }
+    # Replace ST hash with AR hash
+    h1.replace(h2)
+    assert_equal(h2, h1)
+  end
+
   def test_nil_to_h
     h = nil.to_h
     assert_equal({}, h)
@@ -2120,12 +2149,24 @@ class TestHashOnly < Test::Unit::TestCase
     end
   end
 
+  def test_reinitialize_clears_default_proc
+    h = Hash.new { 2 }
+    h.send(:initialize, 3)
+    assert_nil(h.default_proc)
+    assert_equal(3, h.default)
+    assert_equal(3, h[:q])
+
+    h = Hash.new { 2 }
+    h.send(:initialize)
+    assert_nil(h.default_proc)
+    assert_nil(h[:q])
+  end
+
   def test_replace_memory_leak
-    assert_no_memory_leak([], "#{<<-"begin;"}", "#{<<-'end;'}", rss: true)
+    assert_no_memory_leak([], "#{<<-"begin;"}", "#{<<-'end;'}", rss: true, samples: 2..100)
     h = ("aa".."zz").each_with_index.to_h
-    10_000.times {h.dup}
     begin;
-      500_000.times {h.dup.replace(h)}
+      5_000.times {h.dup.replace(h)}
     end;
   end
 
@@ -2430,5 +2471,401 @@ class TestHashOnly < Test::Unit::TestCase
       hash[klass.new(val)] = val
     end
     assert_equal values, hash.values, "[ruby-core:121239] [Bug #21170]"
+  end
+
+  def test_ar_find_entry_hint_eql_mutates_hash
+    # ar_find_entry_hint caches bound and hints, then calls #eql? which
+    # can mutate the hash. If #eql? triggers AR->ST conversion the loop
+    # would read st_table memory as ar_table pairs.
+    key_class = Class.new do
+      attr_reader :v
+      def initialize(v, h = nil)
+        @v = v
+        @h = h
+      end
+      def hash; 0; end
+      def eql?(other)
+        if @h
+          # Trigger AR->ST conversion
+          @h[42] = 42
+        end
+        other.is_a?(self.class) && @v == other.v
+      end
+    end
+
+    h = {}
+    8.times { |i| h[key_class.new(i)] = i }
+
+    # Not in the hash, so ar_find_entry_hint checks every entry.
+    lookup_key = key_class.new(-1, h)
+
+    assert_equal nil, h[lookup_key]
+  end
+
+  def test_shift_eql_deletes_first_entry
+    h = target = nil
+    key_class = Class.new do
+      define_method(:hash) { 1 }
+      define_method(:eql?) do |_|
+        if target
+          t, target = target, nil
+          h.delete(t)
+        end
+        false
+      end
+    end
+    (0..40).each do |n|
+      h = {}
+      a, b = key_class.new, key_class.new
+      h[b] = :b
+      h[a] = :a
+      n.times { |i| h[i] = i }
+      # Move b to the end; it takes the first bin of the probe sequence
+      h.delete(b)
+      h[b] = :b
+      keys = h.keys
+      target = a
+      key, = h.shift
+      keys.delete(a) unless target # a was deleted by #eql?
+      target = nil
+      assert_same(keys.first, key)
+      assert_equal(keys.drop(1), h.keys)
+    end
+  end
+
+  def test_delete_eql_deletes_entry
+    h = nil
+    deleting = false
+    key_class = Class.new do
+      define_method(:hash) { 1 }
+      define_method(:eql?) do |other|
+        # ar_table may compare with other keys whose hint collides
+        return false unless other.instance_of?(self.class)
+        if deleting
+          deleting = false
+          h.delete(other)
+        end
+        true
+      end
+    end
+    (0..40).each do |n|
+      h = {}
+      n.times { |i| h[i] = i }
+      h[key_class.new] = :v
+      deleting = true
+      assert_nil(h.delete(key_class.new))
+      assert_equal(n, h.size)
+      assert_equal((0...n).to_a, h.keys)
+    end
+  end
+
+  def test_aset_eql_deletes_entry
+    h = nil
+    deleting = false
+    key_class = Class.new do
+      define_method(:hash) { 1 }
+      define_method(:eql?) do |other|
+        # ar_table may compare with other keys whose hint collides
+        return false unless other.instance_of?(self.class)
+        if deleting
+          deleting = false
+          h.delete(other)
+        end
+        true
+      end
+    end
+    (0..40).each do |n|
+      h = {}
+      n.times { |i| h[i] = i }
+      h[key_class.new] = :v
+      deleting = true
+      key = key_class.new
+      h[key] = :w
+      assert_equal(n + 1, h.size)
+      assert_equal([*0...n, key], h.keys)
+      assert_equal(:w, h[key])
+    end
+  end
+
+  def test_lookup_eql_replaces_table
+    h = nil
+    replace = nil
+    key_class = Class.new do
+      define_method(:hash) { 1 }
+      define_method(:eql?) do |_|
+        if replace
+          r, replace = replace, nil
+          r.call
+        end
+        false
+      end
+    end
+    [-> { h.rehash }, -> { h.compare_by_identity }].each do |r|
+      (0..40).each do |n|
+        h = Hash.new(capacity: 16)
+        n.times { |i| h[i] = i }
+        h[key_class.new] = 0
+        h[key_class.new] = 0
+        replace = r
+        assert_nil(h[key_class.new])
+        assert_equal(n + 2, h.size)
+      end
+    end
+  end
+
+  def test_assoc_eq_deletes_entry
+    h = nil
+    deleting = false
+    key_class = Class.new do
+      define_method(:hash) { 1 }
+      define_method(:==) do |other|
+        return false unless other.instance_of?(self.class)
+        if deleting
+          deleting = false
+          h.delete(other)
+          true
+        else
+          equal?(other)
+        end
+      end
+    end
+    (0..40).each do |n|
+      h = Hash.new(capacity: 16)
+      n.times { |i| h[i] = i }
+      h[key_class.new] = :v
+      deleting = true
+      assert_nil(h.assoc(key_class.new))
+      assert_equal(n, h.size)
+    end
+  end
+
+  def test_lookup_eql_clears_table
+    h = nil
+    clearing = false
+    key_class = Class.new do
+      define_method(:hash) { 1 }
+      define_method(:eql?) do |_|
+        if clearing
+          clearing = false
+          h.clear
+        end
+        true
+      end
+    end
+    (0..40).each do |n|
+      h = {}
+      n.times { |i| h[i] = i }
+      h[key_class.new] = :v
+      clearing = true
+      assert_nil(h.delete(key_class.new))
+      assert_equal(0, h.size)
+      assert_equal([], h.keys)
+
+      h[key_class.new] = :v
+      clearing = true
+      assert_nil(h[key_class.new])
+      assert_equal(0, h.size)
+    end
+  end
+
+  def test_aset_eql_clears_and_adds_key
+    h = nil
+    adding = false
+    key_class = Class.new do
+      define_method(:hash) { 1 }
+      define_method(:eql?) do |_|
+        if adding
+          adding = false
+          h.clear
+          h[self] = :v
+        end
+        false
+      end
+    end
+    (0..40).each do |n|
+      h = {}
+      n.times { |i| h[i] = i }
+      h[key_class.new] = :v
+      adding = true
+      key = key_class.new
+      h[key] = :w
+      assert_equal([key], h.keys)
+      assert_equal(:w, h[key])
+    end
+  end
+
+  def test_replace_to_hash_starts_iteration
+    h = {}
+    20.times { |i| h[i] = i }
+    fiber = Fiber.new { h.each { Fiber.yield } }
+    obj = Object.new
+    obj.define_singleton_method(:to_hash) { fiber.resume; {a: 1} }
+    assert_raise(RuntimeError) { h.replace(obj) }
+    fiber.resume
+    assert_equal(20, h.size)
+  end
+
+  def test_replace_to_hash_returns_self
+    h = {a: 1}
+    obj = Object.new
+    obj.define_singleton_method(:to_hash) { h }
+    h.replace(obj)
+    assert_equal({a: 1}, h)
+  end
+
+  def test_replace_to_hash_freezes_receiver
+    h = {a: 1}
+    obj = Object.new
+    obj.define_singleton_method(:to_hash) { h.freeze; {b: 2} }
+    assert_raise(FrozenError) { h.replace(obj) }
+    assert_equal({a: 1}, h)
+  end
+
+  def test_initialize_capacity_during_iteration
+    h = {a: 1}
+    h.transform_values! do |v|
+      h.clear
+      h.__send__(:initialize, capacity: 100)
+      2
+    end
+    assert_equal(0, h.size)
+    h[:b] = 3
+    assert_equal({b: 3}, h)
+  end
+
+  def test_rehash_hash_starts_iteration
+    [0, 20].each do |n|
+      fiber = nil
+      resuming = false
+      key = Object.new
+      key.define_singleton_method(:hash) do
+        if resuming
+          resuming = false
+          fiber.resume
+        end
+        0
+      end
+      h = Hash.new(capacity: n)
+      h[key] = 0
+      n.times { |i| h[i] = i }
+      visited = []
+      fiber = Fiber.new { h.each_key { |k| visited << k; Fiber.yield } }
+      resuming = true
+      assert_raise(RuntimeError) { h.rehash }
+      fiber.resume while fiber.alive?
+      assert_equal([key, *0...n], visited)
+    end
+  end
+
+  def test_aset_hash_starts_iteration
+    [2, 20].each do |n|
+      fiber = nil
+      resuming = false
+      key = Object.new
+      key.define_singleton_method(:hash) do
+        if resuming
+          resuming = false
+          fiber.resume
+        end
+        0
+      end
+      h = {}
+      n.times { |i| h[i] = i }
+      fiber = Fiber.new { h.transform_values! { |v| Fiber.yield; v + 1 } }
+      resuming = true
+      assert_raise(RuntimeError) { h[key] = 0 }
+      fiber.resume while fiber.alive?
+      assert_equal((0...n).to_h { [it, it + 1] }, h)
+    end
+  end
+
+  def test_aset_full_ar_table_hash_starts_iteration
+    fiber = nil
+    resuming = false
+    key = Object.new
+    key.define_singleton_method(:hash) do
+      if resuming
+        resuming = false
+        fiber.resume
+      end
+      0
+    end
+    h = {key => 0, 1 => 1, 2 => 2, 3 => 3, 4 => 4, 5 => 5, 6 => 6, 7 => 7}
+    fiber = Fiber.new { h.transform_values! { |v| Fiber.yield; v + 1 } }
+    resuming = true
+    begin
+      h[:new] = 0
+    rescue RuntimeError
+    end
+    resuming = false
+    fiber.resume while fiber.alive?
+    expected = {key => 1, 1 => 2, 2 => 3, 3 => 4, 4 => 5, 5 => 6, 6 => 7, 7 => 8}
+    expected[:new] = 1 if h.key?(:new)
+    assert_equal(expected, h)
+  end
+
+  def test_freeze_during_iteration
+    h = {a: 1, b: 2, c: 3}
+    visited = []
+    h.each do |k, v|
+      visited << [k, v]
+      h.delete(:a) if k == :a
+      h.freeze if k == :b
+    end
+    assert_predicate(h, :frozen?)
+    assert_equal([[:a, 1], [:b, 2], [:c, 3]], visited)
+    assert_equal({b: 2, c: 3}, h)
+
+    h = {a: 1, b: 2}
+    visited = []
+    h.each do |k, v|
+      visited << [k, v]
+      if k == :a
+        h.delete(:a)
+        h.freeze
+      end
+    end
+    assert_predicate(h, :frozen?)
+    assert_equal([[:a, 1], [:b, 2]], visited)
+    assert_equal({b: 2}, h)
+
+    h = {a: 1, b: 2, c: 3}
+    h.merge!(b: 20) do |k, v1, v2|
+      h.delete(:a)
+      h.freeze
+      v1
+    end
+    assert_predicate(h, :frozen?)
+    assert_equal({b: 2, c: 3}, h)
+  end
+
+  def test_lookup_eql_deletes_entry_and_adds_another
+    h = nil
+    mutating = false
+    key_class = Class.new do
+      define_method(:hash) { 1 }
+      define_method(:eql?) do |other|
+        if mutating
+          mutating = false
+          h.delete(other)
+          h[Object.new] = 0
+        end
+        true
+      end
+    end
+    (8..40).each do |n|
+      h = Hash.new(capacity: 32)
+      n.times { |i| h[i] = i }
+      h[key_class.new] = :v
+      mutating = true
+      assert_nil(h[key_class.new])
+      assert_equal(n + 1, h.size)
+
+      h[key_class.new] = :v
+      mutating = true
+      assert_nil(h.delete(key_class.new))
+      assert_equal(n + 2, h.size)
+      assert_equal(h.size, h.count)
+    end
   end
 end

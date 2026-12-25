@@ -87,18 +87,13 @@ typedef struct {
 } CaseUnfold_11_Type;
 
 typedef struct {
-  int n;
-  OnigCodePoint code[2];
-} CodePointList2;
-
-typedef struct {
   OnigCodePoint  from[2];
-  CodePointList2 to;
+  CodePointList3 to;
 } CaseUnfold_12_Type;
 
 typedef struct {
   OnigCodePoint  from[3];
-  CodePointList2 to;
+  CodePointList3 to;
 } CaseUnfold_13_Type;
 
 static inline int
@@ -457,8 +452,7 @@ onigenc_unicode_get_case_fold_codes_by_str(OnigEncoding enc,
 {
   int n, i, j, k, len;
   OnigCodePoint code, codes[3];
-  const CodePointList3 *to, *z3;
-  const CodePointList2 *z2;
+  const CodePointList3 *to, *z2, *z3;
 
   n = 0;
 
@@ -655,6 +649,7 @@ onigenc_unicode_get_case_fold_codes_by_str(OnigEncoding enc,
   return n;
 }
 
+#ifdef USE_CASE_MAP_API
 /* length in bytes for three characters in UTF-32; e.g. needed for ffi (U+FB03) */
 #define CASE_MAPPING_SLACK 12
 #define MODIFIED (flags |= ONIGENC_CASE_MODIFIED)
@@ -798,6 +793,7 @@ SpecialsCopy:
   *flagP = flags;
   return (int )(to - to_start);
 }
+#endif
 
 const char onigenc_unicode_version_string[] =
 #ifdef ONIG_UNICODE_VERSION_STRING

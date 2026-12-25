@@ -101,6 +101,26 @@ class TestGemRequestSetGemDependencyAPI < Gem::TestCase
     assert_equal expected, @gda.dependencies
   end
 
+  def test_gem_git_excluded
+    @gda.without_groups << :test
+
+    @gda.gem "a", git: "git/a", group: :test
+
+    with_engine_version "jruby", "1.7.6" do
+      @gda.gem "b", git: "git/b", platforms: :mri
+    end
+
+    assert_empty @set.dependencies
+    assert_empty @git_set.repositories
+
+    expected = {
+      "a" => Gem::Requirement.create("!"),
+      "b" => Gem::Requirement.create("!"),
+    }
+
+    assert_equal expected, @gda.dependencies
+  end
+
   def test_gem_bitbucket
     @gda.gem "a", bitbucket: "example/repository"
 

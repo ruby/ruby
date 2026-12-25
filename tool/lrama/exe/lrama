@@ -2,6 +2,24 @@
 # frozen_string_literal: true
 
 $LOAD_PATH << File.join(__dir__, "../lib")
+
+# Optional: keep compiled code of lrama in the directory. See Lrama::ISeqCache.
+if (iseq_cache = ENV["LRAMA_ISEQ_CACHE"]) && !iseq_cache.empty?
+  require "lrama/iseq_cache"
+  Lrama::ISeqCache.enable(iseq_cache)
+end
+
 require "lrama"
 
-Lrama::Command.new.run(ARGV.dup)
+case ARGV.first
+when "diff"
+  Lrama::Automaton::Diff::Command.new(ARGV.drop(1)).run
+when "check-errors", "interpret-error", "list-errors"
+  Lrama::ErrorReporting::Command.new(ARGV.first, ARGV.drop(1)).run
+when "interpret"
+  exit Lrama::Interpreter::Command.new(ARGV.drop(1)).run
+when "random-sentence"
+  exit Lrama::RandomSentence::Command.new(ARGV.drop(1)).run
+else
+  Lrama::Command.new(ARGV.dup).run
+end

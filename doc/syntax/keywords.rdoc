@@ -65,8 +65,8 @@ end::
   handling and control expressions.
 
 ensure::
-  Starts a section of code that is always run when an exception is raised.
-  See {exception handling}[rdoc-ref:syntax/exceptions.rdoc]
+  Starts a section of code that is always run regardless of whether an
+  exception is raised. See {exception handling}[rdoc-ref:syntax/exceptions.rdoc]
 
 false::
   Boolean false.  See {literals}[rdoc-ref:syntax/literals.rdoc]

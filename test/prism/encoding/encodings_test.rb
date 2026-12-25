@@ -4,23 +4,16 @@ return if RUBY_ENGINE != "ruby"
 
 require_relative "../test_helper"
 
-module Prism
+module Ruby::Prism
   class EncodingsTest < TestCase
-    class ConstantContext < BasicObject
-      def self.const_missing(const)
-        const
-      end
-    end
-
-    class IdentifierContext < BasicObject
-      def method_missing(name, *)
-        name
-      end
-    end
+    # Emacs-Mule, and the encodings that share its characters.
+    EMACS_MULE_ENCODINGS = [Encoding::Emacs_Mule, Encoding::Stateless_ISO_2022_JP, Encoding::Stateless_ISO_2022_JP_KDDI]
 
     # These test that we're correctly parsing codepoints for each alias of each
     # encoding that prism supports.
-    each_encoding do |encoding, range|
+    each_encoding do |encoding|
+      range = encoding_codepoints(encoding)
+
       (encoding.names - %w[external internal filesystem locale]).each do |name|
         define_method(:"test_encoding_#{name}") do
           assert_encoding(encoding, name, range)
@@ -28,73 +21,131 @@ module Prism
       end
     end
 
+    # Every encoding that prism supports is ASCII-compatible, so identifiers made
+    # of ASCII characters lex the same in all of them.
+    each_encoding do |encoding|
+      define_method(:"test_ascii_identifiers_#{encoding.name}") do
+        assert_ascii_identifiers(encoding)
+      end
+    end
+
+    # Ruby before ruby/ruby#19644 folded these characters by mistake, so it read
+    # a name that starts with one of them as a constant.
+    CASE_FOLD_FIXED = {
+      "ISO-8859-16" => [0xA4],
+      "Windows-1250" => [0xD7],
+      "Windows-1252" => [0xAF, 0xD7],
+      "Windows-1253" => [0xB6]
+    }
+
+    if !ENV["PRISM_BUILD_MINIMAL"]
+      def test_case_fold_fixed_identifiers
+        CASE_FOLD_FIXED.each do |name, bytes|
+          bytes.each do |byte|
+            assert_encoding_identifier(name, byte.chr(Encoding.find(name)))
+          end
+        end
+      end
+
+      # In Emacs-Mule, and the encodings that share its characters, no character
+      # that is not ASCII is uppercase, so a name that starts with one is a
+      # local name.
+      def test_emacs_mule_locals
+        EMACS_MULE_ENCODINGS.each do |encoding|
+          [0x81A0, 0x90A0A0, 0x9AE0A0, 0x9CF0A0A0, 0x9DF5A0A0].each do |codepoint|
+            assert_encoding_identifier(encoding.name, codepoint.chr(encoding))
+          end
+        end
+      end
+    end
+
     private
 
-    def assert_encoding_constant(name, character)
-      source = "# encoding: #{name}\n#{character}"
-      expected = ConstantContext.new.instance_eval(source)
+    # Return true if a name that starts with the character is a constant name.
+    # Object.const_defined? raises a NameError for a name that is not one.
+    #
+    # Ruby before 4.1 reads every character of Emacs-Mule that is not ASCII as
+    # uppercase, because of a bug in the character types of the encoding (Bug
+    # #22491). Ruby::Prism reads those characters as Ruby 4.1 does, as the start of a
+    # local name.
+    def constant_start?(character)
+      return false if EMACS_MULE_ENCODINGS.include?(character.encoding) && !character.ascii_only?
 
-      result = Prism.parse(source)
+      Object.const_defined?(character)
+      true
+    rescue NameError
+      false
+    end
+
+    # Return the symbol that a name made of the given characters is in a source
+    # file with the given encoding magic comment. A name like UTF-8-MAC ends in
+    # an Emacs line ending, so Ruby reads the source as UTF-8 rather than
+    # UTF8-MAC.
+    def expected_name(name, characters)
+      encoding = eval("# encoding: #{name}\n__ENCODING__")
+      characters.b.force_encoding(encoding).to_sym
+    end
+
+    # These identifiers are longer than the bytes that the lexer scans at once
+    # for ASCII identifier characters.
+    def assert_ascii_identifiers(encoding)
+      local = "abcdefghijklmnopqrstuvwxyz_0123456789_abcdefghijklmnopqrstuvwxyz"
+      constant = "ABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789_abcdefghijklmnopqrstuvwxyz"
+
+      result = Ruby::Prism.parse("# encoding: #{encoding.name}\n#{local} = 1\n#{local}\n#{constant}")
+      assert result.success?
+
+      write, read, constant_read = result.value.statements.body
+      assert_equal local.to_sym, write.name
+      assert_equal local.to_sym, read.name
+      assert_equal constant.to_sym, constant_read.name
+    end
+
+    def assert_encoding_constant(name, character)
+      result = Ruby::Prism.parse("# encoding: #{name}\n#{character}")
       assert result.success?
 
       actual = result.value.statements.body.last
       assert_kind_of ConstantReadNode, actual
-      assert_equal expected, actual.name
+      assert_equal expected_name(name, character), actual.name
     end
 
     def assert_encoding_identifier(name, character)
-      source = "# encoding: #{name}\n#{character}"
-      expected = IdentifierContext.new.instance_eval(source)
-
-      result = Prism.parse(source)
+      result = Ruby::Prism.parse("# encoding: #{name}\n#{character}")
       assert result.success?
 
       actual = result.value.statements.body.last
       assert_kind_of CallNode, actual
-      assert_equal expected, actual.name
+      assert_equal expected_name(name, character), actual.name
     end
 
     # Check that we can properly parse every codepoint in the given encoding.
     def assert_encoding(encoding, name, range)
-      # I'm not entirely sure, but I believe these codepoints are incorrect in
-      # their parsing in CRuby. They all report as matching `[[:lower:]]` but
-      # then they are parsed as constants. This is because CRuby determines if
-      # an identifier is a constant or not by case folding it down to lowercase
-      # and checking if there is a difference. And even though they report
-      # themselves as lowercase, their case fold is different. I have reported
-      # this bug upstream.
-      case encoding
-      when Encoding::UTF_8, Encoding::UTF_8_MAC, Encoding::UTF8_DoCoMo, Encoding::UTF8_KDDI, Encoding::UTF8_SoftBank, Encoding::CESU_8
-        range = range.to_a - [
-          0x01c5, 0x01c8, 0x01cb, 0x01f2, 0x1f88, 0x1f89, 0x1f8a, 0x1f8b,
-          0x1f8c, 0x1f8d, 0x1f8e, 0x1f8f, 0x1f98, 0x1f99, 0x1f9a, 0x1f9b,
-          0x1f9c, 0x1f9d, 0x1f9e, 0x1f9f, 0x1fa8, 0x1fa9, 0x1faa, 0x1fab,
-          0x1fac, 0x1fad, 0x1fae, 0x1faf, 0x1fbc, 0x1fcc, 0x1ffc,
-        ]
-      when Encoding::Windows_1253
-        range = range.to_a - [0xb5]
-      end
+      range = range.to_a - [0xb5] if encoding == Encoding::Windows_1253
 
       range.each do |codepoint|
+        next if CASE_FOLD_FIXED.any? { |fixed, bytes| Encoding.find(fixed) == encoding && bytes.include?(codepoint) }
+
         character = codepoint.chr(encoding)
 
-        if character.match?(/[[:alpha:]]/)
-          if character.match?(/[[:upper:]]/)
-            assert_encoding_constant(name, character)
-          else
-            assert_encoding_identifier(name, character)
-          end
+        if constant_start?(character)
+          assert_encoding_constant(name, character)
+        elsif character.match?(/[[:alpha:]]/)
+          assert_encoding_identifier(name, character)
         elsif character.match?(/[[:alnum:]]/)
           assert_encoding_identifier(name, "_#{character}")
         else
-          next if ["/", "{"].include?(character)
+          # A slash ends the regular expression, a brace after # starts an
+          # interpolation, a parenthesis ends the comment, and a backslash
+          # escapes the parenthesis that would end it.
+          next if ["/", "{", ")", "\\"].include?(character)
 
           source = "# encoding: #{name}\n/(?##{character})/\n"
-          assert Prism.parse_success?(source), "Expected #{source.inspect} to parse successfully."
+          assert Ruby::Prism.parse_success?(source), "Expected #{source.inspect} to parse successfully."
         end
       rescue RangeError
         source = "# encoding: #{name}\n\\x#{codepoint.to_s(16)}"
-        assert Prism.parse_failure?(source)
+        assert Ruby::Prism.parse_failure?(source)
       end
     end
   end

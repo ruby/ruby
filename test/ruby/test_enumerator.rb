@@ -86,6 +86,19 @@ class TestEnumerator < Test::Unit::TestCase
     }
   end
 
+  def test_reinitialize
+    e = [1, 2, 3].each_slice(2)
+    e.__send__(:initialize) { |y, *a| y << a }
+    assert_equal([[]], e.to_a)
+
+    assert_separately([], <<~'RUBY')
+      lazy = (1..3).lazy.map { _1 * 2 }
+      lazy.__send__(:initialize, [4, 5]) { |y, v| y << v }
+      assert_nil(lazy.size)
+      assert_equal([4, 5], lazy.to_a)
+    RUBY
+  end
+
   def test_initialize_copy
     assert_equal([1, 2, 3], @obj.to_enum(:foo, 1, 2, 3).dup.to_a)
     e = @obj.to_enum(:foo, 1, 2, 3)
@@ -95,6 +108,26 @@ class TestEnumerator < Test::Unit::TestCase
     e = Enumerator.new { |y| i = 0; loop { y << (i += 1) } }.dup
     assert_nothing_raised { assert_equal(1, e.next) }
     assert_raise(TypeError) { e.dup }
+  end
+
+  def test_initialize_copy_lazy
+    lazy = (1..10).lazy.map { _1 * 2 }.take(3)
+    assert_equal(3, lazy.dup.size)
+    assert_equal([2, 4, 6], lazy.dup.to_a)
+
+    assert_separately([], <<~'RUBY')
+      lazy = (1..3).lazy.map { _1 * 2 }
+      lazy.__send__(:initialize_copy, (4..5).lazy)
+      assert_equal(2, lazy.size)
+      assert_equal([4, 5], lazy.to_a)
+    RUBY
+  end
+
+  def test_initialize_copy_kw_splat
+    obj = Object.new
+    def obj.foo(*args, **kw) = yield(args, kw)
+    e = obj.to_enum(:foo, k: 1)
+    assert_equal([[[], {k: 1}]], e.dup.to_a)
   end
 
   def test_gc
@@ -128,7 +161,6 @@ class TestEnumerator < Test::Unit::TestCase
   end
 
   def test_with_index_under_gc_compact_stress
-    omit "compaction doesn't work well on s390x" if RUBY_PLATFORM =~ /s390x/ # https://github.com/ruby/ruby/pull/5077
     EnvUtil.under_gc_compact_stress do
       assert_equal([[1, 0], [2, 1], [3, 2]], @obj.to_enum(:foo, 1, 2, 3).with_index.to_a)
       assert_equal([[1, 5], [2, 6], [3, 7]], @obj.to_enum(:foo, 1, 2, 3).with_index(5).to_a)
@@ -329,6 +361,15 @@ class TestEnumerator < Test::Unit::TestCase
     assert_equal([1,2], e.next_values)
   end
 
+  def test_fiber_yield_in_external_iteration
+    e = Enumerator.new {|y| Fiber.yield 7; y << 1 }
+    assert_equal(7, e.peek_values)
+    assert_equal(7, e.peek)
+    assert_equal(7, e.next_values)
+    assert_equal(1, e.next)
+    assert_raise(StopIteration) { e.next }
+  end
+
   def test_each_arg
     o = Object.new
     def o.each(ary)
@@ -470,6 +511,17 @@ class TestEnumerator < Test::Unit::TestCase
     s = assert_nothing_raised(Encoding::CompatibilityError) {break e.inspect}
     assert_equal(Encoding::UTF_8, s.encoding)
     assert_match(/\A#<Enumerator: .*:\u{3042}>\z/, s)
+  end
+
+  def test_inspect_arguments_modified
+    assert_separately([], <<~'RUBY')
+      args = nil
+      obj = Object.new
+      obj.define_singleton_method(:inspect) { args.each(&:clear); "obj" }
+      e = Object.new.to_enum(:foo, obj, *1..300)
+      args = ObjectSpace.each_object(Array).select {|a| a.size == 301 && obj.equal?(a[0]) }
+      assert_kind_of(String, e.inspect)
+    RUBY
   end
 
   def test_generator
@@ -648,6 +700,9 @@ class TestEnumerator < Test::Unit::TestCase
     assert_equal 0,  [].cycle(5).size
     assert_equal 0,  {}.cycle.size
     assert_equal 0,  {}.cycle(5).size
+    n = RbConfig::LIMITS["FIXNUM_MAX"] + 1
+    assert_equal 2 * n, [:foo, :bar].cycle(n).size
+    assert_equal 2 * n, {foo: 1, bar: 2}.cycle(n).size
 
     assert_equal nil, @obj.cycle.size
     assert_equal nil, @obj.cycle(5).size
@@ -864,7 +919,6 @@ class TestEnumerator < Test::Unit::TestCase
   end
 
   def test_lazy_chain_under_gc_compact_stress
-    omit "compaction doesn't work well on s390x" if RUBY_PLATFORM =~ /s390x/ # https://github.com/ruby/ruby/pull/5077
     EnvUtil.under_gc_compact_stress do
       ea = (10..).lazy.select(&:even?).take(10)
       ed = (20..).lazy.select(&:odd?)
@@ -886,6 +940,7 @@ class TestEnumerator < Test::Unit::TestCase
 
   def test_produce
     assert_raise(ArgumentError) { Enumerator.produce }
+    assert_raise(ArgumentError) { Enumerator.produce(a: 1, b: 1) {} }
 
     # Without initial object
     passed_args = []
@@ -902,14 +957,6 @@ class TestEnumerator < Test::Unit::TestCase
     assert_equal Float::INFINITY, enum.size
     assert_equal [1, 2, 3], enum.take(3)
     assert_equal [1, 2], passed_args
-
-    # With initial keyword arguments
-    passed_args = []
-    enum = Enumerator.produce(a: 1, b: 1) { |obj| passed_args << obj; obj.shift if obj.respond_to?(:shift)}
-    assert_instance_of(Enumerator, enum)
-    assert_equal Float::INFINITY, enum.size
-    assert_equal [{b: 1}, [1], :a, nil], enum.take(4)
-    assert_equal [{b: 1}, [1], :a], passed_args
 
     # Raising StopIteration
     words = "The quick brown fox jumps over the lazy dog.".scan(/\w+/)
@@ -935,6 +982,25 @@ class TestEnumerator < Test::Unit::TestCase
         "abc",
       ], enum.to_a
     }
+
+    # With size keyword argument
+    enum = Enumerator.produce(1, size: 10) { |obj| obj.succ }
+    assert_equal 10, enum.size
+    assert_equal [1, 2, 3], enum.take(3)
+
+    enum = Enumerator.produce(1, size: -> { 5 }) { |obj| obj.succ }
+    assert_equal 5, enum.size
+
+    enum = Enumerator.produce(1, size: nil) { |obj| obj.succ }
+    assert_equal nil, enum.size
+
+    enum = Enumerator.produce(1, size: Float::INFINITY) { |obj| obj.succ }
+    assert_equal Float::INFINITY, enum.size
+
+    # Without initial value but with size
+    enum = Enumerator.produce(size: 3) { |obj| (obj || 0).succ }
+    assert_equal 3, enum.size
+    assert_equal [1, 2, 3], enum.take(3)
   end
 
   def test_chain_each_lambda
@@ -1034,6 +1100,48 @@ class TestEnumerator < Test::Unit::TestCase
     }
   end
 
+  def test_s_product_with_saved_block
+    assert_separately([], "#{<<~"{#"}\n#{<<~'};'}")
+    {#
+      enum = Object.new
+      class << enum
+        attr_reader :block
+
+        def each_entry(&block)
+          @block = block
+          self
+        end
+      end
+
+      yielded = []
+      assert_nil(Enumerator.product(enum, [1, 2]) { |x| yielded << x })
+      assert_equal([], yielded)
+      GC.start
+      enum.block.call(3)
+      assert_equal([[3, 1], [3, 2]], yielded)
+    };
+  end
+
+  def test_s_product_with_reentrant_block
+    enum = Object.new
+    class << enum
+      attr_reader :block
+
+      def each_entry(&block)
+        @block = block
+        yield 1
+        self
+      end
+    end
+
+    yielded = []
+    Enumerator.product(enum, [2]) do |x|
+      yielded << x
+      enum.block.call(3) if yielded.size == 1
+    end
+    assert_equal([[1, 2], [3, 2]], yielded)
+  end
+
   def test_freeze
     e = 3.times.freeze
     assert_raise(FrozenError) { e.next }
@@ -1057,14 +1165,5 @@ class TestEnumerator < Test::Unit::TestCase
     assert_equal(35.0, ary.sum)
     enum = ary.each
     assert_equal(35.0, enum.sum)
-  end
-
-  def test_to_set
-    e = Enumerator.new { it << 1 << 1 << 2 << 3 << 5 }
-    set = e.to_set
-    assert_equal(Set[1, 2, 3, 5], set)
-
-    ei = Enumerator.new(Float::INFINITY) { it << 1 << 1 << 2 << 3 << 5 }
-    assert_raise(ArgumentError) { ei.to_set }
   end
 end

@@ -242,6 +242,12 @@ class TestBignum_Pack < Test::Unit::TestCase
     assert_equal(0, Bug::Bignum.test_unpack("", 0, 1, 0, BIG_ENDIAN))
   end
 
+  def test_unpack_zero_2comp
+    s = "\xff" * 10000
+    assert_equal(0, Bug::Bignum.test_unpack(s, 0, 1, 0, TWOCOMP|LITTLE_ENDIAN))
+    assert_equal(0, Bug::Bignum.test_unpack(s, 0, 8, 0, TWOCOMP|BIG_ENDIAN))
+  end
+
   def test_unpack_argument_check
     assert_raise(ArgumentError) { Bug::Bignum.test_unpack("x", 2, 1, 0, MSBYTE_FIRST) }
     assert_raise(ArgumentError) { Bug::Bignum.test_unpack("x", 1, 1, 0, MSWORD_FIRST) }

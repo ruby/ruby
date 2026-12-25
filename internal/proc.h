@@ -11,20 +11,28 @@
 #include "ruby/ruby.h"          /* for rb_block_call_func_t */
 #include "ruby/st.h"            /* for st_index_t */
 struct rb_block;                /* in vm_core.h */
+struct rb_code_location_struct; /* in rubyparser.h */
 struct rb_iseq_struct;          /* in vm_core.h */
+struct vm_ifunc;                /* in imemo.h */
 
 /* proc.c */
 VALUE rb_proc_location(VALUE self);
 st_index_t rb_hash_proc(st_index_t hash, VALUE proc);
+VALUE rb_proc_eq(VALUE self, VALUE other);
 int rb_block_pair_yield_optimizable(void);
 int rb_block_arity(void);
 int rb_block_min_max_arity(int *max);
 VALUE rb_block_to_s(VALUE self, const struct rb_block *block, const char *additional_info);
 VALUE rb_callable_receiver(VALUE);
+VALUE rb_source_range_new(VALUE path, VALUE absolute_path,
+                          const struct rb_code_location_struct *location);
 
 VALUE rb_func_proc_dup(VALUE src_obj);
 VALUE rb_func_lambda_new(rb_block_call_func_t func, VALUE val, int min_argc, int max_argc);
 VALUE rb_iseq_location(const struct rb_iseq_struct *iseq);
 VALUE rb_sym_to_proc(VALUE sym);
+VALUE rb_method_proc_method(const struct vm_ifunc *ifunc);
+VALUE rb_method_receiver(VALUE method);
+const struct vm_ifunc *rb_method_proc_shareable_ifunc(VALUE method, const struct vm_ifunc *ifunc);
 
 #endif /* INTERNAL_PROC_H */

@@ -323,6 +323,12 @@ class TestParse < Test::Unit::TestCase
     end
     a.call
     assert_equal(42, b)
+
+    obj = BasicObject.new
+    assert_nothing_raised do
+      a = obj.instance_eval('-> a = "#{foo do end}" do end', __FILE__, __LINE__)
+    end
+    assert_raise_with_message(NoMethodError, /foo/) {a.call}
   end
 
   def test_block_call_colon2
@@ -350,6 +356,21 @@ class TestParse < Test::Unit::TestCase
     end
     assert_equal("foobar", a)
     assert_equal("foobar", b)
+  end
+
+  def test_call_command
+    a = b = nil
+    o = Object.new
+    def o.m(*arg); proc {|a| arg.join + a }; end
+
+    assert_nothing_raised do
+      o.instance_eval <<-END, __FILE__, __LINE__+1
+        a = o.m "foo", "bar" do end.("buz")
+        b = o.m "foo", "bar" do end::("buz")
+      END
+    end
+    assert_equal("foobarbuz", a)
+    assert_equal("foobarbuz", b)
   end
 
   def test_xstring
@@ -473,6 +494,9 @@ class TestParse < Test::Unit::TestCase
     assert_parse_error(%q[def ((%w();1)).foo; end], msg)
     assert_parse_error(%q[def ("#{42}").foo; end], msg)
     assert_parse_error(%q[def (:"#{42}").foo; end], msg)
+    assert_parse_error(%q[def (/a/).foo; end], msg)
+    assert_parse_error(%q[def (/a#{1}/).foo; end], msg)
+    assert_parse_error(%q[def (/a#{1}/o).foo; end], msg)
     assert_parse_error(%q[def ([]).foo; end], msg)
     assert_parse_error(%q[def ([1]).foo; end], msg)
     assert_parse_error(%q[def (__FILE__).foo; end], msg)
@@ -658,7 +682,11 @@ class TestParse < Test::Unit::TestCase
     assert_syntax_error("?\v", /unexpected/)
     assert_syntax_error("?\r", /unexpected/)
     assert_syntax_error("?\f", /unexpected/)
+    error = assert_syntax_error(" ?\x8a".force_encoding("utf-8"), /invalid multibyte char/)
+    assert_equal(1, error.message.scan(/invalid multibyte char/).size)
     assert_syntax_error(" ?a\x8a".force_encoding("utf-8"), /invalid multibyte/)
+    assert_syntax_error("?\xA0".force_encoding("utf-8"), /invalid multibyte/)
+    assert_equal("\xA0".force_encoding("iso-8859-1"), eval("# encoding: iso-8859-1\n?\xA0"))
     assert_equal("\u{1234}", eval("?\u{1234}"))
     assert_equal("\u{1234}", eval('?\u{1234}'))
     assert_equal("\u{1234}", eval('?\u1234'))
@@ -768,6 +796,11 @@ FOO
     assert_equal("[Bug #19539]\n", x)
   end
 
+  def test_magic_comment_value_with_nul
+    assert_in_out_err(%w[--parser=parse.y -], "# encoding: binary\0ignored\np __ENCODING__\n", [], /unknown encoding name/)
+    assert_in_out_err(%w[--parser=parse.y -W -], "# frozen_string_literal: true\0x\np 'a'.frozen?\n", ["false"], /invalid value for frozen_string_literal/)
+  end
+
   def test_magic_comment
     x = nil
 
@@ -799,6 +832,11 @@ x = __ENCODING__
 # xxxx : coding sjis
 x = __ENCODING__
       END
+    end
+    assert_equal(__ENCODING__, x)
+
+    assert_nothing_raised do
+      eval "# coding\0x: sjis\nx = __ENCODING__\n", nil, __FILE__, __LINE__
     end
     assert_equal(__ENCODING__, x)
 
@@ -858,6 +896,10 @@ x = __ENCODING__
     end
     assert_equal(Encoding.find("UTF-8"), x)
     assert_raise(NameError) { eval "\xef" }
+
+    assert_nothing_raised do
+      eval "\xef\xbb\xbf"
+    end
   end
 
   def test_dot_in_next_line
@@ -1180,6 +1222,14 @@ x = __ENCODING__
     end
   end
 
+  def test_named_capture_incompatible_encoding
+    assert_empty eval(<<~'RUBY')
+        # encoding: us-ascii
+        /(?<\u3042>x)/ =~ "x"
+        binding.local_variables
+    RUBY
+  end
+
   def test_rescue_in_command_assignment
     bug = '[ruby-core:75621] [Bug #12402]'
     all_assertions(bug) do |a|
@@ -1361,6 +1411,17 @@ x = __ENCODING__
     assert_syntax_error(code, /can't find string "A"/)
   end
 
+  def test_heredoc_empty_terminator
+    assert_valid_syntax("<<''\n\n")
+    assert_valid_syntax("<<''\r\n\n")
+    assert_valid_syntax("<<''\n\r\n")
+    assert_valid_syntax("<<''\r\n\r\n")
+  end
+
+  def test_heredoc_with_bom
+    assert_valid_syntax("\uFEFF(<<EOF)\nEOF\n", parser: :*)
+  end
+
   def test_unexpected_token_error
     assert_syntax_error('"x"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx', /unexpected/)
   end
@@ -1371,6 +1432,73 @@ x = __ENCODING__
     assert_syntax_error('1.2.3', /(^|\| )   \^~(?!~)/)
     assert_syntax_error('1.', /unexpected end-of-input/)
     assert_syntax_error('1e', /expecting end-of-input/)
+  end
+
+  def test_unexpected_eof_reports_unclosed_keyword
+    code = <<~RUBY
+      if true
+      else
+    RUBY
+    assert_syntax_error(code, /test:1: unterminated 'if' meets end of file/, "test",
+                        verbose: true, parser: :parsey)
+  end
+
+  def test_unexpected_eof_reports_shallow_end
+    code = <<~RUBY
+      class Foo
+        def a
+          if x
+            1
+        end
+      end
+    RUBY
+    assert_syntax_error(code, /test:3: 'if' may be missing its 'end'; the 'end' at line 5 is indented less/,
+                        "test", parser: :parsey)
+  end
+
+  def test_unexpected_eof_ignores_aligned_end_and_shallow_brace
+    code = <<~RUBY
+      def a
+        x = if true
+          1
+        end
+        -> {
+      }
+    RUBY
+    assert_syntax_error(code, /test:1: unterminated 'def' meets end of file/, "test", parser: :parsey)
+  end
+
+  def test_unexpected_eof_ignores_closed_keyword_stack
+    code = <<~RUBY
+      class Foo
+        def a
+          if x
+        end
+        end
+        def b
+    RUBY
+    assert_syntax_error(code, /test:6: unterminated 'def' meets end of file/, "test", parser: :parsey)
+  end
+
+  def test_unexpected_eof_missing_brace_only
+    ["-> {\n  if ok\nend\n", "def f = -> {", "def self.f() = -> {"].each do |code|
+      e = assert_syntax_error(code, /unexpected end-of-input/, "test", parser: :parsey)
+      assert_not_match(/may be missing its 'end'|unterminated 'def'/, e.message)
+    end
+  end
+
+  def test_unexpected_eof_uses_line_indent
+    code = "def f\n\tif <<A; end; if y\n\#{if z; end}\nA\n"
+    assert_syntax_error(code + "       end\n", /test:2: 'if' may be missing its 'end'/, "test", parser: :parsey)
+    assert_syntax_error(code + "        end\n", /test:1: unterminated 'def' meets end of file/, "test", parser: :parsey)
+  end
+
+  def test_unexpected_eof_reports_lambda_do
+    assert_syntax_error("-> do\n", /test:1: unterminated 'do' meets end of file/, "test", parser: :parsey)
+  end
+
+  def test_broken_numeric
+    assert_syntax_error('undef.0when', /0when/)
   end
 
   def test_truncated_source_line
@@ -1388,6 +1516,15 @@ x = __ENCODING__
   def test_unterminated_regexp_error
     e = assert_syntax_error("/x", /unterminated regexp meets end of file/)
     assert_not_match(/unexpected tSTRING_END/, e.message)
+  end
+
+  def test_invalid_character_regexp_error
+    assert_syntax_error('/#{"\xcd"}/', /invalid multibyte character/)
+  end
+
+  def test_regexp_multiple_encoding_options
+    assert_valid_syntax("# coding: binary\n" '/ #{"\xcd"}/sn', parser: :*)
+    assert_syntax_error("# coding: binary\n" '/ #{"\xcd"}/ns', /differs from source encoding/, parser: :*)
   end
 
   def test_lparenarg
@@ -1492,6 +1629,24 @@ x = __ENCODING__
     assert_valid_syntax('let () { m(a) do; end }')
   end
 
+  def test_do_block_in_return_argument_inside_command_arguments
+    omit if ParserSupport.prism_enabled?
+
+    nodes = ->(node) do
+      return [] unless node.is_a?(RubyVM::AbstractSyntaxTree::Node)
+      [node] + node.children.flat_map {|child| nodes.call(child) }
+    end
+
+    {return: :RETURN, break: :BREAK, next: :NEXT}.each do |keyword, exit_type|
+      ast = RubyVM::AbstractSyntaxTree.parse("def f; 1.times { check 1, if true then #{keyword} foo + bar do end end }; end")
+      exit_node = nodes.call(ast).find {|node| node.type == exit_type }
+      exit_value = exit_node.children.find {|child| child.is_a?(RubyVM::AbstractSyntaxTree::Node) }
+      assert_equal(:OPCALL, exit_value.type, keyword)
+      block = nodes.call(exit_value).find {|node| node.type == :ITER }
+      assert_equal(:FCALL, block.children.first.type, keyword)
+    end
+  end
+
   def test_void_value_in_rhs
     w = "void value expression"
     [
@@ -1501,6 +1656,10 @@ x = __ENCODING__
       "x = begin return ensure return end",
       "x = begin return; rescue; return end",
       "x = begin return; rescue; return; else return end",
+      "x = return",
+      "x = return a",
+      "x = return a do end",
+      "x = return a b do end",
     ].each do |code|
       ex = assert_syntax_error(code, w)
       assert_equal(1, ex.message.scan(w).size, ->{"same #{w.inspect} warning should be just once\n#{w.message}"})
@@ -1544,7 +1703,7 @@ x = __ENCODING__
   end
 
   def test_shareable_constant_value_simple
-    obj = [['unsharable_value']]
+    obj = [['unshareable_value']]
     a, b, c = eval_separately("#{<<~"begin;"}\n#{<<~'end;'}")
     begin;
       # shareable_constant_value: experimental_everything
@@ -1573,7 +1732,7 @@ x = __ENCODING__
     assert_ractor_shareable(a)
     assert_not_ractor_shareable(obj)
     assert_equal obj, a
-    assert !obj.equal?(a)
+    assert_not_same obj, a
 
     bug_20339 = '[ruby-core:117186] [Bug #20339]'
     bug_20341 = '[ruby-core:117197] [Bug #20341]'
@@ -1627,8 +1786,36 @@ x = __ENCODING__
     assert_ractor_shareable(a[0])
   end
 
+  def test_shareable_constant_value_empty_array
+    # A debug build checks the shareable flag when emitting putobject.
+    assert_ruby_status(%w[--parser=parse.y], <<~'RUBY')
+      # shareable_constant_value: literal
+      A = []
+    RUBY
+  end
+
+  def test_shareable_constant_value_after_endless_def
+    a, b, c = eval_separately(<<~'end;')
+      def foo = 1
+      # shareable_constant_value: literal
+      A = []
+      def self.bar = 2
+      # shareable_constant_value: none
+      B = []
+      def baz = (
+        # shareable_constant_value: literal
+        3
+      )
+      C = []
+      [A, B, C]
+    end;
+    assert_ractor_shareable(a)
+    assert_not_ractor_shareable(b)
+    assert_not_ractor_shareable(c)
+  end
+
   def test_shareable_constant_value_hash_with_keyword_splat
-    a, b = eval_separately("#{<<~"begin;"}\n#{<<~'end;'}")
+    a, b, c = eval_separately("#{<<~"begin;"}\n#{<<~'end;'}")
     begin;
       # shareable_constant_value: experimental_everything
       # [Bug #20927]
@@ -1636,12 +1823,24 @@ x = __ENCODING__
       y = { y: {} }
       A = { **x }
       B = { x: {}, **y }
-      [A, B]
+      C = { **y, x: {} }
+      [A, B, C]
     end;
     assert_ractor_shareable(a)
     assert_ractor_shareable(b)
+    assert_ractor_shareable(c)
     assert_equal({ x: {}}, a)
     assert_equal({ x: {}, y: {}}, b)
+    assert_equal({ y: {}, x: {}}, c)
+  end
+
+  def test_shareable_constant_value_copy_with_braceless_hash
+    assert_valid_syntax(<<~RUBY, parser: :*)
+      # shareable_constant_value: experimental_copy
+      while pending?
+        OPTIONS = [:default, labels: []]
+      end
+    RUBY
   end
 
   def test_shareable_constant_value_unshareable_literal
@@ -1727,6 +1926,40 @@ x = __ENCODING__
     end;
   end
 
+  def test_shareable_constant_value_literal_op_assign
+    assert_raise_separately(Ractor::IsolationError, /unshareable object to OP_ASGN_C/,
+                            "#{<<~"begin;"}\n#{<<~'end;'}")
+    begin;
+      # shareable_constant_value: literal
+      OP_ASGN_C ||= ["Not " + "shareable"]
+    end;
+
+    assert_raise_separately(Ractor::IsolationError, /unshareable object to OP_ASGN_C/,
+                            "#{<<~"begin;"}\n#{<<~'end;'}")
+    begin;
+      # shareable_constant_value: literal
+      OP_ASGN_C = true
+      OP_ASGN_C &&= ["Not " + "shareable"]
+    end;
+
+    assert_raise_separately(Ractor::IsolationError, /unshareable object to OP_ASGN_C/,
+                            "#{<<~"begin;"}\n#{<<~'end;'}")
+    begin;
+      # shareable_constant_value: literal
+      OP_ASGN_C = [].freeze
+      OP_ASGN_C += ["Not " + "shareable"]
+    end;
+
+    a = eval_separately("#{<<~"begin;"}\n#{<<~'end;'}")
+    begin;
+      # shareable_constant_value: literal
+      var = [:shareable].freeze
+      OP_ASGN_C ||= var
+    end;
+    assert_equal([:shareable], a)
+    assert_ractor_shareable(a)
+  end
+
   def test_shareable_constant_value_unfrozen
     assert_raise_separately(Ractor::Error, /does not freeze object correctly/,
                             "#{<<~"begin;"}\n#{<<~'end;'}")
@@ -1796,6 +2029,25 @@ x = __ENCODING__
   def test_ungettable_gvar
     assert_syntax_error('$01234', /not allowed/)
     assert_syntax_error('"#$01234"', /not allowed/)
+  end
+
+  def test_invalid_nested_case
+    assert_syntax_error('case; when 1; case; value; in 1; end; end', /expect.*\bwhen\b/)
+  end
+
+  def test_encoding_mismatching_word_list
+    invalid = /invalid (?:byte sequence|multibyte char)/n
+    assert_syntax_error("#encoding: sjis\n%I \xE2\xE2\xE20\\u0400 ", invalid)
+    assert_syntax_error("#encoding: sjis\n%W \xE2\xE2\xE20\\u0400 ", invalid)
+  end
+
+  def test_false_interpolation
+    code = '[/(?<captured>#@)/ =~ "#@", defined?(captured)]'
+    inst = RubyVM::InstructionSequence
+    results = inst.methods(false).grep(/\Acompile_(?!file|option)\w+\z/).group_by do |compile|
+      inst.__send__(compile, code).eval
+    end
+    assert_equal [[0, "local-variable"]], results.keys, results
   end
 
 =begin

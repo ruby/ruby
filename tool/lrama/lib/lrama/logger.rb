@@ -8,14 +8,29 @@ module Lrama
       @out = out
     end
 
+    # @rbs () -> void
+    def line_break
+      @out << "\n"
+    end
+
     # @rbs (String message) -> void
-    def warn(message)
+    def trace(message)
       @out << message << "\n"
     end
 
     # @rbs (String message) -> void
+    def warn(message)
+      @out << 'warning: ' << message << "\n"
+    end
+
+    # @rbs (String message) -> void
+    def note(message)
+      @out << 'note: ' << message << "\n"
+    end
+
+    # @rbs (String message) -> void
     def error(message)
-      @out << message << "\n"
+      @out << 'error: ' << message << "\n"
     end
   end
 end

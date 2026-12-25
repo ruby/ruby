@@ -57,8 +57,6 @@
 # define RUBY_FUNC_EXPORTED /* void */
 #endif
 
-/** @endcond */
-
 /** Shortcut macro equivalent to `RUBY_SYMBOL_EXPORT_BEGIN extern "C" {`.
  * \@shyouhei finds it handy. */
 #if defined(__DOXYGEN__)

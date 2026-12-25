@@ -1,5 +1,6 @@
 # frozen_string_literal: false
 require 'test/unit'
+require 'rbconfig/sizeof'
 
 class TestRand < Test::Unit::TestCase
   def assert_random_int(m, init = 0, iterate: 5)
@@ -196,6 +197,15 @@ class TestRand < Test::Unit::TestCase
     3.times do
       assert_same_numbers(Integer, r1.rand(0x100000000), r2.rand(0x100000000))
     end
+  end
+
+  def test_random_dup_uninitialized
+    r = Random.allocate.dup
+    assert_not_equal([0, 0, 0], Array.new(3) { r.rand(0x100000000) })
+
+    r = Random.new(0)
+    r.send(:initialize_copy, Random.allocate)
+    assert_not_equal([0, 0, 0], Array.new(3) { r.rand(0x100000000) })
   end
 
   def test_random_bytes
@@ -421,6 +431,15 @@ class TestRand < Test::Unit::TestCase
       assert_kind_of(String, v)
       assert_equal(size, v.bytesize)
     end
+  end
+
+  def test_urandom_size_errors
+    beyond_len = 2 ** (RbConfig::SIZEOF['rb_len_t'] * 8 - 1)
+    assert_raise(ArgumentError) { Random.urandom(-1) }
+    assert_raise(RangeError) { Random.urandom(beyond_len) }
+    # Random#bytes converts its size the same way, so the classes have to agree
+    assert_raise(ArgumentError) { Random.new.bytes(-1) }
+    assert_raise(RangeError) { Random.new.bytes(beyond_len) }
   end
 
   def test_new_seed

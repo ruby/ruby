@@ -1,5 +1,6 @@
 # frozen_string_literal: false
 require 'test/unit'
+require '-test-/string'
 
 class TestString < Test::Unit::TestCase
   WIDE_ENCODINGS = [
@@ -49,6 +50,8 @@ class TestString < Test::Unit::TestCase
     assert_equal("", S(capacity: 1000))
     assert_equal(Encoding::ASCII_8BIT, S(capacity: 1000).encoding)
 
+    assert(S(capacity: -1000).inspect)
+
     assert_equal("", S(capacity: 1000, encoding: "euc-jp"))
     assert_equal(Encoding::EUC_JP, S(capacity: 1000, encoding: "euc-jp").encoding)
 
@@ -57,6 +60,12 @@ class TestString < Test::Unit::TestCase
 
     assert_equal("", S("", capacity: 1000, encoding: "euc-jp"))
     assert_equal(Encoding::EUC_JP, S("", capacity: 1000, encoding: "euc-jp").encoding)
+  end
+
+  def test_s_new_kw_splat
+    assert_equal("", @cls.new(**nil))
+    assert_equal("x", @cls.new("x", **nil))
+    assert_equal(Encoding::EUC_JP, @cls.new("x", **{encoding: "euc-jp", capacity: 16}).encoding)
   end
 
   def test_initialize
@@ -100,27 +109,30 @@ class TestString < Test::Unit::TestCase
     }
   end
 
+  def test_new_capacity_without_super
+    klass = Class.new(String) { def initialize(*) = nil }
+    str = klass.new(capacity: 4096)
+    assert_equal("", str)
+    assert_predicate(str, :ascii_only?)
+    assert_equal('""', str.inspect)
+    assert_equal("", str.encode(Encoding::UTF_8))
+  end
+
   def test_initialize_memory_leak
     return unless @cls == String
 
-    assert_no_memory_leak([], <<-PREP, <<-CODE, rss: true)
-code = proc {('x'*100_000).__send__(:initialize, '')}
-1_000.times(&code)
-PREP
-100_000.times(&code)
-CODE
+    assert_no_memory_leak([], '', <<-CODE, rss: true, samples: 2..100)
+    1_000.times {('x'*100_000).__send__(:initialize, '')}
+    CODE
   end
 
   # Bug #18154
   def test_initialize_nofree_memory_leak
     return unless @cls == String
 
-    assert_no_memory_leak([], <<-PREP, <<-CODE, rss: true)
-code = proc {0.to_s.__send__(:initialize, capacity: 100_000)}
-1_000.times(&code)
-PREP
-100_000.times(&code)
-CODE
+    assert_no_memory_leak([], '', <<-CODE, rss: true, samples: 2..100)
+    1_000.times {0.to_s.__send__(:initialize, capacity: 100_000)}
+    CODE
   end
 
   def test_AREF # '[]'
@@ -167,6 +179,38 @@ CODE
   def test_AREF_underflow
     require "rbconfig/sizeof"
     assert_equal(nil, S("\u{3042 3044 3046}")[RbConfig::LIMITS["LONG_MIN"], 1])
+  end
+
+  def test_range_with_len_max_end
+    require "rbconfig/sizeof"
+    max = 2 ** (RbConfig::SIZEOF['rb_len_t'] * 8 - 1) - 1
+
+    assert_equal(S("ab"), S("ab")[0..max])
+    assert_equal(S("b"), S("ab")[1..max])
+    assert_equal(S("ab"), S("ab").byteslice(0..max))
+
+    s = S("ab")
+    assert_equal(S("ab"), s.slice!(0..max))
+    assert_equal(S(""), s)
+
+    s = S("ab")
+    s[0..max] = S("x")
+    assert_equal(S("x"), s)
+
+    s = S("ab")
+    s.bytesplice(0..max, S("x"))
+    assert_equal(S("x"), s)
+  end
+
+  def test_AREF_fixed_width_large_length
+    require "rbconfig/sizeof"
+    len = (2 ** (RbConfig::SIZEOF["rb_len_t"] * 8 - 1) - 1) / 4 + 1
+    [Encoding::UTF_32LE, Encoding::UTF_32BE].each do |enc|
+      s = S("abcd".encode(enc))
+      assert_equal(S("bcd".encode(enc)), s[1, len], enc.name)
+      assert_equal(S("bcd".encode(enc)), s[1, len * 2], enc.name)
+      assert_equal(S("bcd".encode(enc)), s.dup.slice!(1, len), enc.name)
+    end
   end
 
   def test_AREF_invalid_encoding
@@ -222,6 +266,8 @@ CODE
     s[/([A-Z]..)([A-Z]..)/, -2] = S("Bar")
     assert_equal(S("BarFoo"), s)
     assert_raise(IndexError) { s[/([A-Z]..)([A-Z]..)/, -3] = "None" }
+    assert_raise(IndexError) { s[/([A-Z]..)([A-Z]..)/, RbConfig::LIMITS["INT_MIN"]] = "None" }
+    assert_equal(S("BarFoo"), s)
 
     s = S("FooBar")
     s[S("Foo")] = S("Bar")
@@ -240,6 +286,16 @@ CODE
     assert_raise(ArgumentError) { "foo"[1, 2, 3] = "" }
 
     assert_raise(IndexError) {"foo"[RbConfig::LIMITS["LONG_MIN"]] = "l"}
+  end
+
+  def test_ASET_string_modified_during_conversion
+    str = S("hello" * 100)
+    obj = Object.new
+    obj.define_singleton_method(:to_str) do
+      str.replace("")
+      "x"
+    end
+    assert_raise(RuntimeError) { str[/h.l/] = obj }
   end
 
   def test_CMP # '<=>'
@@ -405,6 +461,9 @@ CODE
     assert_equal(S("   hello   "), S("hello").center(11))
     assert_equal(S("ababaababa"), S("").center(10, "ab"), Bug2463)
     assert_equal(S("ababaababab"), S("").center(11, "ab"), Bug2463)
+    r = S("").force_encoding(Encoding::UTF_16BE).center(1000, "a")
+    assert_equal(Encoding::UTF_8, r.encoding)
+    assert_equal("a" * 1000, r.b)
   end
 
   def test_chomp
@@ -473,6 +532,19 @@ CODE
     assert_equal("foo", s.chomp("\n"))
     s = "foo\r"
     assert_equal("foo", s.chomp("\n"))
+
+    # capacity forces a heap buffer, so a read before the receiver leaves it
+    WIDE_ENCODINGS.each do |enc|
+      ["A", "AB", "ABC"].each do |bytes|
+        s = S(capacity: 4096)
+        s << bytes
+        s.force_encoding(enc)
+        label = "#{enc.name} #{bytes.bytesize}"
+        assert_equal(bytes.b, s.chomp.b, label)
+        assert_equal(bytes.b, s.chomp("").b, label)
+        assert_nil(s.chomp!, label)
+      end
+    end
   ensure
     $/ = save
     $VERBOSE = verbose
@@ -666,6 +738,23 @@ CODE
     assert_raise(FrozenError) { S('foo').freeze.concat('bar') }
   end
 
+  def test_concat_codepoint_incomplete_char
+    # These encode to an incomplete character; validating them used to read
+    # one byte past the encoded bytes.
+    {
+      "GBK" => 0x81, "GB18030" => 0x81, "EUC-JP" => 0x8FA1, "EUC-TW" => 0x8E,
+      "UTF-16LE" => 0xD800, "UTF-16BE" => 0xDBFF, "CESU-8" => 0xD800,
+    }.each do |enc, code|
+      str = S("", encoding: enc)
+      assert_raise(RangeError, enc) { str << code }
+      assert_equal(S("", encoding: enc), str, enc)
+      assert_raise(RangeError, enc) { code.chr(enc) }
+    end
+
+    assert_equal("あ".encode("GBK"), S("", encoding: "GBK") << 0xA4A2)
+    assert_equal("\u{10000}".encode("UTF-16LE"), S("", encoding: "UTF-16LE") << 0x10000)
+  end
+
   def test_concat_literals
     s=S("." * 50)
     assert_equal(Encoding::UTF_8, "#{s}x".encoding)
@@ -675,7 +764,7 @@ CODE
     omit if GC::INTERNAL_CONSTANTS[:HEAP_COUNT] == 1
 
     require 'objspace'
-    base_slot_size = GC::INTERNAL_CONSTANTS[:BASE_SLOT_SIZE]
+    base_slot_size = 64
     small_obj_size = (base_slot_size / 2)
     large_obj_size = base_slot_size * 2
 
@@ -713,38 +802,45 @@ CODE
     assert_raise(ArgumentError) { S("foo").count }
   end
 
-  def crypt_supports_des_crypt?
-    /openbsd/ !~ RUBY_PLATFORM
-  end
-
   def test_crypt
-    if crypt_supports_des_crypt?
-      pass      = "aaGUC/JkO9/Sc"
-      good_salt = "aa"
-      bad_salt  = "ab"
-    else
-      pass      = "$2a$04$0WVaz0pV3jzfZ5G5tpmHWuBQGbkjzgtSc3gJbmdy0GAGMa45MFM2."
-      good_salt = "$2a$04$0WVaz0pV3jzfZ5G5tpmHWu"
-      bad_salt  = "$2a$04$0WVaz0pV3jzfZ5G5tpmHXu"
-    end
-    assert_equal(S(pass), S("mypassword").crypt(S(good_salt)))
-    assert_not_equal(S(pass), S("mypassword").crypt(S(bad_salt)))
-    assert_raise(ArgumentError) {S("mypassword").crypt(S(""))}
-    assert_raise(ArgumentError) {S("mypassword").crypt(S("\0a"))}
-    assert_raise(ArgumentError) {S("mypassword").crypt(S("a\0"))}
-    assert_raise(ArgumentError) {S("poison\u0000null").crypt(S("aa"))}
-    WIDE_ENCODINGS.each do |enc|
-      assert_raise(ArgumentError) {S("mypassword").crypt(S("aa".encode(enc)))}
-      assert_raise(ArgumentError) {S("mypassword".encode(enc)).crypt(S("aa"))}
-    end
+    assert_deprecated_warning(/String#crypt is deprecated/) do
+      des_crypt = begin
+        s = "aa".crypt("ab")
+        s.start_with?("ab") && s.bytesize == 13
+      rescue NotImplementedError, SystemCallError
+        false
+      end
 
-    @cls == String and
-      assert_no_memory_leak([], "s = ''; salt_proc = proc{#{(crypt_supports_des_crypt? ? '..' : good_salt).inspect}}", "#{<<~"begin;"}\n#{<<~'end;'}")
+      if des_crypt
+        pass      = "aaGUC/JkO9/Sc"
+        good_salt = "aa"
+        bad_salt  = "ab"
+      else
+        pass      = "$2a$04$0WVaz0pV3jzfZ5G5tpmHWuBQGbkjzgtSc3gJbmdy0GAGMa45MFM2."
+        good_salt = "$2a$04$0WVaz0pV3jzfZ5G5tpmHWu"
+        bad_salt  = "$2a$04$0WVaz0pV3jzfZ5G5tpmHXu"
+      end
+      assert_equal(S(pass), S("mypassword").crypt(S(good_salt)))
+      assert_not_equal(S(pass), S("mypassword").crypt(S(bad_salt)))
+      assert_raise(ArgumentError) {S("mypassword").crypt(S(""))}
+      assert_raise(ArgumentError) {S("mypassword").crypt(S("\0a"))}
+      assert_raise(ArgumentError) {S("mypassword").crypt(S("a\0"))}
+      assert_raise(ArgumentError) {S("poison\u0000null").crypt(S("aa"))}
+      WIDE_ENCODINGS.each do |enc|
+        assert_raise(ArgumentError) {S("mypassword").crypt(S("aa".encode(enc)))}
+        assert_raise(ArgumentError) {S("mypassword".encode(enc)).crypt(S("aa"))}
+      end
 
-    begin;
-      1000.times { s.crypt(-salt_proc.call).clear  }
-    end;
-  end
+      if @cls == String
+        assert_no_memory_leak([], "#{<<~"begin;"}", "#{<<~'end;'}", samples: 2..100)
+        s = ''
+        salt = -""#{(des_crypt ? '..' : good_salt).dump}
+        begin;
+          10.times { s.crypt(salt).clear  }
+        end;
+      end
+    end
+  end if "".respond_to?(:crypt)
 
   def test_delete
     assert_equal(S("heo"),  S("hello").delete(S("l"), S("lo")))
@@ -851,7 +947,6 @@ CODE
     assert_equal(S("\u{AB}"), S('"\\u00AB"').undump)
     assert_equal(S("\u{ABC}"), S('"\\u0ABC"').undump)
     assert_equal(S("\uABCD"), S('"\\uABCD"').undump)
-    assert_equal(S("\uABCD"), S('"\\uABCD"').undump)
     assert_equal(S("\u{ABCDE}"), S('"\\u{ABCDE}"').undump)
     assert_equal(S("\u{10ABCD}"), S('"\\u{10ABCD}"').undump)
     assert_equal(S("\u{ABCDE 10ABCD}"), S('"\\u{ABCDE 10ABCD}"').undump)
@@ -872,11 +967,16 @@ CODE
     assert_equal('\#', S('"\\\\#"').undump)
     assert_equal('\#{', S('"\\\\\#{"').undump)
 
+    assert_undump("\0\u{ABCD}")
+    assert_undump(S('"\x00\u3042"'.force_encoding("SJIS")))
+    assert_undump(S('"\u3042\x7E"'.force_encoding("SJIS")))
+
     assert_raise(RuntimeError) { S('\u3042').undump }
     assert_raise(RuntimeError) { S('"\x82\xA0\u3042"'.force_encoding("SJIS")).undump }
     assert_raise(RuntimeError) { S('"\u3042\x82\xA0"'.force_encoding("SJIS")).undump }
     assert_raise(RuntimeError) { S('"".force_encoding()').undump }
     assert_raise(RuntimeError) { S('"".force_encoding("').undump }
+    assert_raise(RuntimeError) { S('"".force_encoding("UTF-8').undump }
     assert_raise(RuntimeError) { S('"".force_encoding("UNKNOWN")').undump }
     assert_raise(RuntimeError) { S('"\u3042".force_encoding("UTF-16LE")').undump }
     assert_raise(RuntimeError) { S('"\x00\x00".force_encoding("UTF-16LE")"').undump }
@@ -907,7 +1007,6 @@ CODE
   end
 
   def test_undump_gc_compact_stress
-    omit "compaction doesn't work well on s390x" if RUBY_PLATFORM =~ /s390x/ # https://github.com/ruby/ruby/pull/5077
     a = S("Test") << 1 << 2 << 3 << 9 << 13 << 10
     EnvUtil.under_gc_compact_stress do
       assert_equal(a, S('"Test\\x01\\x02\\x03\\t\\r\\n"').undump)
@@ -992,6 +1091,1010 @@ CODE
     res = []
     assert_same s, s.bytes {|x| res << x }
     assert_equal [65, 66, 67], res
+  end
+
+  def test_getbyte
+    s = S('foo')
+    assert_equal(102, s.getbyte(0))
+    assert_equal(111, s.getbyte(2))
+    assert_equal(102, s.getbyte(-3))
+    assert_nil(s.getbyte(3))
+    assert_nil(s.getbyte(-4))
+    assert_nil(S('').getbyte(0))
+    assert_nil(S('').getbyte(-1))
+  end
+
+  def test_setbyte
+    s = S('xyzzy')
+    assert_equal(129, s.setbyte(2, 129))
+    assert_equal(S("xy\x81zy").force_encoding(s.encoding), s)
+
+    s = S('foo')
+    s.setbyte(-3, 98)
+    assert_equal(S('boo').force_encoding(s.encoding), s)
+
+    assert_raise(IndexError) { S('foo').setbyte(3, 0) }
+    assert_raise(IndexError) { S('foo').setbyte(-4, 0) }
+
+    assert_raise(FrozenError) { S('foo').freeze.setbyte(0, 0x61) }
+  end
+
+  def test_setbyte_shrink_during_conversion
+    s = S('a' * 10_000_000)
+    obj = Object.new
+    obj.define_singleton_method(:to_int) do
+      s.clear
+      s.concat("x" * 50)
+      0
+    end
+    assert_raise(IndexError) { s.setbyte(9_999_999, obj) }
+  end
+
+  def test_bit_get
+    s = S("\xAA\x80")
+    assert_equal(0, s.bit_get(0))
+    assert_equal(1, s.bit_get(1))
+    assert_equal(1, s.bit_get(7))
+    assert_equal(1, s.bit_get(0, lsb_first: false))
+    assert_equal(0, s.bit_get(1, lsb_first: false))
+    assert_equal(1, s.bit_get(8, lsb_first: false))
+    assert_nil(s.bit_get(16))
+    assert_raise(IndexError) { s.bit_get(-1) }
+    assert_raise(ArgumentError) { s.bit_get(2**100) }
+    assert_raise(ArgumentError) { s.bit_get(0, lsb_first: nil) }
+  end
+
+  def test_bit_set_p
+    s = S("\xAA\x80")
+    assert_equal(false, s.bit_set?(0))
+    assert_equal(true, s.bit_set?(1))
+    assert_equal(true, s.bit_set?(7))
+    assert_equal(true, s.bit_set?(0, lsb_first: false))
+    assert_equal(false, s.bit_set?(1, lsb_first: false))
+    assert_equal(true, s.bit_set?(8, lsb_first: false))
+    assert_nil(s.bit_set?(16))
+    assert_raise(IndexError) { s.bit_set?(-1) }
+    assert_raise(ArgumentError) { s.bit_set?(2**100) }
+    assert_raise(ArgumentError) { s.bit_set?(0, lsb_first: nil) }
+  end
+
+  def test_bit_set_clear_flip
+    s = S("\x00")
+    assert_same(s, s.bit_set(1))
+    assert_equal(S("\x02"), s)
+    assert_same(s, s.bit_clear(1))
+    assert_equal(S("\x00"), s)
+    assert_same(s, s.bit_flip(1))
+    assert_equal(S("\x02"), s)
+    assert_same(s, s.bit_flip(1))
+    assert_equal(S("\x00"), s)
+
+    s.bit_set(1, lsb_first: false)
+    assert_equal(S("\x40"), s)
+    s.bit_clear(1, lsb_first: false)
+    assert_equal(S("\x00"), s)
+
+    s = S("\x00\x00")
+    s.bit_set(8, lsb_first: false)
+    assert_equal(S("\x00\x80"), s)
+    s.bit_clear(8, lsb_first: false)
+    assert_equal(S("\x00\x00"), s)
+    s.bit_flip(8, lsb_first: false)
+    assert_equal(S("\x00\x80"), s)
+
+    assert_raise(IndexError) { S("\x00").bit_set(8) }
+    assert_raise(IndexError) { S("\x00").bit_set(-1) }
+    assert_raise(IndexError) { S("\x00").bit_clear(8) }
+    assert_raise(IndexError) { S("\x00").bit_clear(-1) }
+    assert_raise(IndexError) { S("\x00").bit_flip(8) }
+    assert_raise(IndexError) { S("\x00").bit_flip(-1) }
+    assert_raise(ArgumentError) { S("\x00").bit_set(0, lsb_first: nil) }
+    assert_raise(FrozenError) { S("\x00").freeze.bit_set(0) }
+
+    shared = S("fooXbar").split(S("X")).last
+    shared.bit_set(0)
+    assert_equal(S("car"), shared)
+  end
+
+  def test_bit_set_clear_flip_region
+    s = S("\x00\x00")
+    assert_same(s, s.bit_set(4, 8))
+    assert_equal(S("\xF0\x0F"), s)
+    s = S("\x00\x00")
+    s.bit_set(4..11)
+    assert_equal(S("\xF0\x0F"), s)
+    s = S("\xFF\xFF")
+    assert_same(s, s.bit_clear(4, 8))
+    assert_equal(S("\x0F\xF0"), s)
+    s = S("\xFF\xFF")
+    s.bit_clear(4..11)
+    assert_equal(S("\x0F\xF0"), s)
+    s = S("\x00\xFF")
+    assert_same(s, s.bit_flip(4, 8))
+    assert_equal(S("\xF0\xF0"), s)
+    s = S("\x00\xFF")
+    s.bit_flip(4..11)
+    assert_equal(S("\xF0\xF0"), s)
+
+    # Range variants
+    s = S("\x00")
+    s.bit_set(0...8)
+    assert_equal(S("\xFF"), s)
+    s = S("\x00\x00")
+    s.bit_set(8..)
+    assert_equal(S("\x00\xFF"), s)
+    s = S("\x00")
+    s.bit_set(..3)
+    assert_equal(S("\x0F"), s)
+    s = S("\x00")
+    s.bit_set(nil..nil)
+    assert_equal(S("\xFF"), s)
+
+    # A region spanning several bytes exercises the byte-fill path.
+    s = S("\x00" * 5)
+    s.bit_set(4, 32)
+    assert_equal(S("\xF0\xFF\xFF\xFF\x0F"), s)
+    s.bit_flip(0..)
+    assert_equal(S("\x0F\x00\x00\x00\xF0"), s)
+
+    # One-bit and zero-bit forms
+    s = S("\x00")
+    s.bit_set(3, 1)
+    assert_equal(S("\x08"), s)
+    s = S("\xAA")
+    assert_same(s, s.bit_set(0, 0))
+    s.bit_clear(0, 0)
+    s.bit_flip(0, 0)
+    assert_equal(S("\xAA"), s)
+    s = S("\x00")
+    assert_same(s, s.bit_set(8..))  # empty region at the very end
+    s.bit_set(8, 0)
+    s.bit_set(0...0)
+    assert_equal(S("\x00"), s)
+
+    # lsb_first: false interprets the same logical positions MSB-first.
+    s = S("\x00\x00")
+    s.bit_set(6..9, lsb_first: false)
+    assert_equal(S("\x03\xC0"), s)
+    s = S("\x00\x00")
+    s.bit_set(6, 4, lsb_first: false)
+    assert_equal(S("\x03\xC0"), s)
+
+    # Writes do not clamp: any part of the region outside self raises.
+    assert_raise(IndexError) { S("\x00").bit_set(0, 9) }
+    assert_raise(IndexError) { S("\x00").bit_set(8, 1) }
+    assert_raise(IndexError) { S("\x00").bit_set(0..8) }
+    assert_raise(IndexError) { S("\x00").bit_set(0...9) }
+    assert_raise(IndexError) { S("\x00").bit_set(8..8) }
+    assert_raise(IndexError) { S("\x00").bit_set(9..) }
+    # An empty region is no exception when it begins past the end.
+    assert_raise(IndexError) { S("\x00").bit_set(9, 0) }
+    assert_raise(IndexError) { S("\x00").bit_set(9...9) }
+    assert_raise(IndexError) { S("\x00").bit_clear(9, 0) }
+    assert_raise(IndexError) { S("\x00").bit_flip(9, 0) }
+    assert_raise(IndexError) { S("\x00").bit_clear(0..100) }
+    assert_raise(IndexError) { S("\x00").bit_flip(0..100) }
+    assert_raise(IndexError) { S("").bit_set(0..7) }
+    assert_raise(IndexError) { S("\x00").bit_set(..-1) }
+    assert_raise(IndexError) { S("\x00").bit_set(-1..2) }
+    assert_raise(IndexError) { S("\x00").bit_set(2**62, 1) }
+    assert_raise(IndexError) { S("\x00").bit_set(2**62..2**62 + 4) }
+    assert_raise(ArgumentError) { S("\x00").bit_set(0, -1) }
+    assert_raise(ArgumentError) { S("\x00").bit_set(0, 2**100) }
+    assert_raise(ArgumentError) { S("\x00").bit_set(0..2**100) }
+    assert_raise(ArgumentError) { S("\x00").bit_set(0..3, 4) }
+    # An explicit nil is an argument, not an omitted one.
+    assert_raise(TypeError) { S("\x00").bit_set(0, nil) }
+    assert_raise(ArgumentError) { S("\x00").bit_set(0..3, nil) }
+    assert_raise(ArgumentError) { S("\x00").bit_set(0..3, lsb_first: nil) }
+    assert_raise(FrozenError) { S("\x00").freeze.bit_set(0..3) }
+    # A zero-length write still requires a mutable receiver, but an
+    # out-of-range region is detected before the frozen check.
+    assert_raise(FrozenError) { S("\x00").freeze.bit_set(0, 0) }
+    assert_raise(FrozenError) { S("\x00").freeze.bit_clear(0...0) }
+    assert_raise(FrozenError) { S("\x00").freeze.bit_flip(8..) }
+    assert_raise(FrozenError) { S("\x00").freeze.bit_set(9, 0) }
+
+    # Copy-on-write: mutating must not affect a shared sibling.
+    shared = S("fooXbar").split(S("X")).last
+    shared.bit_set(0..7)
+    assert_equal(S("\xFFar").b, shared.b)
+  end
+
+  def test_bit_set_single_chilled_string_warning
+    return unless @cls == String
+    assert_bit_op_chilled_string_warning(:bit_set, 7000 * 8)
+  end
+
+  def test_bit_clear_single_chilled_string_warning
+    return unless @cls == String
+    assert_bit_op_chilled_string_warning(:bit_clear, 7000 * 8)
+  end
+
+  def test_bit_flip_single_chilled_string_warning
+    return unless @cls == String
+    assert_bit_op_chilled_string_warning(:bit_flip, 7000 * 8)
+  end
+
+  def test_bit_set_region_chilled_string_warning
+    return unless @cls == String
+    assert_bit_op_chilled_string_warning(:bit_set, 7000 * 8, 2)
+  end
+
+  def test_bit_clear_region_chilled_string_warning
+    return unless @cls == String
+    assert_bit_op_chilled_string_warning(:bit_clear, 7000 * 8, 2)
+  end
+
+  def test_bit_flip_region_chilled_string_warning
+    return unless @cls == String
+    assert_bit_op_chilled_string_warning(:bit_flip, 7000 * 8, 2)
+  end
+
+  def test_bit_set_range_chilled_string_warning
+    return unless @cls == String
+    assert_bit_op_chilled_string_warning(:bit_set, (7000 * 8)..(7100 * 8))
+  end
+
+  def test_bit_clear_range_chilled_string_warning
+    return unless @cls == String
+    assert_bit_op_chilled_string_warning(:bit_clear, (7000 * 8)..(7100 * 8))
+  end
+
+  def test_bit_flip_range_chilled_string_warning
+    return unless @cls == String
+    assert_bit_op_chilled_string_warning(:bit_flip, (7000 * 8)..(7100 * 8))
+  end
+
+  def test_setbyte_chilled_string_warning
+    return unless @cls == String
+    assert_bit_op_chilled_string_warning(:setbyte, 7000, 0)
+    assert_bit_op_chilled_string_warning(:setbyte, -7000, 0)
+  end
+
+  def test_concat_chilled_string_warning
+    return unless @cls == String
+
+    target = eval('"abcdefghij"')
+    EnvUtil.with_chilled_string_warning(proc {target.replace("\xff\xfe\xfd".b)}) do
+      target << target
+      assert_equal("\xff\xfe\xfd\xff\xfe\xfd".b, target)
+    end
+  end
+
+  def test_initialize_capacity_chilled_string_warning
+    return unless @cls == String
+
+    target = eval('"abcd"')
+    EnvUtil.with_chilled_string_warning(proc {target.force_encoding(Encoding::UTF_32BE)}) do
+      target.__send__(:initialize, capacity: 4096)
+      target << ("\0\0\0D" * 1024).force_encoding(Encoding::UTF_32BE)
+      assert_equal(Encoding::UTF_32BE, target.encoding)
+      assert_equal(4096, target.bytesize)
+    end
+  end
+
+  def test_append_as_bytes_chilled_string_warning
+    return unless @cls == String
+    # The argument grows inside the chilled string warning: the capacity
+    # reserved for the append must match what is actually copied.
+
+    target = eval('"abcdefghij"') # chilled string
+    value = "x" * 200
+    EnvUtil.with_chilled_string_warning(proc {value.replace("w" * 100_000)}) do
+      target.append_as_bytes(value, 0x41, value)
+      assert_equal("abcdefghij" + "w" * 100_000 + "A" + "w" * 100_000, target)
+    end
+  end
+
+  def assert_bit_op_chilled_string_warning(op, *args)
+    target = eval(<<~STR)       # chilled string
+    "#{("A"*63+"\n")*128}"      # 64*128 = 8192
+    STR
+    EnvUtil.with_chilled_string_warning(proc {target.clear; target << ("B" * 1024)}) do
+      assert_raise(IndexError) {target.__send__(op, *args)}
+    end
+  end
+
+  def test_modify_chilled_string_in_warning
+    target = eval('"abcdefghij"')
+    EnvUtil.with_chilled_string_warning(proc {target.replace("B" * 1_000)}) do
+      target[0, 2] = ""
+      assert_equal("B" * 998, target)
+    end
+  end
+
+  def test_bit_error_messages
+    # A message shows the offending Fixnum, as "index 5 out of string" does.
+    assert_raise_with_message(IndexError, "bit offset 8 out of string") { S("\x00").bit_set(8) }
+    assert_raise_with_message(IndexError, "bit offset -1 out of string") { S("\x00").bit_clear(-1) }
+    assert_raise_with_message(IndexError, "bit offset -1 out of string") { S("\x00").bit_get(-1) }
+    assert_raise_with_message(IndexError, "bit offset 9 out of string") { S("\x00").bit_set(9, 0) }
+    assert_raise_with_message(IndexError, "bit offset 4 with length 8 out of string") { S("\x00").bit_set(4, 8) }
+    assert_raise_with_message(IndexError, "bit offset 8 with length 1 out of string") { S("\x00").bit_flip(8, 1) }
+    assert_raise_with_message(IndexError, "bit range 4..11 out of string") { S("\x00").bit_set(4..11) }
+    assert_raise_with_message(IndexError, "bit range 9.. out of string") { S("\x00").bit_clear(9..) }
+    assert_raise_with_message(IndexError, "bit range ..-1 out of string") { S("\x00").bit_set(..-1) }
+    assert_raise_with_message(IndexError, "bit range -2..3 out of string") { S("\x00").bit_count(-2..3) }
+    assert_raise_with_message(IndexError, "bit range -1.. out of string") { S("\x00").bit_index(1, -1..) }
+    assert_raise_with_message(ArgumentError, "negative bit length -1") { S("\x00").bit_set(0, -1) }
+    assert_raise_with_message(ArgumentError, "negative bit length -1") { S("\x00").bit_count(0, -1) }
+    assert_raise_with_message(IndexError, "bit offset #{2**63} out of string") { S("\x00").bit_set(2**63) }
+
+    # bit_put uses the same messages.
+    assert_raise_with_message(IndexError, "bit offset 8 out of string") { S("\x00").bit_put(8, 1) }
+    assert_raise_with_message(IndexError, "bit offset -1 out of string") { S("\x00").bit_put(-1, 1) }
+    assert_raise_with_message(IndexError, "bit offset 9 out of string") { S("\x00").bit_put(9, 0, 0) }
+    assert_raise_with_message(IndexError, "bit offset 4 with length 8 out of string") { S("\x00").bit_put(4, 8, 0) }
+    assert_raise_with_message(IndexError, "bit offset 8 with length 1 out of string") { S("\x00").bit_put(8, 1, 0) }
+    assert_raise_with_message(IndexError, "bit range 4..11 out of string") { S("\x00").bit_put(4..11, 0) }
+    assert_raise_with_message(ArgumentError, "negative bit length -1") { S("\x00").bit_put(0, -1, 0) }
+
+    # A message does not expand a Bignum that is out of the uint64_t range, as that of Integer#chr.
+    assert_raise_with_message(IndexError, "bit offset out of string") { S("\x00").bit_flip(-(2**100)) }
+    assert_raise_with_message(ArgumentError, "bit offset out of representable range") { S("\x00").bit_get(2**100) }
+    assert_raise_with_message(ArgumentError, "negative bit length") { S("\x00").bit_set(0, -(2**100)) }
+    assert_raise_with_message(ArgumentError, "bit length out of representable range") { S("\x00").bit_set(0, 2**100) }
+    assert_raise_with_message(IndexError, "bit range out of string") { S("\x00").bit_set(..-(2**100)) }
+    assert_raise_with_message(ArgumentError, "bit range out of representable range") { S("\x00").bit_set(0..2**100) }
+    assert_raise_with_message(ArgumentError, "expected 0 or 1 as bit") { S("\x00").bit_index(2**100) }
+
+    # A message shows a Range only when each endpoint is nil or an Integer in the uint64_t range.
+    assert_raise_with_message(IndexError, "bit range 9..#{2**64 - 1} out of string") { S("\x00").bit_set(9..2**64 - 1) }
+    assert_raise_with_message(IndexError, "bit range out of string") { S("\x00").bit_set(-1..2**100) }
+    assert_raise_with_message(IndexError, "bit range out of string") { S("\x00").bit_set(-1..2**64) }
+    assert_raise_with_message(IndexError, "bit range out of string") { S("\x00").bit_count(-1..-(2**100)) }
+    assert_raise_with_message(IndexError, "bit range out of string") { S("\x00").bit_set(4.0..11) }
+    assert_raise_with_message(IndexError, "bit range out of string") { S("\x00").bit_put(4..Rational(2**100, 2**96), 0) }
+    assert_raise_with_message(IndexError, "bit range out of string") { S("\x00").bit_get(-1.0..3) }
+
+    # The bit argument of bit_index follows the message of lsb_first.
+    assert_raise_with_message(ArgumentError, "expected 0 or 1 as bit: 2") { S("\x00").bit_index(2) }
+    assert_raise_with_message(ArgumentError, "expected 0 or 1 as bit: -1") { S("\x00").bit_index(-1) }
+  end
+
+  def test_bit_count
+    assert_equal(0, S("").bit_count)
+    assert_equal(0, S("\x00").bit_count)
+    assert_equal(8, S("\xFF").bit_count)
+    assert_equal(8, S("\xAA\xF0").bit_count)
+    # A full-string popcount is bit-order independent; the keyword is
+    # validated but has no effect.
+    assert_equal(8, S("\xFF").bit_count(lsb_first: false))
+    assert_raise(ArgumentError) { S("\x00").bit_count(0) }
+    assert_raise(ArgumentError) { S("\x00").bit_count(lsb_first: nil) }
+  end
+
+  def test_bit_count_region
+    data = S("\xFF\x00\xF0")
+    assert_equal(8, data.bit_count(0, 8))
+    assert_equal(0, data.bit_count(8, 8))
+    assert_equal(0, data.bit_count(16, 4))
+    assert_equal(4, data.bit_count(20, 4))
+    assert_equal(4, data.bit_count(4, 8))
+    assert_equal(8, data.bit_count(0..7))
+    assert_equal(0, data.bit_count(8..15))
+    assert_equal(8, data.bit_count(0...8))
+    assert_equal(4, data.bit_count(16..))
+    assert_equal(8, data.bit_count(..7))
+    assert_equal(12, data.bit_count(nil..nil))
+    assert_equal(0, data.bit_count(0, 0))
+    assert_equal(0, data.bit_count(0...0))
+
+    # Reads clamp: only the part of the region that exists is counted.
+    assert_equal(4, data.bit_count(16, 100))
+    assert_equal(0, data.bit_count(24, 8))
+    assert_equal(0, data.bit_count(100, 8))
+    assert_equal(4, data.bit_count(16..100))
+    assert_equal(0, data.bit_count(100..200))
+    assert_equal(0, data.bit_count(2**62, 8))
+
+    # lsb_first: selects which physical bits a non-byte-aligned region means.
+    assert_equal(0, S("\xF0").bit_count(0, 4))
+    assert_equal(4, S("\xF0").bit_count(0, 4, lsb_first: false))
+    assert_equal(4, S("\xF0").bit_count(0..3, lsb_first: false))
+    assert_equal(4, S("\xF0").bit_count(4, 4))
+
+    assert_raise(IndexError) { S("\x00").bit_count(-1, 4) }
+    assert_raise(IndexError) { S("\x00").bit_count(-1..3) }
+    assert_raise(IndexError) { S("\x00").bit_count(..-1) }
+    assert_raise(ArgumentError) { S("\x00").bit_count(0, -1) }
+    assert_raise(ArgumentError) { S("\x00").bit_count(2**100, 1) }
+    assert_raise(ArgumentError) { S("\x00").bit_count(0, 2**100) }
+    assert_raise(ArgumentError) { S("\x00").bit_count(0..2**100) }
+    assert_raise(ArgumentError) { S("\x00").bit_count(0..3, 4) }
+    assert_raise_with_message(ArgumentError, "no bit length given") { S("\x00").bit_count(0) }
+    # An explicit nil is an argument, not an omitted one.
+    assert_raise(ArgumentError) { S("\x00").bit_count(nil) }
+    assert_raise(TypeError) { S("\x00").bit_count(nil, 3) }
+    assert_raise(TypeError) { S("\x00").bit_count(0, nil) }
+    assert_raise(ArgumentError) { S("\x00").bit_count(0..3, nil) }
+    assert_raise(ArgumentError) { S("\x00").bit_count(0, 4, lsb_first: nil) }
+  end
+
+  def test_bit_get_region
+    data = S("\xF0\xAA")
+    assert_equal(0, data.bit_get(0))
+    assert_equal(1, data.bit_get(4))
+    assert_equal(0xF0, data.bit_get(0, 8))
+    assert_equal(0xAA, data.bit_get(8, 8))
+    assert_equal(0x0, data.bit_get(0, 4))
+    assert_equal(0xF, data.bit_get(4, 4))
+    assert_equal(0xAF, data.bit_get(4, 8))
+    assert_equal(0xAAF0, data.bit_get(0, 16))
+    assert_equal(0xF0, data.bit_get(0..7))
+    assert_equal(0xAA, data.bit_get(8..))
+    assert_equal(0xAAF0, data.bit_get(nil..nil))
+
+    # MSB-first numbering: the first bit of the region is the MSB of the result.
+    hdr = S("\x12\x34\x81\x80")
+    assert_equal(0x1234, hdr.bit_get(0, 16, lsb_first: false))
+    assert_equal(0x3412, hdr.bit_get(0, 16))
+    assert_equal(0x234, hdr.bit_get(4, 12, lsb_first: false))
+    assert_equal(1, hdr.bit_get(16, 1, lsb_first: false))
+
+    # Wider than 64 bits.
+    wide = S("\x01" + "\x00" * 9 + "\x80")
+    assert_equal(1 | (1 << 87), wide.bit_get(0, 88))
+    assert_equal((1 << 80) | (1 << 7), wide.bit_get(0, 88, lsb_first: false))
+    ones = S("\xFF" * 16)
+    assert_equal((1 << 64) - 1, ones.bit_get(5, 64))
+    assert_equal((1 << 65) - 1, ones.bit_get(5, 65))
+
+    # Regions do not clamp: a region that does not fit reads as nil.
+    assert_nil(data.bit_get(8, 9))
+    assert_nil(data.bit_get(8..16))
+    assert_nil(data.bit_get(16, 1))
+    assert_nil(data.bit_get(17, 0))
+    assert_equal(0, data.bit_get(16, 0))
+    assert_equal(0, data.bit_get(5..2))
+    assert_equal(0, S("").bit_get(0, 0))
+    assert_nil(S("").bit_get(0, 1))
+
+    assert_raise(IndexError) { data.bit_get(-1, 4) }
+    assert_raise(ArgumentError) { data.bit_get(0, -1) }
+    assert_raise(ArgumentError) { data.bit_get(0..3, 4) }
+    assert_raise(ArgumentError) { data.bit_get(0, 4, 1) }
+    assert_raise(TypeError) { data.bit_get(0, nil) }
+    assert_raise(ArgumentError) { data.bit_get(0, 4, lsb_first: nil) }
+
+    # A negative Range endpoint does not count from the end.
+    assert_raise(IndexError) { data.bit_get(-1..3) }
+    assert_raise(IndexError) { data.bit_get(0..-1) }
+    assert_raise(IndexError) { data.bit_get(..-1) }
+
+    # A position or a length beyond 2**64 - 1 is not representable.  One
+    # within that limit is only beyond the end.
+    assert_raise(ArgumentError) { data.bit_get(2**64, 1) }
+    assert_raise(ArgumentError) { data.bit_get(0, 2**64) }
+    assert_raise(ArgumentError) { data.bit_get(2**64..) }
+    assert_raise(ArgumentError) { data.bit_get(0..2**64) }
+    assert_nil(data.bit_get(2**64 - 1, 1))
+    assert_nil(data.bit_get(0, 2**64 - 1))
+    assert_nil(data.bit_get(0..2**64 - 1))
+    assert_nil(data.bit_get(2**63, 0))
+
+    # A frozen receiver works, and the encoding has no effect.
+    assert_equal(0xAF, S("\xF0\xAA").freeze.bit_get(4, 8))
+    assert_equal(0xAF, S("\xF0\xAA").force_encoding(Encoding::UTF_16LE).bit_get(4, 8))
+    utf8 = S("\xE3\x81\x82").force_encoding(Encoding::UTF_8)
+    assert_equal(0x8281E3, utf8.bit_get(0, 24))
+    assert_equal(0xE38182, utf8.bit_get(0, 24, lsb_first: false))
+
+    fold = ->(str, off, len, order) do
+      expected = 0
+      len.times do |i|
+        bit = str.bit_get(off + i, lsb_first: order)
+        expected |= bit << (order ? i : len - 1 - i)
+      end
+      expected
+    end
+
+    # Agrees with the one-bit form at every offset and length.  The string
+    # is longer than 64 bits, so that both the word path and the buffer path
+    # see regions that are not byte-aligned.
+    s = S("\x5A\xC3\x3C\x01\x80\xFE\x7F\x96\x69\x0F\xF0\xA5")
+    [true, false].each do |order|
+      (0..96).each do |off|
+        (0..(96 - off)).each do |len|
+          assert_equal(fold.(s, off, len, order), s.bit_get(off, len, lsb_first: order), "off=#{off} len=#{len} lsb_first=#{order}")
+        end
+      end
+    end
+
+    # A region wider than 1024 bytes takes its buffer from the heap.
+    big = S("\x5A\xC3\x3C" * 400)
+    [true, false].each do |order|
+      assert_equal(fold.(big, 3, 9000, order), big.bit_get(3, 9000, lsb_first: order), "lsb_first=#{order}")
+    end
+  end
+
+  def test_bit_index
+    data = S("\xF0")
+    assert_equal(4, data.bit_index(1))
+    assert_equal(0, data.bit_index(0))
+    assert_nil(S("\x00").bit_index(1))
+    assert_nil(S("\xFF").bit_index(0))
+    assert_nil(S("").bit_index(1))
+    assert_equal(4, data.dup.freeze.bit_index(1))
+
+    # offset: the search begins there, the result stays absolute.
+    assert_equal(5, data.bit_index(1, 5))
+    assert_nil(data.bit_index(0, 4))
+    assert_nil(data.bit_index(1, 8))
+
+    # A window clamps to the end of self; an empty window is nil.
+    assert_equal(4, data.bit_index(1, 0..4))
+    assert_nil(data.bit_index(1, 0...4))
+    assert_equal(4, data.bit_index(1, 4..4))
+    assert_nil(data.bit_index(1, 4...4))
+    assert_nil(data.bit_index(1, 5..4))
+    assert_equal(7, data.bit_index(1, 7..100))
+    assert_nil(data.bit_index(1, 8..100))
+    assert_equal(4, data.bit_index(1, 0, 5))
+    assert_nil(data.bit_index(1, 0, 4))
+    assert_nil(data.bit_index(1, 4, 0))
+    assert_equal(7, data.bit_index(1, 7, 100))
+    assert_nil(data.bit_index(1, 8, 100))
+    assert_equal(1, S("\xFD\x03").bit_index(0, 1...10))
+    assert_nil(S("\xFD\x03").bit_index(0, 2...10))
+    assert_equal(10, S("\xFD\x03").bit_index(0, 2..))
+
+    # Bytes with no matching bit are skipped.
+    sparse = S("\x00" * 100 + "\x40" + "\x00" * 100)
+    assert_equal(806, sparse.bit_index(1))
+    assert_equal(806, sparse.bit_index(1, 806))
+    assert_nil(sparse.bit_index(1, 807))
+    assert_equal(801, sparse.bit_index(1, lsb_first: false))
+    dense = S("\xFF" * 100 + "\xBF" + "\xFF" * 100)
+    assert_equal(806, dense.bit_index(0))
+    assert_equal(801, dense.bit_index(0, lsb_first: false))
+
+    # lsb_first: false numbers the bits within each byte from the MSB.
+    assert_equal(0, data.bit_index(1, lsb_first: false))
+    assert_equal(4, data.bit_index(0, lsb_first: false))
+    assert_nil(data.bit_index(0, 0...4, lsb_first: false))
+    assert_equal(4, data.bit_index(0, 0..4, lsb_first: false))
+
+    # The encoding has no effect.
+    utf8 = S("\xE3\x81\x82").force_encoding(Encoding::UTF_8)
+    assert_equal(2, utf8.bit_index(0))
+    assert_equal(3, utf8.bit_index(0, lsb_first: false))
+    assert_equal(4, S("\xF0\xAA").force_encoding(Encoding::UTF_16LE).bit_index(1))
+
+    # A negative Range endpoint does not count from the end.
+    assert_raise(IndexError) { data.bit_index(1, -1..3) }
+    assert_raise(IndexError) { data.bit_index(1, 0..-1) }
+    assert_raise(IndexError) { data.bit_index(1, ..-1) }
+
+    # A position or a length beyond 2**64 - 1 is not representable.  One
+    # within that limit is only beyond the end, and a window clamps.
+    assert_raise(ArgumentError) { data.bit_index(1, 2**64) }
+    assert_raise(ArgumentError) { data.bit_index(1, 0, 2**64) }
+    assert_raise(ArgumentError) { data.bit_index(1, 2**64..) }
+    assert_raise(ArgumentError) { data.bit_index(1, 0..2**64) }
+    assert_nil(data.bit_index(1, 2**64 - 1))
+    assert_nil(data.bit_index(1, 2**63, 0))
+    assert_equal(4, data.bit_index(1, 0, 2**64 - 1))
+    assert_equal(4, data.bit_index(1, 0..2**64 - 1))
+
+    # Agrees with a scan of the one-bit form of bit_get at every window, for
+    # both bits and both orders.  The string has a byte of only 0 bits and a
+    # byte of only 1 bits, so that the search skips a byte for either bit.
+    s = S("\x5A\x00\xFF\x3C")
+    [true, false].each do |order|
+      [0, 1].each do |bit|
+        (0..32).each do |off|
+          scan = ->(len) { (off...(off + len)).find { |i| s.bit_get(i, lsb_first: order) == bit } }
+          msg = "bit=#{bit} off=#{off} lsb_first=#{order}"
+          assert_equal(scan.(32 - off), s.bit_index(bit, off, lsb_first: order), msg)
+          (0..(32 - off)).each do |len|
+            msg = "bit=#{bit} off=#{off} len=#{len} lsb_first=#{order}"
+            assert_equal(scan.(len), s.bit_index(bit, off, len, lsb_first: order), msg)
+            assert_equal(scan.(len), s.bit_index(bit, off...(off + len), lsb_first: order), msg)
+          end
+        end
+      end
+    end
+
+    # The search skips the words that hold no matching bit.  Compare it with
+    # a search of the unpacked bit string on windows that cross the word
+    # boundaries.
+    [
+      S("\x00" * 40), S("\xFF" * 40),
+      S("\x00" * 17 + "\x08" + "\x00" * 22), S("\xFF" * 23 + "\xEF" + "\xFF" * 16),
+      S("\x00" * 39 + "\x80"), S("\x01" + "\x00" * 39),
+    ].each do |s|
+      [true, false].each do |order|
+        unpacked = s.unpack1(order ? "b*" : "B*")
+        [0, 1].each do |bit|
+          (0..320).each do |off|
+            msg = "s=#{s.b.inspect} bit=#{bit} off=#{off} lsb_first=#{order}"
+            assert_equal(unpacked.index(bit.to_s, off), s.bit_index(bit, off, lsb_first: order), msg)
+            [1, 63, 64, 65, 129, 320 - off].each do |len|
+              next if off + len > 320
+              expected = unpacked[off, len].index(bit.to_s)
+              expected += off if expected
+              assert_equal(expected, s.bit_index(bit, off, len, lsb_first: order), "#{msg} len=#{len}")
+            end
+          end
+        end
+      end
+    end
+
+    assert_raise(ArgumentError) { data.bit_index(2) }
+    assert_raise(ArgumentError) { data.bit_index(-1) }
+    assert_raise(TypeError) { data.bit_index(nil) }
+    assert_raise(TypeError) { data.bit_index("1") }
+    # true and false are not bit values.
+    assert_raise(TypeError) { data.bit_index(true) }
+    assert_raise(TypeError) { data.bit_index(false) }
+    assert_raise(TypeError) { data.bit_index(true, 0, 4) }
+    assert_raise(IndexError) { data.bit_index(1, -1) }
+    assert_raise(ArgumentError) { data.bit_index(1, 0, -1) }
+    assert_raise(ArgumentError) { data.bit_index(1, 0..4, 1) }
+    assert_raise(ArgumentError) { data.bit_index }
+    assert_raise(ArgumentError) { data.bit_index(1, 0, 0, 0) }
+    assert_raise(ArgumentError) { data.bit_index(1, lsb_first: nil) }
+  end
+
+  def test_bit_region_argument_side_effect
+    # Coercing an argument (Integer#to_int, or a Range endpoint) may run user
+    # code that resizes the receiver.  The bounds check and the memory access
+    # must both see the post-coercion length, or a stale size lets the region
+    # method read or write out of bounds.
+    shrink = Class.new do
+      def initialize(str, value); @str, @value = str, value; end
+      def to_int; @str.replace("\xFF".b); @value; end
+    end
+
+    # Writes: the region no longer fits the shrunken string, so this must raise
+    # rather than write past the reallocated buffer.
+    s = S("\x00") * 8
+    assert_raise(IndexError) { s.bit_set(0, shrink.new(s, 64)) }
+    assert_equal("\xFF".b, s.b)
+
+    # A Range endpoint is coerced the same way; a beginless range keeps the
+    # custom object out of Range's begin <=> end construction check.
+    s = S("\x00") * 8
+    assert_raise(IndexError) { s.bit_set(..shrink.new(s, 63)) }
+    assert_equal("\xFF".b, s.b)
+
+    # Reads clamp to the post-coercion length instead of reading freed memory.
+    s = S("\xFF") * 8
+    assert_equal(8, s.bit_count(0, shrink.new(s, 64)))
+    assert_equal("\xFF".b, s.b)
+
+    # A bit_get region sees that it no longer fits and returns nil instead of
+    # reading past the end.
+    s = S("\xFF") * 8
+    assert_nil(s.bit_get(0, shrink.new(s, 64)))
+    assert_equal("\xFF".b, s.b)
+
+    # bit_put coerces the offset, the length and the value before it reads
+    # the length of the receiver.
+    s = S("\x00") * 8
+    assert_raise(IndexError) { s.bit_put(8, 8, shrink.new(s, 1)) }
+    assert_equal("\xFF".b, s.b)
+    s = S("\x00") * 8
+    assert_raise(IndexError) { s.bit_put(0, shrink.new(s, 64), 1) }
+    assert_equal("\xFF".b, s.b)
+    s = S("\x00") * 8
+    assert_raise(IndexError) { s.bit_put(..shrink.new(s, 63), 1) }
+    assert_equal("\xFF".b, s.b)
+
+    # bit_index searches the post-coercion string.
+    s = S("\x00") * 8
+    assert_nil(s.bit_index(0, shrink.new(s, 1)))
+    assert_equal("\xFF".b, s.b)
+    # The bit, the length and a Range endpoint are coerced before the search
+    # too, so the window clamps to the shrunken string.
+    s = S("\x00") * 8
+    assert_nil(s.bit_index(shrink.new(s, 0)))
+    assert_equal("\xFF".b, s.b)
+    s = S("\x00") * 8
+    assert_nil(s.bit_index(0, 0, shrink.new(s, 64)))
+    assert_equal("\xFF".b, s.b)
+    s = S("\x00") * 8
+    assert_nil(s.bit_index(0, ..shrink.new(s, 63)))
+    assert_equal("\xFF".b, s.b)
+  end
+
+  def test_bit_put
+    s = S("\x00")
+    assert_same(s, s.bit_put(1, 1))
+    assert_equal(S("\x02"), s)
+    s.bit_put(1, 0)
+    assert_equal(S("\x00"), s)
+    s.bit_put(1, 1, lsb_first: false)
+    assert_equal(S("\x40"), s)
+    s = S("\x00\x00")
+    s.bit_put(8, 1, lsb_first: false)
+    assert_equal(S("\x00\x80"), s)
+
+    # The one-bit form accepts only 0 and 1, and does not change self otherwise.
+    s = S("\x00")
+    assert_raise(RangeError) { s.bit_put(0, 2) }
+    assert_raise(RangeError) { s.bit_put(0, -1) }
+    assert_raise(RangeError) { s.bit_put(0, 0x80) }
+    assert_raise(RangeError) { s.bit_put(0, 2**100) }
+    assert_raise(TypeError) { s.bit_put(0, true) }
+    assert_raise(TypeError) { s.bit_put(0, nil) }
+    assert_equal(S("\x00"), s)
+
+    assert_raise(IndexError) { S("\x00").bit_put(8, 1) }
+    assert_raise(IndexError) { S("\x00").bit_put(-1, 1) }
+    assert_raise(IndexError) { S("").bit_put(0, 0) }
+    assert_raise(ArgumentError) { S("\x00").bit_put(2**100, 1) }
+    assert_raise(ArgumentError) { S("\x00").bit_put(0) }
+    assert_raise(ArgumentError) { S("\x00").bit_put(0, 1, 1, 1) }
+    assert_raise(ArgumentError) { S("\x00").bit_put(0, 1, lsb_first: nil) }
+    assert_raise(FrozenError) { S("\x00").freeze.bit_put(0, 1) }
+
+    shared = S("fooXbar").split(S("X")).last
+    shared.bit_put(0, 1)
+    assert_equal(S("car").b, shared.b)
+  end
+
+  def test_bit_put_region
+    data = S("\x00\x00")
+    assert_same(data, data.bit_put(4, 8, 0xAF))
+    assert_equal(S("\xF0\x0A"), data)
+    assert_equal(0xAF, data.bit_get(4, 8))
+    data = S("\x00\x00")
+    data.bit_put(4..11, 0xAF)
+    assert_equal(S("\xF0\x0A"), data)
+    data = S("\x00\x00")
+    data.bit_put(8.., 0xAA)
+    assert_equal(S("\x00\xAA"), data)
+    data.bit_put(...4, 0xF)
+    assert_equal(S("\x0F\xAA"), data)
+    data.bit_put(nil..nil, 0x1234)
+    assert_equal(S("\x34\x12"), data)
+
+    # The bits outside the region do not change.
+    data = S("\xFF\xFF")
+    data.bit_put(4, 8, 0)
+    assert_equal(S("\x0F\xF0"), data)
+    data = S("\xFF")
+    data.bit_put(3, 2, 0b01)
+    assert_equal(S("\xEF"), data)
+    data = S("\xFF")
+    data.bit_put(3, 2, 0b01, lsb_first: false)
+    assert_equal(S("\xEF"), data)
+
+    # MSB-first numbering: the first bit of the region takes the MSB of the value.
+    hdr = S("\x00\x00\x00\x00")
+    hdr.bit_put(0, 16, 0x1234, lsb_first: false)
+    assert_equal(S("\x12\x34\x00\x00"), hdr)
+    hdr.bit_put(16, 16, 0x8180, lsb_first: false)
+    assert_equal(S("\x12\x34\x81\x80"), hdr)
+    hdr.bit_put(4, 12, 0xABC, lsb_first: false)
+    assert_equal(S("\x1A\xBC\x81\x80"), hdr)
+    hdr.bit_put(0, 16, 0x3412)
+    assert_equal(S("\x12\x34\x81\x80"), hdr)
+
+    # Wider than 64 bits.
+    wide = S("\x00" * 11)
+    wide.bit_put(0, 88, 1 | (1 << 87))
+    assert_equal(S("\x01" + "\x00" * 9 + "\x80"), wide)
+    wide = S("\x00" * 11)
+    wide.bit_put(0, 88, (1 << 80) | (1 << 7), lsb_first: false)
+    assert_equal(S("\x01" + "\x00" * 9 + "\x80"), wide)
+    zeros = S("\x00" * 16)
+    zeros.bit_put(5, 64, (1 << 64) - 1)
+    assert_equal((1 << 64) - 1, zeros.bit_get(5, 64))
+    assert_equal(64, zeros.bit_count)
+    zeros = S("\x00" * 16)
+    zeros.bit_put(5, 65, (1 << 65) - 1)
+    assert_equal((1 << 65) - 1, zeros.bit_get(5, 65))
+    assert_equal(65, zeros.bit_count)
+
+    # The value must fit in the region: no truncation, and self is unchanged.
+    data = S("\x00\x00")
+    assert_raise(RangeError) { data.bit_put(0, 4, 0x10) }
+    assert_raise(RangeError) { data.bit_put(0, 4, 0x1F) }
+    assert_raise(RangeError) { data.bit_put(0, 8, 0x100) }
+    assert_raise(RangeError) { data.bit_put(4, 8, 0x100) }
+    assert_raise(RangeError) { data.bit_put(0, 16, 0x10000) }
+    assert_raise(RangeError) { data.bit_put(0.., 0x10000) }
+    assert_raise(RangeError) { data.bit_put(0, 16, 2**100) }
+    assert_raise(RangeError) { data.bit_put(0, 4, 0x10, lsb_first: false) }
+    assert_raise(RangeError) { data.bit_put(0, 4, -1) }
+    assert_raise(RangeError) { data.bit_put(0, 16, -1) }
+    assert_raise(RangeError) { data.bit_put(0, 16, -(2**100)) }
+    assert_equal(S("\x00\x00"), data)
+    assert_raise_with_message(RangeError, "31 out of 4-bit range") { data.bit_put(0, 4, 0x1F) }
+    assert_raise_with_message(RangeError, "-1 out of 4-bit range") { data.bit_put(0, 4, -1) }
+    # The message does not expand a Bignum, as that of Integer#chr.
+    assert_raise_with_message(RangeError, "bignum out of 16-bit range") { data.bit_put(0, 16, 2**100) }
+    assert_raise_with_message(RangeError, "bignum out of 16-bit range") { data.bit_put(0, 16, -(2**100)) }
+    wide = S("\x00" * 16)
+    assert_raise(RangeError) { wide.bit_put(5, 65, 1 << 65) }
+    assert_raise(RangeError) { wide.bit_put(0, 65, 1 << 72) }
+    assert_raise(RangeError) { wide.bit_put(0, 65, -1) }
+    assert_equal(S("\x00" * 16), wide)
+    data.bit_put(0, 4, 0xF)
+    data.bit_put(0, 16, 0xFFFF)
+    assert_equal(S("\xFF\xFF"), data)
+
+    # A masked value writes the low bits, or a negative value as two's complement.
+    data = S("\x00")
+    data.bit_put(0, 4, 0x1F & 0xF)
+    data.bit_put(4, 4, -2 & 0xF)
+    assert_equal(S("\xEF"), data)
+
+    # A Float value is converted with to_int, as the offset and the length
+    # are.  The fit check applies to the converted Integer.
+    data = S("\x00")
+    data.bit_put(0, 4, 3.7)
+    assert_equal(S("\x03"), data)
+    data.bit_put(0, 4, 15.9)
+    assert_equal(S("\x0F"), data)
+    assert_raise(RangeError) { data.bit_put(0, 4, 16.5) }
+    assert_raise(RangeError) { data.bit_put(0, 4, -1.5) }
+    assert_equal(S("\x0F"), data)
+
+    # An empty region accepts only 0 and writes nothing.
+    data = S("\xA5")
+    assert_same(data, data.bit_put(0, 0, 0))
+    data.bit_put(8, 0, 0)
+    data.bit_put(5..2, 0)
+    data.bit_put(8.., 0)
+    assert_equal(S("\xA5"), data)
+    assert_raise(RangeError) { data.bit_put(0, 0, 1) }
+    assert_raise(RangeError) { data.bit_put(0, 0, -1) }
+
+    # Regions do not clamp, and self is never extended.
+    assert_raise(IndexError) { S("\x00").bit_put(0, 9, 0) }
+    assert_raise(IndexError) { S("\x00").bit_put(8, 1, 0) }
+    assert_raise(IndexError) { S("\x00").bit_put(0..8, 0) }
+    assert_raise(IndexError) { S("\x00").bit_put(9, 0, 0) }
+    assert_raise(IndexError) { S("\x00").bit_put(9.., 0) }
+    assert_raise(IndexError) { S("").bit_put(0..7, 0) }
+    assert_raise(IndexError) { S("\x00").bit_put(-1, 4, 0) }
+    assert_raise(IndexError) { S("\x00").bit_put(-1..2, 0) }
+    # A position error is reported before a value error.
+    assert_raise(IndexError) { S("\x00").bit_put(4, 8, 0x1FF) }
+
+    assert_raise(ArgumentError) { S("\x00").bit_put(0, -1, 0) }
+    assert_raise(ArgumentError) { S("\x00").bit_put(0, 2**100, 0) }
+    assert_raise(ArgumentError) { S("\x00").bit_put(0..3, 4, 0) }
+    assert_raise(TypeError) { S("\x00").bit_put(0, nil, 0) }
+    assert_raise(TypeError) { S("\x00").bit_put(0, 4, nil) }
+    assert_raise(TypeError) { S("\x00").bit_put(0..3, nil) }
+    assert_raise(ArgumentError) { S("\x00").bit_put(0, 4, 0, lsb_first: nil) }
+    assert_raise(FrozenError) { S("\x00").freeze.bit_put(0..3, 0) }
+    assert_raise(FrozenError) { S("\x00").freeze.bit_put(0, 0, 0) }
+
+    # Copy-on-write: mutating must not affect a shared sibling.
+    shared = S("fooXbar").split(S("X")).last
+    shared.bit_put(0..7, 0xFF)
+    assert_equal(S("\xFFar").b, shared.b)
+
+    # Round trip with bit_get at every offset and length, and no change
+    # outside the region.
+    [true, false].each do |order|
+      [S("\x00\x00\x00"), S("\xFF\xFF\xFF"), S("\x5A\xC3\x3C")].each do |base|
+        (0..23).each do |off|
+          (0..(24 - off)).each do |len|
+            [0, (1 << len) - 1, 0xA5C33C & ((1 << len) - 1)].each do |value|
+              s = base.dup
+              s.bit_put(off, len, value, lsb_first: order)
+              msg = "base=#{base.b.inspect} value=#{value} off=#{off} len=#{len} lsb_first=#{order}"
+              assert_equal(value, s.bit_get(off, len, lsb_first: order), msg)
+              assert_equal(base.bit_get(0, off, lsb_first: order), s.bit_get(0, off, lsb_first: order), msg)
+              assert_equal(base.bit_get(off + len.., lsb_first: order), s.bit_get(off + len.., lsb_first: order), msg)
+            end
+          end
+        end
+      end
+    end
+
+    # The same round trip on a string longer than 64 bits, so that regions
+    # wider than 64 bits are not byte-aligned.
+    base = S("\x5A\xC3\x3C\x01\x80\xFE\x7F\x96\x69\x0F\xF0\xA5")
+    pattern = 0xA5C33C5A0FF096697F01FE80
+    [true, false].each do |order|
+      (0..96).each do |off|
+        (0..(96 - off)).each do |len|
+          [(1 << len) - 1, pattern & ((1 << len) - 1)].each do |value|
+            s = base.dup
+            s.bit_put(off, len, value, lsb_first: order)
+            msg = "value=#{value} off=#{off} len=#{len} lsb_first=#{order}"
+            assert_equal(value, s.bit_get(off, len, lsb_first: order), msg)
+            assert_equal(base.bit_get(0, off, lsb_first: order), s.bit_get(0, off, lsb_first: order), msg)
+            assert_equal(base.bit_get(off + len.., lsb_first: order), s.bit_get(off + len.., lsb_first: order), msg)
+          end
+        end
+      end
+    end
+
+    # A region wider than 1024 bytes takes the buffer of the value from the heap.
+    value = (3**5678) & ((1 << 9000) - 1)
+    [true, false].each do |order|
+      big = S("\x00" * 1200)
+      big.bit_put(3, 9000, value, lsb_first: order)
+      assert_equal(value, big.bit_get(3, 9000, lsb_first: order), "lsb_first=#{order}")
+      assert_equal(0, big.bit_get(0, 3, lsb_first: order), "lsb_first=#{order}")
+      assert_equal(0, big.bit_get(9003.., lsb_first: order), "lsb_first=#{order}")
+      assert_raise(RangeError) { big.bit_put(3, 9000, 1 << 9000, lsb_first: order) }
+      assert_equal(value, big.bit_get(3, 9000, lsb_first: order), "lsb_first=#{order}")
+    end
+  end
+
+  def test_bit_put_encoding
+    # The encoding has no effect, and a write clears the cached code range.
+    s = S("a").force_encoding(Encoding::UTF_8)
+    assert_predicate(s, :ascii_only?)
+    s.bit_put(7, 1)
+    assert_equal("\xE1".b, s.b)
+    assert_equal(Encoding::UTF_8, s.encoding)
+    assert_not_predicate(s, :ascii_only?)
+    assert_not_predicate(s, :valid_encoding?)
+    s.bit_put(0, 8, 0x62)
+    assert_equal("b".b, s.b)
+    assert_predicate(s, :ascii_only?)
+    assert_predicate(s, :valid_encoding?)
+
+    s = S("\x00\x00").force_encoding(Encoding::UTF_16LE)
+    s.bit_put(4, 8, 0xAF)
+    assert_equal("\xF0\x0A".b, s.b)
+    assert_equal(Encoding::UTF_16LE, s.encoding)
+  end
+
+  def test_bit_put_chilled_string_warning
+    return unless @cls == String
+    assert_bit_op_chilled_string_warning(:bit_put, 7000 * 8, 1)
+    assert_bit_op_chilled_string_warning(:bit_put, 7000 * 8, 2, 1)
+    assert_bit_op_chilled_string_warning(:bit_put, (7000 * 8)..(7100 * 8), 1)
+  end
+
+  def test_bitwise
+    s = S("\x00\xAA")
+    result = s.bitwise_not
+    assert_equal(S("\xFF\x55").b, result)
+    assert_not_same(s, result)
+    assert_equal(S("\x00\xAA"), s)
+    assert_equal(Encoding::BINARY, result.encoding)
+
+    assert_same(s, s.bitwise_not!)
+    assert_equal(S("\xFF\x55"), s)
+
+    assert_equal(S("\xC0").b, S("\xF0").bitwise_and(S("\xCC")))
+    assert_equal(S("\xFC").b, S("\xF0").bitwise_or(S("\x0C")))
+    assert_equal(S("\x3C").b, S("\xF0").bitwise_xor(S("\xCC")))
+    assert_equal(Encoding::BINARY, S("\xF0").force_encoding("UTF-8").bitwise_and(S("\xCC")).encoding)
+    assert_equal(Encoding::BINARY, S("\xF0").force_encoding("UTF-8").bitwise_or(S("\x0C")).encoding)
+    assert_equal(Encoding::BINARY, S("\xF0").force_encoding("UTF-8").bitwise_xor(S("\xCC")).encoding)
+
+    s = S("\xF0")
+    assert_same(s, s.bitwise_and!(S("\xCC")))
+    assert_equal(S("\xC0"), s)
+    assert_same(s, s.bitwise_or!(S("\x0C")))
+    assert_equal(S("\xCC"), s)
+    assert_same(s, s.bitwise_xor!(S("\xFF")))
+    assert_equal(S("\x33"), s)
+
+    other = Object.new
+    def other.to_str
+      "\xCC"
+    end
+    assert_equal(S("\xC0").b, S("\xF0").bitwise_and(other))
+
+    assert_raise(ArgumentError) { S("\x00").bitwise_and(S("\x00\x00")) }
+    assert_raise(TypeError) { S("\x00").bitwise_or(Object.new) }
+    assert_raise(FrozenError) { S("\x00").freeze.bitwise_not! }
+    assert_raise(FrozenError) { S("\x00").freeze.bitwise_xor!(S("\x00")) }
+
+    n = 4_194_304
+    all_assertions_foreach(%w[and or xor]) do |op|
+      other = "C" * n
+      target = eval("'#{'A' * n}'") # chilled string literal, size n
+      EnvUtil.with_chilled_string_warning(proc {other.clear}) do
+        assert_raise(ArgumentError) {target.__send__("bitwise_#{op}!", other)}
+      end
+    end
   end
 
   def test_each_codepoint
@@ -1128,6 +2231,46 @@ CODE
     end;
   end
 
+  def test_each_grapheme_cluster_break_memory_leak
+    assert_no_memory_leak([], "", "#{<<~"begin;"}\n#{<<~'end;'}", rss: true)
+    begin;
+      str = "hello world".encode(Encoding::UTF_32LE)
+
+      10_000.times do
+        str.each_grapheme_cluster { break }
+      end
+    end;
+  end
+
+  def test_grapheme_clusters_modified_in_match
+    {"grapheme_clusters.size" => "grapheme_clusters", "each_grapheme_cluster.size" => "Enumerator#size"}.each do |call, frame|
+      assert_separately([], "#{<<~"begin;"}\n#{<<~"end;"}")
+      begin;
+        cluster = "e" + "\u0301" * 2000 # many steps in one onig_match
+        main = Thread.current
+        t0 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+        n = 100
+        while true
+          s = cluster * n
+          done = false
+          th = Thread.new do
+            Thread.pass until (in_match = main.backtrace.any? { it.include?(#{frame.dump}) }) || done
+            s.replace("x") if in_match
+            in_match
+          end
+          result = s.#{call}
+          done = true
+          assert_equal(n, result)
+          break if th.value
+          if Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0 > 10
+            omit "no thread switch in #{call}"
+          end
+          n *= 2
+        end
+      end;
+    end
+  end
+
   def test_byteslice_grapheme_clusters
     string = "안녕"
     assert_equal(["안"], string.byteslice(0,4).grapheme_clusters)
@@ -1183,6 +2326,15 @@ CODE
   ensure
     $/ = save
     $VERBOSE = verbose
+  end
+
+  def test_each_line_modified_separator
+    sep = S("x" * 1_000_000)
+    assert_raise_with_message(RuntimeError, /string modified/) do
+      S("a#{sep}b#{sep}c").each_line(sep) do |x|
+        sep.clear
+      end
+    end
   end
 
   def test_each_line_chomp
@@ -1249,6 +2401,12 @@ CODE
     assert_equal s.object_id, s.lines {|x| res << x }.object_id
     assert_equal(S("hello\n"), res[0])
     assert_equal(S("world"),  res[1])
+
+    s = S("AB").force_encoding(Encoding::UTF_32LE)
+    sep = S("B").force_encoding(Encoding::UTF_32LE)
+
+    assert_equal([s], s.lines(sep))
+    assert_equal([s], s.lines(sep, chomp: true))
   end
 
   def test_empty?
@@ -1273,6 +2431,17 @@ CODE
     assert_operator(a, :eql?, a)
   end
 
+  def test_gsub_keep_in_lookbehind
+    assert_equal("axxx", S("aaaa").gsub(/(?<=\Ka)a/, "x"))
+    assert_equal("axxx", S("aaaa").gsub(/(?<=\Ka)a/) { "x" })
+    assert_equal("axxx", S("aaaa").gsub(/(?<=\Ka)a/, "a" => "x"))
+    assert_equal("aZZ", S("abc").gsub(/b|(?<=a\Kb)c/, "Z"))
+    assert_equal("abXc", S("abc").gsub(/(?<=a\Kb)/, "X"))
+    assert_equal(["ab", "c"], S("abc").split(/(?<=a\Kb)/))
+    assert_equal([""], S("abc").scan(/(?<=a\Kb)/))
+    assert_equal(2, S("aaaa").index(/(?<=\Ka)a/, 2))
+  end
+
   def test_gsub
     assert_equal(S("h*ll*"),     S("hello").gsub(/[aeiou]/, S('*')))
     assert_equal(S("h<e>ll<o>"), S("hello").gsub(/([aeiou])/, S('<\1>')))
@@ -1288,7 +2457,6 @@ CODE
   end
 
   def test_gsub_gc_compact_stress
-    omit "compaction doesn't work well on s390x" if RUBY_PLATFORM =~ /s390x/ # https://github.com/ruby/ruby/pull/5077
     EnvUtil.under_gc_compact_stress { assert_equal(S("h<e>ll<o>"), S("hello").gsub(/([aeiou])/, S('<\1>'))) }
   end
 
@@ -1336,7 +2504,6 @@ CODE
   end
 
   def test_gsub_bang_gc_compact_stress
-    omit "compaction doesn't work well on s390x" if RUBY_PLATFORM =~ /s390x/ # https://github.com/ruby/ruby/pull/5077
     EnvUtil.under_gc_compact_stress do
       a = S("hello")
       a.gsub!(/([aeiou])/, S('<\1>'))
@@ -1362,6 +2529,25 @@ CODE
     assert_equal('a[\&]c', S('abc').gsub(/b/, "b" => '[\&]'))
     assert_equal('aBcaBc', S('abcabc').gsub(/b/, Hash.new {|h, k| h[k] = k.upcase }))
     assert_equal('aBcDEf', S('abcdef').gsub(/de|b/, "b" => "B", "de" => "DE"))
+  end
+
+  def test_gsub_hash_with_redefined_eql
+    assert_separately([], <<~'RUBY')
+      class String
+        alias _orig_eq ==
+        def ==(other) = _orig_eq(other)
+        alias _orig_eql? eql?
+        def eql?(other)
+          ($keys ||= []) << self
+          _orig_eql?(other)
+        end
+      end
+      h = { Class.new(String).new("a") => "x" }
+      assert_equal("xbx", "aba".gsub(/a/, h))
+      20.times { Array.new(100) { "q" * 50 } }
+      GC.start
+      assert_equal(["a", "a"], $keys)
+    RUBY
   end
 
   def test_hash
@@ -1450,6 +2636,16 @@ CODE
     assert_equal("abcdX", S("abcd").insert(4, 'X'))
     assert_equal("abXcd", S("abcd").insert(-3, 'X'))
     assert_equal("abcdX", S("abcd").insert(-1, 'X'))
+    assert_equal("Xabcd", S("abcd").insert(-5, 'X'))
+    assert_equal("こんbarにちは", S("こんにちは").insert(2, 'bar'))
+
+    str = S("abcd")
+    assert_same(str, str.insert(2, 'X'))
+
+    assert_raise(IndexError) { S("abcd").insert(5, 'X') }
+    assert_raise(IndexError) { S("abcd").insert(-6, 'X') }
+    assert_raise(TypeError) { S("abcd").insert(2, 42) }
+    assert_raise(FrozenError) { S("abcd").freeze.insert(2, 'X') }
   end
 
   def test_intern
@@ -1469,6 +2665,9 @@ CODE
     assert_equal(S("hello      "), S("hello").ljust(11))
     assert_equal(S("ababababab"), S("").ljust(10, "ab"), Bug2463)
     assert_equal(S("abababababa"), S("").ljust(11, "ab"), Bug2463)
+    r = S("").force_encoding(Encoding::UTF_16BE).ljust(1000, "a")
+    assert_equal(Encoding::UTF_8, r.encoding)
+    assert_equal("a" * 1000, r.b)
   end
 
   def test_next
@@ -1639,6 +2838,19 @@ CODE
     assert_rindex(nil, S("こんにち"), S("こんにちは"))
     assert_rindex(nil, S("こ"), S("こんにちは"))
     assert_rindex(nil, S(""), S("こんにちは"))
+
+    assert_rindex(nil, S("A" * 1024), S("\u{3042}"))
+
+    # exact-size allocations, so a comparison past the last byte leaves them
+    assert_rindex(nil, S("A" * 1020 + "\u{3042}A"), S("\u{3042}\u{3044}"))
+    assert_rindex(nil, S("\u{3042}" + "A" * 1021), S("\u{3042}" * 1022))
+
+    WIDE_ENCODINGS.each do |enc|
+      pattern = "A".encode(enc)
+      stray = pattern.b[0]
+      assert_nil(S(stray).force_encoding(enc).rindex(pattern), enc.name)
+      assert_nil(S("B".encode(enc).b * 2 + stray).force_encoding(enc).rindex(pattern), enc.name)
+    end
   end
 
   def test_rjust
@@ -1646,6 +2858,9 @@ CODE
     assert_equal(S("      hello"), S("hello").rjust(11))
     assert_equal(S("ababababab"), S("").rjust(10, "ab"), Bug2463)
     assert_equal(S("abababababa"), S("").rjust(11, "ab"), Bug2463)
+    r = S("").force_encoding(Encoding::UTF_16BE).rjust(1000, "a")
+    assert_equal(Encoding::UTF_8, r.encoding)
+    assert_equal("a" * 1000, r.b)
   end
 
   def test_scan
@@ -1677,8 +2892,29 @@ CODE
     assert_equal(%w[1 2 3], S("a1 a2 a3").scan(/a\K./))
   end
 
+  def test_scan_timeout
+    re = Regexp.new('B{10}|(a|aa)+\\1Z', timeout: 0.01)
+    s = S("x" * 15 + "B" * 10 + "a" * 5000)
+    /(A)/ =~ "A" * 1000
+    assert_raise(Regexp::TimeoutError) { s.scan(re) }
+    assert_equal("B" * 10, $&)
+
+    s = S("x" * 15 + "B" * 20 + "a" * 5000)
+    assert_raise(Regexp::TimeoutError) { s.scan(re) }
+    assert_equal(MatchData, $~.class)
+    assert_equal("B" * 10, $&)
+
+    assert_raise(Regexp::TimeoutError) { s.gsub(re, "") }
+    assert_equal(MatchData, $~.class)
+    assert_equal("B" * 10, $&)
+
+    assert_raise(Regexp::TimeoutError) { s.gsub(re, "") }
+    assert_equal(true, S("abc").start_with?(/ab/))
+    assert_equal(MatchData, $~.class)
+    assert_equal("ab", $&)
+  end
+
   def test_scan_gc_compact_stress
-    omit "compaction doesn't work well on s390x" if RUBY_PLATFORM =~ /s390x/ # https://github.com/ruby/ruby/pull/5077
     EnvUtil.under_gc_compact_stress { assert_equal([["1a"], ["2b"], ["3c"]], S("1a2b3c").scan(/(\d.)/)) }
   end
 
@@ -1803,6 +3039,53 @@ CODE
     assert_raise(ArgumentError) { a.slice! }
   end
 
+  def test_slice_bang_string_modified
+    obj = Object.new
+    s = S("x" + "l" * 3999)
+    obj.define_singleton_method(:to_int) do
+      s.clear
+      0
+    end
+    assert_nil(s.slice!(/l+$/, obj))
+  end
+
+  def test_slice_bang_to_int_freezes_receiver
+    s = S("abc")
+    obj = Object.new
+    obj.define_singleton_method(:to_int) { s.freeze; 1 }
+    assert_raise(FrozenError) { s.slice!(obj) }
+    assert_equal(S("abc"), s)
+  end
+
+  def test_slice_bang_middle_updates_coderange
+    # Removing bytes after the start kept the receiver's old coderange, so an
+    # ASCII-only result was not eql?-consistent with its hash.
+    [["é"], [1], [1, 1], [1..], [/é/]].each do |args|
+      s = S("aé")
+      s.valid_encoding?
+      s.slice!(*args)
+      assert_equal(S("a"), s, args.inspect)
+      assert_predicate(s, :ascii_only?, args.inspect)
+      assert_equal("a".b.hash, s.hash, args.inspect)
+      assert_equal(1, {"a".b => 1}[s], args.inspect)
+    end
+
+    s = S("a\xFFb")
+    s.valid_encoding?
+    s.slice!(1)
+    assert_predicate(s, :valid_encoding?)
+
+    s = S("aaaaaa")
+    obj = Object.new
+    obj.define_singleton_method(:to_int) do
+      s.replace("abcあ")
+      2
+    end
+    s.slice!(/(aaaa)(aa)/, obj)
+    assert_equal("abc\xE3".b, s.b)
+    assert_not_predicate(s, :valid_encoding?)
+  end
+
   def test_split
     fs, $; = $;, nil
     assert_equal([S("a"), S("b"), S("c")], S(" a   b\t c ").split)
@@ -1883,9 +3166,24 @@ CODE
   def test_fs
     return unless @cls == String
 
-    assert_raise_with_message(TypeError, /\$;/) {
-      $; = []
-    }
+    begin
+      fs = $;
+      assert_deprecated_warning(/non-nil '\$;'/) {$; = "x"}
+      assert_raise_with_message(TypeError, /\$;/) {$; = []}
+    ensure
+      EnvUtil.suppress_warning {$; = fs}
+    end
+    name = "\u{5206 5217}"
+    assert_separately([], "#{<<~"do;"}\n#{<<~"end;"}")
+    do;
+      alias $#{name} $;
+      assert_deprecated_warning(/\\$#{name}/) { $#{name} = "" }
+      assert_raise_with_message(TypeError, /\\$#{name}/) { $#{name} = 1 }
+    end;
+  end
+
+  def test_fs_gc
+    return unless @cls == String
 
     assert_separately(%W[-W0], "#{<<~"begin;"}\n#{<<~'end;'}")
     bug = '[ruby-core:79582] $; must not be GCed'
@@ -1988,18 +3286,14 @@ CODE
   end
 
   def test_start_with_timeout_memory_leak
-    assert_no_memory_leak([], "#{<<~"begin;"}", "#{<<~'end;'}", "[Bug #20653]", rss: true)
+    assert_no_memory_leak([], "#{<<~"begin;"}", "#{<<~'end;'}", "[Bug #20653]", rss: true, samples: 2..100)
       regex = Regexp.new("^#{"(a*)" * 10_000}x$", timeout: 0.000001)
       str = "a" * 1_000_000 + "x"
-
-      code = proc do
+    begin;
+      10.times do
         str.start_with?(regex)
       rescue
       end
-
-      10.times(&code)
-    begin;
-      1_000.times(&code)
     end;
   end
 
@@ -2032,6 +3326,145 @@ CODE
     a = S("x")
     assert_nil(a.strip!)
     assert_equal(S("x") ,a)
+  end
+
+  def test_strip_with_selectors
+    assert_equal(S("abc"), S("---abc+++").strip("-+"))
+    assert_equal(S("abc"), S("+++abc---").strip("-+"))
+    assert_equal(S("abc"), S("+-+abc-+-").strip("-+"))
+    assert_equal(S(""), S("---+++").strip("-+"))
+    assert_equal(S("abc   "), S("---abc   ").strip("-"))
+    assert_equal(S("   abc"), S("   abc+++").strip("+"))
+
+    # Test with multibyte characters
+    assert_equal(S("abc"), S("あああabcいいい").strip("あい"))
+    assert_equal(S("abc"), S("いいいabcあああ").strip("あい"))
+
+    # Test with NUL characters
+    assert_equal(S("abc\0"), S("---abc\0--").strip("-"))
+    assert_equal(S("\0abc"), S("--\0abc---").strip("-"))
+
+    # Test without modification
+    assert_equal(S("abc"), S("abc").strip("-+"))
+    assert_equal(S("abc"), S("abc").strip(""))
+
+    # Test with range
+    assert_equal(S("abc"), S("012abc345").strip("0-9"))
+    assert_equal(S("abc"), S("012abc345").strip("^a-z"))
+
+    # Test with multiple selectors
+    assert_equal(S("4abc56"), S("01234abc56789").strip("0-9", "^4-6"))
+  end
+
+  def test_strip_bang_with_chars
+    a = S("---abc+++")
+    assert_equal(S("abc"), a.strip!("-+"))
+    assert_equal(S("abc"), a)
+
+    a = S("+++abc---")
+    assert_equal(S("abc"), a.strip!("-+"))
+    assert_equal(S("abc"), a)
+
+    a = S("abc")
+    assert_nil(a.strip!("-+"))
+    assert_equal(S("abc"), a)
+
+    # Test with multibyte characters
+    a = S("あああabcいいい")
+    assert_equal(S("abc"), a.strip!("あい"))
+    assert_equal(S("abc"), a)
+  end
+
+  def test_strip_bang_with_chars_updates_coderange
+    {strip!: "あabcい", lstrip!: "あabc", rstrip!: "abcい"}.each do |m, str|
+      a = S(str)
+      a.ascii_only?
+      a.__send__(m, "あい")
+      assert_equal(S("abc"), a, m)
+      assert_predicate(a, :ascii_only?, m)
+      assert_equal(S("abc").hash, a.hash, m)
+    end
+  end
+
+  def test_lstrip_with_selectors
+    assert_equal(S("abc+++"), S("---abc+++").lstrip("-"))
+    assert_equal(S("abc---"), S("+++abc---").lstrip("+"))
+    assert_equal(S("abc"), S("---abc").lstrip("-"))
+    assert_equal(S(""), S("---").lstrip("-"))
+
+    # Test with multibyte characters
+    assert_equal(S("abcいいい"), S("あああabcいいい").lstrip("あ"))
+
+    # Test with NUL characters
+    assert_equal(S("\0abc+++"), S("--\0abc+++").lstrip("-"))
+
+    # Test without modification
+    assert_equal(S("abc"), S("abc").lstrip("-"))
+
+    # Test with range
+    assert_equal(S("abc345"), S("012abc345").lstrip("0-9"))
+
+    # Test with multiple selectors
+    assert_equal(S("4abc56789"), S("01234abc56789").lstrip("0-9", "^4-6"))
+  end
+
+  def test_lstrip_bang_with_chars
+    a = S("---abc+++")
+    assert_equal(S("abc+++"), a.lstrip!("-"))
+    assert_equal(S("abc+++"), a)
+
+    a = S("abc")
+    assert_nil(a.lstrip!("-"))
+    assert_equal(S("abc"), a)
+  end
+
+  def test_rstrip_with_selectors
+    assert_equal(S("---abc"), S("---abc+++").rstrip("+"))
+    assert_equal(S("+++abc"), S("+++abc---").rstrip("-"))
+    assert_equal(S("abc"), S("abc+++").rstrip("+"))
+    assert_equal(S(""), S("+++").rstrip("+"))
+
+    # Test with multibyte characters
+    assert_equal(S("あああabc"), S("あああabcいいい").rstrip("い"))
+
+    # Test with NUL characters
+    assert_equal(S("---abc\0"), S("---abc\0++").rstrip("+"))
+
+    # Test without modification
+    assert_equal(S("abc"), S("abc").rstrip("-"))
+
+    # Test with range
+    assert_equal(S("012abc"), S("012abc345").rstrip("0-9"))
+
+    # Test with multiple selectors
+    assert_equal(S("01234abc56"), S("01234abc56789").rstrip("0-9", "^4-6"))
+  end
+
+  def test_rstrip_bang_with_chars
+    a = S("---abc+++")
+    assert_equal(S("---abc"), a.rstrip!("+"))
+    assert_equal(S("---abc"), a)
+
+    a = S("abc")
+    assert_nil(a.rstrip!("+"))
+    assert_equal(S("abc"), a)
+  end
+
+  def test_strip_selector_modifying_receiver
+    [:strip, :strip!, :lstrip, :lstrip!, :rstrip, :rstrip!].each do |m|
+      s = S("-" * 100 + "abc" + "-" * 100)
+      obj = Object.new
+      obj.define_singleton_method(:to_str) do
+        s.clear
+        "-"
+      end
+
+      if m.end_with?("!")
+        assert_nil(s.public_send(m, obj), "String##{m}")
+      else
+        assert_equal("", s.public_send(m, obj), "String##{m}")
+      end
+    end
   end
 
   def test_sub
@@ -2100,7 +3533,6 @@ CODE
   end
 
   def test_sub_gc_compact_stress
-    omit "compaction doesn't work well on s390x" if RUBY_PLATFORM =~ /s390x/ # https://github.com/ruby/ruby/pull/5077
     EnvUtil.under_gc_compact_stress do
       m = /&(?<foo>.*?);/.match(S("aaa &amp; yyy"))
       assert_equal("amp", m["foo"])
@@ -2166,6 +3598,11 @@ CODE
     s = S("\xff").b
     assert_not_predicate(s, :ascii_only?)
     assert_predicate(s.succ, :ascii_only?, bug)
+
+    s = S("\x7F").force_encoding("ISO-8859-1")
+    assert_predicate(s, :ascii_only?)
+    assert_not_predicate(s.succ, :ascii_only?)
+    assert_raise(Encoding::CompatibilityError) { s.succ + "\u00e9" }
   end
 
   def test_succ!
@@ -2368,6 +3805,147 @@ CODE
     assert_not_predicate(result, :ascii_only?, bug13950)
 
     assert_equal(S("XYC"), S("ABC").tr("A-AB", "XY"))
+
+    assert_equal(S("aああ"), S("abc").tr("^a", "あ"))
+    result = S("abc").tr("^a", "é")
+    assert_equal(S("aéé"), result)
+    assert_not_predicate(result, :ascii_only?)
+    result = S("abc").b.tr("^a".b, "\xB0".b)
+    assert_equal("a\xB0\xB0".b, result)
+    assert_not_predicate(result, :ascii_only?)
+  end
+
+  def test_tr_hash
+    assert_equal S(("A"*16 + "x" + "B"*3)), S(("A"*16  + "<" + "B"*3)).tr({"<"=>"x"})
+    assert_equal S(("x"+"A"*16 + "B"*3)), S(("<"+"A"*16 + "B"*3)).tr({"<"=>"x"})
+    assert_equal S(("."*15 + "<" * 17)), S(("."*15  + "x"*17)).tr({"x"=>"<"})
+
+    assert_equal(S("01@3456789abcdefgHij"), S("0123456789abcdefghij").tr("h" => "H", "2" => "@"))
+    assert_equal(S("UL" * 16 ), S("\u2028<" * 16).tr("\u2028" => "U", "<" => "L"))
+    assert_equal(S("U\u2029" * 16 ), S("\u2028\u2029" * 16).tr("\u2028" => "U"))
+
+    # Many keys
+    expected = S(("a".."z").to_a.join)
+    replacements = ("A".."Z").to_h { |k| [k, k.downcase] }
+    actual = S(("A".."Z").to_a.join.tr(replacements))
+    assert_equal(expected, actual)
+
+    cesu = "\xED\xA0\x80\xED\xB0\x80"
+    (8..40).each do |n|
+      expected = ("BB" * n + cesu).force_encoding("CESU-8")
+      assert_equal(expected, S(("A" * n + cesu).force_encoding("CESU-8")).tr("A" => "BB"))
+    end
+  end
+
+  def test_tr_hash_broken_pairs
+    # A broken key used to match inside valid characters, and a broken key or
+    # value produced a broken result cached as valid.
+    assert_raise(ArgumentError) { S("あい").tr("\x81" => "X") }
+    assert_raise(ArgumentError) { S("abc").tr("a" => "\xFF") }
+
+    eucjp = ->(s) { s.b.force_encoding("EUC-JP") }
+    assert_raise(ArgumentError) { S(eucjp["a\xA4\xA2"]).tr(eucjp["\xA2"] => eucjp["X"]) }
+    assert_raise(ArgumentError) { S(eucjp["abc"]).tr(eucjp["a"] => eucjp["\xA4"]) }
+
+    utf16 = "aAb".encode("UTF-16LE")
+    assert_raise(ArgumentError) { S(utf16).tr("\x41".b.force_encoding("UTF-16LE") => "X".encode("UTF-16LE")) }
+
+    str = S("abc")
+    assert_raise(ArgumentError) { str.tr!("a" => "\xFF") }
+    assert_equal(S("abc"), str)
+  end
+
+  def test_tr_hash_modify
+    replacements = {}
+    obj = Object.new
+    obj.define_singleton_method(:to_str) do
+      replacements.clear
+      "a"
+    end
+    replacements[obj] = "x"
+    ("b".."z").each { |c| replacements[c] = (c.ord + 1).chr }
+    assert_equal(S("xb"), S("ab").tr(replacements))
+  end
+
+  def test_tr_hash_modify_receiver
+    str = S("abc" * 1000)
+    other = "\x8F\xA1\xA1".force_encoding("EUC-JP") * 1000
+    key = Object.new
+    key.define_singleton_method(:to_str) do
+      str.replace(other)
+      "\xA4\xA2".force_encoding("EUC-JP")
+    end
+    assert_nil(str.tr!({key => "X"}))
+    assert_equal(other, str)
+  end
+
+  def test_tr_modify_receiver
+    str = S("a" * 10)
+    src = Object.new
+    src.define_singleton_method(:to_str) do
+      str.replace("\u{1F600}")
+      "\u009f"
+    end
+    assert_nil(str.tr!(src, "X"))
+    assert_equal("\u{1F600}", str)
+  end
+
+  def test_tr_hash_non_ascii_replacement_clears_7bit
+    # Non-UTF-8 encodings kept an ASCII-only receiver's cached coderange after
+    # a non-ASCII replacement, so the result could be concatenated with UTF-8.
+    %w[EUC-JP Shift_JIS Windows-31J GBK].each do |enc|
+      a = "あ".encode(enc)
+      result = S("abc".encode(enc)).tr("a" => a)
+      assert_equal(a + "bc".encode(enc), result)
+      assert_not_predicate(result, :ascii_only?, enc)
+      assert_raise(Encoding::CompatibilityError, enc) { result + "é" }
+
+      str = S("abc".encode(enc))
+      str.tr!("a" => a)
+      assert_not_predicate(str, :ascii_only?, enc)
+    end
+  end
+
+  def test_tr_hash_ascii_result_updates_coderange
+    # Replacing/deleting non-ASCII kept a stale VALID coderange, breaking Hash.
+    s = S("caf\u00e9").tr("\u00e9" => "e")
+    assert_equal(S("cafe"), s)
+    assert_predicate(s, :ascii_only?)
+    assert_equal("cafe".hash, s.hash)
+    assert_equal(1, {"cafe" => 1}[s])
+
+    s_bang = S("caf\u00e9")
+    s_bang.tr!("\u00e9" => "e")
+    assert_predicate(s_bang, :ascii_only?)
+    assert_equal(1, {"cafe" => 1}[s_bang])
+
+    s_simd = S("\u2028<" * 16).tr("\u2028" => "U", "<" => "L")
+    assert_equal(S("UL" * 16), s_simd)
+    assert_predicate(s_simd, :ascii_only?)
+    assert_equal(("UL" * 16).hash, s_simd.hash)
+
+    s_empty = S("\u00e9").tr("\u00e9" => "")
+    assert_equal(S(""), s_empty)
+    assert_predicate(s_empty, :ascii_only?)
+
+    s_u16_empty = S("a").tr("a" => "".encode("UTF-16BE"))
+    assert_equal(S(""), s_u16_empty)
+    assert_predicate(s_u16_empty, :ascii_only?)
+
+    %w[EUC-JP Shift_JIS].each do |enc|
+      key = "\u3042".encode(enc)
+      result = S(key).tr(key => "a".encode(enc))
+      assert_predicate(result, :ascii_only?, enc)
+    end
+  end
+
+  def test_tr_hash_no_match_memory_leak
+    assert_no_memory_leak([], "#{<<~"begin;"}", "#{<<~'end;'}", rss: true, samples: 2..100)
+    begin;
+      str = ("a" * 10_000).encode("UTF-16LE")
+      replacements = {"b".encode("UTF-16LE") => "c".encode("UTF-16LE")}
+      1_000.times { str.tr!(replacements) }
+    end;
   end
 
   def test_tr!
@@ -2473,7 +4051,7 @@ CODE
   end
 
   def test_upcase
-    assert_equal(S("HELLO"), S("hello").upcase)
+    assert_equal(S("HELLO"), S("helLO").upcase)
     assert_equal(S("HELLO"), S("hello").upcase)
     assert_equal(S("HELLO"), S("HELLO").upcase)
     assert_equal(S("ABC HELLO 123"), S("abc HELLO 123").upcase)
@@ -2627,8 +4205,17 @@ CODE
   def test_match_method
     assert_equal("bar", S("foobarbaz").match(/bar/).to_s)
 
-    o = Regexp.new('foo')
-    def o.match(x, y, z); x + y + z; end
+    require "rbconfig/sizeof"
+    pos = (2 ** (RbConfig::SIZEOF["rb_len_t"] * 8 - 1) - 1) / 4 + 1
+    s = S("abcd".encode(Encoding::UTF_32LE))
+    re = Regexp.new("c".encode(Encoding::UTF_32LE))
+    assert_nil(s.match(re, pos))
+    assert_nil(s.match(re, pos * 2))
+    assert_equal(false, s.match?(re, pos))
+
+    o = Class.new(Regexp) {
+      def match(x, y, z) = x + y + z
+    }.new('foo')
     assert_equal("foobarbaz", S("foo").match(o, "bar", "baz"))
     x = nil
     S("foo").match(o, "bar", "baz") {|y| x = y }
@@ -2733,6 +4320,10 @@ CODE
     assert_equal(["", "", "foo"], S("foo").partition(/^=*/))
 
     assert_equal([S("ab"), S("c"), S("dbce")], S("abcdbce").partition(/b\Kc/))
+
+    s = S("A").force_encoding(Encoding::UTF_16LE)
+    sep = S("A\x00").force_encoding(s.encoding)
+    assert_equal([s, "", ""], s.partition(sep))
   end
 
   def test_rpartition
@@ -2759,16 +4350,38 @@ CODE
     assert_equal("hello", hello, bug)
 
     assert_equal([S("abcdb"), S("c"), S("e")], S("abcdbce").rpartition(/b\Kc/))
+
+    s = S("A").force_encoding(Encoding::UTF_16LE)
+    sep = S("A\x00").force_encoding(s.encoding)
+    assert_equal(["", "", s], s.rpartition(sep))
   end
 
-  def test_fs_setter
+  def test_rpartition_string_modified
+    str = S("héllo" * 1000)
+    replacement = S("hé")
+    obj = Object.new
+    obj.define_singleton_method(:to_str) do
+      str.replace(replacement)
+      "-"
+    end
+    assert_equal([S(""), S(""), replacement], str.rpartition(obj))
+  end
+
+  def test_rs
     return unless @cls == String
 
-    assert_raise(TypeError) { $/ = 1 }
+    begin
+      rs = $/
+      assert_deprecated_warning(/non-nil '\$\/'/) { $/ = "" }
+      assert_raise(TypeError) { $/ = 1 }
+    ensure
+      EnvUtil.suppress_warning { $/ = rs }
+    end
     name = "\u{5206 884c}"
     assert_separately([], "#{<<~"do;"}\n#{<<~"end;"}")
     do;
       alias $#{name} $/
+      assert_deprecated_warning(/\\$#{name}/) { $#{name} = "" }
       assert_raise_with_message(TypeError, /\\$#{name}/) { $#{name} = 1 }
     end;
   end
@@ -3323,6 +4936,58 @@ CODE
     assert_equal(false, ("\u3042"*10).byteslice(0, 20).valid_encoding?, bug7954)
   end
 
+  def test_shared_middle_string_terminator
+    ten = "0123456789"
+    hundred = ten * 10
+    str = "#{hundred}\0#{hundred}".freeze
+
+    require 'objspace'
+
+    substr = str.byteslice(0, hundred.bytesize)
+    assert_equal hundred, substr
+    assert_include ObjectSpace.dump(substr), ' "shared":true,'
+
+    # Larger terminator
+    substr.force_encoding(Encoding::UTF_16BE)
+    assert_equal hundred.dup.force_encoding(Encoding::UTF_16BE), substr
+    refute_includes ObjectSpace.dump(substr), ' "shared":true,'
+
+    substr = str.byteslice(0, hundred.bytesize + 1)
+    assert_equal hundred + "\0", substr
+    refute_includes ObjectSpace.dump(substr), ' "shared":true,'
+  end
+
+  # [Bug #22528]
+  def test_append_wide_to_empty_string
+    %w[UTF-16LE UTF-16BE UTF-32LE UTF-32BE].each do |enc|
+      s = ("a" * 1000).encode(enc)
+      assert_equal(s, String.new(capacity: s.bytesize, encoding: "UTF-8") << s)
+      a = "".force_encoding("US-ASCII")
+      assert_equal(s, eval(%{# coding: us-ascii\n"\#{a}\#{s}"}))
+    end
+  end
+
+  def test_substring_embed
+    str = "a" * 448
+
+    require 'objspace'
+
+    # 128 and 320 sit either side of STR_COPY_MAX_EMBED_SIZE in string.c, which
+    # the copy has to fit in along with the header and the terminator
+    substr = str.byteslice(320, 128)
+    assert_equal "a" * 128, substr
+    assert_include ObjectSpace.dump(substr), ' "embedded":true,'
+
+    substr = str.byteslice(128, 320)
+    assert_equal "a" * 320, substr
+    assert_include ObjectSpace.dump(substr), ' "shared":true,'
+
+    # A frozen source is a shared root itself, so the same substring is shared
+    substr = str.freeze.byteslice(320, 128)
+    assert_equal "a" * 128, substr
+    assert_include ObjectSpace.dump(substr), ' "shared":true,'
+  end
+
   def test_unknown_string_option
     str = nil
     assert_nothing_raised(SyntaxError) do
@@ -3388,7 +5053,7 @@ CODE
     require 'objspace'
 
     str = "test_uplus_minus_str".freeze
-    assert_includes ObjectSpace.dump(str), '"fstring":true'
+    assert_include ObjectSpace.dump(str), '"fstring":true'
 
     assert_predicate(str, :frozen?)
     assert_not_predicate(+str, :frozen?)
@@ -3443,11 +5108,46 @@ CODE
 
   def test_uminus_no_embed_gc
     pad = "a"*2048
-    ("aa".."zz").each do |c|
-      fstr = -(c + pad).freeze
-      File.open(IO::NULL, "w").write(fstr)
+    File.open(IO::NULL, "w") do |dev_null|
+      ("aa".."zz").each do |c|
+        fstr = -(c + pad).freeze
+        dev_null.write(fstr)
+      end
     end
     GC.start
+  end
+
+  def test_uminus_during_iteration
+    return unless @cls == String
+
+    assert_separately([], <<~'RUBY')
+      sub = Class.new(String)
+      i = 0
+      %i[each_char each_codepoint each_grapheme_cluster].product(%i[subclass ivar shared]) do |meth, kind|
+        ch = (0x3041 + (i += 1)).chr(Encoding::UTF_8)
+        body = ch * 100_000
+        case kind
+        when :subclass then body.dup.dedup; s = sub.new("") << body
+        when :ivar then body.dup.dedup; s = "".dup << body; s.instance_variable_set(:@a, 1)
+        when :shared then s = ("x" + body)[1..]
+        end
+        s.freeze
+        expected = meth == :each_codepoint ? ch.ord : ch
+        n = 0
+        junk = nil
+        s.__send__(meth) do |c|
+          if n == 0
+            s.dedup
+            GC.start
+            junk = Array.new(10) { "x" * body.bytesize }
+          end
+          break unless c == expected
+          n += 1
+        end
+        assert_equal(100_000, n, "#{meth} #{kind}")
+        assert_equal(10, junk.size)
+      end
+    RUBY
   end
 
   def test_ord
@@ -3527,6 +5227,16 @@ CODE
     assert !1000.times.any? {s.byteindex("", 100_000_000)}
   end
 
+  def test_byteindex_modify_source
+    s = S("héllo" * 1000)
+    obj = Object.new
+    obj.define_singleton_method(:to_int) do
+      s.replace("é" * 50)
+      4500
+    end
+    assert_nil(s.byteindex("l", obj))
+  end
+
   def test_byterindex
     assert_byterindex(3, S("hello"), ?l)
     assert_byterindex(6, S("ell, hello"), S("ell"))
@@ -3579,6 +5289,16 @@ CODE
     assert_byterindex(nil, S("こんにち"), S("こんにちは"))
     assert_byterindex(nil, S("こ"), S("こんにちは"))
     assert_byterindex(nil, S(""), S("こんにちは"))
+  end
+
+  def test_byterindex_modify_source
+    s = S("héllo" * 1000)
+    obj = Object.new
+    obj.define_singleton_method(:to_int) do
+      s.replace("é" * 50)
+      4500
+    end
+    assert_nil(s.byterindex("l", obj))
   end
 
   def test_bytesplice
@@ -3773,12 +5493,11 @@ CODE
         def fallback.[](_str) = raise MyError
       RUBY
     }.each do |type, code|
-      assert_no_memory_leak([], '', <<~RUBY, "fallback type is #{type}", rss: true)
+      assert_no_memory_leak([], <<~PREPARE, <<~RUBY, "fallback type is #{type}", rss: true, samples: 2..100)
         class MyError < StandardError; end
-
         #{code}
-
-        100_000.times do |i|
+      PREPARE
+        1000.times do |i|
           "\\ufffd".encode(Encoding::US_ASCII, fallback:)
         rescue MyError
         end
@@ -3803,12 +5522,11 @@ CODE
         def fallback.[](_str) = "\\uffee"
       RUBY
     }.each do |type, code|
-      assert_no_memory_leak([], '', <<~RUBY, "fallback type is #{type}", rss: true)
+      assert_no_memory_leak([], <<~PREPARE, <<~RUBY, "fallback type is #{type}", rss: true, samples: 2..100)
         class MyError < StandardError; end
-
         #{code}
-
-        100_000.times do |i|
+      PREPARE
+        1000.times do |i|
           "\\ufffd".encode(Encoding::US_ASCII, fallback:)
         rescue ArgumentError
         end
@@ -3833,16 +5551,140 @@ CODE
         def fallback.[](_str) = Object.new
       RUBY
     }.each do |type, code|
-      assert_no_memory_leak([], '', <<~RUBY, "fallback type is #{type}", rss: true)
+      assert_no_memory_leak([], <<~PREPARE, <<~RUBY, "fallback type is #{type}", rss: true, samples: 2..100)
         class MyError < StandardError; end
-
         #{code}
-
-        100_000.times do |i|
+      PREPARE
+        1000.times do |i|
           "\\ufffd".encode(Encoding::US_ASCII, fallback:)
         rescue TypeError
         end
       RUBY
+    end
+  end
+
+  def test_bytesplice_self_with_different_length
+    bug22710 = '[Bug #22710]'
+    [
+      ["lohello", "hello", 0, 0, 3, 2],
+      ["hellohe", "hello", 5, 0, 0, 2],
+      ["hhellello", "hello", 1, 0, 0, 4],
+      ["hhellllo", "hello", 1, 1, 0, 4],
+      ["hellohello", "hello", 0, 0, 0, 5],
+      ["ho", "hello", 0, 4, 0, 1],
+      ["oo", "hello", 0, 4, 4, 1],
+      ["ちはこんにちは", "こんにちは", 0, 0, 9, 6],
+    ].each do |expected, str, beg, len, vbeg, vlen|
+      s = S(str)
+      assert_equal(expected, s.bytesplice(beg, len, s, vbeg, vlen), bug22710)
+      s = S(str)
+      assert_equal(expected,
+                   s.bytesplice(beg...beg + len, s, vbeg...vbeg + vlen),
+                   bug22710)
+    end
+  end
+
+  def test_bytesplice_coderange_of_partial_source
+    bug22711 = '[Bug #22711]'
+    [
+      [0, 1, "a\u00e9", 0, 1, "abc", true],
+      [0, 0, "a\u00e9", 1, 2, "\u00e9abc", false],
+      [3, 0, "\u00e9a", 2, 1, "abca", true],
+      [0, 1, "a\xff", 0, 1, "abc", true],
+    ].each do |beg, len, val, vbeg, vlen, expected, ascii_only|
+      [
+        [beg, len, val, vbeg, vlen],
+        [beg...beg + len, val, vbeg...vbeg + vlen],
+      ].each do |args|
+        s = S("abc")
+        s.ascii_only?
+        val.valid_encoding?
+        s.bytesplice(*args)
+        assert_equal(expected, s, bug22711)
+        assert_equal(ascii_only, s.ascii_only?, bug22711)
+        assert_predicate(s, :valid_encoding?, bug22711)
+        assert_equal(expected.hash, s.hash, bug22711)
+      end
+    end
+  end
+
+  def test_bytesplice_broken_source_forming_valid_character
+    bug22711 = '[Bug #22711]'
+    s = S("aa").force_encoding(Encoding::Shift_JIS)
+    s.ascii_only?
+    val = "\x82".force_encoding(Encoding::Shift_JIS)
+    val.valid_encoding?
+    s.bytesplice(0, 0, val, 0, 1)
+    assert_predicate(s, :valid_encoding?, bug22711)
+  end
+
+  def test_aset_regexp_broken_source_forming_valid_character
+    bug22711 = '[Bug #22711]'
+    s = S("aa").force_encoding(Encoding::Shift_JIS)
+    s.ascii_only?
+    val = "\x82".force_encoding(Encoding::Shift_JIS)
+    val.valid_encoding?
+    s[/(?=a)/] = val
+    assert_predicate(s, :valid_encoding?, bug22711)
+  end
+
+  def test_insert_empty_ascii_incompatible_string
+    bug22713 = '[Bug #22713]'
+    e = String.new("", encoding: Encoding::UTF_16LE)
+    {
+      "a" => [
+        ->(s) { s[1, 1] = e },
+        ->(s) { s[1..1] = e },
+        ->(s) { s[/@/] = e },
+        ->(s) { s["@"] = e },
+        ->(s) { s.bytesplice(1, 1, e) },
+        ->(s) { s.bytesplice(1, 1, e, 0, 0) },
+      ],
+      "a@" => [
+        ->(s) { s[1, 0] = e },
+        ->(s) { s[0, 0] = e },
+        ->(s) { s.insert(1, e) },
+        ->(s) { s.bytesplice(1, 0, e) },
+      ],
+    }.each do |expected, procs|
+      procs.each do |pr|
+        s = S("a@")
+        s.ascii_only?
+        pr.call(s)
+        assert_equal(expected, s, bug22713)
+        assert_predicate(s, :ascii_only?, bug22713)
+        assert_equal(expected.hash, s.hash, bug22713)
+      end
+    end
+  end
+
+  def test_empty_ascii_incompatible_string_is_not_ascii_only
+    bug22722 = '[Bug #22722]'
+    [Encoding::UTF_16LE, Encoding::UTF_16BE].each do |enc|
+      %i[length size chars codepoints grapheme_clusters].each do |m|
+        s = String.new("", encoding: enc)
+        s.__send__(m)
+        assert_not_predicate(s, :ascii_only?, "#{bug22722} #{enc} #{m}")
+      end
+
+      {
+        "read(0)" => ->(f, s) { f.read(0, s) },
+        "read at EOF" => ->(f, s) { f.seek(0, :END); f.read(1, s) },
+        "readpartial at EOF" => ->(f, s) {
+          f.seek(0, :END)
+          assert_raise(EOFError) { f.readpartial(1, s) }
+        },
+        "sysread at EOF" => ->(f, s) {
+          f.sysseek(0, :END)
+          assert_raise(EOFError) { f.sysread(1, s) }
+        },
+      }.each do |name, pr|
+        s = "ab".encode(enc)
+        File.open(__FILE__) {|f| pr.call(f, s)}
+        assert_equal("", s.b)
+        assert_equal(enc, s.encoding)
+        assert_not_predicate(s, :ascii_only?, "#{bug22722} #{enc} #{name}")
+      end
     end
   end
 
@@ -3892,11 +5734,102 @@ CODE
   def assert_byterindex(expected, string, match, *rest)
     assert_index_like(:byterindex, expected, string, match, *rest)
   end
+
+  def assert_undump(str, *rest)
+    assert_equal(str, str.dump.undump, *rest)
+  end
 end
 
 class TestString2 < TestString
   def initialize(*args)
     super
     @cls = S2
+  end
+
+  def assert_capacity(capa, str, msg)
+    assert_equal capa, Bug::String.capacity(str), msg
+  end
+
+  def test_capacity_inflation
+    omit "this test is very GC specific" unless GC.config[:implementation] == 'default'
+
+    orig = ("\u{30AF}" * 5)
+    all_assertions_foreach(nil, Encoding::UTF_8, *WIDE_ENCODINGS) do |enc|
+      assert_capacity(1024, S2.new(orig.encode(enc), encoding: "UTF-8", capacity: 1024), enc.name)
+    end
+  end
+
+  def test_capacity_no_inflation
+    omit "this test is very GC specific" unless GC.config[:implementation] == 'default'
+
+    orig = "hello"
+    all_assertions_foreach(nil, Encoding::UTF_8, *WIDE_ENCODINGS) do |enc|
+      assert_capacity(1024, S2.new(orig, encoding: enc, capacity: 1024), enc.name)
+    end
+  end
+
+  def test_capacity_no_overflow_on_append
+    orig = ("\u{30AF}" * 5)
+    all_assertions_foreach(nil, *WIDE_ENCODINGS) do |enc|
+      encoded = orig.encode(enc)
+      size = encoded.bytesize
+
+      s = S2.new(encoded, encoding: "UTF-8", capacity: 200)
+      s << "x" * 191
+      assert_equal(size + 191, s.bytesize, enc.name)
+
+      s = S2.new(encoded, encoding: "UTF-8", capacity: 207)
+      s << "y" * 207
+      assert_equal(size + 207, s.bytesize, enc.name)
+    end
+  end
+
+  def test_singleton_new
+    assert_raise TypeError do
+      @cls.new.singleton_class.new
+    end
+  end
+
+  def test_wide_encoding_terminator_without_capacity
+    all_assertions_foreach(nil, *WIDE_ENCODINGS) do |enc|
+      [*1..32, 1000].each do |n|
+        orig = "a" * n
+        s = S2.new(orig, encoding: enc)
+        assert_operator(Bug::String.capacity(s), :>=, n, "#{enc.name} #{n}")
+        assert_nil(Bug::String.cstr_term_char(s), "#{enc.name} #{n}")
+        s[0, 0] = ""
+        assert_equal(n, s.bytesize, "#{enc.name} #{n}")
+        assert_equal("a" * n, orig, "#{enc.name} #{n}")
+
+        s = S2.new("a" * n)
+        s.__send__(:initialize, encoding: enc)
+        assert_operator(Bug::String.capacity(s), :>=, n, "#{enc.name} #{n}")
+        assert_nil(Bug::String.cstr_term_char(s), "#{enc.name} #{n}")
+        s[0, 0] = ""
+        assert_equal(n, s.bytesize, "#{enc.name} #{n}")
+      end
+    end
+  end
+
+  def test_wide_encoding_terminator_with_capacity
+    all_assertions_foreach(nil, *WIDE_ENCODINGS) do |enc|
+      orig = ("b" * 400).force_encoding(enc)
+
+      s = S2.new(orig, capacity: 1)
+      assert_equal(enc, s.encoding)
+      assert_nil(Bug::String.cstr_term_char(s))
+
+      s = S2.new(orig)
+      s.__send__(:initialize, capacity: 100)
+      assert_equal(enc, s.encoding)
+      assert_empty(s)
+      assert_nil(Bug::String.cstr_term_char(s))
+
+      s = S2.new(orig)
+      s.__send__(:initialize, s, capacity: 100)
+      assert_equal(enc, s.encoding)
+      assert_equal(orig, s)
+      assert_nil(Bug::String.cstr_term_char(s))
+    end
   end
 end

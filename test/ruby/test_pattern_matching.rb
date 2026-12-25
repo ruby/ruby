@@ -197,11 +197,152 @@ class TestPatternMatching < Test::Unit::TestCase
       end
     end
 
-    assert_syntax_error(%q{
+    assert_valid_syntax(%{
+      case 0
+      in [ :a | :b, x]
+        true
+      end
+    })
+
+    # a binding that precedes an unrelated alternative pattern is fine
+    assert_valid_syntax(%{
+      case 0
+      in [ x, :a | :b ]
+        true
+      end
+    })
+
+    assert_valid_syntax(%{
+      case 0
+      in { a: String => t, b: Integer | String }
+        true
+      end
+    })
+
+    assert_valid_syntax(%{
+      case 0
+      in [ one, "a" | "b" => two ]
+        true
+      end
+    })
+
+    assert_valid_syntax(%{
+      case 0
+      in [ x, (1 | 2), y ]
+        true
+      end
+    })
+
+    # a nested alternation on the right binds nothing either
+    assert_valid_syntax(%{
+      case 0
+      in [ x, 1 | [2 | 3] ]
+        true
+      end
+    })
+
+    # find pattern with anonymous rests
+    assert_valid_syntax(%{
+      case 0
+      in [ x, [*, 1, *] | 2 ]
+        true
+      end
+    })
+
+    # top-level array pattern without brackets
+    assert_valid_syntax(%{
+      case 0
+      in x, 1 | 2
+        true
+      end
+    })
+
+    # rightward assignment
+    assert_valid_syntax(%{
+      0 => [ x, 1 | 2 ]
+    })
+
+    assert_in_out_err(['-c'], %q{
+      case 0
+      in [ x, :a | y ]
+      end
+    }, [], /alternative pattern/,
+    success: false)
+
+    assert_in_out_err(['-c'], %q{
       case 0
       in a | 0
       end
-    }, /illegal variable in alternative pattern/)
+    }, [], /alternative pattern/,
+    success: false)
+
+    assert_in_out_err(['-c'], %q{
+      case 0
+      in 0 | a
+      end
+    }, [], /alternative pattern/,
+    success: false)
+
+    assert_in_out_err(['-c'], %q{
+      case 0
+      in { a: 1, **rest } | 1
+      end
+    }, [], /alternative pattern/,
+    success: false)
+
+    assert_in_out_err(['-c'], %q{
+      case 0
+      in 1 | { a: 1, **rest }
+      end
+    }, [], /alternative pattern/,
+    success: false)
+
+    # `**nil` binds nothing
+    assert_valid_syntax(%{
+      case 0
+      in { a: 1, **nil } | 1
+        true
+      end
+    })
+
+    # a `**rest` binding must not leak into an unrelated sibling alternation
+    assert_valid_syntax(%{
+      case 0
+      in [ { **rest }, 1 | 2 ]
+        true
+      end
+    })
+  end
+
+  def test_alternative_pattern_nested
+    assert_in_out_err(['-c'], %q{
+      case 0
+      in [a] | 1
+      end
+    }, [], /alternative pattern/,
+    success: false)
+
+    assert_in_out_err(['-c'], %q{
+      case 0
+      in { a: b } | 1
+      end
+    }, [], /alternative pattern/,
+    success: false)
+
+    assert_in_out_err(['-c'], %q{
+      case 0
+      in [{ a: [{ b: [{ c: }] }] }] | 1
+      end
+    }, [], /alternative pattern/,
+    success: false)
+
+    # still inside the outer alternation after a nested one
+    assert_in_out_err(['-c'], %q{
+      case 0
+      in 1 | [ 2 | 3, x ]
+      end
+    }, [], /alternative pattern/,
+    success: false)
   end
 
   def test_var_pattern
@@ -258,6 +399,18 @@ class TestPatternMatching < Test::Unit::TestCase
     assert_syntax_error(%q{
       case 0
       in a, {"a":}
+      end
+    }, /duplicated variable name/)
+
+    assert_syntax_error(%q{
+      case 0
+      in {a: x, **x}
+      end
+    }, /duplicated variable name/)
+
+    assert_syntax_error(%q{
+      case 0
+      in {a:, **a}
       end
     }, /duplicated variable name/)
 

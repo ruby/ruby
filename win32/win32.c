@@ -21,6 +21,10 @@
 
 #undef __STRICT_ANSI__
 
+/* Visual C++ 2015 (14.0):
+ * - _MSC_VER: 1900
+ * - MSVCRT_VERSION: 140
+ */
 #include "ruby/ruby.h"
 #include "ruby/encoding.h"
 #include "ruby/io.h"
@@ -42,7 +46,7 @@
 #include <shlobj.h>
 #include <mbstring.h>
 #include <shlwapi.h>
-#if defined _MSC_VER && _MSC_VER >= 1400
+#if defined _MSC_VER
 #include <crtdbg.h>
 #include <rtcapi.h>
 #endif
@@ -59,21 +63,20 @@
 #include "id.h"
 #include "internal.h"
 #include "internal/enc.h"
+#include "internal/file.h"
 #include "internal/object.h"
+#include "internal/random.h"
 #include "internal/static_assert.h"
 #include "ruby/internal/stdbool.h"
 #include "encindex.h"
 #define isdirsep(x) ((x) == '/' || (x) == '\\')
-
-#if defined _MSC_VER && _MSC_VER <= 1200
-# define CharNextExA(cp, p, flags) CharNextExA((WORD)(cp), (p), (flags))
-#endif
 
 static int w32_wopen(const WCHAR *file, int oflag, int perm);
 static int w32_stati128(const char *path, struct stati128 *st, UINT cp, BOOL lstat);
 static char *w32_getenv(const char *name, UINT cp);
 
 #undef getenv
+#undef strdup
 /*
  * Do not remove the macros to substitute functions in dln_find.c.
  */
@@ -81,8 +84,7 @@ static char *w32_getenv(const char *name, UINT cp);
 #define DLN_FIND_EXTRA_ARG ,cp
 #define rb_w32_stati128(path, st) w32_stati128(path, st, cp, FALSE)
 #define getenv(name) w32_getenv(name, cp) /* Necessarily For dln.c */
-#undef CharNext
-#define CharNext(p) CharNextExA(cp, (p), 0)
+#define DLN_CHAR_NEXT(p) CharNextExA(cp, (p), 0)
 #define dln_find_exe_r rb_w32_udln_find_exe_r
 #define dln_find_file_r rb_w32_udln_find_file_r
 #include "dln.h"
@@ -111,20 +113,29 @@ static char *w32_getenv(const char *name, UINT cp);
 #undef close
 #undef setsockopt
 #undef dup2
-#undef strdup
 
-#if RUBY_MSVCRT_VERSION >= 140
-# define _filbuf _fgetc_nolock
-# define _flsbuf _fputc_nolock
-#endif
+#define _filbuf _fgetc_nolock
+#define _flsbuf _fputc_nolock
 #define enough_to_get(n) (--(n) >= 0)
 #define enough_to_put(n) (--(n) >= 0)
 
 #ifdef WIN32_DEBUG
-#define Debug(something) something
+static char debug_flag = 0;
 #else
-#define Debug(something) /* nothing */
+static const char debug_flag = 0;
 #endif
+
+#define DEBUG_PRINT(fmt, ...) \
+    if (debug_flag) { \
+        fprintf(stderr, "%s: " fmt, RUBY_FUNCTION_NAME_STRING, __VA_ARGS__); \
+        fflush(stderr); \
+    } else {}
+#define DEBUG_PAUSE(fmt, ...) do { \
+        DEBUG_PRINT(fmt, __VA_ARGS__); \
+        if (debug_flag == 'P') { \
+            for (int c; (c = getchar()) != EOF && c != '\n';); \
+        } \
+    } while (0)
 
 #define TO_SOCKET(x)	_get_osfhandle(x)
 
@@ -316,15 +327,6 @@ get_version(void)
     GetVersionEx(&osver);
 }
 
-#ifdef _M_IX86
-/* License: Artistic or GPL */
-DWORD
-rb_w32_osid(void)
-{
-    return osver.dwPlatformId;
-}
-#endif
-
 /* License: Artistic or GPL */
 DWORD
 rb_w32_osver(void)
@@ -468,6 +470,18 @@ regulate_path(WCHAR *path)
     }
 }
 
+enum {width_of_random_fill = (int)sizeof(uint64_t) * 2};
+
+/* License: Ruby's */
+static int
+fill_random_name(char *ptr)
+{
+    uint64_t serial;
+    ruby_fill_random_bytes(&serial, sizeof(serial), TRUE);
+    return snprintf(ptr, width_of_random_fill + 1, "%.*" PRIx64,
+                    width_of_random_fill, serial);
+}
+
 /* License: Ruby's */
 static FARPROC
 get_proc_address(const char *module, const char *func, HANDLE *mh)
@@ -503,11 +517,6 @@ rb_w32_special_folder(int type)
     return rb_w32_conv_from_wchar(path, rb_filesystem_encoding());
 }
 
-#if defined _MSC_VER && _MSC_VER <= 1200
-/* License: Ruby's */
-#define GetSystemWindowsDirectoryW GetWindowsDirectoryW
-#endif
-
 /* License: Ruby's */
 UINT
 rb_w32_system_tmpdir(WCHAR *path, UINT len)
@@ -519,7 +528,7 @@ rb_w32_system_tmpdir(WCHAR *path, UINT len)
         if (GetSystemWindowsDirectoryW(path, len)) return 0;
     }
     p = translate_wchar(path, L'\\', L'/');
-    if (*(p - 1) != L'/') *p++ = L'/';
+    if (p == path || *(p - 1) != L'/') *p++ = L'/';
     if ((UINT)(p - path + numberof(temp)) >= len) return 0;
     memcpy(p, temp, sizeof(temp));
     return (UINT)(p - path + numberof(temp) - 1);
@@ -528,7 +537,7 @@ rb_w32_system_tmpdir(WCHAR *path, UINT len)
 /*
   Return user's home directory using environment variables combinations.
   Memory allocated by this function should be manually freed
-  afterwards with xfree.
+  afterwards with free.
 
   Try:
   HOME, USERPROFILE, HOMEDRIVE + HOMEPATH environment variables
@@ -538,51 +547,37 @@ WCHAR *
 rb_w32_home_dir(void)
 {
     WCHAR *buffer = NULL;
-    size_t buffer_len = MAX_PATH, len = 0;
-    enum {
-        HOME_NONE, ENV_HOME, ENV_USERPROFILE, ENV_DRIVEPATH
-    } home_type = HOME_NONE;
+    size_t len = 0, len2;
+    /* can't use xmalloc here, since it's called too early from init_env() */
+#define alloc_buffer(len) \
+    if ((buffer = malloc(sizeof(WCHAR) * len)) != NULL) ; \
+    else return NULL
 
     if ((len = GetEnvironmentVariableW(L"HOME", NULL, 0)) != 0) {
-        buffer_len = len;
-        home_type = ENV_HOME;
+        alloc_buffer(len);
+        GetEnvironmentVariableW(L"HOME", buffer, len);
     }
     else if ((len = GetEnvironmentVariableW(L"USERPROFILE", NULL, 0)) != 0) {
-        buffer_len = len;
-        home_type = ENV_USERPROFILE;
+        alloc_buffer(len);
+        GetEnvironmentVariableW(L"USERPROFILE", buffer, len);
     }
-    else if ((len = GetEnvironmentVariableW(L"HOMEDRIVE", NULL, 0)) != 0) {
-        buffer_len = len;
-        if ((len = GetEnvironmentVariableW(L"HOMEPATH", NULL, 0)) != 0) {
-            buffer_len += len;
-            home_type = ENV_DRIVEPATH;
-        }
+    else if ((len = GetEnvironmentVariableW(L"HOMEDRIVE", NULL, 0)) != 0 &&
+             (len2 = GetEnvironmentVariableW(L"HOMEPATH", NULL, 0)) != 0) {
+        len2 += len;
+        alloc_buffer(len2);
+        len = GetEnvironmentVariableW(L"HOMEDRIVE", buffer, len);
+        GetEnvironmentVariableW(L"HOMEPATH", buffer + len, len2 - len);
     }
-
-    /* can't use xmalloc here, since it's called too early from init_env() */
-    buffer = malloc(sizeof(WCHAR) * buffer_len);
-    if (buffer == NULL) return NULL;
-
-    switch (home_type) {
-      case ENV_HOME:
-        GetEnvironmentVariableW(L"HOME", buffer, buffer_len);
-        break;
-      case ENV_USERPROFILE:
-        GetEnvironmentVariableW(L"USERPROFILE", buffer, buffer_len);
-        break;
-      case ENV_DRIVEPATH:
-        len = GetEnvironmentVariableW(L"HOMEDRIVE", buffer, buffer_len);
-        GetEnvironmentVariableW(L"HOMEPATH", buffer + len, buffer_len - len);
-        break;
-      default:
-        if (!get_special_folder(CSIDL_PROFILE, buffer, buffer_len) &&
-            !get_special_folder(CSIDL_PERSONAL, buffer, buffer_len)) {
+    else {
+        alloc_buffer(MAX_PATH);
+        if (!get_special_folder(CSIDL_PROFILE, buffer, MAX_PATH) &&
+            !get_special_folder(CSIDL_PERSONAL, buffer, MAX_PATH)) {
             free(buffer);
             return NULL;
         }
         buffer = realloc(buffer, sizeof(WCHAR) * (lstrlenW(buffer) + 1));
-        break;
     }
+#undef alloc_buffer
 
     /* sanitize backslashes with forwardslashes */
     regulate_path(buffer);
@@ -629,7 +624,6 @@ init_env(void)
 
 static void init_stdhandle(void);
 
-#if RUBY_MSVCRT_VERSION >= 80
 /* License: Ruby's */
 static void
 invalid_parameter(const wchar_t *expr, const wchar_t *func, const wchar_t *file, unsigned int line, uintptr_t dummy)
@@ -638,8 +632,9 @@ invalid_parameter(const wchar_t *expr, const wchar_t *func, const wchar_t *file,
 }
 
 int ruby_w32_rtc_error;
+int ruby_w32_wer;
 
-# ifndef __MINGW32__
+#ifndef __MINGW32__
 /* License: Ruby's */
 RBIMPL_ATTR_NONNULL((5))
 RBIMPL_ATTR_FORMAT(RBIMPL_PRINTF_FORMAT, 5, 6)
@@ -658,7 +653,6 @@ rtc_error_handler(int e, const char *src, int line, const char *exe, const char 
     rb_write_error2(RSTRING_PTR(str), RSTRING_LEN(str));
     return 0;
 }
-# endif
 #endif
 
 static CRITICAL_SECTION select_mutex;
@@ -675,8 +669,16 @@ static st_table *conlist = NULL;
          exclusive_for_##obj; \
          exclusive_for_##obj = (LeaveCriticalSection(&obj##_mutex), false))
 
-static CRITICAL_SECTION uenvarea_mutex;
-static char *uenvarea;
+/* The string w32_getenv returned last in each thread, or in each Win32
+ * fiber, valid until the next call in the same thread or fiber. */
+static DWORD uenvarea_key;
+
+/* License: Ruby's */
+static void WINAPI
+free_uenvarea(void *uenvarea)
+{
+    free(uenvarea);
+}
 
 /* License: Ruby's */
 struct constat {
@@ -717,13 +719,7 @@ exit_handler(void)
     DeleteCriticalSection(&select_mutex);
     DeleteCriticalSection(&socklist_mutex);
     DeleteCriticalSection(&conlist_mutex);
-    thread_exclusive(uenvarea) {
-        if (uenvarea) {
-            free(uenvarea);
-            uenvarea = NULL;
-        }
-    }
-    DeleteCriticalSection(&uenvarea_mutex);
+    FlsFree(uenvarea_key);
 }
 
 /* License: Ruby's */
@@ -852,29 +848,67 @@ socklist_delete(SOCKET *sockp, int *flagp)
     return ret;
 }
 
-#if RUBY_MSVCRT_VERSION >= 80
 # ifdef __MINGW32__
 #  define _CrtSetReportMode(type,mode) ((void)0)
 #  define _RTC_SetErrorFunc(func) ((void)0)
 # endif
 static void set_pioinfo_extra(void);
-#endif
 static int w32_cmdvector(const WCHAR *, char ***, UINT, rb_encoding *);
 //
 // Initialization stuff
 //
+
+/* License: Ruby's */
+/* Enable long path names for this process, whatever the registry value
+ * HKLM\SYSTEM\CurrentControlSet\Control\FileSystem\LongPathsEnabled is.  The
+ * loader sets the same PEB bit for longPathAware in the manifest, but only
+ * when that registry value is set, so the manifest alone is not enough on a
+ * stock machine.  Undocumented, and taken from initLongPathSupport in Go's
+ * runtime <https://go.dev/src/runtime/os_windows.go>, whose maintainers have
+ * proposed to drop it <https://github.com/golang/go/issues/66560>.
+ *
+ * Called from ruby_setup, not from rb_w32_sysinit, which a program that
+ * embeds libruby is not expected to call. */
+void
+rb_w32_init_long_paths(void)
+{
+    /* PEB.BitField, and the IsLongPathAwareProcess bit in it */
+    enum {peb_bit_field_offset = 3, is_long_path_aware_process = 0x80};
+    typedef long (WINAPI version_func)(OSVERSIONINFOW *);
+    typedef void *(WINAPI peb_func)(void);
+    version_func *pRtlGetVersion;
+    peb_func *pRtlGetCurrentPeb;
+    OSVERSIONINFOW osvi;
+    BYTE *bit_field;
+
+    pRtlGetVersion = (version_func *)get_proc_address("ntdll.dll", "RtlGetVersion", NULL);
+    if (!pRtlGetVersion) return;
+    memset(&osvi, 0, sizeof(osvi));
+    osvi.dwOSVersionInfoSize = sizeof(osvi);
+    if (pRtlGetVersion(&osvi)) return;
+
+    /* the PEB bit is honored since Windows 10 1703 (10.0.15063) */
+    if (osvi.dwMajorVersion < 10) return;
+    if (osvi.dwMajorVersion == 10 && osvi.dwMinorVersion == 0 &&
+        osvi.dwBuildNumber < 15063) return;
+
+    pRtlGetCurrentPeb = (peb_func *)get_proc_address("ntdll.dll", "RtlGetCurrentPeb", NULL);
+    if (!pRtlGetCurrentPeb) return;
+    bit_field = (BYTE *)pRtlGetCurrentPeb() + peb_bit_field_offset;
+    *bit_field |= is_long_path_aware_process;
+}
+
 /* License: Ruby's */
 void
 rb_w32_sysinit(int *argc, char ***argv)
 {
-#if RUBY_MSVCRT_VERSION >= 80
-
     _CrtSetReportMode(_CRT_ASSERT, 0);
     _set_invalid_parameter_handler(invalid_parameter);
     _RTC_SetErrorFunc(rtc_error_handler);
     set_pioinfo_extra();
-#endif
-    SetErrorMode(SEM_FAILCRITICALERRORS|SEM_NOGPFAULTERRORBOX);
+    /* RUBY_DEBUG=wer leaves unhandled exceptions to Windows Error Reporting,
+     * so that it can write crash dumps. */
+    SetErrorMode(SEM_FAILCRITICALERRORS|(ruby_w32_wer ? 0 : SEM_NOGPFAULTERRORBOX));
 
     get_version();
 
@@ -889,13 +923,21 @@ rb_w32_sysinit(int *argc, char ***argv)
 
     tzset();
 
-    InitializeCriticalSection(&uenvarea_mutex);
+    if ((uenvarea_key = FlsAlloc(free_uenvarea)) == FLS_OUT_OF_INDEXES)
+        rb_bug("FlsAlloc() for uenvarea_key fails");
     init_env();
 
     init_stdhandle();
 
     // Initialize Winsock
     StartSockets();
+
+#ifdef WIN32_DEBUG
+    {
+        const char *debug_env = getenv("RUBY_W32_DEBUG");
+        debug_flag = debug_env ? *debug_env : 0;
+    }
+#endif
 }
 
 char *
@@ -969,92 +1011,67 @@ FindFreeChildSlot(void)
 }
 
 
-/*
-  ruby -lne 'BEGIN{$cmds = Hash.new(0); $mask = 1}'
-   -e '$cmds[$_.downcase] |= $mask' -e '$mask <<= 1 if ARGF.eof'
-   -e 'END{$cmds.sort.each{|n,f|puts "    \"\\#{f.to_s(8)}\" #{n.dump} + 1,"}}'
-   98cmd ntcmd
- */
 #define InternalCmdsMax 8
-static const char szInternalCmds[][InternalCmdsMax+2] = {
-    "\2" "assoc",
-    "\3" "break",
-    "\3" "call",
-    "\3" "cd",
-    "\1" "chcp",
-    "\3" "chdir",
-    "\3" "cls",
-    "\2" "color",
-    "\3" "copy",
-    "\1" "ctty",
-    "\3" "date",
-    "\3" "del",
-    "\3" "dir",
-    "\3" "echo",
-    "\2" "endlocal",
-    "\3" "erase",
-    "\3" "exit",
-    "\3" "for",
-    "\2" "ftype",
-    "\3" "goto",
-    "\3" "if",
-    "\1" "lfnfor",
-    "\1" "lh",
-    "\1" "lock",
-    "\3" "md",
-    "\3" "mkdir",
-    "\2" "move",
-    "\3" "path",
-    "\3" "pause",
-    "\2" "popd",
-    "\3" "prompt",
-    "\2" "pushd",
-    "\3" "rd",
-    "\3" "rem",
-    "\3" "ren",
-    "\3" "rename",
-    "\3" "rmdir",
-    "\3" "set",
-    "\2" "setlocal",
-    "\3" "shift",
-    "\2" "start",
-    "\3" "time",
-    "\2" "title",
-    "\1" "truename",
-    "\3" "type",
-    "\1" "unlock",
-    "\3" "ver",
-    "\3" "verify",
-    "\3" "vol",
+static const char szInternalCmds[][InternalCmdsMax+1] = {
+    "assoc",
+    "break",
+    "call",
+    "cd",
+    "chdir",
+    "cls",
+    "color",
+    "copy",
+    "date",
+    "del",
+    "dir",
+    "echo",
+    "endlocal",
+    "erase",
+    "exit",
+    "for",
+    "ftype",
+    "goto",
+    "if",
+    "md",
+    "mkdir",
+    "mklink",
+    "move",
+    "path",
+    "pause",
+    "popd",
+    "prompt",
+    "pushd",
+    "rd",
+    "rem",
+    "ren",
+    "rename",
+    "rmdir",
+    "set",
+    "setlocal",
+    "shift",
+    "start",
+    "time",
+    "title",
+    "type",
+    "ver",
+    "verify",
+    "vol",
 };
 
 /* License: Ruby's */
 static int
 internal_match(const void *key, const void *elem)
 {
-    return strncmp(key, ((const char *)elem) + 1, InternalCmdsMax);
+    return strncmp(key, elem, InternalCmdsMax);
 }
+
+static int internal_cmd_match(const char *cmdname);
 
 /* License: Ruby's */
 static int
-is_command_com(const char *interp)
+is_internal_cmd(const char *cmd)
 {
-    int i = strlen(interp) - 11;
-
-    if ((i == 0 || (i > 0 && isdirsep(interp[i-1]))) &&
-        strcasecmp(interp+i, "command.com") == 0) {
-        return 1;
-    }
-    return 0;
-}
-
-static int internal_cmd_match(const char *cmdname, int nt);
-
-/* License: Ruby's */
-static int
-is_internal_cmd(const char *cmd, int nt)
-{
-    char cmdname[9], *b = cmdname, c;
+    char cmdname[InternalCmdsMax+1], *b = cmdname, c;
 
     do {
         if (!(c = *cmd++)) return 0;
@@ -1076,22 +1093,21 @@ is_internal_cmd(const char *cmd, int nt)
         return 0;
     }
     *b = 0;
-    return internal_cmd_match(cmdname, nt);
+    return internal_cmd_match(cmdname);
 }
 
 /* License: Ruby's */
 static int
-internal_cmd_match(const char *cmdname, int nt)
+internal_cmd_match(const char *cmdname)
 {
     char *nm;
 
     nm = bsearch(cmdname, szInternalCmds,
-                 sizeof(szInternalCmds) / sizeof(*szInternalCmds),
+                 numberof(szInternalCmds),
                  sizeof(*szInternalCmds),
                  internal_match);
-    if (!nm || !(nm[0] & (nt ? 2 : 1)))
-        return 0;
-    return 1;
+
+    return !!nm;
 }
 
 /* License: Ruby's */
@@ -1103,7 +1119,7 @@ rb_w32_get_osfhandle(int fh)
 
 /* License: Ruby's */
 static int
-join_argv(char *cmd, char *const *argv, BOOL escape, UINT cp, int backslash)
+join_argv(char *cmd, char *const *argv, BOOL escape, UINT cp, int backslash, BOOL quote_bs)
 {
     const char *p, *s;
     char *q, *const *t;
@@ -1154,7 +1170,7 @@ join_argv(char *cmd, char *const *argv, BOOL escape, UINT cp, int backslash)
             }
         }
         len += (n = p - s) + 1;
-        if (quote) len++;
+        if (quote) len += (quote_bs ? bs : 0) + 1;
         if (q) {
             memcpy(q, s, n);
             if (backslash > 0) {
@@ -1163,7 +1179,14 @@ join_argv(char *cmd, char *const *argv, BOOL escape, UINT cp, int backslash)
                 translate_char(q, '/', '\\', cp);
             }
             q += n;
-            if (quote) *q++ = '"';
+            if (quote) {
+                // See [Bug #22199]
+                if (quote_bs && bs) {
+                    memset(q, '\\', bs);
+                    q += bs;
+                }
+                *q++ = '"';
+            }
             *q++ = ' ';
         }
     }
@@ -1337,7 +1360,6 @@ w32_spawn(int mode, const char *cmd, const char *prog, UINT cp)
     }
     else {
         int redir = -1;
-        int nt;
         while (ISSPACE(*cmd)) cmd++;
         if ((shell = w32_getenv("RUBYSHELL", cp)) && (redir = has_redirection(cmd, cp))) {
             size_t shell_len = strlen(shell);
@@ -1349,12 +1371,10 @@ w32_spawn(int mode, const char *cmd, const char *prog, UINT cp)
             cmd = tmp;
         }
         else if ((shell = w32_getenv("COMSPEC", cp)) &&
-                 (nt = !is_command_com(shell),
-                  (redir < 0 ? has_redirection(cmd, cp) : redir) ||
-                  is_internal_cmd(cmd, nt))) {
-            size_t cmd_len = strlen(shell) + strlen(cmd) + sizeof(" /c ") + (nt ? 2 : 0);
+                 ((redir < 0 ? has_redirection(cmd, cp) : redir) || is_internal_cmd(cmd))) {
+            size_t cmd_len = strlen(shell) + strlen(cmd) + sizeof(" /c \"\"");
             char *tmp = ALLOCV(v, cmd_len);
-            snprintf(tmp, cmd_len, nt ? "%s /c \"%s\"" : "%s /c %s", shell, cmd);
+            snprintf(tmp, cmd_len, "%s /c \"%s\"", shell, cmd);
             cmd = tmp;
         }
         else {
@@ -1460,7 +1480,6 @@ w32_spawn_process(int mode, const char *prog, char *const *argv,
 {
     int c_switch = 0;
     size_t len;
-    BOOL ntcmd = FALSE, tmpnt;
     const char *shell;
     char *cmd, fbuf[PATH_MAX];
     WCHAR *wcmd = NULL, *wprog = NULL;
@@ -1482,9 +1501,7 @@ w32_spawn_process(int mode, const char *prog, char *const *argv,
     }
 
     if (!prog) prog = argv[0];
-    if ((shell = w32_getenv("COMSPEC", cp)) &&
-        internal_cmd_match(prog, tmpnt = !is_command_com(shell))) {
-        ntcmd = tmpnt;
+    if ((shell = w32_getenv("COMSPEC", cp)) && internal_cmd_match(prog)) {
         prog = shell;
         c_switch = 1;
     }
@@ -1506,20 +1523,20 @@ w32_spawn_process(int mode, const char *prog, char *const *argv,
         char *progs[2];
         progs[0] = (char *)prog;
         progs[1] = NULL;
-        len = join_argv(NULL, progs, ntcmd, cp, 1);
+        len = join_argv(NULL, progs, TRUE, cp, 1, FALSE);
         if (c_switch) len += 3;
         else ++argv;
-        if (argv[0]) len += join_argv(NULL, argv, ntcmd, cp, 0);
+        if (argv[0]) len += join_argv(NULL, argv, TRUE, cp, 0, FALSE);
         cmd = ALLOCV(v, len);
-        join_argv(cmd, progs, ntcmd, cp, 1);
+        join_argv(cmd, progs, TRUE, cp, 1, FALSE);
         if (c_switch) strlcat(cmd, " /c", len);
-        if (argv[0]) join_argv(cmd + strlcat(cmd, " ", len), argv, ntcmd, cp, 0);
+        if (argv[0]) join_argv(cmd + strlcat(cmd, " ", len), argv, TRUE, cp, 0, FALSE);
         prog = c_switch ? shell : 0;
     }
     else {
-        len = join_argv(NULL, argv, FALSE, cp, 1);
+        len = join_argv(NULL, argv, FALSE, cp, 1, TRUE);
         cmd = ALLOCV(v, len);
-        join_argv(cmd, argv, FALSE, cp, 1);
+        join_argv(cmd, argv, FALSE, cp, 1, TRUE);
     }
 
     if (!e && cmd && !(wcmd = mbstr_to_wstr(cp, cmd, -1, NULL))) e = E2BIG;
@@ -1678,7 +1695,7 @@ has_redirection(const char *cmd, UINT cp)
           case '%':
             if (*++ptr != '_' && !ISALPHA(*ptr)) break;
             while (*++ptr == '_' || ISALNUM(*ptr));
-            if (*ptr++ == '%') return TRUE;
+            if (*ptr && *ptr++ == '%') return TRUE;
             break;
 
           case '\\':
@@ -1695,7 +1712,7 @@ has_redirection(const char *cmd, UINT cp)
 static inline WCHAR *
 skipspace(WCHAR *ptr)
 {
-    while (ISSPACE(*ptr))
+    while (*ptr == L' ' || *ptr == L'\t')
         ptr++;
     return ptr;
 }
@@ -1717,7 +1734,7 @@ w32_cmdvector(const WCHAR *cmd, char ***vec, UINT cp, rb_encoding *enc)
     //
     // just return if we don't have a command line
     //
-    while (ISSPACE(*cmd))
+    while (*cmd == L' ' || *cmd == L'\t')
         cmd++;
     if (!*cmd) {
         *vec = NULL;
@@ -1752,7 +1769,6 @@ w32_cmdvector(const WCHAR *cmd, char ***vec, UINT cp, rb_encoding *enc)
 
               case L' ':
               case L'\t':
-              case L'\n':
                 //
                 // if we're not in a string, then we're finished with this
                 // element
@@ -1762,6 +1778,7 @@ w32_cmdvector(const WCHAR *cmd, char ***vec, UINT cp, rb_encoding *enc)
                     *ptr = 0;
                     done = 1;
                 }
+                slashes = 0;
                 break;
 
               case L'*':
@@ -1839,8 +1856,8 @@ w32_cmdvector(const WCHAR *cmd, char ***vec, UINT cp, rb_encoding *enc)
                         slashes = 0;
                         break;
                     }
-                    memcpy(p - ((slashes + 1) >> 1), p + (~slashes & 1),
-                           sizeof(WCHAR) * (base + len - p));
+                    memmove(p - ((slashes + 1) >> 1), p + (~slashes & 1),
+                            sizeof(WCHAR) * (base + len - p));
                     len -= ((slashes + 1) >> 1) + (~slashes & 1);
                     p -= (slashes + 1) >> 1;
                     if (!(slashes & 1)) {
@@ -1965,8 +1982,6 @@ open_special(const WCHAR *path, DWORD access, DWORD flags)
 #define BitOfIsRep(n) ((n) * 2 + 1)
 #define DIRENT_PER_CHAR (CHAR_BIT / 2)
 
-static const WCHAR namespace_prefix[] = {L'\\', L'\\', L'?', L'\\'};
-
 /* License: Ruby's */
 /* returns 0 on failure, otherwise stores tha path in `*pathptr` and
  * returns the length of that path.  The path must be freed. */
@@ -1978,7 +1993,10 @@ get_handle_pathname(HANDLE fh, WCHAR **pathptr, DWORD add)
     WCHAR *path = malloc((len + add + 1) * sizeof(WCHAR));
     if (!(*pathptr = path)) return 0;
     len = GetFinalPathNameByHandleW(fh, path, len + 1, 0);
-    if (!len) free(path);
+    if (!len) {
+        free(path);
+        *pathptr = NULL;
+    }
     return len;
 }
 
@@ -2413,7 +2431,6 @@ rb_w32_closedir(DIR *dirp)
     return 0;
 }
 
-#if RUBY_MSVCRT_VERSION >= 140
 typedef struct {
     union
     {
@@ -2433,14 +2450,8 @@ typedef struct {
 #define FILE_COUNT(stream) ((vcruntime_file*)stream)->_cnt
 #define FILE_READPTR(stream) ((vcruntime_file*)stream)->_ptr
 #define FILE_FILENO(stream) ((vcruntime_file*)stream)->_file
-#else
-#define FILE_COUNT(stream) stream->_cnt
-#define FILE_READPTR(stream) stream->_ptr
-#define FILE_FILENO(stream) stream->_file
-#endif
 
 /* License: Ruby's */
-#if RUBY_MSVCRT_VERSION >= 140
 typedef char lowio_text_mode;
 typedef char lowio_pipe_lookahead[3];
 
@@ -2457,32 +2468,14 @@ typedef struct {
     uint8_t dbcsBufferUsed   : 1; // Is the dbcsBuffer in use?
     char    dbcsBuffer;           // Buffer for the lead byte of DBCS when converting from DBCS to Unicode
 } ioinfo;
-#else
-typedef struct	{
-    intptr_t osfhnd;	/* underlying OS file HANDLE */
-    char osfile;	/* attributes of file (e.g., open in text mode?) */
-    char pipech;	/* one char buffer for handles opened on pipes */
-    int lockinitflag;
-    CRITICAL_SECTION lock;
-#if RUBY_MSVCRT_VERSION >= 80
-    char textmode;
-    char pipech2[2];
-#endif
-}	ioinfo;
-#endif
 
 #if !defined _CRTIMP || defined __MINGW32__
 #undef _CRTIMP
 #define _CRTIMP __declspec(dllimport)
 #endif
 
-#if RUBY_MSVCRT_VERSION >= 140
 static ioinfo ** __pioinfo = NULL;
 #define IOINFO_L2E 6
-#else
-EXTERN_C _CRTIMP ioinfo * __pioinfo[];
-#define IOINFO_L2E 5
-#endif
 static inline ioinfo* _pioinfo(int);
 
 
@@ -2492,20 +2485,18 @@ static inline ioinfo* _pioinfo(int);
 #define rb_acrt_lowio_lock_fh(i)   EnterCriticalSection(&_pioinfo(i)->lock)
 #define rb_acrt_lowio_unlock_fh(i) LeaveCriticalSection(&_pioinfo(i)->lock)
 
-#if RUBY_MSVCRT_VERSION >= 80
 static size_t pioinfo_extra = 0;	/* workaround for VC++8 SP1 */
 
 /* License: Ruby's */
 static void
 set_pioinfo_extra(void)
 {
-#if RUBY_MSVCRT_VERSION >= 140
-# define FUNCTION_RET 0xc3 /* ret */
-# ifdef _DEBUG
-#  define UCRTBASE "ucrtbased.dll"
-# else
-#  define UCRTBASE "ucrtbase.dll"
-# endif
+#define FUNCTION_RET 0xc3 /* ret */
+#ifdef _DEBUG
+# define UCRTBASE "ucrtbased.dll"
+#else
+# define UCRTBASE "ucrtbase.dll"
+#endif
     /* get __pioinfo addr with _isatty */
     /*
      * Why Ruby depends to _pioinfo is
@@ -2640,7 +2631,6 @@ set_pioinfo_extra(void)
     __pioinfo = *(ioinfo***)(p);
 #endif
 #endif /* _M_ARM64 */
-#endif /* RUBY_MSVCRT_VERSION */
     int fd;
 
     fd = _open("NUL", O_RDONLY);
@@ -2656,9 +2646,6 @@ set_pioinfo_extra(void)
         pioinfo_extra = 0;
     }
 }
-#else
-#define pioinfo_extra 0
-#endif
 
 static inline ioinfo*
 _pioinfo(int fd)
@@ -2955,7 +2942,7 @@ rb_w32_fd_copy(rb_fdset_t *dst, const fd_set *src, int max)
     max = min(src->fd_count, (UINT)max);
     if ((UINT)dst->capa < (UINT)max) {
         dst->capa = (src->fd_count / FD_SETSIZE + 1) * FD_SETSIZE;
-        dst->fdset = xrealloc(dst->fdset, sizeof(unsigned int) + sizeof(SOCKET) * dst->capa);
+        dst->fdset = xrealloc(dst->fdset, offsetof(fd_set, fd_array) + sizeof(SOCKET) * dst->capa);
     }
 
     memcpy(dst->fdset->fd_array, src->fd_array,
@@ -2969,7 +2956,7 @@ rb_w32_fd_dup(rb_fdset_t *dst, const rb_fdset_t *src)
 {
     if ((UINT)dst->capa < src->fdset->fd_count) {
         dst->capa = (src->fdset->fd_count / FD_SETSIZE + 1) * FD_SETSIZE;
-        dst->fdset = xrealloc(dst->fdset, sizeof(unsigned int) + sizeof(SOCKET) * dst->capa);
+        dst->fdset = xrealloc(dst->fdset, offsetof(fd_set, fd_array) + sizeof(SOCKET) * dst->capa);
     }
 
     memcpy(dst->fdset->fd_array, src->fdset->fd_array,
@@ -3007,7 +2994,7 @@ extract_fd(rb_fdset_t *dst, fd_set *src, int (*func)(SOCKET))
                 if (d == dst->fdset->fd_count) {
                     if ((int)dst->fdset->fd_count >= dst->capa) {
                         dst->capa = (dst->fdset->fd_count / FD_SETSIZE + 1) * FD_SETSIZE;
-                        dst->fdset = xrealloc(dst->fdset, sizeof(unsigned int) + sizeof(SOCKET) * dst->capa);
+                        dst->fdset = xrealloc(dst->fdset, offsetof(fd_set, fd_array) + sizeof(SOCKET) * dst->capa);
                     }
                     dst->fdset->fd_array[dst->fdset->fd_count++] = fd;
                 }
@@ -3041,12 +3028,28 @@ copy_fd(fd_set *dst, fd_set *src)
             if (dst->fd_array[d] == fd)
                 break;
         }
-        if (d == dst->fd_count && d < FD_SETSIZE) {
+        if (d == dst->fd_count) {
             dst->fd_array[dst->fd_count++] = fd;
         }
     }
 
     return dst->fd_count;
+}
+
+/* License: Ruby's */
+static void
+save_fd(SOCKET *dst, const fd_set *src)
+{
+    if (src) memcpy(dst, src->fd_array, src->fd_count * sizeof(SOCKET));
+}
+
+/* License: Ruby's */
+static void
+restore_fd(fd_set *dst, const SOCKET *src, UINT count)
+{
+    if (!dst) return;
+    memcpy(dst->fd_array, src, count * sizeof(SOCKET));
+    dst->fd_count = count;
 }
 
 /* License: Ruby's */
@@ -3284,6 +3287,15 @@ rb_w32_select_with_thread(int nfds, fd_set *rd, fd_set *wr, fd_set *ex,
         struct timeval rest;
         const struct timeval wait = {0, 10 * 1000}; // 10ms
         struct timeval zero = {0, 0};		    // 0ms
+        // the sets may hold more than FD_SETSIZE sockets
+        UINT nrd = rd ? rd->fd_count : 0;
+        UINT nwr = wr ? wr->fd_count : 0;
+        UINT nex = ex ? ex->fd_count : 0;
+        SOCKET *orig = ALLOC_N(SOCKET, nrd + nwr + nex);
+
+        save_fd(orig, rd);
+        save_fd(orig + nrd, wr);
+        save_fd(orig + nrd + nwr, ex);
         for (;;) {
             if (th && rb_w32_check_interrupt(th) != WAIT_TIMEOUT) {
                 r = -1;
@@ -3299,6 +3311,7 @@ rb_w32_select_with_thread(int nfds, fd_set *rd, fd_set *wr, fd_set *ex,
             if (else_rd.fdset->fd_count || else_wr.fdset->fd_count) {
                 r = do_select(nfds, rd, wr, ex, &zero); // polling
                 if (r < 0) break; // XXX: should I ignore error and return signaled handles?
+                // else_{rd,wr} came out of {rd,wr}, which have room for them
                 r += copy_fd(rd, else_rd.fdset);
                 r += copy_fd(wr, else_wr.fdset);
                 if (ex)
@@ -3308,33 +3321,23 @@ rb_w32_select_with_thread(int nfds, fd_set *rd, fd_set *wr, fd_set *ex,
             else {
                 const struct timeval *dowait = &wait;
 
-                fd_set orig_rd;
-                fd_set orig_wr;
-                fd_set orig_ex;
-
-                FD_ZERO(&orig_rd);
-                FD_ZERO(&orig_wr);
-                FD_ZERO(&orig_ex);
-
-                if (rd) copy_fd(&orig_rd, rd);
-                if (wr) copy_fd(&orig_wr, wr);
-                if (ex) copy_fd(&orig_ex, ex);
                 r = do_select(nfds, rd, wr, ex, &zero);	// polling
                 if (r != 0) break; // signaled or error
-                if (rd) copy_fd(rd, &orig_rd);
-                if (wr) copy_fd(wr, &orig_wr);
-                if (ex) copy_fd(ex, &orig_ex);
 
                 if (timeout) {
                     struct timeval now;
                     gettimeofday(&now, NULL);
                     rest = limit;
-                    if (!rb_w32_time_subtract(&rest, &now)) break;
+                    if (!rb_w32_time_subtract(&rest, &now)) break; // leave the sets empty
                     if (compare(&rest, &wait) < 0) dowait = &rest;
                 }
+                restore_fd(rd, orig, nrd);
+                restore_fd(wr, orig + nrd, nwr);
+                restore_fd(ex, orig + nrd + nwr, nex);
                 Sleep(dowait->tv_sec * 1000 + (dowait->tv_usec + 999) / 1000);
             }
         }
+        ruby_xfree_sized(orig, sizeof(SOCKET) * (nrd + nwr + nex));
     }
 
     rb_fd_term(&except);
@@ -3489,6 +3492,15 @@ rb_w32_getsockopt(int s, int level, int optname, char *optval, int *optlen)
         if (r == SOCKET_ERROR)
             errno = map_errno(WSAGetLastError());
     }
+    /* Winsock leaves a WSA error code in SO_ERROR, but the callers expect
+     * an errno as on the other platforms.  [Bug #18661] */
+    if (r == 0 && level == SOL_SOCKET && optname == SO_ERROR &&
+        *optlen == (int)sizeof(int)) {
+        int sockerr;
+        memcpy(&sockerr, optval, sizeof(sockerr));
+        sockerr = map_errno(sockerr);
+        memcpy(optval, &sockerr, sizeof(sockerr));
+    }
     return r;
 }
 
@@ -3601,8 +3613,14 @@ overlapped_socket_io(BOOL input, int fd, char *buf, int len, int flags,
                     r = recvfrom(s, buf, len, flags, addr, addrlen);
                 else
                     r = recv(s, buf, len, flags);
-                if (r == SOCKET_ERROR)
-                    errno = map_errno(WSAGetLastError());
+                if (r == SOCKET_ERROR) {
+                    DWORD err = WSAGetLastError();
+                    /* the datagram was truncated to fill the buffer */
+                    if (err == WSAEMSGSIZE)
+                        r = len;
+                    else
+                        errno = map_errno(err);
+                }
             }
             else {
                 if (addr && addrlen)
@@ -3718,6 +3736,18 @@ typedef struct {
     } while (0)
 
 /* License: Ruby's */
+/* WSARecvMsg and WSASendMsg accept only SOCK_DGRAM and SOCK_RAW sockets. */
+static BOOL
+is_stream_socket(SOCKET s)
+{
+    int type;
+    int len = sizeof(type);
+
+    return getsockopt(s, SOL_SOCKET, SO_TYPE, (char *)&type, &len) == 0 &&
+        type == SOCK_STREAM;
+}
+
+/* License: Ruby's */
 int
 recvmsg(int fd, struct msghdr *msg, int flags)
 {
@@ -3728,10 +3758,12 @@ recvmsg(int fd, struct msghdr *msg, int flags)
     int mode = 0;
     DWORD len;
     int ret;
+    BOOL stream;
 
     s = TO_SOCKET(fd);
+    stream = is_stream_socket(s);
 
-    if (!pWSARecvMsg) {
+    if (!stream && !pWSARecvMsg) {
         static const GUID guid = WSAID_WSARECVMSG;
         pWSARecvMsg = (WSARecvMsg_t)get_wsa_extension_function(s, guid);
         if (!pWSARecvMsg)
@@ -3744,9 +3776,22 @@ recvmsg(int fd, struct msghdr *msg, int flags)
     socklist_lookup(s, &mode);
     if (GET_FLAGS(mode) & O_NONBLOCK) {
         RUBY_CRITICAL {
-            if ((ret = pWSARecvMsg(s, &wsamsg, &len, NULL, NULL)) == SOCKET_ERROR) {
-                errno = map_errno(WSAGetLastError());
-                len = -1;
+            if (stream)
+                ret = WSARecv(s, wsamsg.lpBuffers, wsamsg.dwBufferCount, &len, &wsamsg.dwFlags, NULL, NULL);
+            else
+                ret = pWSARecvMsg(s, &wsamsg, &len, NULL, NULL);
+            if (ret == SOCKET_ERROR) {
+                DWORD err = WSAGetLastError();
+                if (err == WSAEMSGSIZE) {
+                    DWORD i;
+                    for (len = 0, i = 0; i < wsamsg.dwBufferCount; ++i)
+                        len += wsamsg.lpBuffers[i].len;
+                    ret = 0;
+                }
+                else {
+                    errno = map_errno(err);
+                    len = -1;
+                }
             }
         }
     }
@@ -3756,7 +3801,10 @@ recvmsg(int fd, struct msghdr *msg, int flags)
         memset(&wol, 0, sizeof(wol));
         RUBY_CRITICAL {
             wol.hEvent = CreateEvent(NULL, TRUE, FALSE, NULL);
-            ret = pWSARecvMsg(s, &wsamsg, &size, &wol, NULL);
+            if (stream)
+                ret = WSARecv(s, wsamsg.lpBuffers, wsamsg.dwBufferCount, &size, &wsamsg.dwFlags, &wol, NULL);
+            else
+                ret = pWSARecvMsg(s, &wsamsg, &size, &wol, NULL);
         }
 
         ret = finish_overlapped_socket(TRUE, s, &wol, ret, &len, size);
@@ -3766,7 +3814,7 @@ recvmsg(int fd, struct msghdr *msg, int flags)
 
     /* WSAMSG to msghdr */
     msg->msg_name = wsamsg.name;
-    msg->msg_namelen = wsamsg.namelen;
+    msg->msg_namelen = stream ? 0 : wsamsg.namelen;
     msg->msg_flags = wsamsg.dwFlags;
 
     return len;
@@ -3783,10 +3831,12 @@ sendmsg(int fd, const struct msghdr *msg, int flags)
     int mode = 0;
     DWORD len;
     int ret;
+    BOOL stream;
 
     s = TO_SOCKET(fd);
+    stream = is_stream_socket(s);
 
-    if (!pWSASendMsg) {
+    if (!stream && !pWSASendMsg) {
         static const GUID guid = WSAID_WSASENDMSG;
         pWSASendMsg = (WSASendMsg_t)get_wsa_extension_function(s, guid);
         if (!pWSASendMsg)
@@ -3798,7 +3848,11 @@ sendmsg(int fd, const struct msghdr *msg, int flags)
     socklist_lookup(s, &mode);
     if (GET_FLAGS(mode) & O_NONBLOCK) {
         RUBY_CRITICAL {
-            if ((ret = pWSASendMsg(s, &wsamsg, flags, &len, NULL, NULL)) == SOCKET_ERROR) {
+            if (stream)
+                ret = WSASend(s, wsamsg.lpBuffers, wsamsg.dwBufferCount, &len, flags, NULL, NULL);
+            else
+                ret = pWSASendMsg(s, &wsamsg, flags, &len, NULL, NULL);
+            if (ret == SOCKET_ERROR) {
                 errno = map_errno(WSAGetLastError());
                 len = -1;
             }
@@ -3810,7 +3864,10 @@ sendmsg(int fd, const struct msghdr *msg, int flags)
         memset(&wol, 0, sizeof(wol));
         RUBY_CRITICAL {
             wol.hEvent = CreateEvent(NULL, TRUE, FALSE, NULL);
-            ret = pWSASendMsg(s, &wsamsg, flags, &size, &wol, NULL);
+            if (stream)
+                ret = WSASend(s, wsamsg.lpBuffers, wsamsg.dwBufferCount, &size, flags, &wol, NULL);
+            else
+                ret = pWSASendMsg(s, &wsamsg, flags, &size, &wol, NULL);
         }
 
         finish_overlapped_socket(FALSE, s, &wol, ret, &len, size);
@@ -3957,17 +4014,45 @@ rb_w32_gethostbyname(const char *name)
 
 #undef gethostname
 
+static INIT_ONCE hostname_once = INIT_ONCE_STATIC_INIT;
+static char hostname_cache[256];
+
+/* License: Ruby's */
+static BOOL CALLBACK
+init_hostname(PINIT_ONCE once, PVOID param, PVOID *context)
+{
+    if (gethostname(hostname_cache, sizeof(hostname_cache)) == SOCKET_ERROR) {
+        errno = map_errno(WSAGetLastError());
+        return FALSE;
+    }
+    return TRUE;
+}
+
 /* License: Artistic or GPL */
 int WSAAPI
 rb_w32_gethostname(char *name, int len)
 {
-    int r;
-    RUBY_CRITICAL {
-        r = gethostname(name, len);
+    int n;
+
+    /* Winsock reads the DNS settings from the registry on every call, but
+     * the host name does not change until the system restarts, except
+     * through this variable that Winsock also reads on every call. */
+    if (GetEnvironmentVariableW(L"_CLUSTER_NETWORK_NAME_", NULL, 0) > 1) {
+        int r = gethostname(name, len);
         if (r == SOCKET_ERROR)
             errno = map_errno(WSAGetLastError());
+        return r;
     }
-    return r;
+    if (!InitOnceExecuteOnce(&hostname_once, init_hostname, NULL, NULL))
+        return SOCKET_ERROR;
+    n = (int)strlen(hostname_cache);
+    if (!name || n >= len) {
+        WSASetLastError(WSAEFAULT);
+        errno = map_errno(WSAEFAULT);
+        return SOCKET_ERROR;
+    }
+    memcpy(name, hostname_cache, n + 1);
+    return 0;
 }
 
 #undef getprotobyname
@@ -4034,18 +4119,8 @@ rb_w32_getservbyport(int port, const char *proto)
 
 /* License: Ruby's */
 static size_t
-socketpair_unix_path(struct sockaddr_un *sock_un)
+socketpair_unix_path(SOCKET socket, struct sockaddr_un *sock_un, WCHAR *wpath, const int maxpath)
 {
-    SOCKET listener;
-    WCHAR wpath[sizeof(sock_un->sun_path)/sizeof(*sock_un->sun_path)] = L"";
-
-    /* AF_UNIX/SOCK_STREAM became available in Windows 10
-     * See https://devblogs.microsoft.com/commandline/af_unix-comes-to-windows
-     */
-    listener = socket(AF_UNIX, SOCK_STREAM, 0);
-    if (listener == INVALID_SOCKET)
-        return 0;
-
     memset(sock_un, 0, sizeof(*sock_un));
     sock_un->sun_family = AF_UNIX;
 
@@ -4058,66 +4133,155 @@ socketpair_unix_path(struct sockaddr_un *sock_un)
      * directories and putting high-res time and PID in the filename.
      */
     for (int try = 0; ; try++) {
-        LARGE_INTEGER ticks;
-        size_t path_len = 0;
-        const size_t maxpath = sizeof(sock_un->sun_path)/sizeof(*sock_un->sun_path);
+        int path_len = 0;
+        static const WCHAR FALLBACK_TEMP[] = L"C:/Temp/"; // always C: exists?
+        static const int FALLBACK_TEMP_SIZE = numberof(FALLBACK_TEMP) - 1;
 
         switch (try) {
-        case 0:
+          case 0:
             /* user temp dir from TMP or TEMP env var, it ends with a backslash */
             path_len = GetTempPathW(maxpath, wpath);
+            if (path_len == 0 || path_len >= maxpath) {
+                /* The env var path did not fit in wpath (GetTempPathW then
+                 * returns the required length and leaves wpath unfilled), or
+                 * the call failed.  Skip to the next candidate directory
+                 * instead of reading past wpath in WideCharToMultiByte. */
+                continue;
+            }
             break;
-        case 1:
-            wcsncpy(wpath, L"C:/Temp/", maxpath);
-            path_len = lstrlenW(wpath);
+          case 1:
+            if (FALLBACK_TEMP_SIZE >= maxpath) continue;
+            wcsncpy(wpath, FALLBACK_TEMP, maxpath);
+            path_len = FALLBACK_TEMP_SIZE;
             break;
-        case 2:
+          case 2:
             /* Current directory */
             path_len = 0;
             break;
-        case 3:
-            closesocket(listener);
+          case 3:
+            closesocket(socket);
+            errno = EADDRNOTAVAIL;
             return 0;
         }
 
         /* Windows UNIXSocket implementation expects UTF-8 instead of UTF16 */
-        path_len = WideCharToMultiByte(CP_UTF8, 0, wpath, path_len, sock_un->sun_path, maxpath, NULL, NULL);
-        QueryPerformanceCounter(&ticks);
-        path_len += snprintf(sock_un->sun_path + path_len,
-                 maxpath - path_len,
-                 "%lld-%ld.($)",
-                 ticks.QuadPart,
-                 GetCurrentProcessId());
+        int un_len = WideCharToMultiByte(CP_UTF8, 0, wpath, path_len, sock_un->sun_path, maxpath, NULL, NULL);
+        if (maxpath - un_len < width_of_random_fill + 1) continue;
+        int base_len = fill_random_name(sock_un->sun_path + un_len);
+        base_len += snprintf(sock_un->sun_path + un_len + base_len,
+                             maxpath - un_len - base_len,
+                             "-%ld.($)",
+                             GetCurrentProcessId());
+        if (un_len + base_len >= maxpath) continue;
 
         /* Convert to UTF16 for DeleteFileW */
-        MultiByteToWideChar(CP_UTF8, 0, sock_un->sun_path, -1, wpath, sizeof(wpath)/sizeof(*wpath));
+        MultiByteToWideChar(CP_UTF8, 0, sock_un->sun_path + un_len, base_len + 1, wpath + path_len, maxpath - path_len);
 
-        if (bind(listener, (struct sockaddr *)sock_un, sizeof(*sock_un)) != SOCKET_ERROR)
+        if (bind(socket, (struct sockaddr *)sock_un, sizeof(*sock_un)) != SOCKET_ERROR) {
+            DEBUG_PRINT("bound to [%.*s]\n", (int)sizeof(sock_un->sun_path), sock_un->sun_path);
             break;
+        }
     }
-    closesocket(listener);
-    DeleteFileW(wpath);
     return sizeof(*sock_un);
 }
+
+# define DEBUG_PRINT_SUN(af, ...) \
+    if (af != AF_UNIX) {} else DEBUG_PRINT(__VA_ARGS__)
+# define DEBUG_PAUSE_SUN(af, ...) \
+    if (af != AF_UNIX) {} else DEBUG_PAUSE(__VA_ARGS__)
+
+#else
+
+# define DEBUG_PRINT_SUN(af, ...) if (false)  /* nothing */
+# define DEBUG_PAUSE_SUN(af, ...)   /* nothing */
+
 #endif
+
+typedef union {
+    struct sockaddr addr;
+    struct sockaddr_in in;
+#ifdef INET6
+    struct sockaddr_in6 in6;
+#endif
+#ifdef HAVE_AFUNIX_H
+    struct sockaddr_un un;
+#endif
+    struct sockaddr_storage storage;
+} sockaddr_any;
+
+static BOOL
+sockaddr_eql(int af, const sockaddr_any *sock1, int len1,
+             const sockaddr_any *sock2, int len2, SOCKET rsock)
+{
+    if (af != sock1->storage.ss_family) return FALSE;
+    if (af != sock2->storage.ss_family) return FALSE;
+
+    switch (af) {
+      case AF_INET: {
+        const struct sockaddr_in *s1 = &sock1->in;
+        const struct sockaddr_in *s2 = &sock2->in;
+        if (len1 < (int)sizeof(*s1)) return FALSE;
+        if (len2 < (int)sizeof(*s2)) return FALSE;
+        if (s1->sin_port != s2->sin_port) return FALSE;
+        if (s1->sin_addr.s_addr != s2->sin_addr.s_addr) return FALSE;
+        break;
+      }
+#ifdef INET6
+      case AF_INET6: {
+        const struct sockaddr_in6 *s1 = &sock1->in6;
+        const struct sockaddr_in6 *s2 = &sock2->in6;
+        if (len1 < (int)sizeof(*s1)) return FALSE;
+        if (len2 < (int)sizeof(*s2)) return FALSE;
+        if (s1->sin6_port != s2->sin6_port) return FALSE;
+        if (memcmp(&s1->sin6_addr, &s2->sin6_addr, sizeof(s1->sin6_addr))) return FALSE;
+        break;
+      }
+#endif
+#ifdef HAVE_AFUNIX_H
+      case AF_UNIX: {
+        const struct sockaddr_un *s1 = &sock1->un;
+        const struct sockaddr_un *s2 = &sock2->un;
+        DEBUG_PRINT("sock1 = [%.*s]\n", len1, sock1->un.sun_path);
+        DEBUG_PRINT("sock2 = [%.*s]\n", len2, sock2->un.sun_path);
+        if (len1 <= (int)offsetof(struct sockaddr_un, sun_path)) return FALSE;
+        if (len2 <= (int)offsetof(struct sockaddr_un, sun_path)) return FALSE;
+        int cap = (len1 < len2 ? len1 : len2) -
+            (int)offsetof(struct sockaddr_un, sun_path);
+        if (strncmp(s1->sun_path, s2->sun_path, cap) != 0) return FALSE;
+
+        ULONG peer_pid = 0;
+        DWORD peer_size = 0;
+        int result = WSAIoctl(rsock, SIO_AF_UNIX_GETPEERPID, NULL, 0,
+                              &peer_pid, sizeof(peer_pid),
+                              &peer_size, NULL, NULL);
+        if (result == SOCKET_ERROR) return FALSE;
+        DEBUG_PRINT("Peer-ID = %lu (%lu bytes)\n", peer_pid, peer_size);
+        if (peer_size && peer_size != sizeof(peer_pid)) return FALSE;
+        if (peer_pid != rb_w32_getpid()) return FALSE;
+        break;
+      }
+#endif
+      default:
+        return FALSE;
+    }
+    return TRUE;
+}
 
 /* License: Ruby's */
 static int
 socketpair_internal(int af, int type, int protocol, SOCKET *sv)
 {
-    SOCKET svr = INVALID_SOCKET, r = INVALID_SOCKET, w = INVALID_SOCKET;
-    struct sockaddr_in sock_in4;
+    static const int max_retries = 16;
 
-#ifdef INET6
-    struct sockaddr_in6 sock_in6;
-#endif
+    SOCKET svr = INVALID_SOCKET, r = INVALID_SOCKET, w = INVALID_SOCKET;
+    sockaddr_any sock = {{0}};
 
 #ifdef HAVE_AFUNIX_H
-    struct sockaddr_un sock_un = {0, {0}};
-    WCHAR wpath[sizeof(sock_un.sun_path)/sizeof(*sock_un.sun_path)] = L"";
+    enum {un_path_max = numberof(sock.un.sun_path)};
+    WCHAR wpath[un_path_max] = L"";
 #endif
 
-    struct sockaddr *addr;
+    struct sockaddr *const addr = &sock.addr;
     int ret = -1;
     int len;
 
@@ -4126,29 +4290,21 @@ socketpair_internal(int af, int type, int protocol, SOCKET *sv)
 #if defined PF_INET && PF_INET != AF_INET
       case PF_INET:
 #endif
-        sock_in4.sin_family = AF_INET;
-        sock_in4.sin_port = 0;
-        sock_in4.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-        addr = (struct sockaddr *)&sock_in4;
-        len = sizeof(sock_in4);
+        sock.in.sin_family = AF_INET;
+        sock.in.sin_port = 0;
+        sock.in.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        len = sizeof(sock.in);
         break;
 #ifdef INET6
       case AF_INET6:
-        memset(&sock_in6, 0, sizeof(sock_in6));
-        sock_in6.sin6_family = AF_INET6;
-        sock_in6.sin6_addr = IN6ADDR_LOOPBACK_INIT;
-        addr = (struct sockaddr *)&sock_in6;
-        len = sizeof(sock_in6);
+        sock.in6.sin6_family = AF_INET6;
+        sock.in6.sin6_addr = IN6ADDR_LOOPBACK_INIT;
+        len = sizeof(sock.in6);
         break;
 #endif
 #ifdef HAVE_AFUNIX_H
       case AF_UNIX:
-        addr = (struct sockaddr *)&sock_un;
-        len = socketpair_unix_path(&sock_un);
-        MultiByteToWideChar(CP_UTF8, 0, sock_un.sun_path, -1, wpath, sizeof(wpath)/sizeof(*wpath));
-        if (len)
-            break;
-        /* fall through */
+        break;
 #endif
       default:
         errno = EAFNOSUPPORT;
@@ -4162,48 +4318,91 @@ socketpair_internal(int af, int type, int protocol, SOCKET *sv)
     sv[0] = (SOCKET)INVALID_HANDLE_VALUE;
     sv[1] = (SOCKET)INVALID_HANDLE_VALUE;
     RUBY_CRITICAL {
+        sockaddr_any w_sock;
+        int w_len = sizeof(w_sock), err = 0;
+
         do {
             svr = open_ifs_socket(af, type, protocol);
             if (svr == INVALID_SOCKET)
                 break;
-            if (bind(svr, addr, len) < 0)
-                break;
-            if (getsockname(svr, addr, &len) < 0)
-                break;
+
+#ifdef HAVE_AFUNIX_H
+            if (af == AF_UNIX) {
+                len = socketpair_unix_path(svr, &sock.un, wpath, un_path_max);
+                if (!len) break;
+                DEBUG_PAUSE("listening on [%.*s]\n", len, sock.un.sun_path);
+            }
+            else
+#endif
+            {
+                if (bind(svr, addr, len) < 0)
+                    break;
+                if (getsockname(svr, addr, &len) < 0)
+                    break;
+            }
             if (type == SOCK_STREAM)
                 listen(svr, 5);
 
             w = open_ifs_socket(af, type, protocol);
             if (w == INVALID_SOCKET)
                 break;
+#ifdef HAVE_AFUNIX_H
+            if (af == AF_UNIX) {
+                WCHAR wsock_path[un_path_max] = L"";
+                w_len = socketpair_unix_path(w, &w_sock.un, wsock_path, un_path_max);
+                if (w_len) {
+                    DEBUG_PRINT("bound to [%.*s]\n", w_len, w_sock.un.sun_path);
+                    DeleteFileW(wsock_path);
+                    ret = connect(w, addr, len);
+                }
+                DeleteFileW(wpath); /* svr's path created by bind() */
+                break;
+            }
+#endif
             if (connect(w, addr, len) < 0)
                 break;
-
-            r = accept(svr, addr, &len);
-            if (r == INVALID_SOCKET)
+            if (getsockname(w, &w_sock.addr, &w_len))
                 break;
-            SetHandleInformation((HANDLE)r, HANDLE_FLAG_INHERIT, 0);
 
             ret = 0;
         } while (0);
 
+        if (ret == 0) {
+            for (int retry = max_retries;;) {
+                sockaddr_any r_sock;
+                int r_len = sizeof(r_sock);
+                if ((r = accept(svr, &r_sock.addr, &r_len)) == INVALID_SOCKET) {
+                    ret = -1;
+                    break;
+                }
+                DEBUG_PRINT_SUN(af, "accepted from [%.*s]\n", r_len, r_sock.un.sun_path);
+                if (sockaddr_eql(af, &r_sock, r_len, &w_sock, w_len, r)) {
+                    break;
+                }
+                closesocket(r);
+                r = INVALID_SOCKET;
+                if (!--retry) {
+                    ret = -1;
+                    err = EAGAIN;
+                    break;
+                }
+            }
+        }
+
         if (ret < 0) {
-            errno = map_errno(WSAGetLastError());
+            errno = err ? err : map_errno(WSAGetLastError());
             if (r != INVALID_SOCKET)
                 closesocket(r);
             if (w != INVALID_SOCKET)
                 closesocket(w);
         }
         else {
+            SetHandleInformation((HANDLE)r, HANDLE_FLAG_INHERIT, 0);
             sv[0] = r;
             sv[1] = w;
         }
         if (svr != INVALID_SOCKET)
             closesocket(svr);
-#ifdef HAVE_AFUNIX_H
-        if (sock_un.sun_family == AF_UNIX)
-            DeleteFileW(wpath);
-#endif
     }
 
     return ret;
@@ -4235,7 +4434,6 @@ socketpair(int af, int type, int protocol, int *sv)
     return 0;
 }
 
-#if !defined(_MSC_VER) || _MSC_VER >= 1400
 /* License: Ruby's */
 static void
 str2guid(const char *str, GUID *guid)
@@ -4273,25 +4471,55 @@ str2guid(const char *str, GUID *guid)
     } NET_LUID;
 #endif
 
+/* License: Ruby's */
+/* GetAdaptersAddresses() gives the prefix length where getifaddrs() is
+ * expected to give a netmask, so spell the same thing the other way. */
+static struct sockaddr *
+ifaddr_netmask(const struct sockaddr *addr, ULONG prefix_length)
+{
+    switch (addr->sa_family) {
+      case AF_INET: {
+        struct sockaddr_in *mask;
+        if (prefix_length > 32) return NULL;
+        mask = ruby_xcalloc(1, sizeof(*mask));
+        mask->sin_family = AF_INET;
+        mask->sin_addr.s_addr =
+            prefix_length ? htonl(~(uint32_t)0 << (32 - prefix_length)) : 0;
+        return (struct sockaddr *)mask;
+      }
+      case AF_INET6: {
+        struct sockaddr_in6 *mask;
+        if (prefix_length > 128) return NULL;
+        mask = ruby_xcalloc(1, sizeof(*mask));
+        mask->sin6_family = AF_INET6;
+        for (ULONG i = 0; i < prefix_length; i++) {
+            mask->sin6_addr.s6_addr[i / 8] |= 0x80 >> (i % 8);
+        }
+        return (struct sockaddr *)mask;
+      }
+    }
+    return NULL;
+}
+
 int
 getifaddrs(struct ifaddrs **ifap)
 {
-    ULONG size = 0;
-    ULONG ret;
+    /* Use the initial buffer size recommended for GetAdaptersAddresses. */
+    ULONG size = 15000;
     IP_ADAPTER_ADDRESSES *root, *addr;
     struct ifaddrs *prev;
 
-    ret = GetAdaptersAddresses(AF_UNSPEC, 0, NULL, NULL, &size);
-    if (ret != ERROR_BUFFER_OVERFLOW) {
-        errno = map_errno(ret);
-        return -1;
-    }
-    root = ruby_xmalloc(size);
-    ret = GetAdaptersAddresses(AF_UNSPEC, 0, NULL, root, &size);
-    if (ret != ERROR_SUCCESS) {
-        errno = map_errno(ret);
+    for (int attempt = 1; ; attempt++) {
+        ULONG capacity = size;
+        root = ruby_xmalloc(capacity);
+        ULONG ret = GetAdaptersAddresses(AF_UNSPEC, 0, NULL, root, &size);
+        if (ret == ERROR_SUCCESS) break;
+
         ruby_xfree(root);
-        return -1;
+        if (ret != ERROR_BUFFER_OVERFLOW || size <= capacity || attempt == 3) {
+            errno = ret == ERROR_BUFFER_OVERFLOW ? ENOBUFS : map_errno(ret);
+            return -1;
+        }
     }
 
     for (prev = NULL, addr = root; addr; addr = addr->Next) {
@@ -4337,6 +4565,8 @@ getifaddrs(struct ifaddrs **ifap)
                     ifa->ifa_addr = ruby_xmalloc(cur->Address.iSockaddrLength);
                     memcpy(ifa->ifa_addr, cur->Address.lpSockaddr,
                            cur->Address.iSockaddrLength);
+                    ifa->ifa_netmask = ifaddr_netmask(ifa->ifa_addr,
+                                                      cur->OnLinkPrefixLength);
                     added = 1;
                 }
             }
@@ -4356,12 +4586,12 @@ freeifaddrs(struct ifaddrs *ifp)
     while (ifp) {
         struct ifaddrs *next = ifp->ifa_next;
         ruby_xfree(ifp->ifa_addr);
+        ruby_xfree(ifp->ifa_netmask);
         ruby_xfree(ifp->ifa_name);
         ruby_xfree(ifp);
         ifp = next;
     }
 }
-#endif
 
 #if 0 // Have never been used
 //
@@ -4539,18 +4769,18 @@ rb_w32_set_nonblock2(int fd, int nonblock)
         return setfl(sock, nonblock ? O_NONBLOCK : 0);
     }
     else if (is_pipe(sock)) {
-        DWORD state;
+        DWORD state, mode;
         if (!GetNamedPipeHandleState((HANDLE)sock, &state, NULL, NULL, NULL, NULL, 0)) {
             errno = map_errno(GetLastError());
             return -1;
         }
         if (nonblock) {
-            state |= PIPE_NOWAIT;
+            mode = state | PIPE_NOWAIT;
         }
         else {
-            state &= ~PIPE_NOWAIT;
+            mode = state & ~PIPE_NOWAIT;
         }
-        if (!SetNamedPipeHandleState((HANDLE)sock, &state, NULL, NULL)) {
+        if (mode != state && !SetNamedPipeHandleState((HANDLE)sock, &mode, NULL, NULL)) {
             errno = map_errno(GetLastError());
             return -1;
         }
@@ -4729,7 +4959,8 @@ waitpid(rb_pid_t pid, int *stat_loc, int options)
 #define filetime_diff_days ((1970-1601)*3652425UL/10000)
 #define filetime_diff_secs (filetime_diff_days * (24ULL * 60 * 60))
 #define unix_to_filetime(sec) (((sec) + filetime_diff_secs) * filetime_unit)
-#define filetime_unix_offset unix_to_filetime(0ULL)
+static const ULONGLONG filetime_unix_offset = unix_to_filetime(0ULL);
+static const unsigned long secs_in_ns = 1000000000UL;
 
 /* License: Ruby's */
 typedef union {
@@ -4739,21 +4970,38 @@ typedef union {
 } FILETIME_INTEGER;
 
 /* License: Ruby's */
-/* split FILETIME value into UNIX time and sub-seconds in NT ticks */
+/* split LARGE_INTEGER value into UNIX time and sub-seconds in NT ticks */
 static time_t
-filetime_split(const FILETIME* ft, long *subsec)
+li_time_split(ULONGLONG lt, long *subsec)
 {
-    FILETIME_INTEGER fi = {.ft = *ft};
-    ULONGLONG lt = fi.i.QuadPart;
-
     /* lt is now 100-nanosec intervals since 1601/01/01 00:00:00 UTC,
        convert it into UNIX time (since 1970/01/01 00:00:00 UTC).
        the first leap second is at 1972/06/30, so we doesn't need to think
        about it. */
-    lt -= unix_to_filetime(0);
+    lt -= filetime_unix_offset;
 
     *subsec = (long)(lt % filetime_unit);
     return (time_t)(lt / filetime_unit);
+}
+
+/* License: Ruby's */
+static time_t
+li_time_split_ns(ULONGLONG lt, long *ns)
+{
+    long subsec;
+    time_t t = li_time_split(lt, &subsec);
+
+    *ns = subsec * 100;
+    if (t < 0) return 0;
+    return t;
+}
+
+/* License: Ruby's */
+static ULONGLONG
+filetime_to_li_time(const FILETIME* ft)
+{
+    FILETIME_INTEGER fi = {.ft = *ft};
+    return fi.i.QuadPart;
 }
 
 /* License: Ruby's */
@@ -4764,23 +5012,36 @@ gettimeofday(struct timeval *tv, struct timezone *tz)
     long subsec;
 
     GetSystemTimePreciseAsFileTime(&ft);
-    tv->tv_sec = filetime_split(&ft, &subsec);
+    tv->tv_sec = li_time_split(filetime_to_li_time(&ft), &subsec);
     tv->tv_usec = subsec / 10;
 
     return 0;
 }
 
 /* License: Ruby's */
-static void
-filetime_to_timespec(FILETIME ft, struct timespec *sp)
+static time_t
+filetime_to_unixtime(const FILETIME *ft)
 {
     long subsec;
-    sp->tv_sec = filetime_split(&ft, &subsec);
-    sp->tv_nsec = subsec * 100;
+    time_t t = li_time_split(filetime_to_li_time(ft), &subsec);
+
+    if (t < 0) return 0;
+    return t;
 }
 
 /* License: Ruby's */
-static const long secs_in_ns = 1000000000;
+static time_t
+filetime_split_ns(const FILETIME *ft, long *ns)
+{
+    return li_time_split_ns(filetime_to_li_time(ft), ns);
+}
+
+/* License: Ruby's */
+static void
+filetime_to_timespec(FILETIME ft, struct timespec *sp)
+{
+    sp->tv_sec = filetime_split_ns(&ft, &sp->tv_nsec);
+}
 
 /* License: Ruby's */
 int
@@ -5187,7 +5448,6 @@ reparse_symlink(const WCHAR *path, rb_w32_reparse_buffer_t *rp, size_t size)
 int
 rb_w32_reparse_symlink_p(const WCHAR *path)
 {
-    VALUE wtmp = 0;
     rb_w32_reparse_buffer_t rbuf, *rp = &rbuf;
     WCHAR *wbuf;
     DWORD len;
@@ -5196,9 +5456,10 @@ rb_w32_reparse_symlink_p(const WCHAR *path)
     e = rb_w32_read_reparse_point(path, rp, sizeof(rbuf), &wbuf, &len);
     if (e == ERROR_MORE_DATA) {
         size_t size = rb_w32_reparse_buffer_size(len + 1);
-        rp = ALLOCV(wtmp, size);
+        rp = malloc(size);
+        if (!rp) return TRUE;
         e = rb_w32_read_reparse_point(path, rp, size, &wbuf, &len);
-        ALLOCV_END(wtmp);
+        free(rp);
     }
     switch (e) {
       case 0:
@@ -5259,32 +5520,37 @@ rb_w32_read_reparse_point(const WCHAR *path, rb_w32_reparse_buffer_t *rp,
 static ssize_t
 w32_readlink(UINT cp, const char *path, char *buf, size_t bufsize)
 {
-    VALUE rp_buf, rp_buf_bigger = 0;
     DWORD len = MultiByteToWideChar(cp, 0, path, -1, NULL, 0);
     size_t size = rb_w32_reparse_buffer_size(bufsize);
     WCHAR *wname;
-    WCHAR *wpath = ALLOCV(rp_buf, sizeof(WCHAR) * len + size);
-    rb_w32_reparse_buffer_t *rp = (void *)(wpath + len);
+    WCHAR *wpath = malloc(sizeof(WCHAR) * len + size);
+    rb_w32_reparse_buffer_t *rp, *rp_bigger = NULL;
     ssize_t ret;
     int e;
 
+    if (!wpath) return -1;
+    rp = (void *)(wpath + len);
     MultiByteToWideChar(cp, 0, path, -1, wpath, len);
     e = rb_w32_read_reparse_point(wpath, rp, size, &wname, &len);
     if (e == ERROR_MORE_DATA) {
         size = rb_w32_reparse_buffer_size(len + 1);
-        rp = ALLOCV(rp_buf_bigger, size);
+        rp = rp_bigger = malloc(size);
+        if (!rp) {
+            free(wpath);
+            return -1;
+        }
         e = rb_w32_read_reparse_point(wpath, rp, size, &wname, &len);
     }
     if (e) {
-        ALLOCV_END(rp_buf);
-        ALLOCV_END(rp_buf_bigger);
+        free(wpath);
+        free(rp_bigger);
         errno = e == -1 ? EINVAL : map_errno(e);
         return -1;
     }
     len = lstrlenW(wname);
     ret = WideCharToMultiByte(cp, 0, wname, len, buf, bufsize, NULL, NULL);
-    ALLOCV_END(rp_buf);
-    ALLOCV_END(rp_buf_bigger);
+    free(wpath);
+    free(rp_bigger);
     if (!ret) {
         ret = bufsize;
     }
@@ -5340,8 +5606,33 @@ w32_symlink(UINT cp, const char *src, const char *link)
     MultiByteToWideChar(cp, 0, src, -1, wsrc, len1);
     MultiByteToWideChar(cp, 0, link, -1, wlink, len2);
     translate_wchar(wsrc, L'/', L'\\');
+    translate_wchar(wlink, L'/', L'\\');
 
-    atts = GetFileAttributesW(wsrc);
+    /* A relative target is interpreted relative to the directory of the link,
+       not the current directory.  Resolve it there to decide whether to create
+       a directory symlink; otherwise a relative target pointing at a directory
+       would wrongly become a file symlink when the current directory differs
+       from the link's directory. */
+    {
+        WCHAR *sep;
+        int independent =
+            (((wsrc[0] >= L'A' && wsrc[0] <= L'Z') ||
+              (wsrc[0] >= L'a' && wsrc[0] <= L'z')) && wsrc[1] == L':') ||
+            wsrc[0] == L'\\';
+        if (!independent && (sep = wcsrchr(wlink, L'\\')) != NULL) {
+            VALUE buf2;
+            size_t dirlen = sep - wlink + 1;
+            size_t srclen = wcslen(wsrc) + 1;
+            WCHAR *fullsrc = ALLOCV_N(WCHAR, buf2, dirlen + srclen);
+            MEMCPY(fullsrc, wlink, WCHAR, dirlen);
+            MEMCPY(fullsrc + dirlen, wsrc, WCHAR, srclen);
+            atts = GetFileAttributesW(fullsrc);
+            ALLOCV_END(buf2);
+        }
+        else {
+            atts = GetFileAttributesW(wsrc);
+        }
+    }
     if (atts != -1 && atts & FILE_ATTRIBUTE_DIRECTORY)
         flag = SYMBOLIC_LINK_FLAG_DIRECTORY;
     ret = CreateSymbolicLinkW(wlink, wsrc, flag |= create_flag);
@@ -5387,45 +5678,37 @@ wait(int *status)
 static char *
 w32_getenv(const char *name, UINT cp)
 {
-    WCHAR *wenvarea, *wenv;
-    int len = strlen(name);
-    char *env, *found = NULL;
-    int wlen;
+    WCHAR *wname, wbuf[256], *wval = wbuf;
+    DWORD wlen, size = numberof(wbuf);
+    char *uenvarea = NULL;
 
-    if (len == 0) return NULL;
+    if (!*name) return NULL;
 
     if (!NTLoginName) {
-        /* initialized in init_env, uenvarea_mutex should have been
-         * initialized before it */
+        /* initialized in init_env, uenvarea_key should have been
+         * allocated before it */
         return getenv(name);
     }
 
-    thread_exclusive(uenvarea) {
-        if (uenvarea) {
-            free(uenvarea);
-            uenvarea = NULL;
-        }
-        wenvarea = GetEnvironmentStringsW();
-        if (!wenvarea) {
-            map_errno(GetLastError());
-            continue;
-        }
-        for (wenv = wenvarea, wlen = 1; *wenv; wenv += lstrlenW(wenv) + 1)
-            wlen += lstrlenW(wenv) + 1;
-        uenvarea = wstr_to_mbstr(cp, wenvarea, wlen, NULL);
-        FreeEnvironmentStringsW(wenvarea);
-        if (!uenvarea)
-            continue;
-
-        for (env = uenvarea; *env; env += strlen(env) + 1) {
-            if (strncasecmp(env, name, len) == 0 && *(env + len) == '=') {
-                found = env + len + 1;
-                break;
-            }
-        }
+    if (!(wname = mbstr_to_wstr(cp, name, -1, NULL))) return NULL;
+    for (;;) {
+        /* 0 is also the length of an empty value, which leaves the last
+         * error as it was */
+        SetLastError(NO_ERROR);
+        wlen = GetEnvironmentVariableW(wname, wval, size);
+        if (wlen < size) break;
+        if (wval != wbuf) free(wval);
+        size = wlen;
+        if (!(wval = malloc(size * sizeof(WCHAR)))) break;
     }
+    if (wval && (wlen || GetLastError() == NO_ERROR))
+        uenvarea = wstr_to_mbstr(cp, wval, wlen + 1, NULL);
+    if (wval != wbuf) free(wval);
+    free(wname);
 
-    return found;
+    free(FlsGetValue(uenvarea_key));
+    FlsSetValue(uenvarea_key, uenvarea);
+    return uenvarea;
 }
 
 /* License: Ruby's */
@@ -5594,8 +5877,6 @@ isUNCRoot(const WCHAR *path)
         (dest).st_ctime = (src).st_ctime;	\
     } while (0)
 
-static time_t filetime_to_unixtime(const FILETIME *ft);
-static long filetime_to_nsec(const FILETIME *ft);
 static WCHAR *name_for_stat(WCHAR *buf, const WCHAR *path);
 static DWORD stati128_handle(HANDLE h, struct stati128 *st);
 
@@ -5621,8 +5902,8 @@ rb_w32_fstat(int fd, struct stat *st)
 int
 rb_w32_fstati128(int fd, struct stati128 *st)
 {
-    struct stat tmp;
-    int ret = fstat(fd, &tmp);
+    struct _stat64 tmp;
+    int ret = _fstat64(fd, &tmp);
 
     if (ret) return ret;
     COPY_STAT(tmp, *st, +);
@@ -5661,13 +5942,11 @@ stati128_handle(HANDLE h, struct stati128 *st)
     if (GetFileInformationByHandle(h, &info)) {
         FILE_ID_INFO fii;
         st->st_size = ((__int64)info.nFileSizeHigh << 32) | info.nFileSizeLow;
-        st->st_atime = filetime_to_unixtime(&info.ftLastAccessTime);
-        st->st_atimensec = filetime_to_nsec(&info.ftLastAccessTime);
-        st->st_mtime = filetime_to_unixtime(&info.ftLastWriteTime);
-        st->st_mtimensec = filetime_to_nsec(&info.ftLastWriteTime);
-        st->st_ctime = filetime_to_unixtime(&info.ftCreationTime);
-        st->st_ctimensec = filetime_to_nsec(&info.ftCreationTime);
+        st->st_atime = filetime_split_ns(&info.ftLastAccessTime, &st->st_atimensec);
+        st->st_mtime = filetime_split_ns(&info.ftLastWriteTime, &st->st_mtimensec);
+        st->st_ctime = filetime_split_ns(&info.ftCreationTime, &st->st_ctimensec);
         st->st_nlink = info.nNumberOfLinks;
+        st->st_dev = st->st_rdev = info.dwVolumeSerialNumber;
         attr = info.dwFileAttributes;
         if (get_ino(h, &fii)) {
             st->st_ino = *((unsigned __int64 *)&fii.FileId);
@@ -5679,27 +5958,6 @@ stati128_handle(HANDLE h, struct stati128 *st)
         }
     }
     return attr;
-}
-
-/* License: Ruby's */
-static time_t
-filetime_to_unixtime(const FILETIME *ft)
-{
-    long subsec;
-    time_t t = filetime_split(ft, &subsec);
-
-    if (t < 0) return 0;
-    return t;
-}
-
-/* License: Ruby's */
-static long
-filetime_to_nsec(const FILETIME *ft)
-{
-    ULARGE_INTEGER tmp;
-    tmp.LowPart = ft->dwLowDateTime;
-    tmp.HighPart = ft->dwHighDateTime;
-    return (long)(tmp.QuadPart % 10000000) * 100;
 }
 
 /* License: Ruby's */
@@ -5754,43 +6012,22 @@ fileattr_to_unixmode(DWORD attr, const WCHAR *path, unsigned mode)
 static int
 check_valid_dir(const WCHAR *path)
 {
-    WIN32_FIND_DATAW fd;
-    HANDLE fh;
-    WCHAR full[PATH_MAX];
-    WCHAR *p, *q;
+    const WCHAR *p = path, *q;
 
-    /* GetFileAttributes() determines "..." as directory. */
-    /* We recheck it by FindFirstFile(). */
-    if (!(p = wcsstr(path, L"...")))
-        return 0;
-    q = p + wcsspn(p, L".");
-    if ((p == path || wcschr(L":/\\", *(p - 1))) &&
-        (!*q || wcschr(L":/\\", *q))) {
-        errno = ENOENT;
-        return -1;
+    /* CreateFile() and GetFileAttributes() strip trailing dots and
+     * spaces of the last path component, so a component of dots
+     * followed by spaces only, which cannot actually exist, falsely
+     * resolves to its parent directory.  A match inside a name, as in
+     * "a...b", does not end the search. */
+    while ((p = wcsstr(p, L"...")) != NULL) {
+        q = p + wcsspn(p, L". ");
+        if ((p == path || wcschr(L":/\\", *(p - 1))) &&
+            (!*q || wcschr(L":/\\", *q))) {
+            errno = ENOENT;
+            return -1;
+        }
+        p = q;
     }
-
-    /* if the specified path is the root of a drive and the drive is empty, */
-    /* FindFirstFile() returns INVALID_HANDLE_VALUE. */
-    DWORD len = GetFullPathNameW(path, numberof(full), full, NULL);
-    if (len >= numberof(full)) {
-        WCHAR *fullpath = malloc(len * sizeof(WCHAR));
-        if (!fullpath) return -1;
-        len = GetFullPathNameW(path, len, fullpath, NULL);
-        if (len == 3) MEMCPY(full, fullpath, WCHAR, len+1);
-        free(fullpath);
-    }
-    if (!len) {
-        errno = map_errno(GetLastError());
-        return -1;
-    }
-    if (len == 3 && full[1] == L':' && GetDriveTypeW(full) != DRIVE_NO_ROOT_DIR)
-        return 0;               /* x:\ only */
-
-    fh = open_dir_handle(path, &fd);
-    if (fh == INVALID_HANDLE_VALUE)
-        return -1;
-    FindClose(fh);
     return 0;
 }
 
@@ -5809,26 +6046,152 @@ stat_by_find(const WCHAR *path, struct stati128 *st)
     }
     FindClose(h);
     st->st_mode  = fileattr_to_unixmode(wfd.dwFileAttributes, path, 0);
-    st->st_atime = filetime_to_unixtime(&wfd.ftLastAccessTime);
-    st->st_atimensec = filetime_to_nsec(&wfd.ftLastAccessTime);
-    st->st_mtime = filetime_to_unixtime(&wfd.ftLastWriteTime);
-    st->st_mtimensec = filetime_to_nsec(&wfd.ftLastWriteTime);
-    st->st_ctime = filetime_to_unixtime(&wfd.ftCreationTime);
-    st->st_ctimensec = filetime_to_nsec(&wfd.ftCreationTime);
+    st->st_atime = filetime_split_ns(&wfd.ftLastAccessTime, &st->st_atimensec);
+    st->st_mtime = filetime_split_ns(&wfd.ftLastWriteTime, &st->st_mtimensec);
+    st->st_ctime = filetime_split_ns(&wfd.ftCreationTime, &st->st_ctimensec);
     st->st_size = ((__int64)wfd.nFileSizeHigh << 32) | wfd.nFileSizeLow;
     st->st_nlink = 1;
     return 0;
 }
 
 /* License: Ruby's */
-static int
-path_drive(const WCHAR *path)
+/* For stat_by_find, which has no handle to ask.  32 bits, unlike
+ * path_drive_serial, and does not need GetFileInformationByName. */
+static DWORD
+path_volume_serial(const WCHAR *path)
 {
+    WCHAR root[PATH_MAX];
+    DWORD serial;
+
+    if (!GetVolumePathNameW(path, root, numberof(root)) ||
+        !GetVolumeInformationW(root, NULL, 0, &serial, NULL, NULL, NULL, 0))
+        return 0;
+    return serial;
+}
+
+#if !defined(NTDDI_WIN11_ZN) || NTDDI_VERSION < NTDDI_WIN11_ZN
+/* FileStatBasicByNameInfo in FILE_INFO_BY_NAME_CLASS and
+ * FILE_STAT_BASIC_INFORMATION, in SDKs since Windows 11 24H2 */
+#define FileStatBasicByNameInfo 3
+
+typedef struct {
+    LARGE_INTEGER FileId;
+    LARGE_INTEGER CreationTime;
+    LARGE_INTEGER LastAccessTime;
+    LARGE_INTEGER LastWriteTime;
+    LARGE_INTEGER ChangeTime;
+    LARGE_INTEGER AllocationSize;
+    LARGE_INTEGER EndOfFile;
+    DWORD FileAttributes;
+    DWORD ReparseTag;
+    DWORD NumberOfLinks;
+    DWORD DeviceType;
+    DWORD DeviceCharacteristics;
+    DWORD Reserved;
+    LARGE_INTEGER VolumeSerialNumber;
+    FILE_ID_128 FileId128;
+} FILE_STAT_BASIC_INFORMATION;
+#endif
+
+#ifndef FILE_DEVICE_DISK
+#define FILE_DEVICE_DISK 7
+#endif
+
+typedef BOOL (WINAPI *get_file_information_by_name_func)
+    (PCWSTR, int /* FILE_INFO_BY_NAME_CLASS */, PVOID, ULONG);
+static get_file_information_by_name_func get_file_information_by_name =
+    (get_file_information_by_name_func)-1;
+
+/* License: Ruby's */
+static time_t
+large_integer_to_unixtime(const LARGE_INTEGER *at, long *nsecp)
+{
+    time_t t = li_time_split_ns(at->QuadPart, nsecp);
+    if (t < 0) return 0;
+    return t;
+}
+
+/* License: Ruby's */
+static LONG_LONG
+path_drive_serial(const WCHAR *path)
+{
+    static LONG_LONG serials[26];
+    int drive;
+
     if (path[0] && path[1] == L':') {
-        if (iswalpha(path[0])) return towupper(path[0]) - L'A';
-        return (int)path[0];
+        if (!iswalpha(path[0])) return 0;
+        drive = towupper(path[0]) - L'A';
     }
-    return _getdrive() - 1;
+    else {
+        drive = _getdrive() - 1;
+    }
+    if (drive < 0 || (int)numberof(serials) <= drive) return 0;
+    if (!serials[drive]) {
+        FILE_STAT_BASIC_INFORMATION info;
+        WCHAR root[] = L"_:\\";
+        root[0] = L'A' + drive;
+        if (get_file_information_by_name(root, FileStatBasicByNameInfo,
+                                         &info, sizeof(info)))
+            serials[drive] = info.VolumeSerialNumber.QuadPart;
+    }
+    return serials[drive];
+}
+
+/* License: Ruby's */
+static int
+stat_by_name(const WCHAR *path, struct stati128 *st)
+{
+    /* Fill the stat result from a single metadata syscall, without
+     * opening a file handle.  Returns 1 to fall back to the
+     * handle-based path. */
+    FILE_STAT_BASIC_INFORMATION info;
+    unsigned __int64 ino;
+    __int64 inohigh;
+
+    if (get_file_information_by_name == (get_file_information_by_name_func)-1) {
+        /* Since Windows 11 24H2 */
+        get_file_information_by_name = (get_file_information_by_name_func)
+            get_proc_address("kernel32", "GetFileInformationByName", NULL);
+    }
+    if (!get_file_information_by_name) return 1;
+    if (!get_file_information_by_name(path, FileStatBasicByNameInfo,
+                                      &info, sizeof(info))) {
+        DWORD e = GetLastError();
+        switch (e) {
+          case ERROR_FILE_NOT_FOUND:
+          case ERROR_INVALID_NAME:
+          case ERROR_PATH_NOT_FOUND:
+          case ERROR_BAD_NETPATH:
+            errno = map_errno(e);
+            return -1;
+        }
+        return 1;               /* devices, UNC paths, unusual errors */
+    }
+    if (info.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)
+        return 1;               /* symlinks, junctions, AF_UNIX sockets */
+    if (info.DeviceType != FILE_DEVICE_DISK)
+        return 1;
+    if (info.VolumeSerialNumber.QuadPart != path_drive_serial(path))
+        return 1;               /* reparse point in intermediate components */
+    ino = *((unsigned __int64 *)&info.FileId128);
+    inohigh = *((__int64 *)&info.FileId128 + 1);
+    if (!ino && !inohigh)
+        return 1;               /* file ID is not available */
+    if (info.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+        if (check_valid_dir(path)) return -1;
+    }
+    st->st_ino = ino;
+    st->st_inohigh = inohigh;
+    st->st_size = info.EndOfFile.QuadPart;
+    st->st_atime = large_integer_to_unixtime(&info.LastAccessTime, &st->st_atimensec);
+    st->st_mtime = large_integer_to_unixtime(&info.LastWriteTime, &st->st_mtimensec);
+    st->st_ctime = large_integer_to_unixtime(&info.CreationTime, &st->st_ctimensec);
+    st->st_nlink = info.NumberOfLinks;
+    st->st_mode = fileattr_to_unixmode(info.FileAttributes, path, 0);
+    /* The low 32 bits are the dwVolumeSerialNumber that
+     * GetFileInformationByHandle and GetVolumeInformation report. */
+    st->st_dev = st->st_rdev = info.VolumeSerialNumber.LowPart;
+    return 0;
 }
 
 /* License: Ruby's */
@@ -5837,10 +6200,15 @@ winnt_stat(const WCHAR *path, struct stati128 *st, BOOL lstat)
 {
     DWORD flags = lstat ? FILE_FLAG_OPEN_REPARSE_POINT : 0;
     HANDLE f;
-    WCHAR *finalname = 0;
     int open_error;
 
     memset(st, 0, sizeof(*st));
+    switch (stat_by_name(path, st)) {
+      case 0:
+        return 0;
+      case -1:
+        return -1;
+    }
     f = open_special(path, 0, flags);
     open_error = GetLastError();
     if (f == INVALID_HANDLE_VALUE && !lstat) {
@@ -5868,7 +6236,10 @@ winnt_stat(const WCHAR *path, struct stati128 *st, BOOL lstat)
             break;
           default:
             if (attr & FILE_ATTRIBUTE_DIRECTORY) {
-                if (check_valid_dir(path)) return -1;
+                if (check_valid_dir(path)) {
+                    CloseHandle(f);
+                    return -1;
+                }
             }
             if (attr & FILE_ATTRIBUTE_REPARSE_POINT) {
                 FILE_ATTRIBUTE_TAG_INFO attr_info;
@@ -5890,27 +6261,23 @@ winnt_stat(const WCHAR *path, struct stati128 *st, BOOL lstat)
                 }
             }
         }
-        const DWORD len = get_handle_pathname(f, &finalname, 0);
         CloseHandle(f);
         st->st_mode = fileattr_to_unixmode(attr, path, mode);
-        if (len) {
-            path = finalname;
-            if (wcsncmp(path, namespace_prefix, numberof(namespace_prefix)) == 0)
-                path += numberof(namespace_prefix);
-        }
     }
     else {
-        if ((open_error == ERROR_FILE_NOT_FOUND) || (open_error == ERROR_INVALID_NAME)
-            || (open_error == ERROR_PATH_NOT_FOUND || (open_error == ERROR_BAD_NETPATH))) {
+        switch (open_error) {
+          case ERROR_FILE_NOT_FOUND:
+          case ERROR_INVALID_NAME:
+          case ERROR_PATH_NOT_FOUND:
+          case ERROR_BAD_NETPATH:
+          case ERROR_CANT_RESOLVE_FILENAME:
             errno = map_errno(open_error);
             return -1;
         }
 
         if (stat_by_find(path, st)) return -1;
+        st->st_dev = st->st_rdev = path_volume_serial(path);
     }
-
-    st->st_dev = st->st_rdev = path_drive(path);
-    if (finalname) free(finalname);
 
     return 0;
 }
@@ -5931,20 +6298,22 @@ static int
 wstati128(const WCHAR *path, struct stati128 *st, BOOL lstat)
 {
     WCHAR *buf1;
-    int ret, size;
-    VALUE v;
+    int ret, size, e;
 
     if (!path || !st) {
         errno = EFAULT;
         return -1;
     }
     size = lstrlenW(path) + 2;
-    buf1 = ALLOCV_N(WCHAR, v, size);
+    buf1 = malloc(size * sizeof(WCHAR));
+    if (!buf1) return -1;
     if (!(path = name_for_stat(buf1, path)))
-        return -1;
-    ret = winnt_stat(path, st, lstat);
-    if (v)
-        ALLOCV_END(v);
+        ret = -1;
+    else
+        ret = winnt_stat(path, st, lstat);
+    e = errno;
+    free(buf1);
+    errno = e;
 
     return ret;
 }
@@ -6245,12 +6614,12 @@ rb_w32_asynchronize(asynchronous_func_t func, uintptr_t self,
 
                 memset(&m, 0, sizeof(m));
                 if (!VirtualQuery(arg.stackaddr, &m, sizeof(m))) {
-                    Debug(fprintf(stderr, "couldn't get stack base:%p:%d\n",
-                                  arg.stackaddr, GetLastError()));
+                    DEBUG_PRINT("couldn't get stack base:%p:%lu\n",
+                                arg.stackaddr, GetLastError());
                 }
                 else if (!VirtualFree(m.AllocationBase, 0, MEM_RELEASE)) {
-                    Debug(fprintf(stderr, "couldn't release stack:%p:%d\n",
-                                  m.AllocationBase, GetLastError()));
+                    DEBUG_PRINT("couldn't release stack:%p:%lu\n",
+                                m.AllocationBase, GetLastError());
                 }
                 errno = EINTR;
             }
@@ -6643,13 +7012,18 @@ rb_w32_fclose(FILE *fp)
 int
 rb_w32_pipe(int fds[2])
 {
-    static long serial = 0;
     static const char prefix[] = "\\\\.\\pipe\\ruby";
+    static const DWORD pipe_flags = PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED |
+        FILE_FLAG_FIRST_PIPE_INSTANCE /* reject the other connections */;
+
+    /* for conflicts at both create and open; too many tries could
+     * give attackers more opportunities */
+    static const int max_tries = 3;
+
     enum {
         width_of_prefix = (int)sizeof(prefix) - 1,
         width_of_pid = (int)sizeof(rb_pid_t) * 2,
-        width_of_serial = (int)sizeof(serial) * 2,
-        width_of_ids = width_of_pid + 1 + width_of_serial + 1
+        width_of_ids = width_of_pid + 1 + width_of_random_fill + 1
     };
     char name[sizeof(prefix) + width_of_ids];
     SECURITY_ATTRIBUTES sec;
@@ -6657,35 +7031,61 @@ rb_w32_pipe(int fds[2])
     int fdRead, fdWrite;
     int ret;
 
+    /* Debug code for manual testing */
+    const char *const pipe_name = name + rb_strlen_lit("//./pipe/");
+
     memcpy(name, prefix, width_of_prefix);
-    snprintf(name + width_of_prefix, width_of_ids, "%.*"PRI_PIDT_PREFIX"x-%.*lx",
-             width_of_pid, rb_w32_getpid(), width_of_serial, InterlockedIncrement(&serial)-1);
+    int pos = width_of_prefix;
+    pos += snprintf(name + pos, width_of_pid + 2, "%.*"PRI_PIDT_PREFIX"x-",
+                    width_of_pid, rb_w32_getpid());
+    RUBY_ASSERT(pos + width_of_random_fill < sizeof(name),
+                "%zd >= %zd", pos + width_of_random_fill, sizeof(name));
 
     sec.nLength = sizeof(sec);
     sec.lpSecurityDescriptor = NULL;
     sec.bInheritHandle = FALSE;
 
-    RUBY_CRITICAL {
-        hRead = CreateNamedPipe(name, PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED,
-                                0, 2, 65536, 65536, 0, &sec);
-    }
-    if (hRead == INVALID_HANDLE_VALUE) {
-        DWORD err = GetLastError();
-        if (err == ERROR_PIPE_BUSY)
-            errno = EMFILE;
-        else
-            errno = map_errno(GetLastError());
-        return -1;
-    }
+    for (int retry = max_tries;;) {
+        fill_random_name(name + pos);
 
-    RUBY_CRITICAL {
-        hWrite = CreateFile(name, GENERIC_READ | GENERIC_WRITE, 0, &sec,
-                            OPEN_EXISTING, FILE_FLAG_OVERLAPPED, NULL);
-    }
-    if (hWrite == INVALID_HANDLE_VALUE) {
-        errno = map_errno(GetLastError());
-        CloseHandle(hRead);
-        return -1;
+        DEBUG_PAUSE("creating %s\n", pipe_name);
+        RUBY_CRITICAL {
+            hRead = CreateNamedPipe(name, pipe_flags, PIPE_REJECT_REMOTE_CLIENTS,
+                                    1, 65536, 65536, 0, &sec);
+        }
+        if (hRead == INVALID_HANDLE_VALUE) {
+            DWORD err = GetLastError();
+            DEBUG_PRINT("failed to create %s: %lu\n", pipe_name, err);
+            switch (err) {
+              case ERROR_PIPE_BUSY:
+                errno = EMFILE;
+                break;
+              case ERROR_ACCESS_DENIED:
+                if (--retry > 0) continue;
+                errno = EAGAIN;
+                break;
+              default:
+                errno = map_errno(err);
+            }
+            return -1;
+        }
+
+        DEBUG_PAUSE("connecting %s\n", pipe_name);
+        RUBY_CRITICAL {
+            hWrite = CreateFile(name, GENERIC_READ | GENERIC_WRITE, 0, &sec,
+                                OPEN_EXISTING, FILE_FLAG_OVERLAPPED, NULL);
+        }
+        if (hWrite == INVALID_HANDLE_VALUE) {
+            /* the pipe was stolen? */
+            DWORD err = GetLastError();
+            CloseHandle(hRead);
+            DEBUG_PRINT("failed to connect %s: %lu\n", pipe_name, err);
+            if (--retry > 0) continue;
+            errno = map_errno(err);
+            return -1;
+        }
+
+        break;
     }
 
     RUBY_CRITICAL do {
@@ -6739,9 +7139,6 @@ rb_w32_pipe(int fds[2])
 static int
 console_emulator_p(void)
 {
-#ifdef _WIN32_WCE
-    return FALSE;
-#else
     const void *const func = WriteConsoleW;
     HMODULE k;
     MEMORY_BASIC_INFORMATION m;
@@ -6753,7 +7150,6 @@ console_emulator_p(void)
     k = GetModuleHandle("kernel32.dll");
     if (!k) return FALSE;
     return (HMODULE)m.AllocationBase != k;
-#endif
 }
 
 /* License: Ruby's */
@@ -6791,20 +7187,6 @@ constat_handle(HANDLE h)
         }
     }
     return p;
-}
-
-/* License: Ruby's */
-static void
-constat_reset(HANDLE h)
-{
-    st_data_t data;
-    struct constat *p;
-    thread_exclusive(conlist) {
-        if (!conlist || conlist == conlist_disabled) continue;
-        if (!st_lookup(conlist, (st_data_t)h, &data)) continue;
-        p = (struct constat *)data;
-        p->vt100.state = constat_init;
-    }
 }
 
 #define FOREGROUND_MASK (FOREGROUND_BLUE | FOREGROUND_GREEN | FOREGROUND_RED | FOREGROUND_INTENSITY)
@@ -7081,10 +7463,6 @@ constat_apply(HANDLE handle, struct constat *s, WCHAR w)
     }
 }
 
-/* get rid of console writing bug; assume WriteConsole and WriteFile
- * on a console share the same limit. */
-static const long MAXSIZE_CONSOLE_WRITING = 31366;
-
 /* License: Ruby's */
 static long
 constat_parse(HANDLE h, struct constat *s, const WCHAR **ptrp, long *lenp)
@@ -7139,7 +7517,7 @@ constat_parse(HANDLE h, struct constat *s, const WCHAR **ptrp, long *lenp)
             }
             rest = 0;
         }
-        else if ((rest = *lenp - len) < MAXSIZE_CONSOLE_WRITING) {
+        else {
             continue;
         }
         *ptrp = ptr;
@@ -7270,9 +7648,9 @@ rb_w32_read_internal(int fd, void *buf, size_t size, rb_off_t *offset)
     size_t len;
     size_t ret;
     OVERLAPPED ol;
-    BOOL isconsole;
-    BOOL islineinput = FALSE;
-    int start = 0;
+
+    /* recv, _read and ReadFile take 32-bit lengths; a short read is fine */
+    if (size > INT_MAX) size = INT_MAX;
 
     if (is_socket(sock))
         return rb_w32_recv(fd, buf, size, 0);
@@ -7295,25 +7673,8 @@ rb_w32_read_internal(int fd, void *buf, size_t size, rb_off_t *offset)
     }
 
     ret = 0;
-    isconsole = is_console(_osfhnd(fd)) && (osver.dwMajorVersion < 6 || (osver.dwMajorVersion == 6 && osver.dwMinorVersion < 2));
-    if (isconsole) {
-        DWORD mode;
-        GetConsoleMode((HANDLE)_osfhnd(fd),&mode);
-        islineinput = (mode & ENABLE_LINE_INPUT) != 0;
-    }
   retry:
-    /* get rid of console reading bug */
-    if (isconsole) {
-        constat_reset((HANDLE)_osfhnd(fd));
-        if (start)
-            len = 1;
-        else {
-            len = 0;
-            start = 1;
-        }
-    }
-    else
-        len = size;
+    len = size;
     size -= len;
 
     if (setup_overlapped(&ol, fd, FALSE, offset)) {
@@ -7325,6 +7686,7 @@ rb_w32_read_internal(int fd, void *buf, size_t size, rb_off_t *offset)
         err = GetLastError();
         if (err == ERROR_NO_DATA && (_osfile(fd) & FPIPE)) {
             DWORD state;
+            CloseHandle(ol.hEvent);
             if (GetNamedPipeHandleState((HANDLE)_osfhnd(fd), &state, NULL, NULL, NULL, NULL, 0) && (state & PIPE_NOWAIT)) {
                 errno = EWOULDBLOCK;
             }
@@ -7355,13 +7717,17 @@ rb_w32_read_internal(int fd, void *buf, size_t size, rb_off_t *offset)
                 errno = EINTR;
             else
                 errno = map_errno(GetLastError());
-            CloseHandle(ol.hEvent);
             CancelIo((HANDLE)_osfhnd(fd));
-            rb_acrt_lowio_unlock_fh(fd);
-            return -1;
+            /* the read may have completed before the cancel, and the kernel
+             * writes ol and buf until it ends either way */
+            GetOverlappedResult((HANDLE)_osfhnd(fd), &ol, &read, TRUE);
+            if (!read) {
+                CloseHandle(ol.hEvent);
+                rb_acrt_lowio_unlock_fh(fd);
+                return -1;
+            }
         }
-
-        if (!GetOverlappedResult((HANDLE)_osfhnd(fd), &ol, &read, TRUE) &&
+        else if (!GetOverlappedResult((HANDLE)_osfhnd(fd), &ol, &read, TRUE) &&
             (err = GetLastError()) != ERROR_HANDLE_EOF) {
             int ret = 0;
             if (err != ERROR_BROKEN_PIPE) {
@@ -7384,8 +7750,7 @@ rb_w32_read_internal(int fd, void *buf, size_t size, rb_off_t *offset)
     ret += read;
     if (read >= len) {
         buf = (char *)buf + read;
-        if (err != ERROR_OPERATION_ABORTED &&
-            !(isconsole && len == 1 && (!islineinput || *((char *)buf - 1) == '\n')) && size > 0)
+        if (err != ERROR_OPERATION_ABORTED && size > 0)
             goto retry;
     }
     if (read == 0)
@@ -7409,6 +7774,9 @@ rb_w32_write_internal(int fd, const void *buf, size_t size, rb_off_t *offset)
     size_t len;
     size_t ret;
     OVERLAPPED ol;
+
+    /* send, _write and WriteFile take 32-bit lengths, and a short write is fine */
+    if (size > INT_MAX) size = INT_MAX;
 
     if (is_socket(sock))
         return rb_w32_send(fd, buf, size, 0);
@@ -7437,7 +7805,7 @@ rb_w32_write_internal(int fd, const void *buf, size_t size, rb_off_t *offset)
 
     ret = 0;
   retry:
-    len = (_osfile(fd) & FDEV) ? min(MAXSIZE_CONSOLE_WRITING, size) : size;
+    len = size;
     size -= len;
   retry2:
 
@@ -7466,13 +7834,15 @@ rb_w32_write_internal(int fd, const void *buf, size_t size, rb_off_t *offset)
                 errno = EINTR;
             else
                 errno = map_errno(GetLastError());
-            CloseHandle(ol.hEvent);
             CancelIo((HANDLE)_osfhnd(fd));
-            rb_acrt_lowio_unlock_fh(fd);
-            return -1;
+            GetOverlappedResult((HANDLE)_osfhnd(fd), &ol, &written, TRUE);
+            if (!written) {
+                CloseHandle(ol.hEvent);
+                rb_acrt_lowio_unlock_fh(fd);
+                return -1;
+            }
         }
-
-        if (!GetOverlappedResult((HANDLE)_osfhnd(fd), &ol, &written, TRUE)) {
+        else if (!GetOverlappedResult((HANDLE)_osfhnd(fd), &ol, &written, TRUE)) {
             errno = map_errno(GetLastError());
             CloseHandle(ol.hEvent);
             CancelIo((HANDLE)_osfhnd(fd));
@@ -7560,10 +7930,13 @@ rb_w32_write_console(uintptr_t strarg, int fd)
       case ENCINDEX_ASCII_8BIT:
         /* assume UTF-8 */
       case ENCINDEX_UTF_8:
-        ptr = wbuffer = mbstr_to_wstr(CP_UTF8, RSTRING_PTR(str), RSTRING_LEN(str), &len);
+        /* mbstr_to_wstr takes an int; the caller falls back to write(). */
+        if (RSTRING_LEN(str) > INT_MAX) return -1L;
+        ptr = wbuffer = mbstr_to_wstr(CP_UTF8, RSTRING_PTR(str), (int)RSTRING_LEN(str), &len);
         if (!ptr) return -1L;
         break;
       case ENCINDEX_UTF_16LE:
+        if (RSTRING_LEN(str) > INT_MAX) return -1L;
         ptr = (const WCHAR *)RSTRING_PTR(str);
         len = RSTRING_LEN(str) / sizeof(WCHAR);
         break;
@@ -7592,41 +7965,49 @@ rb_w32_write_console(uintptr_t strarg, int fd)
     return (long)reslen;
 }
 
-#if RUBY_MSVCRT_VERSION < 80 && !defined(HAVE__GMTIME64_S)
-/* License: Ruby's */
-static int
-unixtime_to_filetime(time_t time, FILETIME *ft)
-{
-    ULARGE_INTEGER tmp;
-
-    tmp.QuadPart = unix_to_filetime((ULONGLONG)time);
-    ft->dwLowDateTime = tmp.LowPart;
-    ft->dwHighDateTime = tmp.HighPart;
-    return 0;
-}
-#endif
-
 /* License: Ruby's */
 static int
 timespec_to_filetime(const struct timespec *ts, FILETIME *ft)
 {
     ULARGE_INTEGER tmp;
 
+    /* FILETIME must be in [0, INT64_MAX]: SetFileTime() rejects larger
+     * values, and the multiplication below wraps around before that. */
+    if (ts->tv_sec < -(time_t)filetime_diff_secs ||
+        (ULONGLONG)ts->tv_sec + filetime_diff_secs > INT64_MAX / filetime_unit) {
+        errno = EINVAL;
+        return -1;
+    }
     tmp.QuadPart = unix_to_filetime((ULONGLONG)ts->tv_sec);
     tmp.QuadPart += ts->tv_nsec / 100;
+    if (tmp.QuadPart > INT64_MAX) {
+        errno = EINVAL;
+        return -1;
+    }
     ft->dwLowDateTime = tmp.LowPart;
     ft->dwHighDateTime = tmp.HighPart;
     return 0;
 }
 
 /* License: Ruby's */
+static DWORD
+set_file_times(HANDLE file, const FILETIME *atime, const FILETIME *mtime)
+{
+    DWORD error = SetFileTime(file, NULL, atime, mtime) ? ERROR_SUCCESS : GetLastError();
+    CloseHandle(file);
+    return error;
+}
+
+/* License: Ruby's */
 static int
 wutimensat(int dirfd, const WCHAR *path, const struct timespec *times, int flags)
 {
-    HANDLE hFile;
+    HANDLE file;
     FILETIME atime, mtime;
     struct stati128 stat;
-    int ret = 0;
+    DWORD error;
+    size_t len;
+    bool checked_path, invalid_times;
 
     /* TODO: When path is absolute, dirfd should be ignored. */
     if (dirfd != AT_FDCWD) {
@@ -7639,44 +8020,46 @@ wutimensat(int dirfd, const WCHAR *path, const struct timespec *times, int flags
         return -1;
     }
 
-    if (wstati128(path, &stat, FALSE)) {
+    invalid_times = times && (timespec_to_filetime(&times[0], &atime) ||
+                              timespec_to_filetime(&times[1], &mtime));
+    len = wcslen(path);
+    /* Preserve stat's path checks and its precedence over EINVAL. */
+    checked_path = invalid_times || !len || wcschr(L"/\\\"", path[len - 1]) ||
+                   wcsstr(path, L"...");
+    if (checked_path && wstati128(path, &stat, FALSE)) return -1;
+    if (invalid_times) {
+        errno = EINVAL;
         return -1;
     }
-
-    if (times) {
-        if (timespec_to_filetime(&times[0], &atime)) {
-            return -1;
-        }
-        if (timespec_to_filetime(&times[1], &mtime)) {
-            return -1;
-        }
-    }
-    else {
+    if (!times) {
         GetSystemTimePreciseAsFileTime(&atime);
         mtime = atime;
     }
 
-    RUBY_CRITICAL {
-        const DWORD attr = GetFileAttributesW(path);
-        if (attr != (DWORD)-1 && (attr & FILE_ATTRIBUTE_READONLY))
-            SetFileAttributesW(path, attr & ~FILE_ATTRIBUTE_READONLY);
-        hFile = open_special(path, GENERIC_WRITE, 0);
-        if (hFile == INVALID_HANDLE_VALUE) {
-            errno = map_errno(GetLastError());
-            ret = -1;
-        }
-        else {
-            if (!SetFileTime(hFile, NULL, &atime, &mtime)) {
-                errno = map_errno(GetLastError());
-                ret = -1;
-            }
-            CloseHandle(hFile);
-        }
-        if (attr != (DWORD)-1 && (attr & FILE_ATTRIBUTE_READONLY))
-            SetFileAttributesW(path, attr);
+    file = open_special(path, FILE_WRITE_ATTRIBUTES, 0);
+    if (file == INVALID_HANDLE_VALUE) {
+        error = GetLastError();
+        if (!checked_path && wstati128(path, &stat, FALSE)) return -1;
+    }
+    else {
+        error = set_file_times(file, &atime, &mtime);
     }
 
-    return ret;
+    if (error == ERROR_ACCESS_DENIED) {
+        RUBY_CRITICAL {
+            DWORD attr = GetFileAttributesW(path);
+            if (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_READONLY) &&
+                SetFileAttributesW(path, attr & ~FILE_ATTRIBUTE_READONLY)) {
+                file = open_special(path, FILE_WRITE_ATTRIBUTES, 0);
+                error = file == INVALID_HANDLE_VALUE ? GetLastError() : set_file_times(file, &atime, &mtime);
+                SetFileAttributesW(path, attr);
+            }
+        }
+    }
+
+    if (error == ERROR_SUCCESS) return 0;
+    errno = map_errno(error);
+    return -1;
 }
 
 /* License: Ruby's */
@@ -7929,6 +8312,409 @@ rb_w32_unlink(const char *path)
 }
 
 /* License: Ruby's */
+struct wunlink_tree_child {
+    struct wunlink_tree_child *next;
+    WCHAR *path;
+    BY_HANDLE_FILE_INFORMATION info;
+};
+
+struct wunlink_tree {
+    HANDLE handle;
+    HANDLE delete_handle;
+    WCHAR *path;
+    struct wunlink_tree *parent;
+    struct wunlink_tree_child *children;
+    struct wunlink_tree_child **children_tail;
+    BYTE *buffer;
+    DWORD offset;
+    DWORD attributes;
+    DWORD delete_attributes;
+    BY_HANDLE_FILE_INFORMATION info;
+    BY_HANDLE_FILE_INFORMATION delete_info;
+    BOOL eof;
+    BOOL remove;
+};
+
+#define WUNLINK_TREE_BATCH_BYTES (8u << 20)
+
+/* Keep each path component open without read, write or delete sharing. */
+static int
+wunlink_tree_enter(WCHAR *path, BOOL remove, const BY_HANDLE_FILE_INFORMATION *expected,
+                   BOOL multi_fs, struct wunlink_tree **stack)
+{
+    DWORD attributes = GetFileAttributesW(path);
+    if (attributes == INVALID_FILE_ATTRIBUTES) {
+        errno = map_errno(GetLastError());
+        return -1;
+    }
+    DWORD access = FILE_READ_ATTRIBUTES;
+    if (remove) {
+        access |= DELETE;
+        if ((attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) == FILE_ATTRIBUTE_DIRECTORY)
+            access |= FILE_LIST_DIRECTORY;
+        if (attributes & FILE_ATTRIBUTE_READONLY) access |= FILE_WRITE_ATTRIBUTES;
+    }
+    HANDLE handle = CreateFileW(path, access, 0, NULL, OPEN_EXISTING,
+                               FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    if (handle == INVALID_HANDLE_VALUE) {
+        errno = map_errno(GetLastError());
+        return -1;
+    }
+    int e;
+    BY_HANDLE_FILE_INFORMATION info;
+    if (!GetFileInformationByHandle(handle, &info)) {
+        e = map_errno(GetLastError());
+        goto close_handle;
+    }
+    if (expected && (expected->dwVolumeSerialNumber != info.dwVolumeSerialNumber ||
+                     expected->nFileIndexHigh != info.nFileIndexHigh ||
+                     expected->nFileIndexLow != info.nFileIndexLow)) {
+        CloseHandle(handle);
+        return -2;
+    }
+    /* Do not silently reinterpret a changed type or newly readonly entry. */
+    const DWORD mask = FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_READONLY;
+    if ((attributes & mask) != (info.dwFileAttributes & mask)) {
+        CloseHandle(handle);
+        return -2;
+    }
+    attributes = info.dwFileAttributes;
+    if (!remove && (attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != FILE_ATTRIBUTE_DIRECTORY) {
+        e = ENOTDIR;
+        goto close_handle;
+    }
+    HANDLE delete_handle = NULL;
+    DWORD delete_attributes = attributes;
+    BY_HANDLE_FILE_INFORMATION delete_info = info;
+    if (multi_fs && remove &&
+        (attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) ==
+            (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) {
+        FILE_ATTRIBUTE_TAG_INFO tag_info;
+        if (!GetFileInformationByHandleEx(handle, FileAttributeTagInfo, &tag_info, sizeof(tag_info))) {
+            e = map_errno(GetLastError());
+            goto close_handle;
+        }
+        if (tag_info.ReparseTag == IO_REPARSE_TAG_MOUNT_POINT) {
+            HANDLE target = CreateFileW(path, FILE_READ_ATTRIBUTES | FILE_LIST_DIRECTORY, 0, NULL, OPEN_EXISTING,
+                                        FILE_FLAG_BACKUP_SEMANTICS, NULL);
+            if (target == INVALID_HANDLE_VALUE) {
+                e = map_errno(GetLastError());
+                goto close_handle;
+            }
+            BY_HANDLE_FILE_INFORMATION target_info;
+            if (!GetFileInformationByHandle(target, &target_info)) {
+                e = map_errno(GetLastError());
+                CloseHandle(target);
+                goto close_handle;
+            }
+            if (!(target_info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ||
+                (target_info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
+                e = ENOTDIR;
+                CloseHandle(target);
+                goto close_handle;
+            }
+            delete_handle = handle;
+            delete_attributes = attributes;
+            delete_info = info;
+            handle = target;
+            info = target_info;
+            attributes = target_info.dwFileAttributes;
+        }
+    }
+    struct wunlink_tree *entry = calloc(1, sizeof(*entry));
+    if (!entry) {
+        e = ENOMEM;
+        if (delete_handle) CloseHandle(delete_handle);
+        goto close_handle;
+    }
+    entry->handle = handle;
+    entry->delete_handle = delete_handle;
+    entry->path = path;
+    entry->attributes = attributes;
+    entry->delete_attributes = delete_attributes;
+    entry->info = info;
+    entry->delete_info = delete_info;
+    entry->remove = remove;
+    entry->parent = *stack;
+    entry->children_tail = &entry->children;
+    *stack = entry;
+    return 0;
+
+  close_handle:
+    CloseHandle(handle);
+    errno = e;
+    return -1;
+}
+
+static BOOL
+wunlink_tree_delete(struct wunlink_tree *entry)
+{
+    FILE_BASIC_INFO basic = {0};
+    HANDLE handle = entry->delete_handle ? entry->delete_handle : entry->handle;
+    DWORD attributes = entry->delete_handle ? entry->delete_attributes : entry->attributes;
+    BOOL readonly = (attributes & FILE_ATTRIBUTE_READONLY) != 0;
+    if (readonly) {
+        basic.FileAttributes = attributes & ~FILE_ATTRIBUTE_READONLY;
+        if (!basic.FileAttributes) basic.FileAttributes = FILE_ATTRIBUTE_NORMAL;
+        if (!SetFileInformationByHandle(handle, FileBasicInfo, &basic, sizeof(basic))) return FALSE;
+    }
+    FILE_DISPOSITION_INFO disposition = {TRUE};
+    if (SetFileInformationByHandle(handle, FileDispositionInfo, &disposition, sizeof(disposition))) return TRUE;
+    DWORD error = GetLastError();
+    if (readonly) {
+        basic.FileAttributes = attributes;
+        SetFileInformationByHandle(handle, FileBasicInfo, &basic, sizeof(basic));
+    }
+    SetLastError(error);
+    return FALSE;
+}
+
+/* Return the end of a drive or UNC root; reject device namespaces. */
+static WCHAR *
+wunlink_tree_root(WCHAR *path)
+{
+    WCHAR *p = path;
+    if (p[0] == L'\\' && p[1] == L'\\' && p[2] == L'?' && p[3] == L'\\') {
+        p += 4;
+        if (!_wcsnicmp(p, L"UNC\\", 4)) {
+            p += 4;
+            goto unc;
+        }
+        else if (!ISALPHA(p[0]) || p[1] != L':') return NULL;
+    }
+    if (ISALPHA(p[0]) && p[1] == L':' && isdirsep(p[2])) return p + 3;
+    if (p != path || !(p[0] == L'\\' && p[1] == L'\\')) return NULL;
+    p += 2;
+  unc:
+    if (!*p || *p == L'.' || isdirsep(*p)) return NULL;
+    while (*p && !isdirsep(*p)) p++;
+    if (!*p++) return NULL;
+    if (!*p || isdirsep(*p)) return NULL;
+    while (*p && !isdirsep(*p)) p++;
+    return *p ? p + 1 : p;
+}
+
+int
+rb_w32_uunlink_recursive(const char *path, bool multi_fs)
+{
+    size_t len = strlen(path);
+    const char *end = path + len;
+    const char *prefix = rb_enc_path_skip_prefix_root(path, end, rb_utf8_encoding());
+    while (end > prefix && isdirsep(end[-1])) --end;
+    if (end == prefix) {
+        errno = *path ? EBUSY : ENOENT;
+        return -1;
+    }
+    const char *name = end;
+    while (name > prefix && !isdirsep(name[-1])) --name;
+    if ((end - name == 1 && name[0] == '.') ||
+        (end - name == 2 && name[0] == '.' && name[1] == '.')) {
+        errno = EINVAL;
+        return -1;
+    }
+    WCHAR *input = utf8_to_wstr(path, NULL);
+    if (!input) return -1;
+    size_t length = wcslen(input);
+    while (length && isdirsep(input[length - 1])) input[--length] = L'\0';
+    DWORD size = GetFullPathNameW(input, 0, NULL, NULL);
+    int e = 0, ret = 0;
+    WCHAR *full = NULL;
+    struct wunlink_tree *stack = NULL;
+    if (!size) {
+        e = map_errno(GetLastError());
+        goto done;
+    }
+    full = malloc(size * sizeof(WCHAR));
+    if (!full) {
+        e = ENOMEM;
+        goto done;
+    }
+    DWORD count = GetFullPathNameW(input, size, full, NULL);
+    if (!count || count >= size) {
+        e = count ? ENAMETOOLONG : map_errno(GetLastError());
+        goto done;
+    }
+    WCHAR *root = wunlink_tree_root(full);
+    if (!root) {
+        e = EINVAL;
+        goto done;
+    }
+    if (!*root) {
+        e = EBUSY;
+        goto done;
+    }
+    /* Lock from the root down, so ancestor renames cannot redirect a child
+     * open. Reparse points in this prefix are refused, not traversed. */
+    for (WCHAR *p = root;;) {
+        size_t n = p - full;
+        WCHAR *part = malloc((n + 1) * sizeof(WCHAR));
+        if (!part) {
+            e = ENOMEM;
+            goto done;
+        }
+        memcpy(part, full, n * sizeof(WCHAR));
+        part[n] = L'\0';
+        ret = wunlink_tree_enter(part, !*p, NULL, multi_fs, &stack);
+        if (ret < 0) {
+            if (ret == -1) e = errno;
+            free(part);
+            goto done;
+        }
+        if (!*p) break;
+        if (isdirsep(*p)) ++p;
+        while (*p && !isdirsep(*p)) ++p;
+    }
+    while (stack && stack->remove) {
+        struct wunlink_tree *entry = stack;
+        if ((entry->attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) == FILE_ATTRIBUTE_DIRECTORY) {
+            size_t bytes = 0;
+            while (!entry->eof && !entry->children && bytes < WUNLINK_TREE_BATCH_BYTES) {
+                if (!entry->buffer) {
+                    entry->buffer = malloc(65536);
+                    if (!entry->buffer) {
+                        e = ENOMEM;
+                        goto done;
+                    }
+                }
+                if (!entry->offset) {
+                    if (!GetFileInformationByHandleEx(entry->handle, FileIdBothDirectoryInfo, entry->buffer, 65536)) {
+                        DWORD error = GetLastError();
+                        if (error != ERROR_NO_MORE_FILES) {
+                            e = map_errno(error);
+                            goto done;
+                        }
+                        entry->eof = TRUE;
+                        break;
+                    }
+                }
+                FILE_ID_BOTH_DIR_INFO *child = (FILE_ID_BOTH_DIR_INFO *)(entry->buffer + entry->offset);
+                entry->offset = child->NextEntryOffset ? entry->offset + child->NextEntryOffset : 0;
+                size_t n = child->FileNameLength / sizeof(WCHAR);
+                if (n && child->FileName[0] == L'.' && (n == 1 || (n == 2 && child->FileName[1] == L'.'))) continue;
+                size_t plen = wcslen(entry->path);
+                WCHAR *childpath = malloc((plen + n + 2) * sizeof(WCHAR));
+                if (!childpath) {
+                    e = ENOMEM;
+                    goto done;
+                }
+                memcpy(childpath, entry->path, plen * sizeof(WCHAR));
+                childpath[plen] = L'\\';
+                memcpy(childpath + plen + 1, child->FileName, child->FileNameLength);
+                childpath[plen + n + 1] = L'\0';
+                ret = wunlink_tree_enter(childpath, TRUE, NULL, multi_fs, &stack);
+                if (ret < 0) {
+                    if (ret == -1) e = errno;
+                    free(childpath);
+                    goto done;
+                }
+                struct wunlink_tree *child_entry = stack;
+                BOOL directory = (child_entry->attributes & FILE_ATTRIBUTE_DIRECTORY) &&
+                    !(child_entry->attributes & FILE_ATTRIBUTE_REPARSE_POINT);
+                if (!directory) {
+                    if (!wunlink_tree_delete(child_entry)) {
+                        e = map_errno(GetLastError());
+                        goto done;
+                    }
+                    stack = child_entry->parent;
+                    if (!CloseHandle(child_entry->handle)) e = map_errno(GetLastError());
+                    if (child_entry->delete_handle && !CloseHandle(child_entry->delete_handle)) e = map_errno(GetLastError());
+                    free(child_entry->buffer);
+                    free(child_entry->path);
+                    free(child_entry);
+                    if (e) goto done;
+                    continue;
+                }
+                if (wunlink_tree_delete(child_entry)) {
+                    stack = child_entry->parent;
+                    if (!CloseHandle(child_entry->handle)) e = map_errno(GetLastError());
+                    if (child_entry->delete_handle && !CloseHandle(child_entry->delete_handle)) e = map_errno(GetLastError());
+                    free(child_entry->buffer);
+                    free(child_entry->path);
+                    free(child_entry);
+                    if (e) goto done;
+                    continue;
+                }
+                DWORD error = GetLastError();
+                if (error != ERROR_DIR_NOT_EMPTY) {
+                    e = map_errno(error);
+                    goto done;
+                }
+                struct wunlink_tree_child *queued = malloc(sizeof(*queued));
+                if (!queued) {
+                    e = ENOMEM;
+                    goto done;
+                }
+                queued->next = NULL;
+                queued->path = child_entry->path;
+                queued->info = child_entry->delete_handle ? child_entry->delete_info : child_entry->info;
+                *entry->children_tail = queued;
+                entry->children_tail = &queued->next;
+                size_t child_bytes = (wcslen(queued->path) + 1) * sizeof(WCHAR) + sizeof(*queued) + 24;
+                bytes += child_bytes;
+                stack = child_entry->parent;
+                if (!CloseHandle(child_entry->handle)) e = map_errno(GetLastError());
+                free(child_entry->buffer);
+                free(child_entry);
+                if (e) goto done;
+            }
+            if (entry->children) {
+                struct wunlink_tree_child *queued = entry->children;
+                entry->children = queued->next;
+                if (!entry->children) entry->children_tail = &entry->children;
+                WCHAR *childpath = queued->path;
+                ret = wunlink_tree_enter(childpath, TRUE, &queued->info, multi_fs, &stack);
+                if (ret < 0) {
+                    if (ret == -1) e = errno;
+                    free(childpath);
+                    free(queued);
+                    goto done;
+                }
+                free(queued);
+                continue;
+            }
+            if (entry->eof) goto remove_entry;
+            continue;
+        }
+      remove_entry:
+        if (!wunlink_tree_delete(entry)) {
+            e = map_errno(GetLastError());
+            goto done;
+        }
+        stack = entry->parent;
+        if (!CloseHandle(entry->handle)) e = map_errno(GetLastError());
+        if (entry->delete_handle && !CloseHandle(entry->delete_handle)) e = map_errno(GetLastError());
+        free(entry->buffer);
+        free(entry->path);
+        free(entry);
+        if (e) goto done;
+    }
+
+  done:
+    while (stack) {
+        struct wunlink_tree *entry = stack;
+        stack = entry->parent;
+        CloseHandle(entry->handle);
+        if (entry->delete_handle) CloseHandle(entry->delete_handle);
+        free(entry->buffer);
+        free(entry->path);
+        while (entry->children) {
+            struct wunlink_tree_child *child = entry->children;
+            entry->children = child->next;
+            free(child->path);
+            free(child);
+        }
+        free(entry);
+    }
+    free(full);
+    free(input);
+    if (e) {
+        errno = e;
+        return -1;
+    }
+    return ret;
+}
+
+/* License: Ruby's */
 int
 rb_w32_uchmod(const char *path, int mode)
 {
@@ -7982,23 +8768,6 @@ rb_w32_isatty(int fd)
     return 1;
 }
 
-#if defined(_MSC_VER) && RUBY_MSVCRT_VERSION <= 60
-extern long _ftol(double);
-/* License: Ruby's */
-long
-_ftol2(double d)
-{
-    return _ftol(d);
-}
-
-/* License: Ruby's */
-long
-_ftol2_sse(double d)
-{
-    return _ftol(d);
-}
-#endif
-
 #ifndef signbit
 /* License: Ruby's */
 int
@@ -8030,68 +8799,6 @@ rb_w32_fd_is_text(int fd)
     return _osfile(fd) & FTEXT;
 }
 
-#if RUBY_MSVCRT_VERSION < 80 && !defined(HAVE__GMTIME64_S)
-/* License: Ruby's */
-static int
-unixtime_to_systemtime(const time_t t, SYSTEMTIME *st)
-{
-    FILETIME ft;
-    if (unixtime_to_filetime(t, &ft)) return -1;
-    if (!FileTimeToSystemTime(&ft, st)) return -1;
-    return 0;
-}
-
-/* License: Ruby's */
-static void
-systemtime_to_tm(const SYSTEMTIME *st, struct tm *t)
-{
-    int y = st->wYear, m = st->wMonth, d = st->wDay;
-    t->tm_sec  = st->wSecond;
-    t->tm_min  = st->wMinute;
-    t->tm_hour = st->wHour;
-    t->tm_mday = st->wDay;
-    t->tm_mon  = st->wMonth - 1;
-    t->tm_year = y - 1900;
-    t->tm_wday = st->wDayOfWeek;
-    switch (m) {
-      case 1:
-        break;
-      case 2:
-        d += 31;
-        break;
-      default:
-        d += 31 + 28 + (!(y % 4) && ((y % 100) || !(y % 400)));
-        d += ((m - 3) * 153 + 2) / 5;
-        break;
-    }
-    t->tm_yday = d - 1;
-}
-
-/* License: Ruby's */
-static int
-systemtime_to_localtime(TIME_ZONE_INFORMATION *tz, SYSTEMTIME *gst, SYSTEMTIME *lst)
-{
-    TIME_ZONE_INFORMATION stdtz;
-    SYSTEMTIME sst;
-
-    if (!SystemTimeToTzSpecificLocalTime(tz, gst, lst)) return -1;
-    if (!tz) {
-        GetTimeZoneInformation(&stdtz);
-        tz = &stdtz;
-    }
-    if (tz->StandardBias == tz->DaylightBias) return 0;
-    if (!tz->StandardDate.wMonth) return 0;
-    if (!tz->DaylightDate.wMonth) return 0;
-    if (tz != &stdtz) stdtz = *tz;
-
-    stdtz.StandardDate.wMonth = stdtz.DaylightDate.wMonth = 0;
-    if (!SystemTimeToTzSpecificLocalTime(&stdtz, gst, &sst)) return 0;
-    if (lst->wMinute == sst.wMinute && lst->wHour == sst.wHour)
-        return 0;
-    return 1;
-}
-#endif
-
 #ifdef HAVE__GMTIME64_S
 # ifndef HAVE__LOCALTIME64_S
 /* assume same as _gmtime64_s() */
@@ -8115,17 +8822,8 @@ gmtime_r(const time_t *tp, struct tm *rp)
         errno = e;
         return NULL;
     }
-#if RUBY_MSVCRT_VERSION >= 80 || defined(HAVE__GMTIME64_S)
     e = gmtime_s(rp, tp);
     if (e != 0) goto error;
-#else
-    {
-        SYSTEMTIME st;
-        if (unixtime_to_systemtime(*tp, &st)) goto error;
-        rp->tm_isdst = 0;
-        systemtime_to_tm(&st, rp);
-    }
-#endif
     return rp;
 }
 
@@ -8139,17 +8837,8 @@ localtime_r(const time_t *tp, struct tm *rp)
         errno = e;
         return NULL;
     }
-#if RUBY_MSVCRT_VERSION >= 80 || defined(HAVE__LOCALTIME64_S)
     e = localtime_s(rp, tp);
     if (e) goto error;
-#else
-    {
-        SYSTEMTIME gst, lst;
-        if (unixtime_to_systemtime(*tp, &gst)) goto error;
-        rp->tm_isdst = systemtime_to_localtime(NULL, &gst, &lst);
-        systemtime_to_tm(&lst, rp);
-    }
-#endif
     return rp;
 }
 
@@ -8365,10 +9054,6 @@ rb_w32_set_thread_description_str(HANDLE th, VALUE name)
 }
 
 VALUE (*const rb_f_notimplement_)(int, const VALUE *, VALUE, VALUE) = rb_f_notimplement;
-
-#if RUBY_MSVCRT_VERSION < 120
-#include "missing/nextafter.c"
-#endif
 
 void *
 rb_w32_mmap(void *addr, size_t len, int prot, int flags, int fd, rb_off_t offset)

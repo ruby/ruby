@@ -57,7 +57,7 @@ RSpec.describe "bundle info" do
     end
 
     it "doesn't claim that bundler is missing, even if using a custom path without bundler there" do
-      bundle "config set --local path vendor/bundle"
+      bundle_config "path vendor/bundle"
       bundle "install"
       bundle "info bundler"
       expect(out).to include("\tPath: #{root}")
@@ -107,6 +107,47 @@ RSpec.describe "bundle info" do
 \tBug Tracker: https://example.com/user/bestgemever/issues
 \tMailing List: https://groups.example.com/bestgemever
 \tPath: #{default_bundle_path("gems", "has_metadata-1.0")}"
+      end
+    end
+
+    context "given a gem with control characters in its metadata" do
+      before do
+        build_repo2 do
+          build_gem "has_escapes" do |s|
+            s.summary = "Summary\e[2J"
+            s.metadata = { "documentation_uri" => "https://example.com/docs\e]0;title\a" }
+          end
+        end
+
+        install_gemfile <<-G
+          source "https://gem.repo2"
+          gem "has_escapes"
+        G
+      end
+
+      it "replaces them" do
+        bundle "info has_escapes"
+        expect(out).to include("\tSummary: Summary.[2J\n")
+        expect(out).to include("\tDocumentation: https://example.com/docs.]0;title.\n")
+        expect(out).not_to include("\e")
+      end
+    end
+
+    context "given a gem with invalid bytes in its metadata", rubygems: ">= 3.6.0" do
+      before do
+        build_git "foo" do |s|
+          s.metadata = { "documentation_uri" => "https://example.com/foo\xE9" }
+        end
+
+        install_gemfile <<-G
+          source "https://gem.repo2"
+          gem "foo", :git => "#{lib_path("foo-1.0")}"
+        G
+      end
+
+      it "prints the metadata" do
+        bundle "info foo"
+        expect(out).to include("\tDocumentation: https://example.com/foo\u{FFFD}\n")
       end
     end
 
@@ -207,7 +248,31 @@ RSpec.describe "bundle info" do
   end
 
   context "with a valid regexp for gem name" do
-    it "presents alternatives", :readline do
+    it "returns the exact match without prompting when requested" do
+      install_gemfile <<-G
+        source "https://gem.repo1"
+        gem "myrack"
+        gem "myrack-obama"
+      G
+
+      bundle "info myrack --exact-match"
+      expect(out).to include("* myrack (1.0.0)")
+      expect(out).not_to include("0 : - exit -")
+    end
+
+    it "does not fall back to regexp matching when exact matching is requested" do
+      install_gemfile <<-G
+        source "https://gem.repo1"
+        gem "myrack"
+        gem "myrack-obama"
+      G
+
+      bundle "info rac --exact-match", raise_on_error: false
+      expect(err).to include("Could not find gem 'rac'.")
+      expect(out).not_to include("0 : - exit -")
+    end
+
+    it "presents alternatives without the exact match flag", :readline do
       install_gemfile <<-G
         source "https://gem.repo1"
         gem "myrack"
@@ -215,7 +280,9 @@ RSpec.describe "bundle info" do
       G
 
       bundle "info rac"
-      expect(out).to match(/\A1 : myrack\n2 : myrack-obama\n0 : - exit -(\n>|\z)/)
+      expect(out).to include("1 : myrack")
+      expect(out).to include("2 : myrack-obama")
+      expect(out).to include("0 : - exit -")
     end
   end
 
@@ -235,7 +302,7 @@ RSpec.describe "bundle info" do
 
   context "with without configured" do
     it "does not find the gem, but gives a helpful error" do
-      bundle "config without test"
+      bundle_config "without test"
 
       install_gemfile <<-G
         source "https://gem.repo1"

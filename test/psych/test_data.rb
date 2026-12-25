@@ -25,6 +25,7 @@ module Psych
 
     # TODO: move to another test?
     def test_dump_data
+      omit 'libfyaml formats the dump differently (data still round-trips)' if libfyaml?
       assert_equal <<~eoyml, Psych.dump(PsychDataWithIvar["bar"])
         --- !ruby/data-with-ivars:PsychDataWithIvar
         members:
@@ -64,6 +65,30 @@ module Psych
       assert_equal "hello", obj.bar
       assert_equal "bar",   obj.foo
     end
+
+    def test_members_must_be_identical
+      TestData.const_set :D, Data.define(:a, :b)
+      d = Psych.dump(TestData::D.new(1, 2))
+
+      # more members
+      TestData.send :remove_const, :D
+      TestData.const_set :D, Data.define(:a, :b, :c)
+      e = assert_raise(ArgumentError) { Psych.unsafe_load d }
+      assert_equal 'missing keyword: :c', e.message
+
+      # less members
+      TestData.send :remove_const, :D
+      TestData.const_set :D, Data.define(:a)
+      e = assert_raise(ArgumentError) { Psych.unsafe_load d }
+      assert_equal 'unknown keyword: :b', e.message
+
+      # completely different members
+      TestData.send :remove_const, :D
+      TestData.const_set :D, Data.define(:a, :c)
+      e = assert_raise(ArgumentError) { Psych.unsafe_load d }
+      assert_include e.message, 'keyword:'
+    ensure
+      TestData.send :remove_const, :D
+    end
   end
 end
-

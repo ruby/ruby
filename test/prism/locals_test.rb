@@ -9,14 +9,9 @@
 # to test on the most recent versions.
 return if !defined?(RubyVM::InstructionSequence) || RUBY_VERSION < "3.4.0"
 
-# If we're on Ruby 3.4.0 and the default parser is Prism, then there is no point
+# If we're on Ruby 3.4.0 and the default parser is Ruby::Prism, then there is no point
 # in comparing the locals because they will be the same.
 return if RubyVM::InstructionSequence.compile("").to_a[4][:parser] == :prism
-
-# In Ruby 3.4.0, the local table for method forwarding changed. But 3.4.0 can
-# refer to the dev version, so while 3.4.0 still isn't released, we need to
-# check if we have a high enough revision.
-return if RubyVM::InstructionSequence.compile("def foo(...); end").to_a[13][2][2][10].length != 1
 
 # Omit tests if running on a 32-bit machine because there is a bug with how
 # Ruby is handling large ISeqs on 32-bit machines
@@ -24,26 +19,29 @@ return if RUBY_PLATFORM =~ /i686/
 
 require_relative "test_helper"
 
-module Prism
+module Ruby::Prism
   class LocalsTest < TestCase
     except = [
       # Skip this fixture because it has a different number of locals because
       # CRuby is eliminating dead code.
       "whitequark/ruby_bug_10653.txt",
 
-      # Valid only on Ruby 3.3
-      "3.3-3.3/block_args_in_array_assignment.txt",
-      "3.3-3.3/it_with_ordinary_parameter.txt",
-      "3.3-3.3/keyword_args_in_array_assignment.txt",
-      "3.3-3.3/return_in_sclass.txt",
+      # https://bugs.ruby-lang.org/issues/21168#note-5
+      "command_method_call_2.txt",
+      "3.4/command_call_do_block_in_arguments.txt",
+      "3.4-4.0/command_call_do_block_in_index_arguments.txt",
 
-      # Leaving these out until they are supported by parse.y.
-      "4.0/leading_logical.txt",
-      "4.0/endless_methods_command_call.txt",
-      "command_method_call_2.txt"
+      # https://bugs.ruby-lang.org/issues/21669
+      "4.1/void_value.txt",
+
+      # https://bugs.ruby-lang.org/issues/19107
+      "4.1/trailing_comma_after_method_arguments.txt",
+
+      # https://bugs.ruby-lang.org/issues/22310
+      "pattern_alternation_non_captures.txt",
     ]
 
-    Fixture.each(except: except) do |fixture|
+    Fixture.each_for_current_ruby(except: except) do |fixture|
       define_method(fixture.test_name) { assert_locals(fixture) }
     end
 
@@ -84,6 +82,10 @@ module Prism
         parts[10]
       end
 
+      def catch_table
+        parts[12]
+      end
+
       def instructions
         parts[13]
       end
@@ -103,6 +105,20 @@ module Prism
 
             yield ISeq.new(opnd)
           end
+        end
+
+        # The handler for a rescue clause is compiled into its own iseq that is
+        # reachable only through the catch table. Its local table only ever
+        # holds the implicit `$!` error variable (rescue clauses do not
+        # introduce user locals of their own -- `rescue => e` puts `e` in the
+        # enclosing scope), and prism does not model it as a scope, so we treat
+        # it as transparent and descend straight into any iseqs nested within
+        # it (e.g. a block or an `END {}` inside a rescue clause). Only
+        # `:rescue` entries are followed: `:break`/`:next`/`:redo`/`:retry`
+        # entries either have no iseq or reference one already reachable through
+        # the instructions, and `:ensure` bodies are compiled inline.
+        catch_table.each do |entry|
+          ISeq.new(entry[1]).each_child { |child| yield child } if entry[0] == :rescue && entry[1].is_a?(Array)
         end
       end
     end
@@ -145,7 +161,7 @@ module Prism
     # sets of local variables that were encountered.
     def prism_locals(source)
       locals = [] #: Array[Array[Symbol | Integer]]
-      stack = [Prism.parse(source).value] #: Array[Prism::node]
+      stack = [Ruby::Prism.parse(source).value] #: Array[Ruby::Prism::node]
 
       while (node = stack.pop)
         case node
@@ -217,7 +233,7 @@ module Prism
               end
             end
 
-            if params.block
+            if params.block.is_a?(BlockParameterNode)
               sorted << (params.block.name || :&)
             end
 
