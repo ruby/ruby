@@ -1820,6 +1820,109 @@ check_dirname(VALUE dir, VALUE *arg)
     return rb_str_encode_ospath(d);
 }
 
+struct rb_dir_base {
+    VALUE path;
+    int fd;
+    bool is_dir;
+};
+
+static void
+rb_dir_base_resolve(VALUE base, struct rb_dir_base *resolved)
+{
+    resolved->path = Qnil;
+    resolved->fd = -1;
+    resolved->is_dir = false;
+    if (NIL_P(base)) return;
+    if (rb_typeddata_is_kind_of(base, &dir_data_type)) {
+        struct dir_data *dirp = RTYPEDDATA_GET_DATA(base);
+        if (!dirp->dir) dir_closed();
+#ifdef HAVE_DIRFD
+        resolved->fd = dirfd(dirp->dir);
+        if (resolved->fd < 0) rb_sys_fail_path(dir_inspect(base));
+#endif
+        resolved->path = dirp->path;
+        resolved->is_dir = true;
+    }
+    else {
+        resolved->path = rb_get_path(base);
+    }
+}
+
+VALUE
+rb_dir_base_path(VALUE base)
+{
+    struct rb_dir_base resolved;
+    rb_dir_base_resolve(base, &resolved);
+    if (NIL_P(resolved.path)) {
+        rb_raise(rb_eArgError, "base directory has no path");
+    }
+    return resolved.path;
+}
+
+#if USE_OPENDIR_AT || \
+    defined(HAVE_OPENAT) || defined(HAVE_MKDIRAT) || defined(HAVE_UNLINKAT)
+static const int opendir_flags = (O_RDONLY|
+#  ifdef O_DIRECTORY
+                                  O_DIRECTORY|
+#  endif /* O_DIRECTORY */
+                                  O_CLOEXEC);
+#endif
+
+#if defined(HAVE_OPENAT) || defined(HAVE_MKDIRAT) || defined(HAVE_UNLINKAT)
+static void *
+nogvl_isdir(void *arg)
+{
+    struct stat st;
+    int fd = (int)(VALUE)arg;
+    if (fstat(fd, &st) < 0) {
+        return (void *)(VALUE)errno;
+    }
+    if (!S_ISDIR(st.st_mode)) {
+        return (void *)(VALUE)ENOTDIR;
+    }
+    return 0;
+}
+#endif
+
+int
+rb_dir_open_base(VALUE base, bool *closep)
+{
+    *closep = false;
+#if defined(HAVE_OPENAT) || defined(HAVE_MKDIRAT) || defined(HAVE_UNLINKAT)
+    if (NIL_P(base)) return AT_FDCWD;
+    struct rb_dir_base resolved;
+    rb_dir_base_resolve(base, &resolved);
+    int fd;
+    if (resolved.is_dir && resolved.fd >= 0) {
+        fd = rb_cloexec_dup(resolved.fd);
+        if (fd < 0) {
+            int e = errno;
+            if (!rb_gc_for_fd(e)) rb_syserr_fail(e, "base");
+            fd = rb_cloexec_dup(resolved.fd);
+            if (fd < 0) rb_syserr_fail(errno, "base");
+        }
+        *closep = true;
+    }
+    else {
+        if (NIL_P(resolved.path)) {
+            rb_raise(rb_eNotImpError, "base directory path is unavailable");
+        }
+        fd = rb_sysopen(resolved.path, opendir_flags, 0);
+        if (fd < 0) rb_sys_fail("base");
+        *closep = true;
+    }
+    int e = IO_WITHOUT_GVL_INT(nogvl_isdir, (void *)(VALUE)fd);
+    if (e) {
+        if (*closep) close(fd);
+        rb_syserr_fail(e, "base");
+    }
+    return fd;
+#else
+    (void)base;
+    return -1;
+#endif
+}
+
 #if defined(HAVE_CHROOT)
 static void *
 nogvl_chroot(void *dirname)
@@ -1936,11 +2039,21 @@ nogvl_makedirs(void *ptr)
 }
 
 static VALUE
-dir_s_mkdir(rb_execution_context_t *ec, VALUE self, VALUE path, VALUE vmode, VALUE parents)
+dir_s_mkdir(rb_execution_context_t *ec, VALUE self, VALUE path, VALUE vmode, VALUE parents, VALUE base)
 {
-    VALUE arg_path;
+    VALUE arg_path, path_base = Qnil;
     path = check_dirname(path, &arg_path);
     mode_t mode = NIL_P(vmode) ? 0777 : NUM2MODET(vmode);
+    bool make_parents = RTEST(rb_bool_expected(parents, "parents", TRUE));
+    int basefd = -1;
+    bool close_base = false;
+#ifndef HAVE_MKDIRAT
+    if (!NIL_P(base)) {
+        path_base = rb_str_encode_ospath(rb_dir_base_path(base));
+        path = rb_file_expand_path_internal(path, path_base, 0, 0, rb_str_new(0, 0));
+        path = check_dirname(path, NULL);
+    }
+#endif
     if (arg_path == path) path = rb_str_dup(path);
     rb_str_modify(path);
     rb_obj_hide(path);
@@ -1949,14 +2062,17 @@ dir_s_mkdir(rb_execution_context_t *ec, VALUE self, VALUE path, VALUE vmode, VAL
     char *ptr = RSTRING_PTR(path), *pbeg = ptr, *pend = ptr + len;
     int r;
 
-    if (RTEST(rb_bool_expected(parents, "parents", TRUE))) {
+#ifdef HAVE_MKDIRAT
+    basefd = rb_dir_open_base(base, &close_base);
+#endif
+    if (make_parents) {
         /* only the last component is affected by `permissions` option */
         struct makedirs_arg m = {
             .path = pbeg,
             .pend = rb_enc_path_end(ptr, pend, enc),
             .enc = enc,
             .mode = mode,
-            .base = AT_FDCWD,
+            .base = basefd,
         };
         r = IO_WITHOUT_GVL_INT(nogvl_makedirs, &m);
     }
@@ -1964,12 +2080,16 @@ dir_s_mkdir(rb_execution_context_t *ec, VALUE self, VALUE path, VALUE vmode, VAL
         struct mkdir_arg m = {
             .path = pbeg,
             .mode = mode,
-            .base = AT_FDCWD,
+            .base = basefd,
         };
 
         r = IO_WITHOUT_GVL_INT(nogvl_mkdir, &m);
     }
 
+#if defined(HAVE_MKDIRAT) || defined(HAVE_UNLINKAT)
+    if (close_base) close(basefd);
+#endif
+    RB_GC_GUARD(path_base);
     RB_GC_GUARD(path);
     if (r < 0)
         rb_sys_fail_path(arg_path);
@@ -1977,19 +2097,32 @@ dir_s_mkdir(rb_execution_context_t *ec, VALUE self, VALUE path, VALUE vmode, VAL
     return INT2FIX(0);
 }
 
-static void *
-nogvl_rmdir(void *ptr)
-{
-    const char *path = ptr;
-
-    return (void *)(VALUE)rmdir(path);
-}
-
 struct rmdirs_arg {
     char *path, *pend;
     rb_encoding *enc;
+    size_t base_len;
+    int base;
     bool ignore_parents;
 };
+
+static int
+rmdir_at(int base, const char *path)
+{
+#ifdef HAVE_UNLINKAT
+    return unlinkat(base, path, AT_REMOVEDIR);
+#else
+    (void)base;
+    return rmdir(path);
+#endif
+}
+
+static void *
+nogvl_rmdir(void *ptr)
+{
+    struct rmdirs_arg *m = ptr;
+
+    return (void *)(VALUE)rmdir_at(m->base, m->path);
+}
 
 static void *
 nogvl_rmdirs(void *ptr)
@@ -1998,13 +2131,14 @@ nogvl_rmdirs(void *ptr)
     char *path = m->path, *p = m->pend;
     rb_encoding *enc = m->enc;
     const char *root = rb_enc_path_skip_prefix_root(path, p, enc);
-    int ret = rmdir(path);
+    int ret = rmdir_at(m->base, path);
 
     while (ret == 0 && (p = rb_enc_path_last_separator(root, p, enc)) != NULL) {
         if (p == path + 1 && path[0] == '.') break;
+        if (m->base_len && (size_t)(p - path) <= m->base_len) break;
         const char sep = *p;
         *p = '\0';
-        ret = rmdir(path);
+        ret = rmdir_at(m->base, path);
         *p = sep;
         if (ret < 0 && m->ignore_parents) {
             int e = errno;
@@ -2017,10 +2151,11 @@ nogvl_rmdirs(void *ptr)
 }
 
 static VALUE
-dir_s_rmdir(rb_execution_context_t *ec, VALUE self, VALUE dir, VALUE parents, VALUE ignore_non_empty)
+dir_s_rmdir(rb_execution_context_t *ec, VALUE self, VALUE dir, VALUE parents, VALUE ignore_non_empty, VALUE base)
 {
-    VALUE arg_path;
+    VALUE arg_path, path_base = Qnil;
     int r;
+    size_t base_len = 0;
 
     dir = check_dirname(dir, &arg_path);
     bool ignore = ignore_non_empty == Qtrue;
@@ -2029,21 +2164,42 @@ dir_s_rmdir(rb_execution_context_t *ec, VALUE self, VALUE dir, VALUE parents, VA
         rb_raise(rb_eArgError, "expected true, false or :parents as ignore_non_empty: %"PRIsVALUE,
                  rb_inspect(ignore_non_empty));
     }
-    if (RTEST(rb_bool_expected(parents, "parents", TRUE))) {
+    bool remove_parents = RTEST(rb_bool_expected(parents, "parents", TRUE));
+    int basefd = -1;
+    bool close_base = false;
+#ifndef HAVE_UNLINKAT
+    if (!NIL_P(base)) {
+        VALUE arg = rb_str_encode_ospath(rb_dir_base_path(base));
+        path_base = rb_file_expand_path_internal(arg, Qnil, 0, 0, rb_str_new(0, 0));
+        const char *arg_ptr = RSTRING_PTR(arg_path);
+        const char *arg_end = arg_ptr + RSTRING_LEN(arg_path);
+        bool relative = rb_enc_path_skip_prefix_root(arg_ptr, arg_end, rb_enc_get(arg_path)) == arg_ptr;
+        if (relative) base_len = RSTRING_LEN(path_base);
+        dir = rb_file_expand_path_internal(dir, path_base, 0, 0, rb_str_new(0, 0));
+        dir = check_dirname(dir, NULL);
+    }
+#endif
+    if (remove_parents) {
         if (dir == arg_path) dir = rb_str_dup(dir);
         rb_str_modify(dir);
         rb_obj_hide(dir);
-        struct rmdirs_arg m = {
-            .path = RSTRING_PTR(dir),
-            .pend = RSTRING_END(dir),
-            .enc = rb_enc_get(dir),
-            .ignore_parents = ignore_parents,
-        };
-        r = IO_WITHOUT_GVL_INT(nogvl_rmdirs, &m);
     }
-    else {
-        r = IO_WITHOUT_GVL_INT(nogvl_rmdir, RSTRING_PTR(dir));
-    }
+#ifdef HAVE_UNLINKAT
+    basefd = rb_dir_open_base(base, &close_base);
+#endif
+    struct rmdirs_arg m = {
+        .path = RSTRING_PTR(dir),
+        .pend = RSTRING_END(dir),
+        .enc = rb_enc_get(dir),
+        .base = basefd,
+        .base_len = base_len,
+        .ignore_parents = ignore_parents,
+    };
+    r = IO_WITHOUT_GVL_INT(remove_parents ? nogvl_rmdirs : nogvl_rmdir, &m);
+#ifdef HAVE_UNLINKAT
+    if (close_base) close(basefd);
+#endif
+    RB_GC_GUARD(path_base);
     RB_GC_GUARD(dir);
     if (r < 0) {
         int e = errno;
@@ -2265,11 +2421,6 @@ nogvl_opendir_at(void *ptr)
     DIR *dirp;
 
 #if USE_OPENDIR_AT
-    const int opendir_flags = (O_RDONLY|O_CLOEXEC|
-#  ifdef O_DIRECTORY
-                               O_DIRECTORY|
-#  endif /* O_DIRECTORY */
-                               0);
     int fd = openat(oaa->basefd, oaa->path, opendir_flags);
 
     dirp = fd >= 0 ? fdopendir(fd) : 0;
@@ -3700,6 +3851,8 @@ static int
 push_glob(VALUE ary, VALUE str, VALUE base, int flags)
 {
     struct glob_args args;
+    struct rb_dir_base resolved;
+    VALUE base_path = Qnil;
     int fd;
     rb_encoding *enc = rb_enc_get(str);
 
@@ -3716,24 +3869,26 @@ push_glob(VALUE ary, VALUE str, VALUE base, int flags)
     args.enc = enc;
     args.base = 0;
     fd = AT_FDCWD;
+    rb_dir_base_resolve(base, &resolved);
     if (!NIL_P(base)) {
-        if (!RB_TYPE_P(base, T_STRING) || !rb_enc_check(str, base)) {
-            struct dir_data *dirp = RTYPEDDATA_GET_DATA(base);
-            if (!dirp->dir) dir_closed();
-#ifdef HAVE_DIRFD
-            if ((fd = dirfd(dirp->dir)) == -1)
-                rb_sys_fail_path(dir_inspect(base));
-#endif
-            base = dirp->path;
+        base_path = resolved.path;
+        if (NIL_P(base_path)) {
+            args.base = "";
         }
-        args.base = RSTRING_PTR(base);
+        else {
+            if (!resolved.is_dir) rb_enc_check(str, base_path);
+            if (resolved.fd >= 0) fd = resolved.fd;
+            args.base = RSTRING_PTR(base_path);
+        }
     }
 #if defined _WIN32 || defined __APPLE__
     enc = rb_utf8_encoding();
 #endif
 
-    return ruby_glob0(RSTRING_PTR(str), fd, args.base, flags, &rb_glob_funcs,
-                      (VALUE)&args, enc);
+    int status = ruby_glob0(RSTRING_PTR(str), fd, args.base, flags, &rb_glob_funcs,
+                            (VALUE)&args, enc);
+    RB_GC_GUARD(base_path);
+    return status;
 }
 
 static VALUE

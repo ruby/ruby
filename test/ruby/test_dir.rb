@@ -401,6 +401,36 @@ class TestDir < Test::Unit::TestCase
     threads&.each(&:join)
   end
 
+  def test_mkdir_base
+    base = File.join(@root, "base")
+    Dir.mkdir(base)
+
+    Dir.mkdir("parents/child", parents: true, base: base)
+    assert_file.directory?(File.join(base, "parents/child"))
+
+    Dir.open(base) do |dir|
+      Dir.mkdir("from_dir", base: dir)
+    end
+    assert_file.directory?(File.join(base, "from_dir"))
+  end
+
+  def test_rmdir_base
+    base = File.join(@root, "base")
+    Dir.mkdir(base)
+
+    Dir.mkdir("first/second", parents: true, base: base)
+    assert_equal(0, Dir.rmdir("first/second", parents: true, base: base))
+    assert_file.directory?(base)
+    assert_file.not_exist?(File.join(base, "first"))
+
+    Dir.open(base) do |dir|
+      Dir.mkdir("third/fourth", parents: true, base: dir)
+      assert_equal(0, Dir.rmdir("third/fourth", parents: true, base: dir))
+    end
+    assert_file.directory?(base)
+    assert_file.not_exist?(File.join(base, "third"))
+  end
+
   def test_rmdir_parents_false
     path = File.join(@root, "remove/child")
     Dir.mkdir(path, parents: true)

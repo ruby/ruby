@@ -242,7 +242,7 @@ class Dir
   end
 
   # call-seq:
-  #   Dir.mkdir(dirpath, permissions = 0777, perm: permissions, parents: false) -> 0
+  #   Dir.mkdir(dirpath, permissions = 0777, perm: permissions, parents: false, base: nil) -> 0
   #
   # Creates a directory in the underlying file system
   # at +dirpath+ with the given +permissions+ or +perm+;
@@ -275,20 +275,24 @@ class Dir
   #   Dir.mkdir('zot/foo/bar', parents: true)   # => 0
   #   Dir.exist?('zot/foo/bar')                 # => true
   #
+  # If +base+ is specified, relative paths are resolved from that directory.
+  # It accepts a path or an open +Dir+ object. On platforms without
+  # directory-relative operations, the +Dir+ object must have a path.
+  #
   # ----
   #
   # See {File Permissions}[rdoc-ref:File@File+Permissions].
   # Argument +permissions+ is ignored on Windows.
-  def self.mkdir(dirpath, permissions = 0o777, perm: permissions, parents: false)
-    Primitive.dir_s_mkdir(dirpath, perm, parents)
+  def self.mkdir(dirpath, permissions = 0o777, perm: permissions, parents: false, base: nil)
+    Primitive.dir_s_mkdir(dirpath, perm, parents, base)
   end
 
   # :markup: markdown
   #
   # call-seq:
-  #   Dir.delete(dirpath, parents: false, ignore_non_empty: false) -> 0
-  #   Dir.rmdir(dirpath, parents: false, ignore_non_empty: false) -> 0
-  #   Dir.unlink(dirpath, parents: false, ignore_non_empty: false) -> 0
+  #   Dir.delete(dirpath, parents: false, ignore_non_empty: false, base: nil) -> 0
+  #   Dir.rmdir(dirpath, parents: false, ignore_non_empty: false, base: nil) -> 0
+  #   Dir.unlink(dirpath, parents: false, ignore_non_empty: false, base: nil) -> 0
   #
   # Removes the directory entry ([hard link](rdoc-ref:file/hard_links.md)) at `dirpath`,
   # along with its associated inode:
@@ -334,9 +338,14 @@ class Dir
   # Dir.rmdir('foo/bar', parents: true, ignore_non_empty: :parents) # => 0
   # ```
   #
+  # If +base+ is specified, relative paths are resolved from that directory.
+  # Parent removal stops at +base+. +base+ accepts a path or an open +Dir+
+  # object. On platforms without directory-relative operations, the +Dir+
+  # object must have a path.
+  #
   # ----
-  def self.rmdir(dirpath, parents: false, ignore_non_empty: false)
-    Primitive.dir_s_rmdir(dirpath, parents, ignore_non_empty)
+  def self.rmdir(dirpath, parents: false, ignore_non_empty: false, base: nil)
+    Primitive.dir_s_rmdir(dirpath, parents, ignore_non_empty, base)
   end
 
   class << self
