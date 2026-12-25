@@ -14419,13 +14419,16 @@ struct argf_call_arg {
     int argc;
     VALUE *argv;
     VALUE argf;
+    int kw_splat;
 };
 
 static VALUE
 argf_forward_call(VALUE arg)
 {
     struct argf_call_arg *p = (struct argf_call_arg *)arg;
-    argf_forward(p->argc, p->argv, p->argf);
+    VALUE argf = p->argf;
+    rb_funcallv_public_kw(ARGF.current_file, rb_frame_this_func(),
+                          p->argc, p->argv, p->kw_splat);
     return Qnil;
 }
 
@@ -14473,9 +14476,6 @@ argf_read_nonblock(int argc, VALUE *argv, VALUE argf)
 
     rb_scan_args(argc, argv, "11:", NULL, NULL, &opts);
 
-    if (!NIL_P(opts))
-        argc--;
-
     return argf_getpartial(argc, argv, argf, opts, 1);
 }
 
@@ -14484,8 +14484,9 @@ argf_getpartial(int argc, VALUE *argv, VALUE argf, VALUE opts, int nonblock)
 {
     VALUE tmp, str, length;
     int no_exception;
+    int kw_splat = NIL_P(opts) ? RB_NO_KEYWORDS : RB_PASS_KEYWORDS;
 
-    rb_scan_args(argc, argv, "11", &length, &str);
+    rb_scan_args(kw_splat ? argc - 1 : argc, argv, "11", &length, &str);
     if (!NIL_P(str)) {
         StringValue(str);
         argv[1] = str;
@@ -14504,6 +14505,7 @@ argf_getpartial(int argc, VALUE *argv, VALUE argf, VALUE opts, int nonblock)
         arg.argc = argc;
         arg.argv = argv;
         arg.argf = argf;
+        arg.kw_splat = kw_splat;
         tmp = rb_rescue2(argf_forward_call, (VALUE)&arg,
                          rescue_does_nothing, Qnil, rb_eEOFError, (VALUE)0);
     }

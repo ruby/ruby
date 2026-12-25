@@ -1178,6 +1178,33 @@ class TestArgf < Test::Unit::TestCase
     };
   end
 
+  def test_read_nonblock_stdin_not_io
+    assert_separately(["-rstringio"], "#{<<~"{#"}\n#{<<~'};'}")
+    {#
+      $stdin = StringIO.new("foobar")
+      ARGF.read_nonblock(3, exception: false)
+      assert_equal(3, $stdin.pos)
+      buf = "A" * 100
+      ARGF.read_nonblock(3, buf, exception: false)
+      assert_equal("bar", buf)
+    };
+
+    assert_separately([], "#{<<~"{#"}\n#{<<~'};'}")
+    {#
+      o = Object.new
+      def o.read_nonblock(*args, **kw) = (@called = [args, kw]; nil)
+      def o.called = @called
+      $stdin = o
+      ARGF.read_nonblock(3, exception: false)
+      assert_equal([[3], {exception: false}], o.called)
+      buf = +""
+      ARGF.read_nonblock(3, buf, exception: false)
+      assert_equal([[3, buf], {exception: false}], o.called)
+      assert_raise(EOFError) { ARGF.read_nonblock(3) }
+      assert_equal([[3], {}], o.called)
+    };
+  end
+
   def test_rewind_uninitialized_stdin
     assert_separately([], "#{<<~"{#"}\n#{<<~'};'}")
     {#
