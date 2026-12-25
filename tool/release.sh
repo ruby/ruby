@@ -25,3 +25,5 @@ echo $short
 for ext in $EXTS; do
   aws $AWS_CLI_OPTS s3 cp s3://ftp.r-l.o/pub/tmp/ruby-$ver-draft$ext s3://ftp.r-l.o/pub/ruby/$short/ruby-$ver$ext
 done
+aws $AWS_CLI_OPTS s3 cp s3://ftp.r-l.o/pub/tmp/ruby-$ver-arm64-mswin64_140-draft.zip s3://ftp.r-l.o/pub/ruby/$short/ruby-$ver-x64-mswin64_140.zip
+aws $AWS_CLI_OPTS s3 cp s3://ftp.r-l.o/pub/tmp/ruby-$ver-arm64-mswin64_140-draft.zip s3://ftp.r-l.o/pub/ruby/$short/ruby-$ver-arm64-mswin64_140.zip

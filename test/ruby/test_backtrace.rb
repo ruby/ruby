@@ -48,6 +48,22 @@ class TestBacktrace < Test::Unit::TestCase
     assert_match(/.+:\d+:.+/, bt[0])
   end
 
+  def test_backtrace_object_initialize_copy
+    assert_separately([], <<~'RUBY')
+      def deep(n) = n == 0 ? (raise "x" rescue $!) : deep(n - 1)
+      errors = [deep(2000), (raise "y" rescue $!)]
+      bts = ObjectSpace.each_object(Thread::Backtrace).to_a
+      s, b = bts.minmax_by { |x| Marshal.load(Marshal.dump(x)).size }
+      s_lines = Marshal.load(Marshal.dump(s))
+      b_lines = Marshal.load(Marshal.dump(b))
+      s.send(:initialize_copy, b)
+      GC.start
+      assert_equal(s_lines, Marshal.load(Marshal.dump(s)))
+      assert_equal(b_lines, Marshal.load(Marshal.dump(b.clone)))
+      assert_equal(2, errors.size)
+    RUBY
+  end
+
   def helper_test_exception_backtrace_locations
     raise
   end

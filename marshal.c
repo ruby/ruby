@@ -924,6 +924,7 @@ w_object(VALUE obj, struct dump_arg *arg, int limit)
             return;
         }
 
+        rb_check_stack_overflow();
         if (limit > 0) limit--;
         c_arg.limit = limit;
         c_arg.arg = arg;
@@ -1672,6 +1673,7 @@ r_symreal(struct load_arg *arg, int ivar)
     st_insert(&arg->symbols, (st_data_t)n, (st_data_t)s);
     if (ivar) {
         long num = r_long(arg);
+        rb_check_stack_overflow();
         while (num-- > 0) {
             sym = r_symbol(arg);
             idx = sym2encidx(sym, r_object(arg));
@@ -1964,6 +1966,14 @@ r_object_for(struct load_arg *arg, bool partial, int *ivp, VALUE klass, VALUE ex
     VALUE v = Qnil;
     long id;
     st_data_t link;
+
+    switch (type) {
+      case TYPE_LINK: case TYPE_NIL: case TYPE_TRUE: case TYPE_FALSE:
+      case TYPE_FIXNUM: case TYPE_SYMBOL: case TYPE_SYMLINK:
+        break;
+      default:
+        rb_check_stack_overflow();
+    }
 
     switch (type) {
       case TYPE_LINK:

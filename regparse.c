@@ -3005,7 +3005,7 @@ onig_syntax_warn(ScanEnv *env, const char *fmt, ...)
     va_end(args);
 #ifdef RUBY
     /* may be kept until the compilation returns (Warning.warn may raise) */
-    rb_reg_warn(env->sourcefile, env->sourceline, (char *)buf);
+    rb_reg_warn(env->warnings, env->sourcefile, env->sourceline, (char *)buf);
 #else
     (*onig_warn)((char* )buf);
 #endif

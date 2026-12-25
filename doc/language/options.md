@@ -543,8 +543,9 @@ Warning[:performance]  = true
 You can suppress a category by prefixing `no-` to the category name:
 
 ```console
-$ ruby -W:no-experimental -e 'p IO::Buffer.new'
-#<IO::Buffer>
+$ ruby -e 'Fiber.current.storage = {}'
+-e:1: warning: Fiber#storage= is experimental and may be removed in the future!
+$ ruby -W:no-experimental -e 'Fiber.current.storage = {}'
 ```
 
 ### `-x`: Execute Ruby Code Found in Text

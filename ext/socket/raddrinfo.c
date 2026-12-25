@@ -1683,7 +1683,7 @@ rai_unixsocket_len(const rb_addrinfo_t *rai)
 static VALUE
 addrinfo_initialize(int argc, VALUE *argv, VALUE self)
 {
-    rb_addrinfo_t *rai;
+    rb_addrinfo_t tmp = { .inspectname = Qnil, .canonname = Qnil }, *rai = &tmp;
     VALUE sockaddr_arg, sockaddr_ary, pfamily, socktype, protocol;
     int i_pfamily, i_socktype, i_protocol;
     struct sockaddr *sockaddr_ptr;
@@ -1692,7 +1692,6 @@ addrinfo_initialize(int argc, VALUE *argv, VALUE self)
 
     if (check_addrinfo(self))
         rb_raise(rb_eTypeError, "already initialized socket address");
-    DATA_PTR(self) = rai = alloc_addrinfo();
 
     rb_scan_args(argc, argv, "13", &sockaddr_arg, &pfamily, &socktype, &protocol);
 
@@ -1757,6 +1756,34 @@ addrinfo_initialize(int argc, VALUE *argv, VALUE self)
                       canonname, inspectname);
     }
 
+    if (check_addrinfo(self))
+        rb_raise(rb_eTypeError, "already initialized socket address");
+    rai = ALLOC(rb_addrinfo_t);
+    *rai = tmp;
+    DATA_PTR(self) = rai;
+    RB_OBJ_WRITTEN(self, Qundef, rai->canonname);
+    RB_OBJ_WRITTEN(self, Qundef, rai->inspectname);
+
+    return self;
+}
+
+/* :nodoc: */
+static VALUE
+addrinfo_initialize_copy(VALUE self, VALUE orig)
+{
+    rb_addrinfo_t *rai, *orig_rai;
+
+    if (!OBJ_INIT_COPY(self, orig)) return self;
+    if (check_addrinfo(self))
+        rb_raise(rb_eTypeError, "already initialized socket address");
+    orig_rai = check_addrinfo(orig);
+    if (!orig_rai) return self;
+
+    rai = ALLOC(rb_addrinfo_t);
+    *rai = *orig_rai;
+    DATA_PTR(self) = rai;
+    RB_OBJ_WRITTEN(self, Qundef, rai->canonname);
+    RB_OBJ_WRITTEN(self, Qundef, rai->inspectname);
     return self;
 }
 
@@ -2337,6 +2364,8 @@ addrinfo_mload(VALUE self, VALUE ary)
       }
     }
 
+    if (check_addrinfo(self))
+        rb_raise(rb_eTypeError, "already initialized socket address");
     DATA_PTR(self) = rai = alloc_addrinfo();
     init_addrinfo(self, rai, &ss.addr, len,
                   pfamily, socktype, protocol,
@@ -3324,6 +3353,7 @@ rsock_init_addrinfo(void)
     rb_cAddrinfo = rb_define_class("Addrinfo", rb_cObject);
     rb_define_alloc_func(rb_cAddrinfo, addrinfo_s_allocate);
     rb_define_method(rb_cAddrinfo, "initialize", addrinfo_initialize, -1);
+    rb_define_method(rb_cAddrinfo, "initialize_copy", addrinfo_initialize_copy, 1);
     rb_define_method(rb_cAddrinfo, "inspect", addrinfo_inspect, 0);
     rb_define_method(rb_cAddrinfo, "inspect_sockaddr", rsock_addrinfo_inspect_sockaddr, 0);
     rb_define_singleton_method(rb_cAddrinfo, "getaddrinfo", addrinfo_s_getaddrinfo, -1);

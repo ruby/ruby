@@ -5752,3 +5752,18 @@ assert_equal ':sym', %q{
   eval("def deep_receiver(sym) = [#{'nil, ' * 32}sym.itself].last")
   deep_receiver(:sym).inspect
 }
+
+# regression test for [Bug #22789].
+# This used to create two zero-width branches into a block to invalidate,
+# and panicked when patching one of them. tailcall_optimization required.
+assert_equal '2', %q{
+  RubyVM::InstructionSequence.compile_option = { tailcall_optimization: true }
+  eval <<~'RUBY'
+    class Foo; def foo(x) = x; end
+    X = 1
+    def check(o) = o.foo(X)
+  RUBY
+  5.times { check(Foo.new) }
+  class Foo; def foo(x) = x + 1; end
+  check(Foo.new)
+}

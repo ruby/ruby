@@ -102,6 +102,22 @@ class TestRange < Test::Unit::TestCase
     assert_raise(RangeError) { (0..).min {|a, b| a <=> b } }
   end
 
+  def test_first_with_saved_block
+    range_class = Class.new(Range) do
+      attr_reader :block
+
+      def each(&block)
+        @block = block
+        yield self.begin
+      end
+    end
+
+    range = range_class.new(1, 10)
+    assert_equal([1], range.first(3))
+    2.times { |i| range.block.call(100 + i) }
+    assert_raise(LocalJumpError) { range.block.call(102) }
+  end
+
   def test_max
     assert_equal(2, (1..2).max)
     assert_equal(nil, (2..1).max)
@@ -137,6 +153,22 @@ class TestRange < Test::Unit::TestCase
     assert_nil((1..-Float::INFINITY).max)
   end
 
+  def test_max_with_saved_block
+    range_class = Class.new(Range) do
+      attr_reader :block
+
+      def reverse_each(&block)
+        @block = block
+        yield self.end
+      end
+    end
+
+    range = range_class.new(1, 10)
+    assert_equal([10], range.max(3))
+    2.times { |i| range.block.call(100 + i) }
+    assert_raise(LocalJumpError) { range.block.call(102) }
+  end
+
   def test_minmax
     assert_equal([1, 2], (1..2).minmax)
     assert_equal([nil, nil], (2..1).minmax)
@@ -168,6 +200,23 @@ class TestRange < Test::Unit::TestCase
     r = eval("1..2")
     assert_raise(FrozenError) { r.instance_eval { initialize 3, 4 } }
     assert_raise(FrozenError) { r.instance_eval { initialize_copy 3..4 } }
+  end
+
+  def test_initialize_copy
+    r = Range.allocate
+    assert_raise(TypeError) { r.send(:initialize_copy, 1) }
+    assert_raise(TypeError) { r.send(:initialize_copy, nil) }
+
+    sub = Class.new(Range).new(1, 2, true)
+    assert_raise(TypeError) { r.send(:initialize_copy, sub) }
+    assert_not_predicate(r, :exclude_end?)
+    assert_nothing_raised { r.send(:initialize, 1, 2) }
+    assert_equal(1..2, r)
+
+    r2 = Range.allocate
+    r2.send(:initialize_copy, 1...2)
+    assert_equal(1...2, r2)
+    assert_predicate(r2, :exclude_end?)
   end
 
   def test_uninitialized_range

@@ -14,6 +14,7 @@
 #include <ctype.h>
 
 #include "encindex.h"
+#include "eval_intern.h"
 #include "hrtime.h"
 #include "internal.h"
 #include "internal/bignum.h"
@@ -619,43 +620,11 @@ rb_reg_to_s(VALUE re)
 /*
  * Onigmo must not be left by a non-local exit (an exception, a throw or
  * Thread#kill): that leaks what it has allocated (the parse tree, the match
- * stack, the match cache).  While re.c runs Onigmo (between reg_onig_begin()
- * and reg_onig_end()), what the interrupts raise in the matcher is caught and
- * raised again after Onigmo has returned, and the warnings of the parser
- * (Warning.warn may raise) are kept and emitted after the compilation.  The
- * other users of Onigmo (C extensions) and the platforms without thread-local
- * variables get the former behavior.
+ * stack, the match cache). What the interrupts raise in the matcher is
+ * caught, and Onigmo raises it again after it has freed what it holds. The
+ * warnings of the parser (Warning.warn may raise) are kept in an Array of the
+ * caller of the compilation, which emits them after it.
  */
-#ifdef ONIG_THREAD_LOCAL
-static ONIG_THREAD_LOCAL int reg_onig_depth;
-static ONIG_THREAD_LOCAL int reg_onig_interrupt_state;
-/* The kept warnings are on the heap, to keep libruby's TLS block small: on
- * glibc the whole block is in static TLS (see RB_THREAD_LOCAL_INITIAL_EXEC). */
-struct reg_onig_warnings {
-    size_t len, capa;
-    const char *sourcefile;
-    int sourceline;
-    char buf[FLEX_ARY_LEN]; /* the messages, each terminated by NUL */
-};
-static ONIG_THREAD_LOCAL struct reg_onig_warnings *reg_onig_warnings;
-#endif
-
-static inline void
-reg_onig_begin(void)
-{
-#ifdef ONIG_THREAD_LOCAL
-    reg_onig_depth++;
-#endif
-}
-
-static inline void
-reg_onig_end(void)
-{
-#ifdef ONIG_THREAD_LOCAL
-    reg_onig_depth--;
-#endif
-}
-
 static VALUE
 reg_check_ints_i(VALUE _)
 {
@@ -663,124 +632,81 @@ reg_check_ints_i(VALUE _)
     return Qnil;
 }
 
-/* Called periodically by the matcher (CHECK_INTERRUPT_IN_MATCH_AT).  Returns
- * nonzero when an interrupt raised; the matcher then frees what it holds and
- * returns ONIGERR_INTERRUPTED, and reg_onig_raise_interrupt() raises again. */
+/* Called periodically by the matcher (CHECK_INTERRUPT_IN_MATCH_AT). Returns
+ * the tag state of what an interrupt raised, or 0. */
 int
 rb_reg_check_ints(void)
 {
-#ifdef ONIG_THREAD_LOCAL
-    if (reg_onig_depth > 0) {
-        int depth = reg_onig_depth, state;
+    int state;
 
-        if (!RUBY_VM_INTERRUPTED_ANY(GET_EC())) return 0;
-        /* The interrupts may run Ruby code (e.g. a trap handler), which may
-         * use Onigmo in turn. */
-        reg_onig_depth = 0;
-        rb_protect(reg_check_ints_i, Qnil, &state);
-        reg_onig_depth = depth;
-        if (state) {
-            reg_onig_interrupt_state = state;
-            return 1;
-        }
-        return 0;
-    }
-#endif
-    rb_thread_check_ints();
-    return 0;
-}
-
-NORETURN(static void reg_onig_raise_interrupt(void));
-static void
-reg_onig_raise_interrupt(void)
-{
-#ifdef ONIG_THREAD_LOCAL
-    int state = reg_onig_interrupt_state;
-    reg_onig_interrupt_state = 0;
-    rb_jump_tag(state);
-#else
-    UNREACHABLE;
-#endif
+    if (!RUBY_VM_INTERRUPTED_ANY(GET_EC())) return 0;
+    rb_protect(reg_check_ints_i, Qnil, &state);
+    return state;
 }
 
 static void
 reg_warn_now(const char *sourcefile, int sourceline, const char *msg)
 {
-    RBIMPL_ASSERT_OR_ASSUME(msg);
     if (sourcefile == NULL)
         rb_warn("%s", msg);
     else
         rb_compile_warn(sourcefile, sourceline, "%s", msg);
 }
 
-/* Called by the parser for each warning. */
-void
-rb_reg_warn(const char *sourcefile, int sourceline, const char *msg)
-{
-#ifdef ONIG_THREAD_LOCAL
-    if (reg_onig_depth > 0) {
-        struct reg_onig_warnings *w = reg_onig_warnings;
-        size_t n = strlen(msg) + 1;
-        size_t len = w ? w->len : 0, capa = w ? w->capa : 0;
+struct reg_warn_keep_args {
+    VALUE *kept;
+    const char *msg;
+};
 
-        if (capa - len < n) {
-            capa = capa * 2 + n;
-            /* not ruby_xrealloc(), which raises */
-            w = realloc(w, offsetof(struct reg_onig_warnings, buf) + capa);
-            if (!w) return;
-            w->len = len;
-            w->capa = capa;
-            reg_onig_warnings = w;
-        }
-        memcpy(w->buf + w->len, msg, n);
-        w->len += n;
-        w->sourcefile = sourcefile;
-        w->sourceline = sourceline;
+static VALUE
+reg_warn_keep_i(VALUE ptr)
+{
+    struct reg_warn_keep_args *args = (struct reg_warn_keep_args *)ptr;
+
+    if (!*args->kept) *args->kept = rb_ary_hidden_new(1);
+    rb_ary_push(*args->kept, rb_str_new_cstr(args->msg));
+    return Qnil;
+}
+
+/* Called by the parser for each warning. Without an Array to keep it in (the
+ * other users of Onigmo), it is emitted from the parser. A warning that
+ * cannot be kept (NoMemoryError) is dropped so that no exception leaves the
+ * parser. */
+void
+rb_reg_warn(VALUE *kept, const char *sourcefile, int sourceline, const char *msg)
+{
+    struct reg_warn_keep_args args = { kept, msg };
+    int state;
+
+    if (!kept) {
+        reg_warn_now(sourcefile, sourceline, msg);
         return;
     }
-#endif
-    reg_warn_now(sourcefile, sourceline, msg);
+    if (NIL_P(ruby_verbose)) return;
+    rb_execution_context_t *ec = GET_EC();
+    VALUE errinfo = ec->errinfo;
+    rb_protect(reg_warn_keep_i, (VALUE)&args, &state);
+    if (state) {
+        ec->errinfo = errinfo;
+        rb_ec_raised_reset(ec, RAISED_NOMEMORY);
+    }
 }
 
 /* Emits the warnings kept while compiling. */
 static void
-reg_warn_kept(void)
+reg_warn_kept(VALUE kept, const char *sourcefile, int sourceline)
 {
-#ifdef ONIG_THREAD_LOCAL
-    struct reg_onig_warnings *w = reg_onig_warnings;
-    if (!w) return;
-
-    const char *sourcefile = w->sourcefile;
-    int sourceline = w->sourceline;
-    VALUE msgs = rb_ary_new();
-    const char *p = w->buf, *e = p + w->len;
-
-    for (; p < e; p += strlen(p) + 1) {
-        rb_ary_push(msgs, rb_str_new_cstr(p));
+    if (!kept) return;
+    for (long i = 0; i < RARRAY_LEN(kept); i++) {
+        reg_warn_now(sourcefile, sourceline, RSTRING_PTR(RARRAY_AREF(kept, i)));
     }
-    reg_onig_warnings = NULL;
-    free(w);
-
-    for (long i = 0; i < RARRAY_LEN(msgs); i++) {
-        reg_warn_now(sourcefile, sourceline, RSTRING_PTR(RARRAY_AREF(msgs, i)));
-    }
-    RB_GC_GUARD(msgs);
-#endif
-}
-
-static void
-reg_warn_discard(void)
-{
-#ifdef ONIG_THREAD_LOCAL
-    free(reg_onig_warnings);
-    reg_onig_warnings = NULL;
-#endif
+    RB_GC_GUARD(kept);
 }
 
 static VALUE
-reg_warn_kept_i(VALUE _)
+reg_warn_kept_i(VALUE kept)
 {
-    reg_warn_kept();
+    reg_warn_kept(kept, NULL, 0);
     return Qnil;
 }
 
@@ -815,8 +741,11 @@ static rb_len_t
 rb_reg_trailing_comment_start(const UChar *ptr, rb_len_t len, rb_encoding *enc, int options)
 {
     const char *p = (const char *)ptr, *end = p + len;
+    /* each open group needs a closing one: at most half the characters
+     * (len / mbminlen), not half the bytes */
+    const size_t max_groups = (size_t)len / 2 / rb_enc_mbminlen(enc);
     VALUE groups_tmp;
-    uint8_t *groups = ALLOCV_N(uint8_t, groups_tmp, (size_t)(len / 2 / rb_enc_mbminlen(enc) + 8) / 8);
+    uint8_t *groups = ALLOCV_N(uint8_t, groups_tmp, (max_groups + 8) / 8);
     size_t ngroups = 0, class_depth = 0;
     int class_start = 0, extended = (options & ONIG_OPTION_EXTEND) != 0;
     rb_len_t result = len;
@@ -874,6 +803,7 @@ rb_reg_trailing_comment_start(const UChar *ptr, rb_len_t len, rb_encoding *enc, 
         else if (c == '(') {
             const char *q = p;
             int next_extended = extended, negative = 0, has_option = 0;
+            bool option_allowed = true;
             if (q < end && NEXT(q) == '?' && q < end) {
                 c = NEXT(q);
                 if (c == '#') {
@@ -883,29 +813,44 @@ rb_reg_trailing_comment_start(const UChar *ptr, rb_len_t len, rb_encoding *enc, 
                     }
                     continue;
                 }
-                do {
-                    if (c == '-') {
-                        negative = 1;
+                if (c == '<' && q < end) {
+                    const char *r = q;
+                    switch (NEXT(r)) {
+                      case '=': case '!': option_allowed = false; break;
+                      default:
+                        while (r < end && NEXT(r) != '>');
+                        p = r;
                     }
-                    else if (c == 'x') {
-                        next_extended = !negative;
-                    }
-                    else if (!embeddable_option_p(c, negative)) {
-                        break;
-                    }
-                    has_option = 1;
-                } while (q < end && (c = NEXT(q), 1));
-                if (c == ':') {
+                }
+                else if (c == '\'') {
+                    while (q < end && NEXT(q) != '\'');
                     p = q;
                 }
-                else if (/*'(' '?'...*/ c == ')' && has_option) {
-                    p = q;
-                    extended = next_extended;
-                    continue;
+                if (option_allowed) {
+                    do {
+                        if (c == '-') {
+                            negative = 1;
+                        }
+                        else if (c == 'x') {
+                            next_extended = !negative;
+                        }
+                        else if (!embeddable_option_p(c, negative)) {
+                            break;
+                        }
+                        has_option = 1;
+                    } while (q < end && (c = NEXT(q), 1));
+                    if (c == ':') {
+                        p = q;
+                    }
+                    else if (/*'(' '?'...*/ c == ')' && has_option) {
+                        p = q;
+                        extended = next_extended;
+                        continue;
+                    }
+                    else next_extended = extended; /* (? ... ) */
                 }
-                else next_extended = extended; /* (? ... ) */
             }
-            if (ngroups > (size_t)len / 2)
+            if (ngroups > max_groups)
                 rb_raise(rb_eRegexpError, "too many open parentheses");
             size_t idx = ngroups / 8, bits = ngroups % 8;
             uint8_t g = (bits ? groups[idx] & ~(~0u << bits) : 0);
@@ -991,14 +936,11 @@ rb_reg_str_with_term(VALUE re, int term)
                                           enc, &fixed_enc, errmsg, options);
             if (!NIL_P(unescaped) && (!fixed_enc || fixed_enc == enc)) {
                 ruby_verbose = Qnil;
-                reg_onig_begin();
                 err = onig_new(&rp, (UChar *)RSTRING_PTR(unescaped),
                                (UChar *)RSTRING_END(unescaped), options,
                                enc, OnigDefaultSyntax, NULL);
-                reg_onig_end();
                 onig_free(rp);
                 ruby_verbose = verbose;
-                reg_warn_discard();
                 RB_GC_GUARD(unescaped);
             }
         }
@@ -1257,7 +1199,8 @@ rb_reg_named_captures(VALUE re)
 static int
 onig_new_with_source(regex_t* reg, const UChar* pattern, const UChar* pattern_end,
                      OnigOptionType option, OnigEncoding enc, const OnigSyntaxType* syntax,
-                     OnigErrorInfo* einfo, const char *sourcefile, int sourceline)
+                     OnigErrorInfo* einfo, const char *sourcefile, int sourceline,
+                     VALUE *warnings)
 {
     int r;
 
@@ -1266,7 +1209,7 @@ onig_new_with_source(regex_t* reg, const UChar* pattern, const UChar* pattern_en
     r = onig_reg_init(reg, option, ONIGENC_CASE_FOLD_DEFAULT, enc, syntax);
     if (r) goto err;
 
-    r = onig_compile_ruby(reg, pattern, pattern_end, einfo, sourcefile, sourceline);
+    r = onig_compile_ruby(reg, pattern, pattern_end, einfo, sourcefile, sourceline, warnings);
     if (r) {
       err:
         onig_free_body(reg);
@@ -1276,7 +1219,7 @@ onig_new_with_source(regex_t* reg, const UChar* pattern, const UChar* pattern_en
 
 static bool
 make_regexp(Regexp *rp, const char *s, rb_len_t len, rb_encoding *enc, int flags, onig_errmsg_buffer err,
-            const char *sourcefile, int sourceline)
+            const char *sourcefile, int sourceline, VALUE *warnings)
 {
     int r;
     OnigErrorInfo einfo;
@@ -1288,11 +1231,8 @@ make_regexp(Regexp *rp, const char *s, rb_len_t len, rb_encoding *enc, int flags
        from that.
     */
 
-    /* the caller emits the warnings (reg_warn_kept()) */
-    reg_onig_begin();
     r = onig_new_with_source(rp, (UChar*)s, (UChar*)(s + len), flags,
-                 enc, OnigDefaultSyntax, &einfo, sourcefile, sourceline);
-    reg_onig_end();
+                 enc, OnigDefaultSyntax, &einfo, sourcefile, sourceline, warnings);
     if (r) {
         onig_error_code_to_str((UChar*)err, r, &einfo);
         return false;
@@ -2567,16 +2507,15 @@ reg_prepare_re(VALUE re, VALUE str, bool caller_owned)
     rb_len_t len;
     RSTRING_GETMEM(unescaped, ptr, len);
 
+    VALUE warnings = 0;
     struct rb_regexp_variant *variant = ALLOC(struct rb_regexp_variant);
-    reg_onig_begin();
-    r = onig_new_without_alloc(&variant->reg, (UChar *)ptr, (UChar *)(ptr + len),
-                               reg->options, enc, OnigDefaultSyntax, &einfo);
-    reg_onig_end();
+    /* frees what it has compiled if it fails */
+    r = onig_new_with_source(&variant->reg, (UChar *)ptr, (UChar *)(ptr + len),
+                             reg->options, enc, OnigDefaultSyntax, &einfo, NULL, 0, &warnings);
 
     if (r) {
-        onig_free_body(&variant->reg);
         SIZED_FREE(variant);
-        reg_warn_kept();
+        reg_warn_kept(warnings, NULL, 0);
         onig_error_code_to_str((UChar*)err, r, &einfo);
         rb_reg_raise(err, re);
     }
@@ -2587,10 +2526,10 @@ reg_prepare_re(VALUE re, VALUE str, bool caller_owned)
         rb_bug("group count mismatch in the recompiled regexp: %d != %d", reg->num_mem, RREGEXP_PTR(re)->num_mem);
     }
 
-    {
+    if (warnings) {
         /* the new pattern is only ours: free it if a warning raises */
         int state;
-        rb_protect(reg_warn_kept_i, Qnil, &state);
+        rb_protect(reg_warn_kept_i, warnings, &state);
         if (state) {
             onig_free_body(&variant->reg);
             SIZED_FREE(variant);
@@ -2644,6 +2583,31 @@ rb_reg_prepare_re(VALUE re, VALUE str)
     return reg_prepare_re(re, str, true);
 }
 
+struct reg_onig_match_call {
+    OnigPosition (*match)(regex_t *reg, VALUE str, struct re_registers *regs, void *args);
+    regex_t *reg;
+    VALUE str, lock;
+    struct re_registers *regs;
+    void *args;
+    OnigPosition result;
+};
+
+static VALUE
+reg_onig_match_call(VALUE ptr)
+{
+    struct reg_onig_match_call *call = (struct reg_onig_match_call *)ptr;
+    call->result = call->match(call->reg, call->str, call->regs, call->args);
+    return Qnil;
+}
+
+static VALUE
+reg_onig_match_unlock(VALUE ptr)
+{
+    struct reg_onig_match_call *call = (struct reg_onig_match_call *)ptr;
+    rb_str_try_unlocktmp(call->str, call->lock);
+    return Qnil;
+}
+
 OnigPosition
 rb_reg_onig_match(VALUE re, VALUE str,
                   OnigPosition (*match)(regex_t *reg, VALUE str, struct re_registers *regs, void *args),
@@ -2652,20 +2616,24 @@ rb_reg_onig_match(VALUE re, VALUE str,
     regex_t *reg = reg_prepare_re(re, str, false);
 
     /* Interrupt checks in the match may run other threads: don't let them
-     * modify str.  The match always returns, as interrupts raise after it. */
+     * modify str.  They may also raise out of the match. */
     const char *const ptr = RSTRING_PTR(str);
     const rb_len_t len = RSTRING_LEN(str);
     VALUE lock = rb_str_try_locktmp(str);
-    reg_onig_begin();
-    OnigPosition result = match(reg, str, regs, args);
-    reg_onig_end();
-    rb_str_try_unlocktmp(str, lock);
+    OnigPosition result;
+    if (lock) {
+        struct reg_onig_match_call call = {match, reg, str, lock, regs, args, 0};
+        rb_ensure(reg_onig_match_call, (VALUE)&call, reg_onig_match_unlock, (VALUE)&call);
+        result = call.result;
+    }
+    else {
+        result = match(reg, str, regs, args);
+    }
 
     RB_GC_GUARD(re);
     RB_GC_GUARD(str);
     RB_GC_GUARD(lock);
 
-    if (result == ONIGERR_INTERRUPTED) reg_onig_raise_interrupt();
     /* not locked by this: the owner of the lock may have modified str */
     if (lock != Qtrue && (RSTRING_PTR(str) != ptr || RSTRING_LEN(str) != len)) {
         rb_raise(rb_eRuntimeError, "string modified");
@@ -2679,8 +2647,6 @@ rb_reg_onig_match(VALUE re, VALUE str,
         switch (result) {
           case ONIG_MISMATCH:
             break;
-          case ONIGERR_INTERRUPTED:
-            reg_onig_raise_interrupt();
           case ONIGERR_TIMEOUT:
             rb_raise(rb_eRegexpTimeoutError, "regexp match timeout");
           default: {
@@ -4124,7 +4090,7 @@ begin_scan:
             if (!MBCLEN_CHARFOUND_P(chlen)) {
                 goto invalid_multibyte;
             }
-            if ((chlen = MBCLEN_CHARFOUND_LEN(chlen)) > 1) {
+            if ((chlen = MBCLEN_CHARFOUND_LEN(chlen)) > 1 || (*p & 0x80)) {
                 /* include the previous backslash */
                 --p;
                 ++chlen;
@@ -4317,6 +4283,9 @@ escape_asis:
                                                              has_property, err,
                                                              local_options, 1);
                                 if (ret < 0) return ret;
+                                /* The recursive call consumed this group's ')';
+                                 * undo the increment above. */
+                                if (recurse) parens--;
                                 goto begin_scan;
                             }
                             else {
@@ -4517,15 +4486,17 @@ rb_reg_initialize(VALUE obj, const char *s, rb_len_t len, rb_encoding *enc,
     }
 
     regex_t reg;
+    VALUE warnings = 0;
     bool success = make_regexp(&reg, RSTRING_PTR(unescaped), RSTRING_LEN(unescaped), enc,
                           options & ARG_REG_OPTION_MASK, err,
-                          sourcefile, sourceline);
+                          sourcefile, sourceline, &warnings);
     if (!success) {
-        reg_warn_kept();
+        reg_warn_kept(warnings, sourcefile, sourceline);
         return -1;
     }
     if (OBJ_FROZEN(obj) || FL_TEST_RAW(obj, RREGEXP_INITIALIZED)) {
         onig_free_body(&reg);
+        reg_warn_kept(warnings, sourcefile, sourceline);
         rb_reg_initialize_check(obj);
     }
     *RREGEXP_PTR(obj) = reg;
@@ -4539,7 +4510,7 @@ rb_reg_initialize(VALUE obj, const char *s, rb_len_t len, rb_encoding *enc,
     }
     FL_SET_RAW(obj, RREGEXP_INITIALIZED);
     /* after the flag, so that GC frees the pattern if a warning raises */
-    reg_warn_kept();
+    reg_warn_kept(warnings, sourcefile, sourceline);
 
     if (RBASIC_CLASS(obj) == rb_cRegexp) {
         OBJ_FREEZE(obj);
@@ -5417,12 +5388,17 @@ rb_reg_quote(VALUE str)
     int c, clen;
     int ascii_only = rb_enc_str_asciionly_p(str);
 
+# define NEXT_LEN(clen, p, pend, enc) ( \
+    MBCLEN_CHARFOUND_P(clen = rb_enc_precise_mbclen(p, pend, enc)) ? \
+    MBCLEN_CHARFOUND_LEN(clen) : \
+    (rb_raise(rb_eRegexpError, "invalid multibyte character"), 0))
+
     s = RSTRING_PTR(str);
     send = s + RSTRING_LEN(str);
     while (s < send) {
         c = rb_enc_ascget(s, send, &clen, enc);
         if (c == -1) {
-            s += mbclen(s, send, enc);
+            s += NEXT_LEN(clen, s, send, enc);
             continue;
         }
         switch (c) {
@@ -5459,7 +5435,7 @@ rb_reg_quote(VALUE str)
     while (s < send) {
         c = rb_enc_ascget(s, send, &clen, enc);
         if (c == -1) {
-            int n = mbclen(s, send, enc);
+            int n = NEXT_LEN(clen, s, send, enc);
 
             while (n--)
                 *t++ = *s++;

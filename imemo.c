@@ -290,8 +290,11 @@ rb_imemo_memsize(VALUE obj)
     switch (imemo_type(obj)) {
       case imemo_callcache:
         break;
-      case imemo_callinfo:
+      case imemo_callinfo: {
+        const struct rb_callinfo_kwarg *kwarg = ((const struct rb_callinfo *)obj)->kwarg;
+        if (kwarg) size += rb_callinfo_kwarg_bytes(kwarg->keyword_len) / kwarg->references;
         break;
+      }
       case imemo_constcache:
         break;
       case imemo_cref:

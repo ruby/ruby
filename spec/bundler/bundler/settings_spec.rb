@@ -418,6 +418,35 @@ that would suck --ehhh=oh geez it looks like i might have broken bundler somehow
         "Set for your local app (#{bundled_app("config")}): false",
       ]
     end
+
+    {
+      "https://user:pass@mirror.test/gems" => "https://user:[REDACTED]@mirror.test/gems",
+      "https://api_token:x-oauth-basic@mirror.test" => "https://[REDACTED]:x-oauth-basic@mirror.test",
+      "https://api_token@mirror.test" => "https://[REDACTED]@mirror.test",
+      "https://api_token:@mirror.test" => "https://[REDACTED]@mirror.test",
+      "https://mirror.test:8080/@scope/" => "https://mirror.test:8080/@scope/",
+    }.each do |value, printed|
+      it "prints the mirror #{value} as #{printed}" do
+        settings.set_local("mirror.all", value)
+        expect(settings.pretty_values_for("mirror.all")).to eq [
+          "Set for your local app (#{bundled_app("config")}): #{printed.inspect}",
+        ]
+      end
+    end
+
+    it "redacts credentials in a mirror URL that is not valid UTF-8" do
+      ENV["BUNDLE_MIRROR__ALL"] = "https://user:pass@mirror.test/\xE9"
+      expect(settings.pretty_values_for("mirror.all")).to eq [
+        "Set via BUNDLE_MIRROR__ALL: #{ENV["BUNDLE_MIRROR__ALL"].inspect.sub("pass", "[REDACTED]")}",
+      ]
+    end
+
+    it "prints a non-mirror value that is not valid UTF-8" do
+      ENV["BUNDLE_LOCAL__FOO"] = "/tmp/\xE9"
+      expect(settings.pretty_values_for("local.foo")).to eq [
+        "Set via BUNDLE_LOCAL__FOO: #{ENV["BUNDLE_LOCAL__FOO"].inspect}",
+      ]
+    end
   end
 
   describe "#mirror_for" do

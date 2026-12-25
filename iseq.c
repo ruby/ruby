@@ -352,7 +352,7 @@ iseq_variable_init(struct rb_iseq_variable *v)
 struct rb_iseq_variable *
 rb_iseq_variable_ensure(rb_iseq_t *iseq)
 {
-    struct rb_iseq_variable *v = ISEQ_VARIABLE(iseq);
+    struct rb_iseq_variable *v = RUBY_ATOMIC_PTR_LOAD(ISEQ_BODY(iseq)->variable);
     if (v) return v;
     v = ALLOC(struct rb_iseq_variable);
     iseq_variable_init(v);
@@ -573,7 +573,8 @@ rb_iseq_t *rb_iseq_freed_root;
 void
 rb_iseq_mark_and_move_ancestor(const struct rb_gc_mark_ctx *ctx, VALUE holder, rb_iseq_t **ptr, bool reference_updating)
 {
-    if (!*ptr) return;
+    // rb_iseq_freed_root is a pinned root of the main Ractor
+    if (!*ptr || *ptr == rb_iseq_freed_root) return;
     if (!reference_updating && FL_TEST_RAW(holder, RUBY_FL_WEAK_REFERENCE)) {
         RUBY_ASSERT(FL_TEST_RAW((VALUE)*ptr, ISEQ_WEAKLY_REFERENCED));
         return;

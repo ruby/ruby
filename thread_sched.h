@@ -231,6 +231,8 @@ struct rb_ractor_sched {
     struct ccan_list_head grq; // // Global Ready Queue
     rb_atomic_t winding_cnt; // native threads between a coroutine epilogue and its reclaim; ruby_vm_destruct waits for 0
     unsigned int grq_cnt;
+    unsigned int grq_waiting_cnt; // shared nts waiting on cond for an entry
+    unsigned int grq_taken; // entries taken off the grq since the last tick
 
     // What the barrier walk visits: threads running on dedicated
     // nts, and the shared nts (whose running_th fields hold the rest).
@@ -247,8 +249,9 @@ struct rb_ractor_sched {
         struct ccan_list_head scheds;
     } timeslice;
 
-    // true if timeslice timer is not enable
-    bool timeslice_wait_inf;
+    // When the timer thread does its next periodic checks (rb_hrtime_t); 0
+    // while nothing needs them and it sleeps untimed.  Under lock.
+    uint64_t tick_at;
 
     // barrier
     rb_nativethread_cond_t barrier_complete_cond;

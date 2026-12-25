@@ -1,7 +1,7 @@
 //! Runtime state of ZJIT.
 
-use crate::codegen::{gen_entry_trampoline, gen_exit_trampoline, gen_function_stub_hit_trampoline, gen_materialize_exit_trampoline, gen_materialize_exit_trampoline_with_counter, trace_compile_size};
-use crate::cruby::{self, rb_bug_panic_hook, rb_vm_insn_count, src_loc, EcPtr, Qnil, Qtrue, rb_profile_frames, rb_profile_frame_full_label, rb_profile_frame_absolute_path, rb_profile_frame_path, VALUE, VM_INSTRUCTION_SIZE, with_vm_lock, rust_str_to_id, rb_funcallv, rb_const_get, rb_cRubyVM};
+use crate::codegen::{gen_entry_trampoline, gen_exit_stack_overflow_trampoline, gen_exit_trampoline, gen_function_stub_hit_trampoline, gen_materialize_exit_trampoline, gen_materialize_exit_trampoline_with_counter, trace_compile_size};
+use crate::cruby::{self, rb_bug_panic_hook, rb_vm_insn_count, src_loc, EcPtr, Qnil, Qtrue, rb_profile_frames, rb_profile_frame_full_label, rb_profile_frame_absolute_path, rb_profile_frame_path, VALUE, VM_INSTRUCTION_SIZE, VmLock, with_vm_lock, rust_str_to_id, rb_funcallv, rb_const_get, rb_cRubyVM};
 use crate::cruby_methods;
 use cruby::{ID, rb_callable_method_entry, get_def_method_serial, rb_gc_register_mark_object, rb_zjit_weak_references_new, ruby_str_to_rust_string_result};
 use std::sync::atomic::Ordering;
@@ -116,6 +116,9 @@ pub struct ZJITState {
 
     /// Trampoline to side-exit without restoring PC or the stack
     exit_trampoline: CodePtr,
+
+    /// Trampoline to count and side-exit on interpreter-entry stack overflow
+    exit_stack_overflow_trampoline: CodePtr,
 
     /// Trampoline to materialize JIT frames before side-exiting
     materialize_exit_trampoline: CodePtr,
@@ -239,6 +242,7 @@ impl ZJITState {
             jit_frame_iseqs: HashSet::new(),
             jit_frame_allocator: JITFrameAllocator::new(),
             // Set after ZJIT_STATE is initialized since they reference counters in it
+            exit_stack_overflow_trampoline: exit_trampoline,
             materialize_exit_trampoline: exit_trampoline,
             materialize_exit_trampoline_with_counter: exit_trampoline,
         };
@@ -248,6 +252,9 @@ impl ZJITState {
         // depends on the counters on ZJIT_STATE, so it needs to be initialized first.
         {
             let cb = ZJITState::get_code_block();
+            let exit_stack_overflow_trampoline = gen_exit_stack_overflow_trampoline(cb, exit_trampoline).unwrap();
+            ZJITState::get_instance().exit_stack_overflow_trampoline = exit_stack_overflow_trampoline;
+
             let materialize_exit_trampoline = gen_materialize_exit_trampoline(cb, exit_trampoline).unwrap();
             ZJITState::get_instance().materialize_exit_trampoline = materialize_exit_trampoline;
 
@@ -402,6 +409,11 @@ impl ZJITState {
     /// Return a code pointer to the side-exit trampoline
     pub fn get_exit_trampoline() -> CodePtr {
         ZJITState::get_instance().exit_trampoline
+    }
+
+    /// Return a code pointer to the interpreter-entry stack overflow exit trampoline
+    pub fn get_exit_stack_overflow_trampoline() -> CodePtr {
+        ZJITState::get_instance().exit_stack_overflow_trampoline
     }
 
     /// Return a code pointer to the materialize_exit trampoline
@@ -647,13 +659,15 @@ pub extern "C" fn rb_zjit_record_fallback_stack(reason: *const std::ffi::c_char)
 
 /// Wrap a closure in a Perfetto duration event with category "invalidation"
 /// and a Ruby backtrace captured on the begin event.
-pub fn trace_invalidation<RF, F, R>(reason_func: RF, func: F) -> R
+pub fn trace_invalidation<RF, F, R>(lock: &mut VmLock, reason_func: RF, func: F) -> R
     where RF: FnOnce() -> String, F: FnOnce() -> R {
     if !get_option!(trace_invalidation) {
         return func();
     }
 
-    // Capture backtrace and emit begin event before patching
+    // Capture backtrace and emit begin event before patching; rb_profile_frame_full_label()
+    // allocates Ruby Strings, so keep GC disabled while resolving frames.
+    lock.disable_gc();
     let frames = capture_ruby_frames();
     let mut reason: String = "".into();
     if let Some(tracer) = ZJITState::get_tracer() {

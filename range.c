@@ -138,8 +138,8 @@ static VALUE
 range_initialize_copy(VALUE range, VALUE orig)
 {
     range_modify(range);
-    FL_SET_RAW(range, FL_TEST_RAW(orig, RANGE_FL_EXCL|RANGE_FL_INIT));
     rb_struct_init_copy(range, orig);
+    FL_SET_RAW(range, FL_TEST_RAW(orig, RANGE_FL_EXCL|RANGE_FL_INIT));
     return range;
 }
 
@@ -1374,16 +1374,27 @@ range_reverse_each(VALUE range)
 static VALUE
 first_i(RB_BLOCK_CALL_FUNC_ARGLIST(i, cbarg))
 {
-    VALUE *ary = (VALUE *)cbarg;
-    rb_len_t n = NUM2LEN(ary[0]);
+    struct MEMO *memo = (void *)cbarg;
+    rb_len_t n = memo->u3.cnt;
 
     if (n <= 0) {
         rb_iter_break();
     }
-    rb_ary_push(ary[1], i);
-    n--;
-    ary[0] = LEN2NUM(n);
+    rb_ary_push(memo->v1, i);
+    memo->u3.cnt = --n;
     return Qnil;
+}
+
+static VALUE
+first_value(VALUE range, ID mid, int argc, VALUE *argv)
+{
+    VALUE n;
+    rb_scan_args(argc, argv, "1", &n);
+    rb_len_t num = NUM2LEN(n);
+    VALUE result = rb_ary_new2(num);
+    struct MEMO *memo = rb_imemo_memo_new(result, Qnil, num);
+    rb_block_call(range, mid, 0, 0, first_i, (VALUE)memo);
+    return result;
 }
 
 /*
@@ -1411,19 +1422,11 @@ first_i(RB_BLOCK_CALL_FUNC_ARGLIST(i, cbarg))
 static VALUE
 range_first(int argc, VALUE *argv, VALUE range)
 {
-    VALUE n, ary[2];
-
     if (NIL_P(RANGE_BEG(range))) {
         rb_raise(rb_eRangeError, "cannot get the first element of beginless range");
     }
     if (argc == 0) return RANGE_BEG(range);
-
-    rb_scan_args(argc, argv, "1", &n);
-    ary[0] = n;
-    ary[1] = rb_ary_new2(NUM2LEN(n));
-    rb_block_call(range, idEach, 0, 0, first_i, (VALUE)ary);
-
-    return ary[1];
+    return first_value(range, idEach, argc, argv);
 }
 
 static bool
@@ -1765,13 +1768,9 @@ range_max(int argc, VALUE *argv, VALUE range)
         return rb_call_super(argc, argv);
     }
     else if (argc) {
-        VALUE ary[2];
         ID reverse_each;
         CONST_ID(reverse_each, "reverse_each");
-        rb_scan_args(argc, argv, "1", &ary[0]);
-        ary[1] = rb_ary_new2(NUM2LEN(ary[0]));
-        rb_block_call(range, reverse_each, 0, 0, first_i, (VALUE)ary);
-        return ary[1];
+        return first_value(range, reverse_each, argc, argv);
 #if 0
         if (integer_end_optimizable(range)) {
             return rb_int_range_last(argc, argv, range, true);

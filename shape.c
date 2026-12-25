@@ -400,6 +400,20 @@ rb_shape_each_shape_id(each_shape_callback callback, void *data)
     }
 }
 
+static shape_id_t
+class_shape_id(VALUE klass, VALUE fields_obj)
+{
+    shape_id_t base = ROOT_SHAPE_ID;
+    if (fields_obj) {
+        // Remove the layout and capacity from the fields object. We want to
+        // combine the shape tree state of the fields object with the layout
+        // and object slot capacity of the class / module object.
+        base = RBASIC_SHAPE_ID(fields_obj) & ~(SHAPE_ID_LAYOUT_MASK | SHAPE_ID_CAPACITY_MASK);
+    }
+    shape_id_t shape_id = RBASIC_SHAPE_ID(klass);
+    return rb_shape_layout(shape_id) | (shape_id & SHAPE_ID_CAPACITY_MASK) | base;
+}
+
 // No-alloc and read-only: does *not* create a (writable) box-local classext
 // for a class or module. Used in ZJIT's profiler, which must not allocate.
 RUBY_FUNC_EXPORTED shape_id_t
@@ -408,16 +422,26 @@ rb_obj_shape_id(VALUE obj)
     RUBY_ASSERT(!RB_SPECIAL_CONST_P(obj));
 
     if (BUILTIN_TYPE(obj) == T_CLASS || BUILTIN_TYPE(obj) == T_MODULE) {
-        VALUE fields_obj = RCLASS_READABLE_FIELDS_OBJ(obj);
-        shape_id_t base = ROOT_SHAPE_ID;
-        if (fields_obj) {
-            // Remove the layout and capacity from the fields object. We want to
-            // combine the shape tree state of the fields object with the layout
-            // and object slot capacity of the class / module object.
-            base = RBASIC_SHAPE_ID(fields_obj) & ~(SHAPE_ID_LAYOUT_MASK | SHAPE_ID_CAPACITY_MASK);
+        // With a classext per Box there is a fields_obj per Box, and one shape word.
+        const bool per_box = rb_box_available() && !RCLASS_PRIME_CLASSEXT_READABLE_P(obj);
+
+        if (LIKELY(rb_class_owned_p(obj))) {
+            shape_id_t shape_id = class_shape_id(obj, RCLASS_READABLE_FIELDS_OBJ(obj));
+            // Every write of a class's fields stores their shape in the class as well,
+            // which is what another Ractor reads below.
+            RUBY_ASSERT(per_box || shape_id == RBASIC_SHAPE_ID(obj));
+            return shape_id;
         }
-        shape_id_t shape_id = RBASIC_SHAPE_ID(obj);
-        return rb_shape_layout(shape_id) | (shape_id & SHAPE_ID_CAPACITY_MASK) | base;
+
+        // Only the owner may read fields_obj: it frees a replaced one in a local GC.
+        if (UNLIKELY(per_box)) {
+            shape_id_t shape_id;
+            RB_VM_LOCKING() {
+                rb_vm_barrier(); // stops the owner
+                shape_id = class_shape_id(obj, RCLASS_READABLE_FIELDS_OBJ(obj));
+            }
+            return shape_id;
+        }
     }
     return RBASIC_SHAPE_ID(obj);
 }
@@ -1296,7 +1320,8 @@ rb_shape_verify_consistency(VALUE obj, shape_id_t shape_id)
         rb_bug("Can't set INVALID_SHAPE_ID on an object");
     }
 
-    shape_id_t actual_layout = rb_shape_layout(rb_obj_shape_id(obj));
+    // not rb_obj_shape_id: a class's fields and its own shape are set one after the other
+    shape_id_t actual_layout = rb_shape_layout(RBASIC_SHAPE_ID(obj));
     shape_id_t expected_layout = rb_shape_expected_layout(obj);
     if (actual_layout != expected_layout) {
         if (!(RB_TYPE_P(obj, T_OBJECT) && actual_layout == SHAPE_ID_LAYOUT_EXTENDED)) {

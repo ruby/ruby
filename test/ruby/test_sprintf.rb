@@ -618,4 +618,22 @@ class TestSprintf < Test::Unit::TestCase
       assert_equal(s, ("%s" % s), enc.name)
     end
   end
+
+  def test_uminus_format_in_to_s
+    assert_separately([], <<~'RUBY')
+      body = "%s" + "a" * 100_000
+      body.dup.dedup
+      fmt = (Class.new(String).new("") << body).freeze
+      junk = nil
+      obj = Object.new
+      obj.define_singleton_method(:to_s) do
+        fmt.dedup
+        GC.start
+        junk = Array.new(10) { "x" * body.bytesize }
+        ""
+      end
+      assert_equal("a" * 100_000, fmt % obj)
+      assert_equal(10, junk.size)
+    RUBY
+  end
 end

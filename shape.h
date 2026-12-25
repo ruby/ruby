@@ -521,7 +521,9 @@ rb_obj_gen_fields_p(VALUE obj)
         case T_MODULE:
           return false;
         case T_IMEMO:
-          return IMEMO_TYPE_P(obj, imemo_fields) ? false : rb_obj_shape_has_fields(obj);
+          /* An imemo_fields' shape describes its contents, so it flags its own
+           * generic fields (see rb_imemo_fields_gen_fields). */
+          return IMEMO_TYPE_P(obj, imemo_fields) ? FL_TEST_RAW(obj, IMEMO_FL_HAS_GEN_FIELDS) : rb_obj_shape_has_fields(obj);
         default:
           break;
     }
