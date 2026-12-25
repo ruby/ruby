@@ -13324,9 +13324,16 @@ ibf_dump_write_small_value(struct ibf_dump *dump, VALUE x)
 static VALUE
 ibf_load_small_value(const struct ibf_load *load, ibf_offset_t *offset)
 {
+    if (*offset >= load->current_buffer->size) {
+        rb_raise(rb_eRuntimeError, "invalid byte sequence");
+    }
+
     if (sizeof(VALUE) > 8 || CHAR_BIT != 8) {
         union { char s[sizeof(VALUE)]; VALUE v; } x;
 
+        if (sizeof(VALUE) > load->current_buffer->size - *offset) {
+            rb_raise(rb_eRuntimeError, "invalid byte sequence");
+        }
         memcpy(x.s, load->current_buffer->buff + *offset, sizeof(VALUE));
         *offset += sizeof(VALUE);
 
@@ -13343,7 +13350,7 @@ ibf_load_small_value(const struct ibf_load *load, ibf_offset_t *offset)
         c == 0 ? 9 : ntz_int32(c) + 1;
     VALUE x = (VALUE)c >> n;
 
-    if (*offset + n > load->current_buffer->size) {
+    if (n > load->current_buffer->size - *offset) {
         rb_raise(rb_eRuntimeError, "invalid byte sequence");
     }
 
@@ -13651,6 +13658,8 @@ ibf_load_code(const struct ibf_load *load, rb_iseq_t *iseq, ibf_offset_t bytecod
     VALUE *code = rb_iseq_encoded_alloc(load_body, iseq_size, has_mark_bits);
 
     struct rb_call_data *cd_entries = load_body->call_data;
+    const unsigned int ci_size = iseq_body_ci_size(load_body);
+    unsigned int cd_index = 0;
 
     load_body->iseq_encoded = code;
     rb_iseq_set_iseq_size(iseq, iseq_size);
@@ -13664,7 +13673,15 @@ ibf_load_code(const struct ibf_load *load, rb_iseq_t *iseq, ibf_offset_t bytecod
     };
 
     for (code_index=0; code_index<iseq_size;) {
-        const VALUE insn = code[code_index] = ibf_load_insn_header(load, &reading_pos, code_index, &insns_info);
+        const VALUE insn = ibf_load_insn_header(load, &reading_pos, code_index, &insns_info);
+        if (insn >= VM_INSTRUCTION_SIZE) {
+            rb_raise(rb_eRuntimeError, "invalid instruction: %"PRIuVALUE, insn);
+        }
+        const unsigned int len = (unsigned int)insn_len(insn);
+        if (len == 0 || len > iseq_size - code_index) {
+            rb_raise(rb_eRuntimeError, "instruction length exceeds iseq size");
+        }
+        code[code_index] = insn;
         const char *types = insn_op_types(insn);
         int op_index;
 
@@ -13672,6 +13689,9 @@ ibf_load_code(const struct ibf_load *load, rb_iseq_t *iseq, ibf_offset_t bytecod
 
         /* operands */
         for (op_index=0; types[op_index]; op_index++, code_index++) {
+            if (code_index >= iseq_size) {
+                rb_raise(rb_eRuntimeError, "operand size mismatch");
+            }
             const char operand_type = types[op_index];
             switch (operand_type) {
               case TS_VALUE:
@@ -13715,7 +13735,15 @@ ibf_load_code(const struct ibf_load *load, rb_iseq_t *iseq, ibf_offset_t bytecod
               case TS_ICVARC:
               case TS_IVC:
                 {
-                    unsigned int op = (unsigned int)ibf_load_small_value(load, &reading_pos);
+                    VALUE raw_op = ibf_load_small_value(load, &reading_pos);
+                    unsigned int limit =
+                        operand_type == TS_IC ? iseq_body_ic_size(load_body) :
+                        operand_type == TS_IVC ? iseq_body_ivc_size(load_body) :
+                        iseq_body_icvarc_size(load_body);
+                    if (raw_op >= limit) {
+                        rb_raise(rb_eRuntimeError, "inline cache index out of range");
+                    }
+                    unsigned int op = (unsigned int)raw_op;
 
                     void *entry = ISEQ_IS_ENTRY(load_body, operand_type, op);
                     code[code_index] = (VALUE)entry;
@@ -13735,7 +13763,10 @@ ibf_load_code(const struct ibf_load *load, rb_iseq_t *iseq, ibf_offset_t bytecod
                 break;
               case TS_CALLDATA:
                 {
-                    code[code_index] = (VALUE)cd_entries++;
+                    if (cd_index >= ci_size) {
+                        rb_raise(rb_eRuntimeError, "call data index out of range");
+                    }
+                    code[code_index] = (VALUE)&cd_entries[cd_index++];
                 }
                 break;
               case TS_ID:
@@ -15566,19 +15597,10 @@ ibf_load_setup_bytes(struct ibf_load *load, VALUE loader_obj, const char *bytes,
     }
 
     struct ibf_header *header = (struct ibf_header *)bytes;
-    load->loader_obj = loader_obj;
-    load->global_buffer.buff = bytes;
-    load->header = header;
-    load->global_buffer.size = header->size;
-    load->global_buffer.obj_list_offset = header->global_object_list_offset;
-    load->global_buffer.obj_list_size = header->global_object_list_size;
-    RB_OBJ_WRITE(loader_obj, &load->iseq_list, pinned_list_new(header->iseq_list_size));
-    RB_OBJ_WRITE(loader_obj, &load->global_buffer.obj_list, pinned_list_new(load->global_buffer.obj_list_size));
-    load->iseq = NULL;
 
-    load->current_buffer = &load->global_buffer;
-
-    if (size < header->size) {
+    if (header->size < sizeof(struct ibf_header) ||
+        size < header->size ||
+        header->extra_size > size - header->size) {
         rb_raise(rb_eRuntimeError, "broken binary format");
     }
     if (strncmp(header->magic, "YARB", 4) != 0) {
@@ -15599,10 +15621,28 @@ ibf_load_setup_bytes(struct ibf_load *load, VALUE loader_obj, const char *bytes,
         rb_raise(rb_eArgError, "unaligned iseq list offset: %u",
                  header->iseq_list_offset);
     }
-    if (load->global_buffer.obj_list_offset >= load->global_buffer.size) {
-        rb_raise(rb_eArgError, "object list offset out of range: %u",
-                 load->global_buffer.obj_list_offset);
+    if (header->iseq_list_offset > header->size ||
+        (size_t)header->iseq_list_size > (header->size - header->iseq_list_offset) / sizeof(ibf_offset_t)) {
+        rb_raise(rb_eArgError, "iseq list offset out of range: %u",
+                 header->iseq_list_offset);
     }
+    if (header->global_object_list_offset >= header->size ||
+        header->global_object_list_size > header->size - header->global_object_list_offset) {
+        rb_raise(rb_eArgError, "object list offset out of range: %u",
+                 header->global_object_list_offset);
+    }
+
+    load->loader_obj = loader_obj;
+    load->global_buffer.buff = bytes;
+    load->header = header;
+    load->global_buffer.size = header->size;
+    load->global_buffer.obj_list_offset = header->global_object_list_offset;
+    load->global_buffer.obj_list_size = header->global_object_list_size;
+    RB_OBJ_WRITE(loader_obj, &load->iseq_list, pinned_list_new(header->iseq_list_size));
+    RB_OBJ_WRITE(loader_obj, &load->global_buffer.obj_list, pinned_list_new(load->global_buffer.obj_list_size));
+    load->iseq = NULL;
+
+    load->current_buffer = &load->global_buffer;
 }
 
 static void
