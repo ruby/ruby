@@ -41,6 +41,10 @@ module Spec
     # The other BUNDLER_SPEC_* variables are read once, while a process boots.
     BUNDLER_SPEC_VARIABLES = %w[BUNDLER_SPEC_RUN BUNDLER_SPEC_GEM_REPO].freeze
 
+    # Ruby takes its default encodings from these while it boots.
+    LOCALE_VARIABLES = %w[LANG LC_ALL LC_CTYPE].freeze
+    LOCALE = ENV.to_h.slice(*LOCALE_VARIABLES).freeze
+
     # These replace the process, load plugins, or take the defaults of their
     # options from the settings at the time Bundler::CLI is loaded.
     PROCESS_COMMANDS = %w[console e ex exe exec gem help open plugin].freeze
@@ -79,7 +83,10 @@ module Spec
         requires = required_files(env)
         return false unless requires && (requires - FAKE_SERVERS) == [Path.hax.to_s] && requires.size == 2
 
-        variables = ENV.to_h.merge(env).compact.keys
+        variables = ENV.to_h.merge(env).compact
+        return false if variables.slice(*LOCALE_VARIABLES) != LOCALE
+
+        variables = variables.keys
         return false if variables.include?("BUNDLER_VERSION") || variables.include?("BUNDLER_GEM_DEFAULT_DIR")
         return false if env.keys.any? {|name| name.start_with?("RUBY") && name != "RUBYOPT" }
         return false if variables.any? {|name| name.start_with?("BUNDLER_SPEC_") && !BUNDLER_SPEC_VARIABLES.include?(name) }
@@ -167,6 +174,7 @@ module Spec
       end
 
       def isolate(requires)
+        threads = Thread.list
         restores = [keep_globals]
         $VERBOSE = false
         load_shared_libraries
@@ -181,6 +189,8 @@ module Spec
         @pid = Process.pid
         yield
       ensure
+        # Bundler leaves the workers of a failed command running.
+        (Thread.list - threads).each(&:kill).each(&:join)
         @pid = nil
         Bundler.reset_rubygems!
         restores.reverse_each(&:call)

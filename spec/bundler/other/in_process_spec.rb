@@ -50,6 +50,30 @@ RSpec.describe Spec::InProcess do
     expect(process_state).to eq(state)
   end
 
+  it "stops the threads that a failed command leaves" do
+    gemfile "Thread.new { sleep }; raise 'broken'"
+    threads = Thread.list
+
+    bundle "install", raise_on_error: false
+
+    expect(last_command.command).to end_with("(in process)")
+    expect(Thread.list - threads).to be_empty
+  end
+
+  it "uses a subprocess for another locale, a man page or a stub" do
+    gemfile "source 'https://gem.repo1'"
+
+    bundle "install", env: { "LC_ALL" => "C" }
+    expect(last_command.command).not_to end_with("(in process)")
+
+    with_path_as("") { bundle "install --help" }
+    expect(last_command.command).not_to end_with("(in process)")
+
+    allow(Bundler).to receive(:root)
+    bundle "install"
+    expect(last_command.command).not_to end_with("(in process)")
+  end
+
   it "reports a command that would end the test process" do
     gemfile "exit!"
 
