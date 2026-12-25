@@ -180,6 +180,8 @@ RSpec.configure do |config|
     reset!
   end
 
+  config.before(:each, :subprocess) { @subprocess = true }
+
   config.around :each do |example|
     default_system_gems
 

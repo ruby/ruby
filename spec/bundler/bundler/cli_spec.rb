@@ -13,7 +13,7 @@ RSpec.describe "bundle executable" do
     expect(exitstatus).to_not be_zero
   end
 
-  it "looks for a binary and executes it if it's named bundler-<task>" do
+  it "looks for a binary and executes it if it's named bundler-<task>", :subprocess do
     skip "Could not find command testtasks, probably because not a windows friendly executable" if Gem.win_platform?
 
     File.open(tmp("bundler-testtasks"), "w", 0o755) do |f|

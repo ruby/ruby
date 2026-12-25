@@ -7,17 +7,12 @@ require_relative "path"
 
 module Spec
   # Runs `bundle` inside the test process, which saves booting Ruby and Bundler
-  # for every command. Include it in the example groups that only check output,
-  # exit statuses and files:
+  # for every command. The helpers and their results stay the same. A command
+  # that needs a process of its own still gets one, see .runnable?.
   #
-  #   RSpec.describe "bundle list" do
-  #     include Spec::InProcess
-  #
-  # The helpers and their results stay the same. A command that needs a process
-  # of its own still gets one, see .runnable?.
-  #
-  # Do not include it where the running Bundler has to be the installed copy, or
-  # where examples stub Bundler, because the command sees the stubs too.
+  # Tag an example or a group with `:subprocess` to always run its commands in a
+  # subprocess. That is needed where the running Bundler has to be the installed
+  # copy, and where the command ends or replaces its process.
   module InProcess
     class ProcessEndingCall < StandardError; end
 
@@ -48,11 +43,14 @@ module Spec
 
     # These replace the process, load plugins, or take the defaults of their
     # options from the settings at the time Bundler::CLI is loaded.
-    PROCESS_COMMANDS = %w[console exec gem open plugin].freeze
+    PROCESS_COMMANDS = %w[console e ex exe exec gem help open plugin].freeze
+
+    # The process is replaced by man.
+    HELP_OPTIONS = %w[-h --help].freeze
 
     def sys_exec(cmd, options = {}, &block)
       prefix = "#{Gem.ruby} #{installed_bindir.join("bundle")} "
-      return super if block || !cmd.start_with?(prefix)
+      return super if block || @subprocess || stubs? || !cmd.start_with?(prefix)
 
       args = cmd.delete_prefix(prefix).shellsplit
       env = options[:env] || {}
@@ -66,9 +64,17 @@ module Spec
       execution.stdout
     end
 
+    private
+
+    # A command must not see what the example stubs.
+    def stubs?
+      space = RSpec::Mocks.space
+      space.proxies.any? || space.any_instance_recorders.any?
+    end
+
     class << self
       def runnable?(args, env, gem_home)
-        return false if PROCESS_COMMANDS.include?(args.first)
+        return false if PROCESS_COMMANDS.include?(args.first) || args.intersect?(HELP_OPTIONS)
 
         requires = required_files(env)
         return false unless requires && (requires - FAKE_SERVERS) == [Path.hax.to_s] && requires.size == 2
@@ -119,7 +125,7 @@ module Spec
         # Bundler can rescue the error, so it is raised again by .run.
         @process_ending_call = ProcessEndingCall.new(
           "`#{name}` was called by a `bundle` command that runs inside the test process. " \
-          "Move the example to a group that does not include Spec::InProcess."
+          "Tag the example with `:subprocess`."
         )
         raise @process_ending_call
       end
@@ -142,7 +148,7 @@ module Spec
         ENV.update(env.except("RUBYOPT"))
         Dir.chdir(dir)
 
-        [:@config_home, :@configuration, :@platforms, :@sources, :@state_home].each {|name| Gem.instance_variable_set(name, nil) }
+        [:@config_file, :@config_home, :@configuration, :@platforms, :@sources, :@state_file, :@state_home].each {|name| Gem.instance_variable_set(name, nil) }
         Gem::RemoteFetcher.instance_variable_set(:@fetcher, nil)
         Gem.clear_paths
 
