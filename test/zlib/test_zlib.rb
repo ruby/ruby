@@ -50,6 +50,61 @@ if defined? Zlib
       assert_equal(s + "baz", Zlib::Inflate.inflate(z2.finish))
     end
 
+    def test_dup_after_original_collected_and_compacted
+      # Zlib::Deflate#dup must point the copy's stream.opaque at the copy; if
+      # it still holds the original, compaction passes the freed original to
+      # rb_gc_location.  The crash needs the original's heap page freed; where
+      # it is not, the child prints "setup failed" and the test is omitted.
+      begin
+        GC.compact
+      rescue NotImplementedError
+        omit "compaction unavailable"
+      end
+
+      src = <<~'end;'
+        def make_copies
+          GC.disable
+          Array.new(300) do
+            # padding on both sides gives each original a heap page of its own,
+            # which is freed when the original is collected
+            Array.new(4_000) { Object.new }
+            orig = Zlib::Deflate.new(1, 9, 1)
+            Array.new(4_000) { Object.new }
+            orig.dup
+          end
+        end
+
+        # overwrite stale stack slots that would keep the originals alive
+        def clear_stack(n)
+          n.zero? ? 0 : 1 + clear_stack(n - 1)
+        end
+
+        copies = make_copies
+        clear_stack(3000)
+        GC.enable
+        freed_pages = GC.stat[:total_freed_pages]
+        6.times { GC.start(full_mark: true, immediate_sweep: true) }
+        originals_collected = ObjectSpace.each_object(Zlib::Deflate).count == copies.size
+        pages_freed = freed_pages.nil? || GC.stat[:total_freed_pages] > freed_pages
+        unless originals_collected && pages_freed
+          puts "setup failed"
+          exit
+        end
+
+        GC.compact
+        copies.each do |z|
+          raise "round trip failed" unless Zlib::Inflate.inflate(z.deflate("foo", Zlib::FINISH)) == "foo"
+        end
+        puts "ok"
+      end;
+
+      args = ["--disable=gems", *$:.map { |l| "-I#{l}" }, "-rzlib", "-"]
+      out, err, status = EnvUtil.invoke_ruby(args, src, true, true, timeout: 60)
+      omit "the heap layout did not free the originals' pages" if out == "setup failed\n"
+      assert_predicate(status, :success?, err)
+      assert_equal("ok\n", out)
+    end
+
     def test_deflate
       s = Zlib::Deflate.deflate("foo")
       assert_equal("foo", Zlib::Inflate.inflate(s))
@@ -981,10 +1036,10 @@ if defined? Zlib
     end
 
     def test_needdict_after_compaction
-      # zstream_new stores the stream's own VALUE in stream.opaque, and the
-      # Z_NEED_DICT branch reads it back.  Without a dcompact that copy goes
-      # stale as soon as compaction relocates the stream.  Held off-stack on
-      # purpose: a local in a live frame is pinned and hides the move.
+      # stream.opaque holds the stream's own VALUE, and the Z_NEED_DICT branch
+      # reads it back.  Without a dcompact that VALUE goes stale as soon as
+      # compaction relocates the stream.  Held off-stack on purpose: a local in
+      # a live frame is pinned and hides the move.
       omit "compaction unavailable" unless GC.respond_to?(:verify_compaction_references)
 
       d = Zlib::Deflate.new
