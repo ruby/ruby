@@ -3,6 +3,10 @@
 RSpec.describe Spec::InProcess do
   include Spec::InProcess
 
+  before do
+    skip "commands always run in a subprocess with another RubyGems" if ENV["BUNDLER_SPEC_SYSTEM_RUBYGEMS_VERSION"]
+  end
+
   def process_state
     [ENV.to_h, Dir.pwd, ARGV.dup, $stdin, $stdout, $stderr, $PROGRAM_NAME, $VERBOSE, $LOAD_PATH.dup,
      Gem::Net::HTTP, Gem.method(:bindir), Gem.paths.home, Gem.ui, Bundler.ui]
@@ -41,6 +45,30 @@ RSpec.describe Spec::InProcess do
     gemfile "exit!"
 
     expect { bundle "install" }.to raise_error(Spec::InProcess::ProcessEndingCall, /`exit!` was called/)
+  end
+
+  it "reports a command that exceeds its timeout" do
+    gemfile "sleep 0.5"
+
+    expect do
+      sys_exec("#{Gem.ruby} #{installed_bindir.join("bundle")} install", env: build_env, dir: bundled_app, timeout: 0.2)
+    end.to raise_error(RuntimeError, /was aborted after 0.2 seconds/)
+  end
+
+  it "leaves an interrupt to the handler of the test process" do
+    skip "Process.kill does not call the handler on Windows" if Gem.win_platform?
+
+    gemfile "Process.kill(:INT, Process.pid); sleep 0.1"
+    interrupted = false
+    handler = trap("INT") { interrupted = true }
+
+    begin
+      bundle "install"
+    ensure
+      trap("INT", handler)
+    end
+
+    expect(interrupted).to be true
   end
 
   it "leaves commands that replace the process to a subprocess" do

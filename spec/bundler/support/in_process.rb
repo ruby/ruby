@@ -32,6 +32,12 @@ module Spec
         InProcess.reject_process_ending_call!(:exit!)
         super
       end
+
+      # Ctrl-C has to reach RSpec, not only the running command.
+      def trap(signal, ...)
+        return "DEFAULT" if InProcess.running? && signal.to_s.delete_prefix("SIG") == "INT"
+        super
+      end
     end
 
     # These only replace Gem::Net::HTTP, so they can be loaded repeatedly.
@@ -79,6 +85,7 @@ module Spec
       def run(execution, args, env, dir, program_name)
         out = StringIO.new
         err = StringIO.new
+        started_at = Process.clock_gettime(Process::CLOCK_MONOTONIC)
 
         isolate(required_files(env)) do
           boot(args, env, dir, program_name, out, err)
@@ -88,7 +95,12 @@ module Spec
         rescue SystemExit => e
           execution.exitstatus = e.status
         rescue Timeout::Error
+        end
+
+        # Bundler can turn the timeout into an exit status of its own.
+        if Process.clock_gettime(Process::CLOCK_MONOTONIC) - started_at >= execution.timeout
           execution.failure_reason = :timeout
+          execution.exitstatus = 128 + Signal.list["INT"]
         end
 
         raise @process_ending_call if @process_ending_call
@@ -97,8 +109,12 @@ module Spec
         execution.original_stderr << err.string
       end
 
+      def running?
+        @pid == Process.pid
+      end
+
       def reject_process_ending_call!(name)
-        return unless @pid == Process.pid
+        return unless running?
 
         # Bundler can rescue the error, so it is raised again by .run.
         @process_ending_call = ProcessEndingCall.new(
@@ -181,7 +197,7 @@ module Spec
         require "bundler/plugin"
         require_relative "hax"
 
-        [Kernel, Kernel.singleton_class, Process.singleton_class].each {|mod| mod.prepend(ProcessGuard) }
+        [Kernel, Kernel.singleton_class, Process.singleton_class, Signal.singleton_class].each {|mod| mod.prepend(ProcessGuard) }
         @loaded = true
       ensure
         if restore
@@ -201,10 +217,8 @@ module Spec
         verbose = $VERBOSE
         program_name = $PROGRAM_NAME
         ui = Gem::DefaultUserInteraction.ui
-        interrupt_handler = trap("INT", "DEFAULT")
 
         lambda do
-          trap("INT", interrupt_handler)
           Gem::DefaultUserInteraction.ui = ui
           $PROGRAM_NAME = program_name
           $stdin = stdin
