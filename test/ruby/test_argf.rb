@@ -1205,6 +1205,30 @@ class TestArgf < Test::Unit::TestCase
     };
   end
 
+  def test_read_stdin_not_io_with_keywords
+    assert_separately([], "#{<<~"{#"}\n#{<<~'};'}")
+    {#
+      h = Class.new(Hash) { def to_str = +"" }
+      o = Object.new
+      def o.read(*args, **kw) = (@called = [args, kw]; nil)
+      def o.called = @called
+      $stdin = o
+      ARGF.read(3, **h[a: 1])
+      assert_equal([[3, nil], {}], o.called)
+    };
+
+    assert_separately([], "#{<<~"{#"}\n#{<<~'};'}")
+    {#
+      h = Class.new(Hash) { def to_int = 3 }
+      o = Object.new
+      def o.read(*args, **kw) = ((@called ||= []) << [args, kw]; @called.size < 3 ? +"a" : nil)
+      def o.called = @called
+      $stdin = o
+      assert_equal("aa", ARGF.read(**h[a: 1]))
+      assert_equal([[[{a: 1}], {}], [[2], {}], [[1], {}]], o.called)
+    };
+  end
+
   def test_rewind_uninitialized_stdin
     assert_separately([], "#{<<~"{#"}\n#{<<~'};'}")
     {#
