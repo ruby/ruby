@@ -2,7 +2,7 @@
 
 require_relative "helpers/compact_index"
 require_relative "helpers/artifice"
-require_relative "helpers/rack_request"
+require_relative "helpers/http"
 
 module Artifice
   module Net

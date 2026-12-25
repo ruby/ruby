@@ -62,7 +62,6 @@ RSpec.describe Bundler::Fetcher do
       it "stops sending the 'X-Gemfile-Source' header once a redirect leaves the origin" do
         require "rubygems/request"
         previous_client = Gem::Request::ConnectionPools.client
-        require_rack_test
         require_relative "../support/artifice/helpers/endpoint"
         require_relative "../support/artifice/helpers/artifice"
 

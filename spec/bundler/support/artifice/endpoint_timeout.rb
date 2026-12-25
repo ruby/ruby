@@ -3,10 +3,8 @@
 require_relative "helpers/endpoint_fallback"
 
 class EndpointTimeout < EndpointFallback
-  SLEEP_TIMEOUT = 3
-
   get "/api/v1/dependencies" do
-    sleep(SLEEP_TIMEOUT)
+    raise Gem::Net::ReadTimeout
   end
 end
 

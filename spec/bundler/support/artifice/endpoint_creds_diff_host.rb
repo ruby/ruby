@@ -4,18 +4,14 @@ require_relative "helpers/endpoint"
 
 class EndpointCredsDiffHost < Endpoint
   helpers do
-    def auth
-      @auth ||= Rack::Auth::Basic::Request.new(request.env)
-    end
-
     def authorized?
-      auth.provided? && auth.basic? && auth.credentials && auth.credentials == %w[user pass]
+      env["HTTP_AUTHORIZATION"] == "Basic dXNlcjpwYXNz"
     end
 
     def protected!
       return if authorized?
-      response["WWW-Authenticate"] = %(Basic realm="Testing HTTP Auth")
-      throw(:halt, [401, "Not authorized\n"])
+      headers "WWW-Authenticate" => %(Basic realm="Testing HTTP Auth")
+      halt 401, "Not authorized\n"
     end
   end
 
@@ -28,7 +24,7 @@ class EndpointCredsDiffHost < Endpoint
   end
 
   get "/no/creds/:id" do
-    if request.host.include?("diffhost") && !auth.provided?
+    if request.host.include?("diffhost") && !env["HTTP_AUTHORIZATION"]
       File.binread("#{gem_repo1}/gems/#{params[:id]}")
     end
   end
