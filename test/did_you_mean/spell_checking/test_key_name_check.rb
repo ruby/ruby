@@ -35,6 +35,19 @@ class KeyNameCheckTest < Test::Unit::TestCase
     assert_match %(Did you mean?  :foo_1), get_message(error)
   end
 
+  def test_skips_fuzzy_matches_for_long_keys
+    key = "a" * 128
+    error = assert_raise(KeyError) { { key => 1 }.fetch(key + "b") }
+    assert_not_match(/Did you mean\?/, get_message(error))
+    assert_empty error.corrections
+  end
+
+  def test_preserves_exact_symbol_matches_for_long_keys
+    key = "a" * 129
+    error = assert_raise(KeyError) { { key.to_sym => 1 }.fetch(key) }
+    assert_correction ":#{key}", error.corrections
+  end
+
   def test_corrects_sprintf_key_name
     error = assert_raise(KeyError) { sprintf("%<foo>d", {fooo: 1}) }
     assert_correction ":fooo", error.corrections
