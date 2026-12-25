@@ -85,6 +85,12 @@ class JSONGeneratorTest < Test::Unit::TestCase
     assert_equal '{"hello":"world"}', dump({ hello: :world }, strict: true)
   end
 
+  def test_dump_strict_non_utf8_keys
+    assert_equal '{"abc":1}', dump({ "abc".b => 1 }, strict: true)
+    assert_equal '{"é":1}', dump({ "\u00e9".encode(Encoding::ISO_8859_1) => 1 }, strict: true)
+    assert_raise(JSON::GeneratorError) { dump({ "\xff".dup.force_encoding(Encoding::US_ASCII) => 1 }, strict: true) }
+  end
+
   def test_dump_deprecated_limit
     io = StringIO.new
     JSON.dump([1], io, 0)
@@ -128,6 +134,27 @@ class JSONGeneratorTest < Test::Unit::TestCase
     assert_same io, JSON.dump([object], io, options)
     assert_equal 'changed', string
     assert_equal true, expected == io.string, 'IO output must preserve the original string'
+  end
+
+  def test_dump_array_shrunk_during_io_write
+    # The fragment fills the buffer up to the separator, newline or indent that precedes the second element.
+    [
+      [{}, '['],
+      [{array_nl: "\n"}, "[\n,"],
+      [{array_nl: "\n", indent: '  '}, "[\n  ,\n"],
+    ].each do |options, surroundings|
+      options = options.merge(buffer_initial_length: 64)
+      array = [JSON::Fragment.new('1' * (64 - surroundings.bytesize)), 'b' * 10]
+      expected = JSON.dump(array, options)
+      io = StringIO.new
+      io.define_singleton_method(:write) do |chunk|
+        array.fill(nil).clear
+        super(chunk)
+      end
+      assert_same io, JSON.dump(array, io, options)
+      assert_empty array
+      assert_equal expected, io.string
+    end
   end
 
   def test_not_frozen
@@ -1308,6 +1335,41 @@ class JSONGeneratorTest < Test::Unit::TestCase
     assert_raise(TypeError) { JSON.state.new.as_json = as_json }
   end
 
+  def test_as_json_non_string_for_invalid_to_s_when_strict_is_enabled_during_generation
+    state = JSON.state.new(as_json: -> (o, is_key) { 42 })
+    klass = Class.new do
+      undef_method :to_json
+
+      define_method(:to_s) do
+        state.strict = true
+        "\xFF"
+      end
+    end
+
+    assert_equal "42", state.generate(klass.new)
+  end
+
+  def test_as_json_called_once_for_invalid_to_s_when_strict_is_toggled_during_generation
+    state = JSON.state.new
+    calls = 0
+    klass = Class.new do
+      undef_method :to_json
+
+      define_method(:to_s) do
+        state.strict = true
+        "\xFF"
+      end
+    end
+    state.as_json = -> (o, is_key) do
+      calls += 1
+      state.strict = false
+      klass.new
+    end
+
+    assert_raise(JSON::GeneratorError) { state.generate(klass.new) }
+    assert_equal 1, calls
+  end
+
   def test_as_json_nan_does_not_call_to_json
     def (obj = Object.new).to_json(*)
       "null"
@@ -1369,6 +1431,10 @@ class JSONGeneratorTest < Test::Unit::TestCase
   def test_generate_duplicate_keys_allowed
     hash = { foo: 1, "foo" => 2 }
     assert_equal %({"foo":1,"foo":2}), JSON.generate(hash, allow_duplicate_key: true)
+
+    hash = { 1 => 1, "1" => 2 }
+    assert_equal %({"1":1,"1":2}), JSON.generate(hash, allow_duplicate_key: true)
+    assert_equal %({"1":1,"1":2}), JSON.generate(hash, allow_duplicate_key: true, max_nesting: false)
   end
 
   def test_generate_duplicate_keys_disallowed
@@ -1512,6 +1578,44 @@ class JSONGeneratorTest < Test::Unit::TestCase
     assert_equal expected, io.string
 
     assert_equal '{"1":1,"b":2}', JSON.generate({ 'b' => 2, 1 => 1 }, options.merge(strict: false))
+  end
+
+  def test_rfc8785_strict_keys
+    options = { strict: true, rfc8785: true }
+
+    error = assert_raise(JSON::GeneratorError) { JSON.generate({ 1 => 'a' }, options) }
+    assert_equal 'Integer not allowed as object key in JSON', error.message
+    assert_equal 1, error.invalid_object
+
+    assert_raise(JSON::GeneratorError) { { 1 => 'a' }.to_json(options) }
+    assert_raise(JSON::GeneratorError) { JSON::State.new(options).generate({ 1 => 'a' }) }
+
+    object = Object.new
+    error = assert_raise(JSON::GeneratorError) { JSON.generate({ object => 'a' }, options) }
+    assert_equal 'Object not allowed as object key in JSON', error.message
+    assert_same object, error.invalid_object
+
+    assert_equal '{"a":1,"b":2}', JSON.generate({ b: 2, 'a' => 1 }, options)
+    assert_equal "{\"é\":1}", JSON.generate({ "\u00e9".encode(Encoding::ISO_8859_1) => 1 }, options)
+
+    invalid_utf8 = "\xFF"
+    error = assert_raise(JSON::GeneratorError) { JSON.generate({ invalid_utf8 => 1 }, options) }
+    assert_equal 'source sequence is illegal/malformed utf-8', error.message
+    assert_same invalid_utf8, error.invalid_object
+
+    invalid_binary = "\xFF".b
+    error = assert_raise(JSON::GeneratorError) { JSON.generate({ invalid_binary => 1 }, options) }
+    assert_equal invalid_binary, error.invalid_object
+
+    assert_raise(JSON::GeneratorError) { JSON.generate({ a: 1, 'a' => 2 }, options) }
+
+    # Non-strict rfc8785 still stringifies keys
+    assert_equal '{"1":"a"}', JSON.generate({ 1 => 'a' }, rfc8785: true)
+    assert_equal '{"1":"a"}', JSON.generate({ 1 => 'a' }, strict: false, rfc8785: true)
+
+    # strict + rfc8785 with as_json converts non-String/Symbol keys
+    as_json = ->(obj, is_key) { is_key ? obj.to_s : obj }
+    assert_equal '{"0":"b","1":"a"}', JSON.generate({ 1 => 'a', '0' => 'b' }, options.merge(as_json: as_json))
   end
 
   def test_rfc8785_key_order_with_default_external_encoding

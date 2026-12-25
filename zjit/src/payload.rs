@@ -17,14 +17,6 @@ pub struct IseqPayload {
     /// Whether a previous compilation of this ISEQ was invalidated due to
     /// singleton class creation (violation of [`crate::hir::Invariant::NoSingletonClass`]).
     pub was_invalidated_for_singleton_class_creation: bool,
-    /// Whether `self` is guaranteed to be a heap (non-immediate) object for this
-    /// ISEQ. Set at compile triggers (entry point / function stub hit) where the
-    /// owning class is known via the method entry, and consumed in `iseq_to_hir`
-    /// to type the `self`-producing instructions (`LoadSelf` / `SelfParam`
-    /// `LoadArg`) as `HeapBasicObject`. Defaults to `false` (the conservative
-    /// `BasicObject`) when the owner is unknown.
-    /// See [`crate::cruby::iseq_self_is_heap_object`].
-    pub self_is_heap_object: bool,
     /// Whether a Symbol block arg exited for refinements; next version leaves such sends dynamic.
     pub exited_for_block_arg_refinements: bool,
     /// Remaining recompile exits before invalidating the current [`IseqVersion`].
@@ -40,7 +32,6 @@ impl IseqPayload {
             profile: IseqProfile::new(),
             versions: vec![],
             was_invalidated_for_singleton_class_creation: false,
-            self_is_heap_object: false,
             exited_for_block_arg_refinements: false,
             num_exits_until_invalidate: get_option!(num_exits_until_invalidate),
             may_write_block_code: None,

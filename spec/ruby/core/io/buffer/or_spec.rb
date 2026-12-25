@@ -6,7 +6,6 @@ describe :io_buffer_or, shared: true do
       IO::Buffer.for(+"\xF8\x8F") do |mask|
         result = buffer.send(@method, mask)
         result.get_string.should == "\xF9\xBF\xFB\xBF\xFD".b
-        result.free
       end
     end
   end
@@ -16,7 +15,6 @@ describe :io_buffer_or, shared: true do
       IO::Buffer.for(+"\xF8\x8F\x00\x00\x00\xFF\xFF") do |mask|
         result = buffer.send(@method, mask)
         result.get_string.should == "\xF9\xBF345".b
-        result.free
       end
     end
   end

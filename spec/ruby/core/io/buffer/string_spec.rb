@@ -35,7 +35,7 @@ describe "IO::Buffer.string" do
       buffer.should_not.private?
       buffer.should_not.readonly?
 
-      buffer.should_not.locked?
+      buffer.locked?.should == ruby_version_is("4.1")
       buffer.should.valid?
     end
   end

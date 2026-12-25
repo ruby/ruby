@@ -374,9 +374,9 @@ init_copy(VALUE dest, VALUE obj)
     if (OBJ_FROZEN(dest)) {
         rb_raise(rb_eTypeError, "[bug] frozen object (%s) allocated", rb_obj_classname(dest));
     }
-    RBASIC(dest)->flags &= ~T_MASK;
-    // Copies the shape id from obj to dest
-    RBASIC(dest)->flags |= RBASIC(obj)->flags & T_MASK;
+    if (BUILTIN_TYPE(dest) != BUILTIN_TYPE(obj)) {
+        rb_raise(rb_eTypeError, "can't copy %s", rb_obj_classname(obj));
+    }
     switch (BUILTIN_TYPE(obj)) {
       case T_IMEMO:
         rb_bug("Unreachable");
@@ -580,7 +580,7 @@ rb_obj_dup_setup(VALUE obj, VALUE dup)
  *  behavior will be documented under the #+initialize_copy+ method of
  *  the class.
  *
- *  === on dup vs clone
+ *  <b>On dup vs clone</b>
  *
  *  In general, #clone and #dup may have different semantics in
  *  descendant classes. While #clone is used to duplicate an object,
@@ -2223,13 +2223,11 @@ rb_class_s_new(int argc, VALUE *argv, VALUE self)
     else {
         super = argv[0];
         rb_check_inheritable(super);
-        RUBY_ASSERT(RCLASS_INITIALIZED_P(super));
     }
     klass = rb_class_alloc_with_struct_inline_field_of(super);
     rb_class_set_super(klass, super);
     RCLASS_SET_MAX_IV_COUNT(klass, RCLASS_MAX_IV_COUNT(super));
     RCLASS_SET_ALLOCATOR(klass, RCLASS_ALLOCATOR(super));
-    rb_class_set_initialized(klass);
     rb_make_metaclass(klass, RBASIC(super)->klass);
     rb_class_inherited(super, klass);
     rb_mod_initialize_exec(klass);
@@ -2300,7 +2298,6 @@ class_get_alloc_func(VALUE klass)
 {
     rb_alloc_func_t allocator;
 
-    RUBY_ASSERT(RCLASS_INITIALIZED_P(klass));
     if (RCLASS_SINGLETON_P(klass)) {
         rb_raise(rb_eTypeError, "can't create instance of singleton class");
     }
@@ -2315,7 +2312,6 @@ class_get_alloc_func(VALUE klass)
 rb_alloc_func_t
 rb_zjit_class_get_alloc_func(VALUE klass)
 {
-    assert(RCLASS_INITIALIZED_P(klass));
     assert(!RCLASS_SINGLETON_P(klass));
     return rb_get_alloc_func(klass);
 }
@@ -3451,6 +3447,12 @@ rb_check_to_int(VALUE val)
 }
 
 static VALUE
+try_to_int_without_raise(VALUE val)
+{
+    return try_to_int(val, idTo_int, FALSE);
+}
+
+static VALUE
 rb_check_to_i(VALUE val)
 {
     if (RB_INTEGER_TYPE_P(val)) return val;
@@ -3494,8 +3496,8 @@ rb_convert_to_integer(VALUE val, int base, int raise_exception)
         rb_cant_convert(val, "Integer");
     }
 
-    tmp = rb_protect(rb_check_to_int, val, NULL);
-    if (RB_INTEGER_TYPE_P(tmp)) return tmp;
+    VALUE to_int = rb_protect(try_to_int_without_raise, val, NULL);
+    if (RB_INTEGER_TYPE_P(to_int)) return to_int;
     rb_set_errinfo(Qnil);
     if (!NIL_P(tmp = rb_check_string_type(val))) {
         return rb_str_convert_to_inum(tmp, base, TRUE, raise_exception);
@@ -3504,6 +3506,10 @@ rb_convert_to_integer(VALUE val, int base, int raise_exception)
     if (!raise_exception) {
         VALUE result = rb_protect(rb_check_to_i, val, NULL);
         rb_set_errinfo(Qnil);
+        /* exception: false does not hide a #to_int that returns the wrong type. */
+        if (NIL_P(result) && !NIL_P(to_int)) {
+            rb_cant_convert_invalid_return(val, "Integer", "to_int", to_int);
+        }
         return result;
     }
 
@@ -4291,7 +4297,7 @@ rb_f_loop_size(VALUE self, VALUE args, VALUE eobj)
  *        end
  *      end
  *
- *  === What's Here
+ *  == What's Here
  *
  *  These are the methods defined for \BasicObject:
  *

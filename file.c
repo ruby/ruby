@@ -5042,8 +5042,8 @@ unlink_failed(int e, VALUE path, void *uarg)
  *  :markup: markdown
  *
  *  call-seq:
- *    File.delete(*paths, recursive: false) -> integer
- *    File.unlink(*paths, recursive: false) -> integer
+ *    File.delete(*paths, recursive: false, one_file_system: true) -> integer
+ *    File.unlink(*paths, recursive: false, one_file_system: true) -> integer
  *
  *  Removes the entry ([hard link](rdoc-ref:file/hard_links.md)) at each path in `paths`;
  *  returns the count of removed entries:
@@ -5101,7 +5101,13 @@ unlink_failed(int e, VALUE path, void *uarg)
  *  is bounded independently of depth.
  *  Concurrent changes can cause an exception after partial removal.
  *  The root directory and paths ending in `.` or `..` are rejected.
- *  On non-Windows platforms, mounted filesystems within a tree are traversed.
+ *
+ *  With `one_file_system: true` (the default), recursive removal does not
+ *  descend into a directory within a tree that is on a different file system
+ *  (a mount point); its contents are left as they are, and removing the
+ *  directory that contains it fails.
+ *  With `one_file_system: false`, mounted file systems within a tree are
+ *  traversed and their contents are removed too.
  *
  *  On Windows, directories are opened with sharing disabled and are removed
  *  through their handles. Ancestor directories are also kept open; reparse
@@ -5836,7 +5842,7 @@ rb_file_expand_path_generic(VALUE fname, VALUE dname, int abs_mode, int long_nam
     }
 
     if (s < fend && s[0] == '~' && abs_mode == 0) {      /* execute only if NOT absolute_path() */
-        BUFINIT(result, buf, p, pend); // TOOD: right size the buffer
+        BUFINIT(result, buf, p, pend); // TODO: right size the buffer
 
         rb_len_t userlen = 0;
         if (s + 1 == fend || isdirsep(s[1])) {
@@ -5874,7 +5880,7 @@ rb_file_expand_path_generic(VALUE fname, VALUE dname, int abs_mode, int long_nam
 #ifdef DOSISH_DRIVE_LETTER
     /* skip drive letter */
     else if (s + 1 < fend && has_drive_letter(s)) {
-        BUFINIT(result, buf, p, pend); // TOOD: right size the buffer
+        BUFINIT(result, buf, p, pend); // TODO: right size the buffer
 
         if (s + 2 < fend && isdirsep(s[2])) {
             /* specified drive letter, and full path */
@@ -8803,6 +8809,25 @@ rb_is_absolute_path(const char *path)
     return 0;
 }
 
+#ifndef _WIN32
+static int
+is_stat_loadable(const struct stat *st)
+{
+    if (S_ISREG(st->st_mode))
+        return 1;
+
+    if (S_ISFIFO(st->st_mode) || S_ISCHR(st->st_mode))
+        return -1;
+
+    if (S_ISDIR(st->st_mode))
+        errno = EISDIR;
+    else
+        errno = ENXIO;
+
+    return 0;
+}
+#endif
+
 int
 ruby_is_fd_loadable(int fd)
 {
@@ -8814,22 +8839,38 @@ ruby_is_fd_loadable(int fd)
     if (fstat(fd, &st) < 0)
         return 0;
 
-    if (S_ISREG(st.st_mode))
-        return 1;
-
-    if (S_ISFIFO(st.st_mode) || S_ISCHR(st.st_mode))
-        return -1;
-
-    if (S_ISDIR(st.st_mode))
-        errno = EISDIR;
-    else
-        errno = ENXIO;
-
-    return 0;
+    return is_stat_loadable(&st);
 #endif
 }
 
-#ifndef _WIN32
+#if defined __APPLE__
+static bool
+mode_readable_p(const struct stat *st)
+{
+    rb_uid_t euid = geteuid();
+
+    if (euid == 0) return true;
+    if (st->st_uid == euid) return st->st_mode & S_IRUSR;
+    if (rb_group_member(st->st_gid)) return st->st_mode & S_IRGRP;
+    return st->st_mode & S_IROTH;
+}
+
+int
+rb_file_load_ok(const char *path)
+{
+    struct stat st;
+
+    if (stat(path, &st) < 0)
+        return 0;
+
+    int ret = is_stat_loadable(&st);
+    /* access(2) can be nearly as slow as open(2): only fall back to it
+     * when the mode bits deny reading, since an ACL may still allow it. */
+    if (ret && !mode_readable_p(&st) && eaccess(path, R_OK) < 0)
+        return 0;
+    return ret;
+}
+#elif !defined _WIN32
 int
 rb_file_load_ok(const char *path)
 {

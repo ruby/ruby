@@ -214,22 +214,6 @@ io_buffer_storage_map_file(struct rb_io_buffer_storage *storage, int descriptor,
 }
 
 static void
-io_buffer_experimental(void)
-{
-    static int warned = 0;
-
-    if (warned) return;
-
-    warned = 1;
-
-    if (rb_warning_category_enabled_p(RB_WARN_CATEGORY_EXPERIMENTAL)) {
-        rb_category_warn(RB_WARN_CATEGORY_EXPERIMENTAL,
-          "IO::Buffer is experimental and both the Ruby and C interface may change in the future!"
-        );
-    }
-}
-
-static void
 io_buffer_storage_zero(struct rb_io_buffer_storage *storage)
 {
     storage->view.base = NULL;
@@ -326,6 +310,34 @@ io_buffer_storage_release(struct rb_io_buffer_storage *storage)
 #endif
 
     io_buffer_storage_zero(storage);
+}
+
+static void
+io_buffer_storage_lock(struct rb_io_buffer_storage *storage)
+{
+    if (storage->lock_count == SIZE_MAX) {
+        rb_raise(rb_eIOBufferLockedError, "It's locks all the way down!");
+    }
+
+    storage->lock_count += 1;
+}
+
+static void
+io_buffer_storage_unlock(struct rb_io_buffer_storage *storage)
+{
+    if (storage->lock_count == 0) {
+        rb_raise(rb_eIOBufferLockedError, "Buffer not locked!");
+    }
+
+    storage->lock_count -= 1;
+
+    // Only IO::Buffer.for and IO::Buffer.string with a block use a mutable String,
+    // which is locked for as long as the buffer is:
+    VALUE source = storage->view.source;
+    if (storage->lock_count == 0 && RB_TYPE_P(source, T_STRING) && !RB_OBJ_FROZEN(source)) {
+        io_buffer_storage_release(storage);
+        rb_str_unlocktmp(source);
+    }
 }
 
 static void
@@ -594,8 +606,6 @@ io_buffer_extract_offset_length(VALUE self, int argc, VALUE argv[], size_t *offs
 VALUE
 rb_io_buffer_type_allocate(VALUE self)
 {
-    io_buffer_experimental();
-
     struct rb_io_buffer_storage *buffer = NULL;
     VALUE instance = TypedData_Make_Struct(self, struct rb_io_buffer_storage, &rb_io_buffer_type, buffer);
 
@@ -656,12 +666,39 @@ static VALUE io_buffer_for_make_instance(VALUE klass, VALUE string, enum rb_io_b
     return instance;
 }
 
+// Lock a mutable String and its buffer while the block or callback is using them.
+static bool
+io_buffer_for_lock(VALUE instance, VALUE string)
+{
+    if (RB_OBJ_FROZEN(string)) return false;
+
+    rb_str_locktmp(string);
+    io_buffer_storage_lock(get_io_buffer_storage(instance));
+
+    return true;
+}
+
+static void
+io_buffer_for_release(VALUE instance, bool locked)
+{
+    if (NIL_P(instance)) return;
+
+    struct rb_io_buffer_storage *storage = get_io_buffer_storage(instance);
+
+    // If the buffer is still being used, e.g. by another thread, the String remains
+    // locked until that has finished:
+    if (locked) io_buffer_storage_unlock(storage);
+
+    // This raises an exception if the buffer is still locked:
+    rb_io_buffer_free(instance);
+}
+
 struct io_buffer_for_yield_instance_arguments {
     VALUE klass;
     VALUE string;
     VALUE instance;
     enum rb_io_buffer_flags flags;
-    int locked;
+    bool locked;
 };
 
 static VALUE
@@ -671,10 +708,7 @@ io_buffer_for_yield_instance(VALUE _arguments)
 
     arguments->instance = io_buffer_for_make_instance(arguments->klass, arguments->string, arguments->flags);
 
-    if (!RB_OBJ_FROZEN(arguments->string)) {
-        rb_str_locktmp(arguments->string);
-        arguments->locked = 1;
-    }
+    arguments->locked = io_buffer_for_lock(arguments->instance, arguments->string);
 
     return rb_yield(arguments->instance);
 }
@@ -684,13 +718,7 @@ io_buffer_for_yield_instance_ensure(VALUE _arguments)
 {
     struct io_buffer_for_yield_instance_arguments *arguments = (struct io_buffer_for_yield_instance_arguments *)_arguments;
 
-    if (arguments->instance != Qnil) {
-        rb_io_buffer_free(arguments->instance);
-    }
-
-    if (arguments->locked && !RB_OBJ_FROZEN(arguments->string)) {
-        rb_str_unlocktmp(arguments->string);
-    }
+    io_buffer_for_release(arguments->instance, arguments->locked);
 
     return Qnil;
 }
@@ -700,7 +728,7 @@ struct io_buffer_for_callback_arguments {
     VALUE string;
     VALUE instance;
     enum rb_io_buffer_flags flags;
-    int locked;
+    bool locked;
     VALUE (*callback)(VALUE, VALUE);
     VALUE argument;
 };
@@ -741,10 +769,7 @@ io_buffer_for_callback_call(VALUE _arguments)
 
     arguments->instance = io_buffer_for_make_instance(arguments->klass, arguments->string, arguments->flags);
 
-    if (!RB_OBJ_FROZEN(arguments->string)) {
-        rb_str_locktmp(arguments->string);
-        arguments->locked = 1;
-    }
+    arguments->locked = io_buffer_for_lock(arguments->instance, arguments->string);
 
     return io_buffer_for_locked_callback(arguments->instance, arguments->callback, arguments->argument);
 }
@@ -754,13 +779,7 @@ io_buffer_for_callback_ensure(VALUE _arguments)
 {
     struct io_buffer_for_callback_arguments *arguments = (struct io_buffer_for_callback_arguments *)_arguments;
 
-    if (arguments->instance != Qnil) {
-        rb_io_buffer_free(arguments->instance);
-    }
-
-    if (arguments->locked) {
-        rb_str_unlocktmp(arguments->string);
-    }
+    io_buffer_for_release(arguments->instance, arguments->locked);
 
     return Qnil;
 }
@@ -778,7 +797,6 @@ rb_io_buffer_for_reading(VALUE string_or_buffer, VALUE (*callback)(VALUE, VALUE)
             .string = string_or_buffer,
             .instance = Qnil,
             .flags = RB_IO_BUFFER_READONLY,
-            .locked = 0,
             .callback = callback,
             .argument = argument,
         };
@@ -811,7 +829,6 @@ rb_io_buffer_for_writing(VALUE string_or_buffer, VALUE (*callback)(VALUE, VALUE)
             .string = string_or_buffer,
             .instance = Qnil,
             .flags = 0,
-            .locked = 0,
             .callback = callback,
             .argument = argument,
         };
@@ -835,8 +852,11 @@ rb_io_buffer_for_writing(VALUE string_or_buffer, VALUE (*callback)(VALUE, VALUE)
  *  is provided, the buffer is associated directly with the string's internal
  *  buffer and updating the buffer will update the string.
  *
- *  In the block form, the string is locked and cannot be modified while the
- *  block is executing.
+ *  In the block form, both the string and the buffer are locked while the block is
+ *  executing: the string cannot be modified, and the buffer cannot be freed or
+ *  transferred. If the buffer is still locked when the block returns, e.g. by another
+ *  thread, IO::Buffer::LockedError is raised and the string remains locked until the
+ *  buffer is unlocked. A frozen string and its buffer are not locked.
  *
  *  If the string is frozen, it will create a read-only buffer which cannot be
  *  modified. If the string is shared, it may trigger a copy-on-write when
@@ -874,7 +894,6 @@ rb_io_buffer_type_for(VALUE klass, VALUE string)
             .string = string,
             .instance = Qnil,
             .flags = 0,
-            .locked = 0,
         };
 
         return rb_ensure(io_buffer_for_yield_instance, (VALUE)&arguments, io_buffer_for_yield_instance_ensure, (VALUE)&arguments);
@@ -910,7 +929,6 @@ rb_io_buffer_type_string(VALUE klass, VALUE length)
         .klass = klass,
         .string = string,
         .instance = Qnil,
-        .locked = 0,
     };
 
     rb_ensure(io_buffer_for_yield_instance, (VALUE)&arguments, io_buffer_for_yield_instance_ensure, (VALUE)&arguments);
@@ -1818,13 +1836,7 @@ io_buffer_readonly(VALUE self)
 static void
 io_buffer_lock(struct rb_io_buffer_view *buffer)
 {
-    struct rb_io_buffer_storage *owner = io_buffer_lock_owner(buffer);
-
-    if (owner->lock_count == SIZE_MAX) {
-        rb_raise(rb_eIOBufferLockedError, "It's locks all the way down!");
-    }
-
-    owner->lock_count += 1;
+    io_buffer_storage_lock(io_buffer_lock_owner(buffer));
 }
 
 VALUE
@@ -1840,13 +1852,7 @@ rb_io_buffer_lock(VALUE self)
 static void
 io_buffer_unlock(struct rb_io_buffer_view *buffer)
 {
-    struct rb_io_buffer_storage *owner = io_buffer_lock_owner(buffer);
-
-    if (owner->lock_count == 0) {
-        rb_raise(rb_eIOBufferLockedError, "Buffer not locked!");
-    }
-
-    owner->lock_count -= 1;
+    io_buffer_storage_unlock(io_buffer_lock_owner(buffer));
 }
 
 VALUE
@@ -1866,7 +1872,7 @@ rb_io_buffer_try_unlock(VALUE self)
     struct rb_io_buffer_storage *owner = io_buffer_lock_owner(buffer);
 
     if (owner->lock_count > 0) {
-        owner->lock_count -= 1;
+        io_buffer_storage_unlock(owner);
 
         return 1;
     }
@@ -2356,6 +2362,12 @@ rb_io_buffer_transfer(VALUE self)
  *    buffer = IO::Buffer.for('test').freeze
  *    buffer.transfer
  *    # in `transfer': can't modify frozen IO::Buffer (FrozenError)
+ *
+ *  A buffer for a mutable string is only valid within the block given to
+ *  IO::Buffer.for or IO::Buffer.string, so it cannot be transferred:
+ *
+ *    IO::Buffer.for(+'test') {|buffer| buffer.transfer}
+ *    # in `transfer': Cannot transfer ownership of locked buffer! (IO::Buffer::LockedError)
  */
 static VALUE
 io_buffer_transfer(VALUE self)
@@ -2457,16 +2469,16 @@ io_buffer_storage_resize(VALUE self, struct rb_io_buffer_storage *storage, size_
     struct rb_io_buffer_view *buffer = &storage->view;
     io_buffer_validate_for_reading(buffer);
 
-    if (storage->lock_count) {
-        rb_raise(rb_eIOBufferLockedError, "Cannot resize locked buffer!");
-    }
-
     // An external buffer (including a String-backed buffer, whose base is an
     // offset into the source) does not own its memory and cannot be resized.
     // This must be checked before the empty-buffer case below, since a
     // String-backed buffer at offset 0 has a NULL `base`.
     if (buffer->flags & RB_IO_BUFFER_EXTERNAL) {
         rb_raise(rb_eIOBufferAccessError, "Cannot resize external buffer!");
+    }
+
+    if (storage->lock_count) {
+        rb_raise(rb_eIOBufferLockedError, "Cannot resize locked buffer!");
     }
 
     if (buffer->base == NULL) {
@@ -2480,7 +2492,8 @@ io_buffer_storage_resize(VALUE self, struct rb_io_buffer_storage *storage, size_
     }
 
 #if defined(HAVE_MREMAP) && defined(MREMAP_MAYMOVE)
-    if (buffer->flags & RB_IO_BUFFER_MAPPED) {
+    // Growing a file mapping past EOF would fault (SIGBUS); copy it instead.
+    if ((buffer->flags & RB_IO_BUFFER_MAPPED) && !(buffer->flags & RB_IO_BUFFER_FILE)) {
         void *base = mremap(buffer->base, buffer->size, size, MREMAP_MAYMOVE);
 
         if (base == MAP_FAILED) {
@@ -3430,30 +3443,6 @@ io_buffer_extract_copy_arguments(size_t source_size, int argc, VALUE *argv, size
     }
 }
 
-// (offset, length, source_offset) -> length
-static VALUE
-io_buffer_copy_from(struct rb_io_buffer_view *buffer, const void *source_base, size_t source_size, int argc, VALUE *argv)
-{
-    size_t offset, length, source_offset;
-    io_buffer_extract_copy_arguments(source_size, argc, argv, &offset, &length, &source_offset);
-
-    void *base;
-    size_t size;
-    io_buffer_get_bytes_for_writing(buffer, &base, &size);
-
-    if (length >= IO_BUFFER_BLOCKING_SIZE) {
-        io_buffer_lock(buffer);
-    }
-
-    io_buffer_memmove(base, size, offset, source_base, source_offset, source_size, length);
-
-    if (length >= IO_BUFFER_BLOCKING_SIZE) {
-        io_buffer_unlock(buffer);
-    }
-
-    return SIZET2NUM(length);
-}
-
 struct io_buffer_copy_arguments {
     VALUE destination;
     const void *source_base;
@@ -3462,10 +3451,10 @@ struct io_buffer_copy_arguments {
     VALUE *argv;
 };
 
-// This is the innermost callback for IO::Buffer#copy. At this point the source
-// is locked for reading and the destination is locked for writing, so both
-// pointers and sizes remain valid while arguments are extracted, ranges are
-// validated, and memmove potentially releases the GVL.
+// This is the innermost callback for IO::Buffer#copy and #set_string. If memmove
+// may release the GVL, the destination must be locked for writing, and the source
+// must be kept alive: IO::Buffer#copy locks it for reading, and #set_string uses
+// rb_str_no_gvl_safe_acquire.
 static VALUE
 io_buffer_copy_to(void *base, size_t size, VALUE _arguments)
 {
@@ -3704,10 +3693,35 @@ io_buffer_set_string(int argc, VALUE *argv, VALUE self)
 
     VALUE string = rb_str_to_str(argv[0]);
 
-    const void *source_base = RSTRING_PTR(string);
-    size_t source_size = RSTRING_LEN(string);
+    struct io_buffer_copy_arguments arguments = {
+        .destination = self,
+        .source_base = RSTRING_PTR(string),
+        .source_size = RSTRING_LEN(string),
+        .argc = argc-1,
+        .argv = argv+1,
+    };
 
-    VALUE result = io_buffer_copy_from(buffer, source_base, source_size, argc-1, argv+1);
+    VALUE result;
+
+    if (arguments.source_size < IO_BUFFER_BLOCKING_SIZE) {
+        // The copy is too small to release the GVL, so avoid the cost of locking.
+        void *base;
+        size_t size;
+        io_buffer_get_bytes_for_writing(buffer, &base, &size);
+
+        result = io_buffer_copy_to(base, size, (VALUE)&arguments);
+    }
+    else {
+        // The copy may release the GVL, allowing another thread to modify the
+        // String and free its contents, so keep them alive.
+        VALUE source = rb_str_no_gvl_safe_acquire(string);
+        arguments.source_base = RSTRING_PTR(source);
+
+        result = rb_io_buffer_locked_for_writing(self, io_buffer_copy_to, (VALUE)&arguments);
+
+        rb_str_no_gvl_safe_release(string, source);
+    }
+
     RB_GC_GUARD(string);
     return result;
 }

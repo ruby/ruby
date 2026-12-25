@@ -338,7 +338,8 @@ unblock_function_set(rb_thread_t *th, rb_unblock_function_t *func, void *arg, in
             }
         }
         else {
-            RUBY_VM_CHECK_INTS(th->ec);
+            // blocking from here: an :on_blocking interrupt is due
+            RUBY_VM_CHECK_INTS_BLOCKING(th->ec);
         }
         if (flags & RB_NOGVL_PENDING_INTR_FAIL) {
             if (!rb_threadptr_pending_interrupt_empty_p(th)) {
@@ -737,7 +738,7 @@ thread_start_func_2(rb_thread_t *th, VALUE *stack_start)
     if ((state = EC_EXEC_TAG()) == TAG_NONE) {
         EXEC_EVENT_HOOK(th->ec, RUBY_EVENT_THREAD_BEGIN, th->self, 0, 0, 0, Qundef);
 
-        result = thread_do_start(th);
+        REWIND_ROOT() {result = thread_do_start(th);}
     }
 
     if (!fiber_scheduler_closed) {
@@ -1270,6 +1271,8 @@ thread_join_sleep(VALUE arg)
     if (limit) {
         end = rb_hrtime_add(*limit, rb_hrtime_now());
     }
+
+    RUBY_VM_CHECK_INTS_BLOCKING(th->ec); // also before the first sleep
 
     while (!thread_finished(target_th)) {
         VALUE scheduler = rb_fiber_scheduler_current_for_threadptr(th);
@@ -1805,29 +1808,14 @@ rb_nogvl(void *(*func)(void *), void *data1,
     }
 
     void *val = 0;
-    rb_vm_t *vm = rb_ec_vm_ptr(ec);
-    bool is_main_thread = vm->ractor.main_thread == th;
     int saved_errno = 0;
 
-    bool sentinel_ubf = rb_thread_resolve_unblock_function(&ubf, &data2, th);
+    rb_thread_resolve_unblock_function(&ubf, &data2, th);
 
-    if (ubf && rb_ractor_living_thread_num(th->ractor) == 1 && is_main_thread) {
-        // ubf_select, which the sentinel ubfs resolve to, takes ubf_list_lock
-        // and the ractor scheduler lock: not async-signal-safe, whatever the
-        // caller claims.
-        if ((flags & RB_NOGVL_UBF_ASYNC_SAFE) && !sentinel_ubf) {
-            vm->ubf_async_safe = 1;
-        }
-    }
-
-    rb_vm_t *volatile saved_vm = vm;
     BLOCKING_REGION(th, {
         val = func(data1);
         saved_errno = rb_errno();
     }, ubf, data2, flags);
-    vm = saved_vm;
-
-    if (is_main_thread) vm->ubf_async_safe = 0;
 
     if ((flags & RB_NOGVL_INTR_FAIL) == 0) {
         RUBY_VM_CHECK_INTS_BLOCKING(ec);
@@ -1980,6 +1968,18 @@ rb_io_blocking_operation_pop(struct rb_io *io, struct rb_io_blocking_operation *
     ccan_list_del(&blocking_operation->list);
 }
 
+bool
+rb_thread_io_reading_p(struct rb_io *io)
+{
+    struct rb_io_blocking_operation *blocking_operation;
+
+    ccan_list_for_each(rb_io_blocking_operations(io), blocking_operation, list) {
+        if (blocking_operation->events != RUBY_IO_WRITABLE) return true;
+    }
+
+    return false;
+}
+
 struct io_blocking_operation_arguments {
     struct rb_io *io;
     struct rb_io_blocking_operation *blocking_operation;
@@ -2089,10 +2089,11 @@ rb_thread_io_blocking_operation_body(VALUE _arguments)
  * @parameter self The IO object
  * @parameter function The function to execute that will perform the blocking operation
  * @parameter argument The argument to pass to the function
+ * @parameter events The events the operation waits for, or 0 if unknown
  * @returns The result of the blocking operation function
  */
 VALUE
-rb_thread_io_blocking_operation(VALUE self, VALUE(*function)(VALUE), VALUE argument)
+rb_thread_io_blocking_operation(VALUE self, VALUE(*function)(VALUE), VALUE argument, int events)
 {
     struct rb_io *io;
     RB_IO_POINTER(self, io);
@@ -2101,6 +2102,7 @@ rb_thread_io_blocking_operation(VALUE self, VALUE(*function)(VALUE), VALUE argum
     struct rb_io_blocking_operation blocking_operation = {
         .ec = ec,
         .scheduler_interrupt_target = Qnil,
+        .events = events,
     };
     rb_io_blocking_operation_enter(io, &blocking_operation);
 
@@ -2163,6 +2165,8 @@ thread_io_wait_events(rb_thread_t *th, int fd, int events, const struct timeval 
         enum thread_sched_waiting_flag flags = waitfd_to_waiting_flag(events);
         if (known_not_ready) flags |= thread_sched_waiting_io_force;
 
+        RUBY_VM_CHECK_INTS_BLOCKING(th->ec); // as on entering a blocking region
+
         switch (thread_sched_wait_events(TH_SCHED(th), th, fd, flags, prel)) {
           case thread_sched_wait_event:
             return io_wait_ready;
@@ -2223,6 +2227,7 @@ rb_thread_io_blocking_call(struct rb_io* io, rb_blocking_function_t *func, void 
     struct rb_io_blocking_operation blocking_operation = {
         .ec = ec,
         .scheduler_interrupt_target = Qnil,
+        .events = events,
     };
     rb_io_blocking_operation_enter(io, &blocking_operation);
 
@@ -4960,6 +4965,7 @@ thread_io_wait(rb_thread_t *th, struct rb_io *io, int fd, int events, struct tim
     if (io) {
         blocking_operation.ec = ec;
         blocking_operation.scheduler_interrupt_target = Qnil;
+        blocking_operation.events = events;
 COMPILER_WARNING_PUSH
 #if RBIMPL_COMPILER_SINCE(GCC, 12, 0, 0)
 COMPILER_WARNING_IGNORED(-Wdangling-pointer)
@@ -5142,6 +5148,7 @@ thread_io_wait(rb_thread_t *th, struct rb_io *io, int fd, int events, struct tim
         args.io = io;
         blocking_operation.ec = th->ec;
         blocking_operation.scheduler_interrupt_target = Qnil;
+        blocking_operation.events = events;
         rb_io_blocking_operation_enter(io, &blocking_operation);
         args.blocking_operation = &blocking_operation;
     }

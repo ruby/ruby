@@ -45,6 +45,17 @@ module StringScannerTests
     assert_same(str, s.string)
   end
 
+  def test_reinitialize
+    s = create_string_scanner('a' * 10)
+    s.scan(/(?<w>a{9})/)
+    s.__send__(:initialize, 'b')
+    assert_equal(0, s.pos)
+    assert_equal(false, s.matched?)
+    assert_nil(s[0])
+    assert_equal({}, s.named_captures)
+    assert_equal('b', s.scan(/b/))
+  end
+
   def test_s_mustc
     assert_nothing_raised(NotImplementedError) {
         StringScanner.must_C_version
@@ -87,6 +98,19 @@ module StringScannerTests
     assert_equal(s.pos, d.pos)
     assert_equal(s.matched?, d.matched?)
     assert_equal(s.eos?, d.eos?)
+  end
+
+  def test_dup_named_captures
+    s = create_string_scanner('test string')
+    s.scan(/(?<w>\w+)/)
+    d = s.dup
+    assert_equal('test', d[:w])
+    assert_equal({'w' => 'test'}, d.named_captures)
+  end
+
+  def test_dup_fixed_anchor
+    s = create_string_scanner('test string')
+    assert_equal(s.fixed_anchor?, s.dup.fixed_anchor?)
   end
 
   def test_const_Version

@@ -182,6 +182,10 @@ class TestRubyOptimization < Test::Unit::TestCase
     assert_performance_warning('Float', '>=')
   end
 
+  def test_float_to_s_memsize
+    assert_equal ObjectSpace.memsize_of("0.0"), ObjectSpace.memsize_of(0.0.to_s)
+  end
+
   def test_string_eq
     assert_equal true, "a" == "a"
     assert_equal true, "a".freeze == "a".freeze

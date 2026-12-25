@@ -800,34 +800,36 @@ ext_basename(const char *path)
     return base;
 }
 
-static void
-box_ext_cleanup_mark(void *p)
-{
-    rb_gc_mark((VALUE)p);
-}
-
+/* The path is kept in a plain allocation owned by the wrapper: this runs
+ * during GC sweep, where a Ruby object the wrapper used to reference may
+ * already have been reclaimed. */
 static void
 box_ext_cleanup_free(void *p)
 {
-    VALUE path = (VALUE)p;
-    unlink(RSTRING_PTR(path));
+    char *path = (char *)p;
+    unlink(path);
+    ruby_xfree(path);
 }
 
 static const rb_data_type_t box_ext_cleanup_type = {
     "box_ext_cleanup",
-    {box_ext_cleanup_mark, box_ext_cleanup_free},
+    {NULL, box_ext_cleanup_free},
     .flags = RUBY_TYPED_FREE_IMMEDIATELY,
 };
 
 void
 rb_box_cleanup_local_extension(VALUE cleanup)
 {
-    void *p = DATA_PTR(cleanup);
+    char *path = DATA_PTR(cleanup);
     DATA_PTR(cleanup) = NULL;
+    if (path) {
 #ifndef _WIN32
-    if (p) box_ext_cleanup_free(p);
+        /* On Windows the loaded copy cannot be deleted here; it is removed
+         * in rb_box_unload_local_extensions instead. */
+        unlink(path);
 #endif
-    (void)p;
+        ruby_xfree(path);
+    }
 }
 
 #if defined(_WIN32)
@@ -900,7 +902,7 @@ rb_box_local_extension(VALUE box_value, VALUE path, VALUE *cleanup)
         copy_ext_file_error(message, sizeof(message), copy_error);
         rb_raise(rb_eLoadError, "can't prepare the extension file for Ruby Box (%s from %"PRIsVALUE"): %s", ext_path, path, message);
     }
-    DATA_PTR(*cleanup) = (void *)new_path;
+    DATA_PTR(*cleanup) = ruby_strdup(ext_path);
     return new_path;
 }
 

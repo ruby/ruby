@@ -2,6 +2,8 @@
 
 Ractors are designed to provide parallel execution of Ruby code without thread-safety concerns.
 
+The Ractor API is still experimental and may change in future versions.
+
 ## Summary
 
 ### Multiple Ractors in a ruby process
@@ -52,7 +54,7 @@ All Ractors have a default port, which `Ractor#send`, `Ractor.receive` (etc) wil
 
 To send unshareable objects to another ractor, objects are either copied or moved.
 
-* Copy: deep-copies the object to the other ractor. All unshareable objects will be `Kernel#clone`ed.
+* Copy: deep-copies the object to the other ractor. The unshareable objects in the graph are copied; shareable objects in it are passed by reference.
 * Move: moves membership to another ractor.
   * The sending ractor can not access the moved object after it moves.
   * There is a guarantee that only one ractor can access an unshareable object at once.
@@ -173,30 +175,37 @@ For sending and receiving messages, these are the fundamental APIs:
 
 * send/receive via `Ractor::Port`.
     * `Ractor::Port#send(obj)` (`Ractor::Port#<<(obj)` is an alias) sends a message to the port. Ports are connected to an infinite size incoming queue so sending will never block the caller.
-    * `Ractor::Port#receive` dequeues a message from its own incoming queue. If the incoming queue is empty, `Ractor::Port#receive` will block the execution of the current Thread until a message is sent.
-    * `Ractor#send` and `Ractor.receive` use ports (their default port) internally, so are conceptually similar to the above.
+    * `Ractor::Port#receive` dequeues a message from its own incoming queue. If the incoming queue is empty, `Ractor::Port#receive` will block the execution of the current Thread until a message is sent. Only the ractor that created the port can receive from it.
+    * `Ractor::Port#receive(timeout: sec)` gives up after `sec` seconds and returns `nil`.
+    * `Ractor#send` and `Ractor.receive` use ports (their default port, `Ractor#default_port`) internally, so are conceptually similar to the above. `Ractor.receive` also accepts `timeout:`.
 * You can close a `Ractor::Port` by `Ractor::Port#close`. A port can only be closed by the ractor that created it.
-    * If a port is closed, you can't `send` to it. Doing so raises an exception.
+    * If a port is closed, you can't `send` to it. Doing so raises `Ractor::ClosedError`.
     * When a ractor is terminated, the ractor's ports are automatically closed.
-* You can wait for a ractor's termination and receive its return value with `Ractor#value`. This is similar to `Thread#value`.
+* You can wait for a ractor's termination with `Ractor#join`, and receive its return value with `Ractor#value`. These are similar to `Thread#join` and `Thread#value`. `Ractor#alive?` tells whether the ractor is still running.
 
 There are 3 ways to send an object as a message:
 
 1) Send a reference: sending a shareable object sends only a reference to the object (fast).
 
-2) Copy an object: sending an unshareable object through copying it deeply (can be slow). Note that you can not send an object this way which does not support deep copy. Some `T_DATA` objects (objects whose class is defined in a C extension, such as `StringIO`) are not supported.
+2) Copy an object: sending an unshareable object through copying it deeply (can be slow). Note that you can not send an object this way which does not support deep copy: see "Send a message by copying" below.
 
-3) Move an object: sending an unshareable object across ractors with a membership change. The sending Ractor can not access the moved object after moving it, otherwise an exception will be raised. Implementation note: `T_DATA` objects are not supported.
+3) Move an object: sending an unshareable object across ractors with a membership change. The sending Ractor can not access the moved object after moving it, otherwise an exception will be raised. Implementation note: `T_DATA` objects (objects implemented in C, such as `Time` or `StringIO`) can not be moved.
 
-You can choose between "Copy" and "Move" by the `move:` keyword, `Ractor#send(obj, move: true/false)`. The default is `false` ("Copy"). However, if the object is shareable it will automatically use `move`.
+You can choose between "Copy" and "Move" by the `move:` keyword, `Ractor#send(obj, move: true/false)`. The default is `false` ("Copy"). A shareable object is always sent by reference, whatever `move:` says.
 
 ### Wait for multiple Ractors with `Ractor.select`
 
 You can wait for messages on multiple ports at once.
 The return value of `Ractor.select()` is `[port, msg]` where `port` is a ready port and `msg` is the received message.
+Like `Ractor::Port#receive`, `Ractor.select` only accepts ports created by the current ractor.
 
 To make it convenient, `Ractor.select` can also accept ractors. In this case, it waits for their termination.
 The return value of `Ractor.select()` is `[r, msg]` where `r` is a terminated Ractor and `msg` is the value of the ractor's block.
+If that ractor terminated with an exception, `Ractor.select` raises `Ractor::RemoteError` as `Ractor#value` does.
+
+With `timeout: sec`, `Ractor.select` returns `nil` if nothing is ready within `sec` seconds.
+
+If one of the given ports is closed and has no message left, `Ractor.select` raises `Ractor::ClosedError`, even if another port has a message (that message stays queued for the next call).
 
 Wait for a single ractor (same as `Ractor#value`):
 
@@ -229,23 +238,32 @@ NOTE: Using `Ractor.select()` on a very large number of ractors has the same iss
 ### Closing ports
 
 * `Ractor::Port#close` closes the port (similar to `Queue#close`).
-  * `port.send(obj)` will raise an exception when the port is closed.
-  * When the queue connected to the port is empty and port is closed, `Ractor::Port#receive` raises an exception. If the queue is not empty, it dequeues an object without exceptions.
+  * `port.send(obj)` will raise `Ractor::ClosedError` when the port is closed.
+  * When the queue connected to the port is empty and port is closed, `Ractor::Port#receive` raises `Ractor::ClosedError`. If the queue is not empty, it dequeues an object without exceptions.
+  * `Ractor::Port#closed?` tells whether the port is closed.
 * When a Ractor terminates, the ports are closed automatically.
 
-Example (try to get a result from closed ractor):
+A ractor's value can be taken only once. The first ractor which calls `Ractor#value` takes it, and becomes the only ractor allowed to take it.
 
 ```ruby
 r = Ractor.new do
   'finish'
 end
-r.join # success (wait for the termination)
+r.join  # success (wait for the termination)
 r.value # success (will return 'finish')
 
-# The ractor's termination value has already been given to another ractor
+begin
+  r.value
+rescue Ractor::Error => e
+  e.message #=> "The value was already taken"
+end
+
+# Another ractor can not take it either
 Ractor.new r do |r|
-  r.value #=> Ractor::Error
-end.join
+  r.value
+rescue Ractor::Error => err
+  err.message #=> "Only the successor ractor can take a value"
+end.value
 ```
 
 Example (try to send to closed port):
@@ -277,7 +295,7 @@ end
 obj.object_id == r.value #=> false
 ```
 
-Some objects do not support copying, and raise an exception.
+How an object is copied depends on the implementation. Some objects, such as `Thread` objects, can not be copied, and sending them raises an exception.
 
 ```ruby
 obj = Thread.new{}
@@ -285,8 +303,8 @@ begin
   Ractor.new obj do |msg|
     msg
   end
-rescue TypeError => e
-  e.message #=> #<TypeError: allocator undefined for Thread>
+rescue Ractor::Error => e
+  e.message #=> "can not copy Thread object."
 end
 ```
 
@@ -315,14 +333,18 @@ rescue Ractor::MovedError
 end
 ```
 
-Some objects do not support moving, and an exception will be raised.
+Strings, Arrays, Hashes, Structs, `MatchData`, `IO` and plain objects can be moved. Objects implemented in C (`T_DATA`) can not, even if they can be copied, and an exception will be raised.
 
 ```ruby
 r = Ractor.new do
   Ractor.receive
 end
 
-r.send(Thread.new{}, move: true) #=> allocator undefined for Thread (TypeError)
+begin
+  r.send(Time.now, move: true)
+rescue Ractor::Error => e
+  e.message #=> "can not move a Time object"
+end
 ```
 
 Once an object has been moved, the source object's class is changed to `Ractor::MovedObject`.
@@ -334,8 +356,11 @@ The following is an inexhaustive list of shareable objects:
 * `Integer`, `Float`, `Complex`, `Rational`
 * `Symbol`, frozen `String` objects that don't refer to unshareables, `true`, `false`, `nil`
 * `Regexp` objects, if they have no instance variables or their instance variables refer only to shareables
+* `Range` objects whose endpoints are shareable
+* Frozen objects (including frozen Arrays, Hashes, Structs and `Data` instances) that refer only to shareables
 * `Class` and `Module` objects
-* `Ractor` and other special objects which deal with synchronization
+* Procs made with `Ractor.shareable_proc` or `Ractor.shareable_lambda` (see "Shareable procs" below)
+* `Ractor`, `Ractor::Port` and other special objects which deal with synchronization
 
 To make objects shareable, `Ractor.make_shareable(obj)` is provided. It tries to make the object shareable by freezing `obj` and recursively traversing its references to freeze them all. This method accepts the `copy:` keyword (default value is false). `Ractor.make_shareable(obj, copy: true)` tries to make a deep copy of `obj` and make the copied object shareable. `Ractor.make_shareable(copy: false)` has no effect on an already shareable object. If the object cannot be made shareable, a `Ractor::Error` exception will be raised.
 
@@ -343,20 +368,13 @@ To make objects shareable, `Ractor.make_shareable(obj)` is provided. It tries to
 
 To isolate unshareable objects across ractors, we introduced additional language semantics for multi-ractor Ruby programs.
 
-Note that when not using ractors, these additional semantics are not needed (100% compatible with Ruby 2).
+These semantics apply to every program, but a program which only runs on the main ractor does not observe them: it behaves as before.
 
 ### Class and module ownership
 
-Every class/module records the Ractor that created it as its *owner*. Only the owner Ractor can modify the class/module:
+Classes and modules are shareable objects: every ractor sees the same class/module, with the same methods and constants.
 
-* defining, removing or undefining methods, `alias`, and changing method visibility
-* `include`/`prepend` into the class/module, and refining it with `Module#refine`
-* defining or removing constants, and registering `autoload`
-* setting instance variables of the class/module object
-* setting and removing class variables stored in the class/module
-* `Module#freeze` and `Module#set_temporary_name`
-
-Reading (calling methods, instantiating, reading constants and instance variables, subclassing, and so on) is allowed from any Ractor as before.
+Since Ruby 4.1, every class/module also records the Ractor that created it as its *owner*. Only the owner Ractor can modify the class/module: other Ractors can not add methods, constants or instance variables to it, for example. Reading (calling methods, instantiating, reading constants and instance variables, subclassing, and so on) is allowed from any Ractor as before.
 
 Ownership bounds *who may write* a class/module, not *what readers may see*. Reads are not synchronized and a class modification is not atomic, so a non-owner Ractor can still observe a class/module while its owner is modifying it: after the first `def` of a `class ... end` body but before the second, or while `include`/`prepend` is rewiring the ancestor chain. What ownership guarantees is a single writer per class/module, not a consistent view for readers.
 
@@ -395,13 +413,13 @@ Notes:
 * A singleton class (and a metaclass) is owned by the owner of the object it is attached to, not by the Ractor which happened to trigger its lazy creation. So `def C.foo` is allowed exactly for the owner of `C`. A shareable object belongs to no single Ractor, so the singleton class of one is owned by the main Ractor.
 * Classes/modules whose owner Ractor has terminated become permanently read-only for every Ractor.
 * Since defining a constant in a class/module created by another Ractor is prohibited, a non-main Ractor can not define a top-level class name (it would write a constant into `Object`). Define classes under your own namespace instead: `m = Module.new; m.const_set(:Foo, Class.new)`.
-* Copying a class/module created by another Ractor with `Class#dup`/`Object#clone` creates a copy owned by the copying Ractor; it raises `Ractor::IsolationError` if the source's constants or instance variables refer to unshareable objects.
-* `Ractor#send(obj, move: true)` hands a materialized singleton class over with its object, so the receiver can go on defining singleton methods on it. The move is refused if that singleton class holds unshareable constants or variables, which would stay reachable by the sender.
-* `require` runs on the main Ractor whichever Ractor calls it, so a library defines its classes as the main Ractor's. `load` does not: loading a file which defines a top-level name from a non-main Ractor raises `Ractor::IsolationError`, like writing that constant directly.
+* Copying a class/module created by another Ractor with `Class#dup`/`Object#clone` is prohibited and raises `Ractor::IsolationError`.
+* `Ractor#send(obj, move: true)` does not hand the singleton class of `obj` over: like a copy, the moved object arrives without its singleton methods and without the modules it was extended with. The receiver can define singleton methods on it anew.
+* `require` and `load` run on the main Ractor whichever Ractor calls them, so the classes a file defines are owned by the main Ractor.
 
 ### Global variables
 
-Only the main Ractor can access global variables.
+Only the main Ractor can access global variables, even if their values are shareable.
 
 ```ruby
 $gv = 1
@@ -412,11 +430,18 @@ end
 begin
   r.join
 rescue Ractor::RemoteError => e
-  e.cause.message #=> 'can not access global variables from non-main Ractors'
+  e.cause.class   #=> Ractor::IsolationError
+  e.cause.message #=> 'can not access global variable $gv from non-main Ractor'
 end
 ```
 
-Note that some special global variables, such as `$stdin`, `$stdout` and `$stderr` are local to each ractor. See [[Bug #17268]](https://bugs.ruby-lang.org/issues/17268) for more details.
+Some special global variables can be used from any ractor:
+
+* `$stdin`, `$stdout` (`$>`), `$stderr`, `$VERBOSE` and `$DEBUG` are local to each ractor. See [[Bug #17268]](https://bugs.ruby-lang.org/issues/17268) for more details.
+* Variables which are already local to a frame or a thread, such as `$~`, `$_`, `$!` and `$?`, work as usual.
+* `$/` and `$$` can be read.
+
+Other special global variables, such as `$0`, `$LOAD_PATH`, `$LOADED_FEATURES` and `$,`, are only for the main ractor.
 
 ### Instance variables of shareable objects
 
@@ -427,11 +452,12 @@ class C
   @iv = 1
 end
 
-p Ractor.new do
+r = Ractor.new do
   class C
-     @iv
+    @iv
   end
-end.value #=> 1
+end
+r.value #=> 1
 ```
 
 Otherwise, only the owner Ractor can access instance variables of classes/modules. Setting them is prohibited for non-owner ractors regardless of the value.
@@ -454,24 +480,21 @@ Ractor.new do
       @iv = 42
     rescue Ractor::IsolationError
       p $!.message
-      #=> "can not set instance variables of classes/modules created by another Ractor"
+      #=> "can not set instance variables of classes/modules created by another Ractor (@iv from C)"
     end
   end
 end.join
 ```
 
+Other shareable objects can not have their instance variables set at all, even by the main Ractor. Most of them are frozen, so setting raises `FrozenError`; special shareable objects which are not frozen, such as `Ractor` objects, raise `Ractor::IsolationError`.
+
 ```ruby
 shared = Ractor.new{}
-shared.instance_variable_set(:@iv, 'str')
-
-r = Ractor.new shared do |shared|
-  p shared.instance_variable_get(:@iv)
-end
 
 begin
-  r.join
-rescue Ractor::RemoteError => e
-  e.cause.message #=> can not access instance variables of shareable objects from non-main Ractors (Ractor::IsolationError)
+  shared.instance_variable_set(:@iv, 'str')
+rescue Ractor::IsolationError => e
+  e.message #=> "can't modify instance variables of a shareable Ractor"
 end
 ```
 
@@ -628,6 +651,8 @@ r << 3
 r.value #=> [[1,1],[2,2],[3,3]] (the order can change with each run)
 ```
 
+`Ractor.store_if_absent(key) { init }` sets the value only if the key is not set yet, and returns the stored value. The block runs at most once per ractor even if several threads call it at the same time.
+
 ## Examples
 
 ### Traditional Ring example in Actor-model
@@ -745,113 +770,43 @@ p Ractor.receive #=> "r0r1r2r3"
 
 ### Supervise
 
-```ruby
-# ring example again
-
-r = Ractor.current
-(1..10).map{|i|
-  r = Ractor.new r, i do |r, i|
-    r.send Ractor.receive + "r#{i}"
-  end
-}
-
-r.send "r0"
-p Ractor.receive #=> "r0r10r9r8r7r6r5r4r3r2r1"
-```
+A supervisor watches ractors with `Ractor#monitor` and restarts the ones which terminated by an exception.
 
 ```ruby
-# ring example with an error
+# ring example with a supervisor and restart
 
-r = Ractor.current
-rs = (1..10).map{|i|
-  r = Ractor.new r, i do |r, i|
+def make_ractor(nxt, i, monitor_port)
+  r = Ractor.new nxt, i do |nxt, i|
     loop do
       msg = Ractor.receive
-      raise if /e/ =~ msg
-      r.send msg + "r#{i}"
+      raise "r#{i} got #{msg}" if /e/ =~ msg
+      nxt << msg + "r#{i}"
     end
   end
-}
-
-r.send "r0"
-p Ractor.receive #=> "r0r10r9r8r7r6r5r4r3r2r1"
-r.send "r0"
-p Ractor.select(*rs, Ractor.current) #=> [:receive, "r0r10r9r8r7r6r5r4r3r2r1"]
-r.send "e0"
-p Ractor.select(*rs, Ractor.current)
-#=>
-# <Thread:0x000056262de28bd8 run> terminated with exception (report_on_exception is true):
-# Traceback (most recent call last):
-#         2: from /home/ko1/src/ruby/trunk/test.rb:7:in `block (2 levels) in <main>'
-#         1: from /home/ko1/src/ruby/trunk/test.rb:7:in `loop'
-# /home/ko1/src/ruby/trunk/test.rb:9:in `block (3 levels) in <main>': unhandled exception
-# Traceback (most recent call last):
-#         2: from /home/ko1/src/ruby/trunk/test.rb:7:in `block (2 levels) in <main>'
-#         1: from /home/ko1/src/ruby/trunk/test.rb:7:in `loop'
-# /home/ko1/src/ruby/trunk/test.rb:9:in `block (3 levels) in <main>': unhandled exception
-#         1: from /home/ko1/src/ruby/trunk/test.rb:21:in `<main>'
-# <internal:ractor>:69:in `select': thrown by remote Ractor. (Ractor::RemoteError)
-```
-
-```ruby
-# resend non-error message
-
-r = Ractor.current
-rs = (1..10).map{|i|
-  r = Ractor.new r, i do |r, i|
-    loop do
-      msg = Ractor.receive
-      raise if /e/ =~ msg
-      r.send msg + "r#{i}"
-    end
-  end
-}
-
-r.send "r0"
-p Ractor.receive #=> "r0r10r9r8r7r6r5r4r3r2r1"
-r.send "r0"
-p Ractor.select(*rs, Ractor.current)
-[:receive, "r0r10r9r8r7r6r5r4r3r2r1"]
-msg = 'e0'
-begin
-  r.send msg
-  p Ractor.select(*rs, Ractor.current)
-rescue Ractor::RemoteError
-  msg = 'r0'
-  retry
+  r.monitor(monitor_port)
+  r
 end
 
-#=> <internal:ractor>:100:in `send': The incoming-port is already closed (Ractor::ClosedError)
-# because r == r[-1] is terminated.
-```
+result_port = Ractor::Port.new
+monitor_port = Ractor::Port.new
 
-```ruby
-# ring example with supervisor and re-start
-
-def make_ractor r, i
-  Ractor.new r, i do |r, i|
-    loop do
-      msg = Ractor.receive
-      raise if /e/ =~ msg
-      r.send msg + "r#{i}"
-    end
-  end
+# rs[k] runs as "r#{k+1}" and forwards to rs[k-1] (rs[0] forwards to result_port)
+rs = []
+(1..10).each do |i|
+  rs << make_ractor(rs.last || result_port, i, monitor_port)
 end
 
-r = Ractor.current
-rs = (1..10).map{|i|
-  r = make_ractor(r, i)
-}
+rs.last << 'r0'
+p result_port.receive #=> "r0r10r9r8r7r6r5r4r3r2r1"
 
-msg = 'e0' # error causing message
-begin
-  r.send msg
-  p Ractor.select(*rs, Ractor.current)
-rescue Ractor::RemoteError
-  r = rs[-1] = make_ractor(rs[-2], rs.size-1)
-  msg = 'x0'
-  retry
-end
+rs.last << 'e0' # error causing message: r10 terminates by an exception
+r, status = monitor_port.receive
+p status #=> :aborted
 
-#=> [:receive, "x0r9r9r8r7r6r5r4r3r2r1"]
+# restart the terminated ractor
+k = rs.index(r)
+rs[k] = make_ractor(k == 0 ? result_port : rs[k - 1], k + 1, monitor_port)
+
+rs.last << 'x0'
+p result_port.receive #=> "x0r10r9r8r7r6r5r4r3r2r1"
 ```

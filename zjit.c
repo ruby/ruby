@@ -38,8 +38,8 @@
 // support one scheme for simplicity.
 STATIC_ASSERT(pointer_tagging_scheme, USE_FLONUM);
 
-// ZJIT's hand-written control frame size doesn't include bp_check, so ZJIT would get the size of
-// a control frame wrong in a build that has it.
+// ZJIT's control frame layout comes from the checked-in bindgen output, which doesn't include
+// bp_check, so ZJIT would get the size of a control frame wrong in a build that has it.
 #if VM_DEBUG_BP_CHECK
 #error "ZJIT does not support VM_DEBUG_BP_CHECK"
 #endif
@@ -444,7 +444,6 @@ VALUE rb_class_allocate_instance(VALUE klass);
 bool
 rb_zjit_class_has_default_allocator(VALUE klass)
 {
-    assert(RCLASS_INITIALIZED_P(klass));
     assert(!RCLASS_SINGLETON_P(klass));
     rb_alloc_func_t alloc = rb_zjit_class_get_alloc_func(klass);
     return alloc == rb_class_allocate_instance;
@@ -512,23 +511,57 @@ rb_zjit_cme_cref(const rb_callable_method_entry_t *cme)
     return zjit_cref_recordable_p(cref) ? cref : NULL;
 }
 
-// Called when defineclass or a method definition binds an ISEQ to a cref. If that happens twice,
-// e.g. `module M` runs again after remove_const(:M), the ISEQ has no single lexical scope anymore.
-// A cref that ZJIT doesn't record counts too: under an eval cref, e.g. a `def` in a class_eval
-// block, constants are looked up in the scopes below it.
-void
-rb_zjit_iseq_cref_bound(const rb_iseq_t *iseq)
+static bool
+zjit_class_has_only_heap_instances_p(VALUE klass)
+{
+    // Normal non-singleton classes with the default allocator that aren't ancestors
+    // of Integer (ruling out BasicObject/Object/Numeric) only have heap instances.
+    return RB_TYPE_P(klass, T_CLASS) &&
+        !RCLASS_SINGLETON_P(klass) &&
+        rb_zjit_class_has_default_allocator(klass) &&
+        !rb_obj_is_kind_of(INT2FIX(0), klass);
+}
+
+// Called when defineclass or vm_define_method binds an ISEQ to a cref. On a
+// second binding the ISEQ no longer has a single lexical scope or owning class.
+static void
+zjit_iseq_bound(const rb_iseq_t *iseq, VALUE method_klass)
 {
     // Two Ractors may bind the same ISEQ at once, and both must not see it unbound
     RB_VM_LOCKING() {
         if (!FL_TEST_RAW((VALUE)iseq, ISEQ_CREF_BOUND)) {
             FL_SET_RAW((VALUE)iseq, ISEQ_CREF_BOUND);
+            if (method_klass && zjit_class_has_only_heap_instances_p(method_klass)) {
+                FL_SET_RAW((VALUE)iseq, ISEQ_SELF_IS_HEAP_OBJECT);
+            }
         }
         else if (!FL_TEST_RAW((VALUE)iseq, ISEQ_CREF_REBOUND)) {
+            bool had_heap_self = FL_TEST_RAW((VALUE)iseq, ISEQ_SELF_IS_HEAP_OBJECT);
+            FL_UNSET_RAW((VALUE)iseq, ISEQ_SELF_IS_HEAP_OBJECT);
             FL_SET_RAW((VALUE)iseq, ISEQ_CREF_REBOUND);
-            rb_zjit_iseq_cref_rebound(iseq);
+            rb_zjit_iseq_cref_rebound(iseq, had_heap_self);
         }
     }
+}
+
+void
+rb_zjit_iseq_cref_bound(const rb_iseq_t *iseq)
+{
+    zjit_iseq_bound(iseq, 0);
+}
+
+void
+rb_zjit_iseq_method_bound(const rb_iseq_t *iseq, VALUE klass)
+{
+    zjit_iseq_bound(iseq, klass);
+}
+
+// Return true if `iseq` was bound once as a method on a class whose instances
+// are always heap objects.
+bool
+rb_zjit_iseq_self_is_heap_object_p(const rb_iseq_t *iseq)
+{
+    return FL_TEST_RAW((VALUE)iseq, ISEQ_SELF_IS_HEAP_OBJECT);
 }
 
 // Return true if the cref of the ISEQ's frames comes from an ISEQ that was bound to a cref again.

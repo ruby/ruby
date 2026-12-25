@@ -169,13 +169,18 @@ jobs:
           [ ${#failed[@]} -eq 0 ]
         shell: sh
 
+      # Preserve ^{commit} when actions/checkout invokes MSYS2 Git from Node.js.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        env:
+          MSYS: noglob
         with:
           sparse-checkout-cone-mode: false
           sparse-checkout: /.github
           persist-credentials: false
 
       - uses: ./.github/actions/setup/directories
+        env:
+          MSYS: noglob
         with:
           srcdir: src
           builddir: build

@@ -802,40 +802,45 @@ class TestString < Test::Unit::TestCase
     assert_raise(ArgumentError) { S("foo").count }
   end
 
-  def crypt_supports_des_crypt?
-    /openbsd/ !~ RUBY_PLATFORM
-  end
-
   def test_crypt
-    if crypt_supports_des_crypt?
-      pass      = "aaGUC/JkO9/Sc"
-      good_salt = "aa"
-      bad_salt  = "ab"
-    else
-      pass      = "$2a$04$0WVaz0pV3jzfZ5G5tpmHWuBQGbkjzgtSc3gJbmdy0GAGMa45MFM2."
-      good_salt = "$2a$04$0WVaz0pV3jzfZ5G5tpmHWu"
-      bad_salt  = "$2a$04$0WVaz0pV3jzfZ5G5tpmHXu"
-    end
-    assert_equal(S(pass), S("mypassword").crypt(S(good_salt)))
-    assert_not_equal(S(pass), S("mypassword").crypt(S(bad_salt)))
-    assert_raise(ArgumentError) {S("mypassword").crypt(S(""))}
-    assert_raise(ArgumentError) {S("mypassword").crypt(S("\0a"))}
-    assert_raise(ArgumentError) {S("mypassword").crypt(S("a\0"))}
-    assert_raise(ArgumentError) {S("poison\u0000null").crypt(S("aa"))}
-    WIDE_ENCODINGS.each do |enc|
-      assert_raise(ArgumentError) {S("mypassword").crypt(S("aa".encode(enc)))}
-      assert_raise(ArgumentError) {S("mypassword".encode(enc)).crypt(S("aa"))}
-    end
+    assert_deprecated_warning(/String#crypt is deprecated/) do
+      des_crypt = begin
+        s = "aa".crypt("ab")
+        s.start_with?("ab") && s.bytesize == 13
+      rescue NotImplementedError, SystemCallError
+        false
+      end
 
-    if @cls == String
-      assert_no_memory_leak([], "#{<<~"begin;"}", "#{<<~'end;'}", samples: 2..100)
-      s = ''
-      salt = -""#{(crypt_supports_des_crypt? ? '..' : good_salt).dump}
-      begin;
-        10.times { s.crypt(salt).clear  }
-      end;
+      if des_crypt
+        pass      = "aaGUC/JkO9/Sc"
+        good_salt = "aa"
+        bad_salt  = "ab"
+      else
+        pass      = "$2a$04$0WVaz0pV3jzfZ5G5tpmHWuBQGbkjzgtSc3gJbmdy0GAGMa45MFM2."
+        good_salt = "$2a$04$0WVaz0pV3jzfZ5G5tpmHWu"
+        bad_salt  = "$2a$04$0WVaz0pV3jzfZ5G5tpmHXu"
+      end
+      assert_equal(S(pass), S("mypassword").crypt(S(good_salt)))
+      assert_not_equal(S(pass), S("mypassword").crypt(S(bad_salt)))
+      assert_raise(ArgumentError) {S("mypassword").crypt(S(""))}
+      assert_raise(ArgumentError) {S("mypassword").crypt(S("\0a"))}
+      assert_raise(ArgumentError) {S("mypassword").crypt(S("a\0"))}
+      assert_raise(ArgumentError) {S("poison\u0000null").crypt(S("aa"))}
+      WIDE_ENCODINGS.each do |enc|
+        assert_raise(ArgumentError) {S("mypassword").crypt(S("aa".encode(enc)))}
+        assert_raise(ArgumentError) {S("mypassword".encode(enc)).crypt(S("aa"))}
+      end
+
+      if @cls == String
+        assert_no_memory_leak([], "#{<<~"begin;"}", "#{<<~'end;'}", samples: 2..100)
+        s = ''
+        salt = -""#{(des_crypt ? '..' : good_salt).dump}
+        begin;
+          10.times { s.crypt(salt).clear  }
+        end;
+      end
     end
-  end
+  end if "".respond_to?(:crypt)
 
   def test_delete
     assert_equal(S("heo"),  S("hello").delete(S("l"), S("lo")))
@@ -5110,6 +5115,39 @@ class TestString < Test::Unit::TestCase
       end
     end
     GC.start
+  end
+
+  def test_uminus_during_iteration
+    return unless @cls == String
+
+    assert_separately([], <<~'RUBY')
+      sub = Class.new(String)
+      i = 0
+      %i[each_char each_codepoint each_grapheme_cluster].product(%i[subclass ivar shared]) do |meth, kind|
+        ch = (0x3041 + (i += 1)).chr(Encoding::UTF_8)
+        body = ch * 100_000
+        case kind
+        when :subclass then body.dup.dedup; s = sub.new("") << body
+        when :ivar then body.dup.dedup; s = "".dup << body; s.instance_variable_set(:@a, 1)
+        when :shared then s = ("x" + body)[1..]
+        end
+        s.freeze
+        expected = meth == :each_codepoint ? ch.ord : ch
+        n = 0
+        junk = nil
+        s.__send__(meth) do |c|
+          if n == 0
+            s.dedup
+            GC.start
+            junk = Array.new(10) { "x" * body.bytesize }
+          end
+          break unless c == expected
+          n += 1
+        end
+        assert_equal(100_000, n, "#{meth} #{kind}")
+        assert_equal(10, junk.size)
+      end
+    RUBY
   end
 
   def test_ord

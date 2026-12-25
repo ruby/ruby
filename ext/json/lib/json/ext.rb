@@ -43,12 +43,12 @@ module JSON
         str.ascii_only? || (str.encoding == Encoding::UTF_8 && str.valid_encoding?)
       end
 
-      def coerce_key(key, as_json) # :nodoc:
-        return key.to_s unless as_json
+      def coerce_key(key, strict, as_json) # :nodoc:
+        return key.to_s unless strict
 
         as_json_called = false
 
-        unless String === key || Symbol === key
+        if as_json && !(String === key || Symbol === key)
           key = as_json.call(key, true)
           as_json_called = true
         end
@@ -66,9 +66,17 @@ module JSON
             raise GeneratorError.new("source sequence is illegal/malformed utf-8", key)
           end
 
-          key = as_json.call(key, true)
-          unless String === key
-            raise GeneratorError.new("#{key.class} not allowed as object key in JSON", key)
+          if as_json
+            key = as_json.call(key, true)
+            unless String === key
+              raise GeneratorError.new("#{key.class} not allowed as object key in JSON", key)
+            end
+          elsif key.encoding != Encoding::UTF_8
+            begin
+              key = key.encode(Encoding::UTF_8)
+            rescue EncodingError => error
+              raise GeneratorError.new(error.message, key)
+            end
           end
 
           unless Ext.valid_encoding?(key)
@@ -79,10 +87,10 @@ module JSON
         key
       end
 
-      def on_duplicate_key(hash, as_json)
+      def on_duplicate_key(hash, strict, as_json)
         set = {}
         hash.each_key do |key|
-          key = coerce_key(key, as_json)
+          key = coerce_key(key, strict, as_json)
           if set[key]
             raise GeneratorError.new("detected duplicate key #{key.inspect}", key)
           else
@@ -152,11 +160,11 @@ module JSON
       end
     })
 
-    generator::State.rfc8785_sort_keys_proc = shareable_lambda(->(hash, as_json) {
-      converted = hash.transform_keys { |k| Ext.coerce_key(k, as_json) }
+    generator::State.rfc8785_sort_keys_proc = shareable_lambda(->(hash, strict, as_json) {
+      converted = hash.transform_keys { |k| Ext.coerce_key(k, strict, as_json) }
 
       if converted.size < hash.size
-        Ext.on_duplicate_key(hash, as_json)
+        Ext.on_duplicate_key(hash, strict, as_json)
       end
 
       converted.sort_by { |k,| k.encode(Encoding::UTF_16) }.to_h

@@ -201,7 +201,7 @@ module Kernel
   # With a non-zero +base+, +object+ must be a string or convertible
   # to a string.
   #
-  # ==== \Numeric objects
+  # <b>\Numeric Objects</b>
   #
   # With an integer argument +object+ given, returns +object+:
   #
@@ -214,7 +214,7 @@ module Kernel
   #   Integer(1.9)              # => 1  # Rounds toward zero.
   #   Integer(-1.9)             # => -1 # Rounds toward zero.
   #
-  # ==== \String objects
+  # <b>\String Objects</b>
   #
   # With a string argument +object+ and zero +base+ given,
   # returns +object+ converted to an integer in base 10:
@@ -255,7 +255,7 @@ module Kernel
   #   Integer(' 100 ')      # => 100
   #   Integer('-1_0_0', 16) # => -256
   #
-  # ==== Other classes
+  # <b>Other Classes</b>
   #
   # Examples with +object+ of various other classes:
   #
@@ -263,7 +263,7 @@ module Kernel
   #   Integer(Complex(2, 0))   # => 2  # Imaginary part must be zero.
   #   Integer(Time.now)        # => 1650974042
   #
-  # ==== Keywords
+  # <b>Keywords</b>
   #
   # With the optional keyword argument +exception+ given as +true+ (the default):
   #
@@ -271,8 +271,10 @@ module Kernel
   # - Raises TypeError if +object+ is +nil+.
   # - Raises ArgumentError if +object+ is an invalid string.
   #
-  # With +exception+ given as +false+, an exception of any kind is suppressed
-  # and +nil+ is returned.
+  # With +exception+ given as +false+, +nil+ is returned instead when +object+
+  # cannot be converted. A TypeError is still raised if +object.to_str+
+  # returns a non-String, or if +object.to_int+ returns a non-Integer and
+  # +object.to_i+ does not return an Integer.
   #
   def Integer(arg, base = 0, exception: true)
     if Primitive.mandatory_only?

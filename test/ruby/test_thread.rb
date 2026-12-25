@@ -673,6 +673,29 @@ class TestThread < Test::Unit::TestCase
     assert_nil(t.value)
   end
 
+  def test_mutex_unlock_wakeup_passed_on_after_interrupt
+    bug22719 = '[Bug #22719]'
+    %i[raise kill].each do |how|
+      m = Thread::Mutex.new
+      m.lock
+      a = Thread.new { m.lock rescue nil }
+      Thread.pass until a.stop?
+      b = Thread.new { m.synchronize { :b } }
+      Thread.pass until b.stop?
+
+      # a is woken but cannot run before it is interrupted
+      m.unlock
+      how == :raise ? a.raise : a.kill
+
+      assert_equal(b, b.join(10), "#{bug22719} #{how}: the second waiter must not keep sleeping")
+      assert_equal(:b, b.value)
+      assert_not_predicate(m, :locked?)
+    ensure
+      a&.kill&.join
+      b&.kill&.join
+    end
+  end
+
   def test_mutex_illegal_unlock
     m = Thread::Mutex.new
     m.lock
@@ -898,6 +921,41 @@ class TestThread < Test::Unit::TestCase
     }
     assert_raise(e) {q << true; th.join}
     assert_equal(:ok, r)
+  end
+
+  # An interrupt which is already pending must stop the blocking operation
+  # (without that, the operations wait forever).
+  def assert_handle_interrupt_blocking_pending(mn_threads)
+    assert_separately([{'RUBY_MN_THREADS' => mn_threads}], "#{<<~"begin;"}\n#{<<~'end;'}")
+    begin;
+      Thread.report_on_exception = false
+      r, _w = IO.pipe
+      m = Thread::Mutex.new.lock
+      sleeper = Thread.new { sleep }
+      {
+        read: -> { r.read(1) },
+        sysread: -> { r.sysread(1) },
+        wait_readable: -> { r.wait_readable },
+        lock: -> { m.lock },
+        join: -> { sleeper.join },
+      }.each do |name, blocking|
+        th = Thread.new do
+          Thread.handle_interrupt(RuntimeError => :on_blocking) do
+            Thread.current.raise RuntimeError, "pending"
+            blocking.call
+          end
+        end
+        assert_raise_with_message(RuntimeError, "pending", name.to_s) { th.join }
+      end
+    end;
+  end
+
+  def test_handle_interrupt_blocking_pending
+    assert_handle_interrupt_blocking_pending(nil)
+  end
+
+  def test_handle_interrupt_blocking_pending_mn_threads
+    assert_handle_interrupt_blocking_pending('2')
   end
 
   def test_handle_interrupt_masks_sigint

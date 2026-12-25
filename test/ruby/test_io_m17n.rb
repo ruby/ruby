@@ -2579,6 +2579,27 @@ EOT
     end
   end
 
+  def test_binmode_paragraph_widechar_with_another_reader
+    e = Encoding::UTF_16LE
+    encoded = "h#{'x' * 10_000}\n\nworld".encode(e)
+    IO.pipe do |r, w|
+      r.binmode
+      r.set_encoding(e)
+      w.binmode
+      waiter = Thread.new {r.wait(IO::PRIORITY, nil)}
+      Thread.pass until waiter.stop?
+      writer = Thread.new do
+        w.write(encoded.byteslice(0, 1))
+        Thread.pass while r.wait_readable(0)
+        w.write(encoded.byteslice(1..))
+      end
+      assert_raise(IOError) {r.gets("")}
+    ensure
+      waiter&.kill&.join
+      writer&.join
+    end
+  end
+
   def test_binmode_widechar_separator_without_conversion
     with_tmpdir do
       content = "one\u{3042}two\u{3042}three"
