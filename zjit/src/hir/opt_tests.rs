@@ -5604,12 +5604,9 @@ mod hir_opt_tests {
           Jump bb3(v4)
         bb3(v6:BasicObject):
           PatchPoint MethodRedefined(#<Class:#<Object>>@0x1000, foo@0x1008, cme:0x1010)
-          v18:ObjectSubclass[class_exact:#<Class:#<Object>>] = GuardType v6, ObjectSubclass[class_exact:#<Class:#<Object>>] recompile
-          PushInlineFrame :foo, v18 (0x1038), num_args=0, block=0x1058
-          v25:Fixnum[1] = Const Value(1)
           PatchPoint NoEPEscape(foo)
+          v18:ObjectSubclass[class_exact:#<Class:#<Object>>] = GuardType v6, ObjectSubclass[class_exact:#<Class:#<Object>>] recompile
           v46:Fixnum[4] = Const Value(4)
-          PopInlineFrame
           CheckInterrupts
           Return v46
         ");
@@ -5687,19 +5684,13 @@ mod hir_opt_tests {
           v26:CBool = IsBitEqual v24, v25
           CondBranch v26, bb7(), bb8()
         bb7():
-          v61:BasicObject = LoadField v23, :captured_self@0x1010
-          PushInlineFrame <block>, v61 (0x1008), captured=v23, num_args=1
-          PopInlineFrame
           Jump bb4(v10)
         bb8():
-          v31:Iseq[VALUE(0x1018)] = Const Value(VALUE(0x1018))
+          v31:Iseq[VALUE(0x1010)] = Const Value(VALUE(0x1010))
           v32:CBool = IsBitEqual v24, v31
           CondBranch v32, bb9(), bb10()
         bb9():
-          v75:BasicObject = LoadField v23, :captured_self@0x1010
-          PushInlineFrame <block>, v75 (0x1018), captured=v23, num_args=0
           v71:Fixnum[0] = Const Value(0)
-          PopInlineFrame
           Jump bb4(v71)
         bb10():
           Jump bb6()
