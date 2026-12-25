@@ -202,6 +202,7 @@ VALUE rb_default_rs;
 static VALUE argf;
 
 static ID id_write, id_read, id_flush, id_readpartial, id_set_encoding, id_fileno;
+static ID id_tied_io_for_writing;
 static VALUE sym_mode, sym_perm, sym_flags, sym_extenc, sym_intenc, sym_encoding, sym_open_args;
 static VALUE sym_textmode, sym_binmode, sym_autoclose;
 static VALUE sym_SET, sym_CUR, sym_END;
@@ -858,6 +859,9 @@ rb_io_set_write_io(VALUE io, VALUE w)
     }
     write_io = fptr->tied_io_for_writing;
     fptr->tied_io_for_writing = w;
+    if (w || write_io) {
+        rb_ivar_set(io, id_tied_io_for_writing, w);
+    }
     return write_io ? write_io : Qnil;
 }
 
@@ -6254,6 +6258,7 @@ rb_io_close_read(VALUE io)
         RFILE(io)->fptr = wfptr;
         /* bind to write_io temporarily to get rid of memory/fd leak */
         fptr->tied_io_for_writing = 0;
+        rb_ivar_set(io, id_tied_io_for_writing, Qnil);
         RFILE(write_io)->fptr = fptr;
         rb_io_fptr_cleanup(fptr, FALSE);
         /* should not finalize fptr because another thread may be reading it */
@@ -6336,6 +6341,7 @@ rb_io_close_write(VALUE io)
     if (io != write_io) {
         fptr = rb_io_get_fptr(rb_io_taint_check(io));
         fptr->tied_io_for_writing = 0;
+        rb_ivar_set(io, id_tied_io_for_writing, Qnil);
     }
     rb_io_close(write_io);
     return Qnil;
@@ -8118,7 +8124,7 @@ pipe_open(VALUE execarg_obj, const char *modestr, enum rb_io_mode fmode,
         write_fptr->mode = (fmode & ~FMODE_READABLE)| FMODE_SYNC|FMODE_DUPLEX;
         fptr->mode &= ~FMODE_WRITABLE;
         fptr->tied_io_for_writing = write_port;
-        rb_ivar_set(port, rb_intern("@tied_io_for_writing"), write_port);
+        rb_ivar_set(port, id_tied_io_for_writing, write_port);
     }
 
 #if defined (__CYGWIN__) || !defined(HAVE_WORKING_FORK)
@@ -8879,6 +8885,12 @@ rb_io_reopen(int argc, VALUE *argv, VALUE file)
         (void)close(tmpfd);
         if (err) {
             rb_syserr_fail_path(err, fptr->pathv);
+        }
+        VALUE write_port = fptr->tied_io_for_writing;
+        if (write_port) {
+            fptr->tied_io_for_writing = 0;
+            rb_ivar_set(file, id_tied_io_for_writing, Qnil);
+            rb_io_close(write_port);
         }
     }
 
@@ -16141,6 +16153,7 @@ Init_IO(void)
     id_readpartial = rb_intern_const("readpartial");
     id_set_encoding = rb_intern_const("set_encoding");
     id_fileno = rb_intern_const("fileno");
+    id_tied_io_for_writing = rb_intern_const("@tied_io_for_writing");
 
     rb_define_global_function("syscall", rb_f_syscall, -1);
 
