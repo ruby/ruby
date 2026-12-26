@@ -599,6 +599,17 @@ class TestRegexp < Test::Unit::TestCase
     assert_equal(':', %r:\::.source, bug5484)
   end
 
+  def test_source_is_plain_string
+    with_ivar = "\u3042".dup
+    with_ivar.instance_variable_set(:@foo, 1)
+    [Class.new(String).new("\u3042"), Class.new(String).new("a"), with_ivar].each do |str|
+      re = Regexp.new(str)
+      assert_not_predicate(str, :frozen?)
+      assert_instance_of(String, re.source)
+      assert_equal(Regexp.new(String.new(str)), re)
+    end
+  end
+
   def test_source_escaped
     expected, result = "$*+.?^|".each_char.map {|c|
       [
