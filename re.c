@@ -4520,16 +4520,11 @@ rb_reg_initialize(VALUE obj, const char *s, rb_len_t len, rb_encoding *enc,
 }
 
 static void
-reg_set_source(VALUE reg, VALUE str, rb_encoding *enc)
+reg_set_source(VALUE reg, VALUE str)
 {
-    rb_encoding *regenc = rb_enc_get(reg);
-
-    if (regenc != enc) {
-        VALUE dup = rb_str_dup(str);
-        str = rb_enc_associate(dup, enc = regenc);
-    }
-    str = rb_fstring(str);
-    RB_OBJ_WRITE(reg, &RREGEXP(reg)->src, str);
+    VALUE src = rb_enc_interned_str(RSTRING_PTR(str), RSTRING_LEN(str), rb_enc_get(reg));
+    RB_GC_GUARD(str);
+    RB_OBJ_WRITE(reg, &RREGEXP(reg)->src, src);
 }
 
 static int
@@ -4537,7 +4532,7 @@ rb_reg_initialize_str(VALUE obj, VALUE str, int options, onig_errmsg_buffer err,
         const char *sourcefile, int sourceline)
 {
     int ret;
-    rb_encoding *str_enc = rb_enc_get(str), *enc = str_enc;
+    rb_encoding *enc = rb_enc_get(str);
     if (options & ARG_ENCODING_NONE) {
         rb_encoding *ascii8bit = rb_ascii8bit_encoding();
         if (enc != ascii8bit) {
@@ -4550,7 +4545,7 @@ rb_reg_initialize_str(VALUE obj, VALUE str, int options, onig_errmsg_buffer err,
     }
     ret = rb_reg_initialize(obj, RSTRING_PTR(str), RSTRING_LEN(str), enc,
                             options, err, sourcefile, sourceline);
-    if (ret == 0) reg_set_source(obj, str, str_enc);
+    if (ret == 0) reg_set_source(obj, str);
     return ret;
 }
 
@@ -4599,7 +4594,7 @@ rb_reg_init_str_enc(VALUE re, VALUE s, rb_encoding *enc, int options)
                           enc, options, err, NULL, 0) != 0) {
         rb_reg_raise_str(s, options, err);
     }
-    reg_set_source(re, s, enc);
+    reg_set_source(re, s);
 
     return re;
 }
