@@ -299,7 +299,7 @@ class Tempfile < DelegateClass(File)
   #      file.unlink   # deletes the temp file
   #   end
   #
-  # === Unlink-before-close
+  # <b>Unlink-before-close</b>
   #
   # On POSIX systems it's possible to unlink a file before closing it. This
   # practice is explained in detail in the Tempfile overview (section
