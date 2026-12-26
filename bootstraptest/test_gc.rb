@@ -43,3 +43,19 @@ assert_normal_exit %q{
   klass.allocate
   GC.stress = false
 }, 'complex T_OBJECT marked before as.extended is set'
+
+assert_equal '["0", "1"]', %q{
+  # The array under construction is only referenced from C while the block is suspended
+  fiber = Fiber.new do
+    [0, 1].map do |i|
+      Fiber.yield
+      i.to_s
+    end
+  end
+  2.times do
+    fiber.resume
+    GC.start
+    10_000.times { [nil] }
+  end
+  fiber.resume.inspect
+}, 'objects referenced from the machine context of a suspended fiber'

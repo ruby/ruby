@@ -1416,6 +1416,14 @@ fiber_mark(void *ptr)
     rb_gc_mark_movable_ctx(&ctx, fiber->first_proc);
     if (fiber->prev) rb_fiber_mark_self(&ctx, fiber->prev);
     cont_mark_ctx(&ctx, &fiber->cont);
+#if defined(__wasm__) && !defined(__EMSCRIPTEN__)
+    /* Asyncify spills Wasm locals, which may hold the only reference to an
+     * object, to this buffer instead of the machine stack. */
+    if (FIBER_SUSPENDED_P(fiber)) {
+        const struct __rb_wasm_asyncify_fiber_ctx *buf = &fiber->context.fc.asyncify_buf;
+        rb_gc_mark_locations_ctx(&ctx, (const VALUE *)buf->buffer, (const VALUE *)buf->top);
+    }
+#endif
     RUBY_MARK_LEAVE("cont");
 }
 
