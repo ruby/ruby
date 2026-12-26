@@ -2623,6 +2623,8 @@ eom
       def kwrest(**opts) = [opts.delete(:value), opts]
       def rest(*args) = [args.shift, args]
       def sup(value: 0, **opts) = [value, opts]
+      def zsup(value: 0, **opts) = [value, opts]
+      def pos(hash) = [hash.delete(:value), hash]
     end
     obj = Class.new(base) do
       def kw_twice(...) = [kw(...), kw(...)]
@@ -2630,6 +2632,9 @@ eom
       def rest_twice(...) = [rest(...), rest(...)]
       def nested_twice(...) = kw_twice(...) + kw_twice(...)
       def sup(...) = [super(...), super(...)]
+      def zsup(...) = [super, super]
+      def kw_block(...) = 2.times.map { kw(...) }
+      def pos_twice(...) = [pos(...), pos(...)]
     end.new
 
     hash = {value: 1}
@@ -2640,6 +2645,9 @@ eom
     assert_equal([[1, {x: 2}]] * 2, obj.kwrest_twice(**hash, x: 2), bug22816)
     assert_equal([[1, {x: 2}]] * 4, obj.nested_twice(**hash, x: 2), bug22816)
     assert_equal([[1, {x: 2}]] * 2, obj.sup(**hash, x: 2), bug22816)
+    assert_equal([[1, {x: 2}]] * 2, obj.zsup(**hash, x: 2), bug22816)
+    assert_equal([[1, {}]] * 2, obj.kw_block(**nil, value: 1), bug22816)
+    assert_equal([[1, {x: 2}]] * 2, obj.pos_twice(**hash, x: 2), bug22816)
     assert_equal([[1, [2, 3]]] * 2, obj.rest_twice(*array, 3), bug22816)
     assert_equal({value: 1}, hash)
     assert_equal([1, 2], array)
