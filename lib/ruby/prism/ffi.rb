@@ -606,6 +606,8 @@ module Ruby::Prism # :nodoc:
         3
       when /\A4\.1(\.\d+)?\z/
         4
+      when /\A4\.2(\.\d+)?\z/
+        5
       end
     end
 
