@@ -7,7 +7,10 @@ gemfile do
   gem "diffy"
 end
 
+require "digest"
+require "json"
 require "open-uri"
+require "tempfile"
 require "yaml"
 require_relative "./ruby-version"
 
@@ -15,6 +18,77 @@ Diffy::Diff.default_options.merge!(
   include_diff_info: true,
   context: 1,
 )
+
+# Binary package for Windows, built by ruby/actions after the tarballs
+class MswinPackage
+  ARCHS = %w[x64 arm64]
+  FIELDS = %w[url size sha1 sha256 sha512]
+  HOST = "https://cache.ruby-lang.org"
+
+  attr_reader :key, *FIELDS
+
+  def initialize(arch, url, file)
+    @key = "mswin_#{arch}"
+    @url = url
+    @size = file.size
+    @sha1 = Digest::SHA1.file(file.path).hexdigest
+    @sha256 = Digest::SHA256.file(file.path).hexdigest
+    @sha512 = Digest::SHA512.file(file.path).hexdigest
+  end
+
+  # The packages staged in pub/tmp. They may not be built yet, or be left over
+  # from before the tag was re-cut.
+  def self.staged(version, commit)
+    ARCHS.filter_map do |arch|
+      name = "ruby-#{version}-#{arch}-mswin64_140"
+      fetch("#{HOST}/pub/tmp/#{name}-draft.zip") do |file|
+        dll = IO.popen(["unzip", "-p", file.path, "#{name}/bin/*ruby*.dll"], "rb", &:read)
+        if commit.empty? || !dll.include?(commit)
+          STDERR.puts "Skipped #{name} because it was not built from #{commit.inspect}"
+          next
+        end
+        new(arch, "#{HOST}/pub/ruby/binaries/mswin64/#{name}.zip", file)
+      end
+    end
+  end
+
+  def self.published(version)
+    # The query avoids an index cached before the packages were published
+    index = JSON.parse(URI("#{HOST}/pub/ruby/binaries/index.json?#{Time.now.to_i}").read)
+    ARCHS.filter_map do |arch|
+      build = index["builds"].find do |b|
+        b["platform"] == "#{arch}-mswin64_140" && b["tags"].include?(version)
+      end or next
+      package = fetch(build["url"]) { |file| new(arch, build["url"], file) }
+      if package&.sha256 != build["sha256"]
+        raise "#{build["url"]} does not match index.json"
+      end
+      package
+    end
+  end
+
+  def self.fetch(url)
+    Tempfile.create("mswin", binmode: true) do |file|
+      URI(url).open("rb") { |io| IO.copy_stream(io, file) }
+      file.flush
+      yield file
+    end
+  rescue OpenURI::HTTPError => e
+    raise unless e.io.status[0] == "404"
+    STDERR.puts "#{url} was not found"
+  end
+
+  # Replace the packages in an entry of releases.yml
+  def self.update_entry(entry, packages)
+    entry = entry.gsub(/^    mswin_\w+: .*\n/, "")
+    FIELDS.each do |field|
+      entry.sub!(/^  #{field}:\n(?:    .*\n)+/) do |section|
+        section + packages.map { |pkg| "    #{pkg.key}: #{pkg.public_send(field)}\n" }.join
+      end
+    end
+    entry
+  end
+end
 
 class Tarball
   attr_reader :version, :size, :sha1, :sha256, :sha512
@@ -91,7 +165,10 @@ eom
     #end
     update_branches_yml(version, xy, wwwdir)
     update_downloads_yml(version, xy, wwwdir)
-    update_releases_yml(version, xy, tarballs, wwwdir, files_changed, insertions, deletions)
+    commit = IO.popen(["git", "-C", rubydir, "rev-parse", "-q", "--verify",
+                       "#{source_ref_or_sha || RubyVersion.tag(version)}^{commit}"], &:read).chomp
+    packages = MswinPackage.staged(version, commit)
+    update_releases_yml(version, xy, tarballs, packages, wwwdir, files_changed, insertions, deletions)
     tarballs
   end
 
@@ -158,7 +235,7 @@ eom
     end
   end
 
-  def self.update_releases_yml(ver, xy, ary, wwwdir, files_changed, insertions, deletions)
+  def self.update_releases_yml(ver, xy, ary, packages, wwwdir, files_changed, insertions, deletions)
     filename = "_data/releases.yml"
     orig_data = File.read(File.join(wwwdir, filename))
     data = orig_data.dup
@@ -204,6 +281,8 @@ eom
     xz:  #{ary.find{|x|x.xz? }.sha512}
 eom
 
+    entry = MswinPackage.update_entry(entry, packages)
+
     if data.include?("\n- version: #{ver}\n")
       # update existing entry
       data.sub!(/\n- version: #{ver}\n(^  .*\n)*\n/, "\n#{entry}\n")
@@ -214,6 +293,22 @@ eom
     if data != orig_data
       diff =  Diffy::Diff.new(orig_data, data)
       show_diff(filename, diff)
+    end
+  end
+
+  # Bring the mswin packages of an existing entry in line with the published ones
+  def self.update_mswin(wwwdir, ver)
+    filename = "_data/releases.yml"
+    orig_data = File.read(File.join(wwwdir, filename))
+    packages = MswinPackage.published(ver)
+    return if packages.empty?
+
+    data = orig_data.dup
+    unless data.sub!(/^- version: #{Regexp.escape(ver)}\n(?:  .*\n)*/) { MswinPackage.update_entry($&, packages) }
+      raise "#{ver} is not in #{filename}"
+    end
+    if data != orig_data
+      show_diff(filename, Diffy::Diff.new(orig_data, data))
     end
   end
 
@@ -235,12 +330,16 @@ eom
 end
 
 def main
+  mswin = ARGV.delete("--mswin")
   wwwdir = ARGV.shift
   version = ARGV.shift
   rubydir = ARGV.shift
   source_ref_or_sha = ARGV.shift
+  return Tarball.update_mswin(wwwdir, version) if mswin && version
+
   unless rubydir
     STDERR.puts "usage: format-release <dir-of-w.r-l.o> <version> <ruby-dir> [source-ref-or-sha]"
+    STDERR.puts "       format-release --mswin <dir-of-w.r-l.o> <version>"
     exit
   end
   Tarball.parse(wwwdir, version, rubydir, source_ref_or_sha)
