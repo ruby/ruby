@@ -7228,9 +7228,10 @@ ripper_dispatch_delayed_token(struct parser_params *p, enum yytokentype t)
     p->lex.ptok = p->lex.pbeg + p->delayed.beg_col;
     str = rb_str_new_mutable_parser_string(p->delayed.token);
     rb_parser_string_free(p, p->delayed.token);
+    /* clear before the callback, which may raise */
+    p->delayed.token = NULL;
     s_value = ripper_dispatch1(p, ripper_token2eventid(t), str);
     set_parser_s_value(s_value);
-    p->delayed.token = NULL;
     p->ruby_sourceline = saved_line;
     p->lex.ptok = saved_tokp;
 }
