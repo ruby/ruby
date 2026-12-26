@@ -305,4 +305,58 @@ class TestCaseMappingPreliminary < Test::Unit::TestCase
     assert_equal 'TURKISH*ı'*100_000, ('I'*100_000).downcase(:turkic)
     assert_equal 'TURKISH*ı'*1_000_000, ('I'*1_000_000).downcase(:turkic)
   end
+
+  def test_casemap_stack_buffer_and_unknown_coderange
+    # Expansion that overflows the 256-byte stack buffer must keep the mapped
+    # prefix and continue cleanly across heap buffers.
+    expanded = "\u03B0" * 70 # 140 bytes -> 420 bytes on upcase
+    assert_equal("\u03A5\u0308\u0301" * 70, expanded.upcase)
+    assert_equal("\u03A5\u0308\u0301" + "\u03B0" * 69, expanded.capitalize)
+    # Capitalize overflow: 2 + 220 = 222 bytes -> 6 + 330 = 336 bytes > 256
+    cap_overflow = "\u03B0" + "\u0130" * 110
+    assert_equal("\u03A5\u0308\u0301" + "i\u0307" * 110, cap_overflow.capitalize)
+    # Boundary overflow around 236-byte input / >256-byte output
+    boundary = "\u0130" * 30 + "\u00E9" * 88 # 236 bytes -> 266 bytes
+    assert_equal("i\u0307" * 30 + "\u00E9" * 88, boundary.downcase)
+    # 140-byte input plus an invalid UTF-8 byte after stack-buffer overflow
+    assert_raise(ArgumentError) { (expanded.b + "\xFF".b).force_encoding(Encoding::UTF_8).upcase }
+    # Invalid byte within stack buffer
+    assert_raise(ArgumentError) { "abc\xFF".b.force_encoding(Encoding::UTF_8).downcase }
+
+    # Non-ASCII-compatible encodings (UTF-16/UTF-32) must work via stack buffer
+    [Encoding::UTF_16LE, Encoding::UTF_16BE, Encoding::UTF_32LE, Encoding::UTF_32BE].each do |enc|
+      assert_equal("hello".encode(enc), "HeLLo".encode(enc).downcase)
+      assert_equal("HELLO".encode(enc), "HeLLo".encode(enc).upcase)
+      assert_equal("Hello".encode(enc), "hELLO".encode(enc).capitalize)
+    end
+
+    # Unknown-coderange ASCII strings still respect options and preserve coderange
+    assert_equal("\u0131\u0131", String.new("II", encoding: Encoding::UTF_8).downcase(:turkic))
+    assert_equal("ii", String.new("II", encoding: Encoding::UTF_8).downcase)
+    assert_equal("II", String.new("II", encoding: Encoding::UTF_8).downcase.upcase)
+    assert_equal("Ii", String.new("II", encoding: Encoding::UTF_8).downcase.capitalize)
+    assert_equal("ii", String.new("II", encoding: Encoding::UTF_8).downcase!)
+    assert_nil(String.new("ii", encoding: Encoding::UTF_8).downcase!)
+
+    # ASCII-only Shift_JIS with unknown coderange
+    sjis = String.new("AbC", encoding: Encoding::Shift_JIS)
+    assert_equal("abc".encode(Encoding::Shift_JIS), sjis.downcase)
+    assert_predicate(sjis.downcase, :ascii_only?)
+
+    # Preserved coderange on :ascii mapping for valid and broken non-ASCII UTF-8
+    valid_u = "Ab\u00E9".upcase(:ascii)
+    assert_equal("AB\u00E9", valid_u)
+    assert_predicate(valid_u, :valid_encoding?)
+    refute_predicate(valid_u, :ascii_only?)
+
+    broken_u = "ab\xFF".b.force_encoding(Encoding::UTF_8).upcase(:ascii)
+    assert_equal("AB\xFF".b.force_encoding(Encoding::UTF_8), broken_u)
+    refute_predicate(broken_u, :valid_encoding?)
+
+    # Shareable string case mapping
+    sh = Ractor.make_shareable(String.new("Content-Type", encoding: Encoding::UTF_8))
+    assert_equal("content-type", sh.downcase)
+    assert_equal("CONTENT-TYPE", sh.upcase)
+    assert_equal("Content-type", sh.capitalize)
+  end
 end
