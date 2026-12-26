@@ -7587,6 +7587,28 @@ rb_w32_close(int fd)
 #define INVALID_SET_FILE_POINTER ((DWORD)-1)
 #endif
 
+/* Seeking to the end and then writing lets another process appending to the
+ * same file write in between.  WriteFile at this offset appends atomically. */
+#define WRITE_TO_END_OF_FILE 0xFFFFFFFF
+
+/* License: Ruby's */
+static BOOL
+is_synchronous_handle(HANDLE h)
+{
+    typedef long (WINAPI query_func)(HANDLE, void *, void *, ULONG, int);
+    static query_func *pNtQueryInformationFile = (query_func *)-1;
+    struct {void *status; ULONG_PTR information;} iosb;
+    ULONG mode;
+
+    if (pNtQueryInformationFile == (query_func *)-1)
+        pNtQueryInformationFile = (query_func *)get_proc_address("ntdll.dll", "NtQueryInformationFile", NULL);
+    /* FileModeInformation */
+    if (!pNtQueryInformationFile || pNtQueryInformationFile(h, &iosb, &mode, sizeof(mode), 16))
+        return TRUE;
+    /* FILE_SYNCHRONOUS_IO_ALERT | FILE_SYNCHRONOUS_IO_NONALERT */
+    return (mode & 0x30) != 0;
+}
+
 static int
 setup_overlapped(OVERLAPPED *ol, int fd, int iswrite, rb_off_t *_offset)
 {
@@ -7615,6 +7637,9 @@ setup_overlapped(OVERLAPPED *ol, int fd, int iswrite, rb_off_t *_offset)
 
         // As we need to restore the current offset later, we save it here:
         *_offset = current_offset.QuadPart;
+    }
+    else if (seek_method == FILE_END) {
+        ol->Offset = ol->OffsetHigh = WRITE_TO_END_OF_FILE;
     }
     else if (!(_osfile(fd) & (FDEV | FPIPE))) {
         LONG high = 0;
@@ -7655,6 +7680,14 @@ finish_overlapped(OVERLAPPED *ol, int fd, DWORD size, rb_off_t *_offset)
         }
 
         SetFilePointerEx((HANDLE)_osfhnd(fd), seek_offset, NULL, seek_method);
+    }
+    else if (ol->Offset == WRITE_TO_END_OF_FILE && ol->OffsetHigh == WRITE_TO_END_OF_FILE) {
+        // WriteFile moves the file pointer past the appended data only on a synchronous handle.
+        // It does not tell where it wrote, so this may also skip data appended by others since.
+        if (!is_synchronous_handle((HANDLE)_osfhnd(fd))) {
+            LARGE_INTEGER zero = {0};
+            SetFilePointerEx((HANDLE)_osfhnd(fd), zero, NULL, FILE_END);
+        }
     }
     else if (!(_osfile(fd) & (FDEV | FPIPE))) {
         LONG high = ol->OffsetHigh;
@@ -7791,6 +7824,103 @@ rb_w32_read_internal(int fd, void *buf, size_t size, rb_off_t *offset)
     return ret;
 }
 
+/* License: Ruby's */
+/* The caller holds the lowio lock.  Returns -1 with errno unless something may
+ * have been written. */
+static int
+write_overlapped(int fd, const void *buf, DWORD len, DWORD *written, rb_off_t *offset)
+{
+    HANDLE h = (HANDLE)_osfhnd(fd);
+    OVERLAPPED ol;
+    DWORD wait;
+    DWORD err;
+
+    // Provide the requested offset.
+    if (setup_overlapped(&ol, fd, TRUE, offset)) {
+        return -1;
+    }
+
+    if (!WriteFile(h, buf, len, written, &ol)) {
+        err = GetLastError();
+        if (err != ERROR_IO_PENDING) {
+            CloseHandle(ol.hEvent);
+            if (err == ERROR_ACCESS_DENIED)
+                errno = EBADF;
+            else
+                errno = map_errno(err);
+            return -1;
+        }
+
+        wait = rb_w32_wait_events_blocking(&ol.hEvent, 1, INFINITE);
+        if (wait != WAIT_OBJECT_0) {
+            if (wait == WAIT_OBJECT_0 + 1)
+                errno = EINTR;
+            else
+                errno = map_errno(GetLastError());
+            CancelIo(h);
+            GetOverlappedResult(h, &ol, written, TRUE);
+            if (!*written) {
+                CloseHandle(ol.hEvent);
+                return -1;
+            }
+        }
+        else if (!GetOverlappedResult(h, &ol, written, TRUE)) {
+            errno = map_errno(GetLastError());
+            CloseHandle(ol.hEvent);
+            CancelIo(h);
+            return -1;
+        }
+    }
+
+    finish_overlapped(&ol, fd, *written, offset);
+    return 0;
+}
+
+/* bounds the converted copy, so a longer write is appended in pieces */
+#define TEXT_APPEND_MAX (1024 * 1024)
+
+/* converts newlines as _write does, which seeks to the end before writing */
+static ssize_t
+write_text_append(int fd, const char *buf, size_t size)
+{
+    const char *p = buf, *end = buf + size;
+    size_t len;
+    DWORD written;
+    char *crlf;
+
+    if (!size) return 0;
+    if (!(crlf = malloc(size < TEXT_APPEND_MAX / 2 ? size * 2 : TEXT_APPEND_MAX))) {
+        errno = ENOMEM;
+        return -1;
+    }
+
+    rb_acrt_lowio_lock_fh(fd);
+    while (p < end) {
+        const char *start = p;
+
+        for (len = 0; p < end && len + 2 <= TEXT_APPEND_MAX; p++) {
+            if (*p == '\n') crlf[len++] = '\r';
+            crlf[len++] = *p;
+        }
+        if (write_overlapped(fd, crlf, (DWORD)len, &written, NULL)) {
+            p = start;
+            break;
+        }
+        /* _write cleared it when seeking to the end */
+        _set_osflags(fd, _osfile(fd) & ~FEOFLAG);
+        if (written < len) {
+            /* canceled, or a non-blocking pipe is full; a full disk fails the whole WriteFile */
+            if (!written) errno = ENOSPC;
+            for (p = start, len = 0; (len += *p == '\n' ? 2 : 1) <= written; p++);
+            break;
+        }
+    }
+    rb_acrt_lowio_unlock_fh(fd);
+    free(crlf);
+
+    return p > buf ? p - buf : -1;
+}
+
 #undef write
 /* License: Ruby's */
 static ssize_t
@@ -7798,11 +7928,8 @@ rb_w32_write_internal(int fd, const void *buf, size_t size, rb_off_t *offset)
 {
     SOCKET sock = TO_SOCKET(fd);
     DWORD written;
-    DWORD wait;
-    DWORD err;
     size_t len;
     size_t ret;
-    OVERLAPPED ol;
 
     /* send, _write and WriteFile take 32-bit lengths, and a short write is fine */
     if (size > INT_MAX) size = INT_MAX;
@@ -7818,6 +7945,8 @@ rb_w32_write_internal(int fd, const void *buf, size_t size, rb_off_t *offset)
     // If an offset is given, we can't use `_write`.
     if (!offset && (_osfile(fd) & FTEXT) &&
         (!(_osfile(fd) & FPIPE) || fd == fileno(stdout) || fd == fileno(stderr))) {
+        if (_osfile(fd) & FAPPEND)
+            return write_text_append(fd, buf, size);
         ssize_t w = _write(fd, buf, size);
         if (w == (ssize_t)-1 && errno == EINVAL) {
             errno = map_errno(GetLastError());
@@ -7838,49 +7967,10 @@ rb_w32_write_internal(int fd, const void *buf, size_t size, rb_off_t *offset)
     size -= len;
   retry2:
 
-    // Provide the requested offset.
-    if (setup_overlapped(&ol, fd, TRUE, offset)) {
+    if (write_overlapped(fd, buf, (DWORD)len, &written, offset)) {
         rb_acrt_lowio_unlock_fh(fd);
         return -1;
     }
-
-    if (!WriteFile((HANDLE)_osfhnd(fd), buf, len, &written, &ol)) {
-        err = GetLastError();
-        if (err != ERROR_IO_PENDING) {
-            CloseHandle(ol.hEvent);
-            if (err == ERROR_ACCESS_DENIED)
-                errno = EBADF;
-            else
-                errno = map_errno(err);
-
-            rb_acrt_lowio_unlock_fh(fd);
-            return -1;
-        }
-
-        wait = rb_w32_wait_events_blocking(&ol.hEvent, 1, INFINITE);
-        if (wait != WAIT_OBJECT_0) {
-            if (wait == WAIT_OBJECT_0 + 1)
-                errno = EINTR;
-            else
-                errno = map_errno(GetLastError());
-            CancelIo((HANDLE)_osfhnd(fd));
-            GetOverlappedResult((HANDLE)_osfhnd(fd), &ol, &written, TRUE);
-            if (!written) {
-                CloseHandle(ol.hEvent);
-                rb_acrt_lowio_unlock_fh(fd);
-                return -1;
-            }
-        }
-        else if (!GetOverlappedResult((HANDLE)_osfhnd(fd), &ol, &written, TRUE)) {
-            errno = map_errno(GetLastError());
-            CloseHandle(ol.hEvent);
-            CancelIo((HANDLE)_osfhnd(fd));
-            rb_acrt_lowio_unlock_fh(fd);
-            return -1;
-        }
-    }
-
-    finish_overlapped(&ol, fd, written, offset);
 
     ret += written;
     if (written == len) {
