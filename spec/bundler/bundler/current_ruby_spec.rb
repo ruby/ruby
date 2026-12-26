@@ -6,7 +6,8 @@ RSpec.describe Bundler::CurrentRuby do
 
     # rubocop:disable Naming/VariableNumber
     let(:platforms) do
-      { ruby: Gem::Platform::RUBY,
+      {
+        ruby: Gem::Platform::RUBY,
         ruby_18: Gem::Platform::RUBY,
         ruby_19: Gem::Platform::RUBY,
         ruby_20: Gem::Platform::RUBY,
@@ -24,6 +25,7 @@ RSpec.describe Bundler::CurrentRuby do
         ruby_34: Gem::Platform::RUBY,
         ruby_40: Gem::Platform::RUBY,
         ruby_41: Gem::Platform::RUBY,
+        ruby_42: Gem::Platform::RUBY,
         mri: Gem::Platform::RUBY,
         mri_18: Gem::Platform::RUBY,
         mri_19: Gem::Platform::RUBY,
@@ -42,6 +44,7 @@ RSpec.describe Bundler::CurrentRuby do
         mri_34: Gem::Platform::RUBY,
         mri_40: Gem::Platform::RUBY,
         mri_41: Gem::Platform::RUBY,
+        mri_42: Gem::Platform::RUBY,
         rbx: Gem::Platform::RUBY,
         truffleruby: Gem::Platform::RUBY,
         jruby: Gem::Platform::JAVA,
@@ -64,11 +67,14 @@ RSpec.describe Bundler::CurrentRuby do
         windows_33: Gem::Platform::WINDOWS,
         windows_34: Gem::Platform::WINDOWS,
         windows_40: Gem::Platform::WINDOWS,
-        windows_41: Gem::Platform::WINDOWS }
+        windows_41: Gem::Platform::WINDOWS,
+        windows_42: Gem::Platform::WINDOWS,
+      }
     end
 
     let(:deprecated) do
-      { mswin: Gem::Platform::MSWIN,
+      {
+        mswin: Gem::Platform::MSWIN,
         mswin_18: Gem::Platform::MSWIN,
         mswin_19: Gem::Platform::MSWIN,
         mswin_20: Gem::Platform::MSWIN,
@@ -86,6 +92,7 @@ RSpec.describe Bundler::CurrentRuby do
         mswin_34: Gem::Platform::MSWIN,
         mswin_40: Gem::Platform::MSWIN,
         mswin_41: Gem::Platform::MSWIN,
+        mswin_42: Gem::Platform::MSWIN,
         mswin64: Gem::Platform::MSWIN64,
         mswin64_19: Gem::Platform::MSWIN64,
         mswin64_20: Gem::Platform::MSWIN64,
@@ -103,6 +110,7 @@ RSpec.describe Bundler::CurrentRuby do
         mswin64_34: Gem::Platform::MSWIN64,
         mswin64_40: Gem::Platform::MSWIN64,
         mswin64_41: Gem::Platform::MSWIN64,
+        mswin64_42: Gem::Platform::MSWIN64,
         mingw: Gem::Platform::UNIVERSAL_MINGW,
         mingw_18: Gem::Platform::UNIVERSAL_MINGW,
         mingw_19: Gem::Platform::UNIVERSAL_MINGW,
@@ -121,6 +129,7 @@ RSpec.describe Bundler::CurrentRuby do
         mingw_34: Gem::Platform::UNIVERSAL_MINGW,
         mingw_40: Gem::Platform::UNIVERSAL_MINGW,
         mingw_41: Gem::Platform::UNIVERSAL_MINGW,
+        mingw_42: Gem::Platform::UNIVERSAL_MINGW,
         x64_mingw: Gem::Platform::UNIVERSAL_MINGW,
         x64_mingw_20: Gem::Platform::UNIVERSAL_MINGW,
         x64_mingw_21: Gem::Platform::UNIVERSAL_MINGW,
@@ -136,7 +145,9 @@ RSpec.describe Bundler::CurrentRuby do
         x64_mingw_33: Gem::Platform::UNIVERSAL_MINGW,
         x64_mingw_34: Gem::Platform::UNIVERSAL_MINGW,
         x64_mingw_40: Gem::Platform::UNIVERSAL_MINGW,
-        x64_mingw_41: Gem::Platform::UNIVERSAL_MINGW }
+        x64_mingw_41: Gem::Platform::UNIVERSAL_MINGW,
+        x64_mingw_42: Gem::Platform::UNIVERSAL_MINGW,
+      }
     end
     # rubocop:enable Naming/VariableNumber
 

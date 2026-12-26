@@ -7555,7 +7555,7 @@ static VALUE
 rb_ary_permutation_size(VALUE ary, VALUE args, VALUE eobj)
 {
     rb_len_t n = RARRAY_LEN(ary);
-    rb_len_t k = (args && (RARRAY_LEN(args) > 0)) ? NUM2LEN(RARRAY_AREF(args, 0)) : n;
+    rb_len_t k = (args && !NIL_P(rb_ary_elt(args, 0))) ? NUM2LEN(RARRAY_AREF(args, 0)) : n;
 
     return descending_factorial(n, k);
 }
