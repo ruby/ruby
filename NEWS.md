@@ -134,6 +134,13 @@ Ruby 4.1 bundles RubyGems and Bundler version 4.1. See the following links for d
 
 ## Stdlib compatibility issues
 
+* Psych
+
+    * Loading a document whose merge keys (`<<`) copy more than 1,000,000
+      entries in total now raises `Psych::MergeLimitExceeded`.  The limit
+      also applies to `Psych.unsafe_load` and cannot be changed.
+      [[GH-psych #858]]
+
 ## C API updates
 
 ### Embedded TypedData
@@ -168,3 +175,5 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
 ### YJIT
 
 ## Miscellaneous changes
+
+[GH-psych #858]: https://github.com/ruby/psych/pull/858
