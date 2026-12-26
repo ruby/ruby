@@ -782,14 +782,17 @@ struct SendSpecialization {
     /// The original Send instruction.
     insn_id: InsnId,
     recv: InsnId,
-    cd: *const rb_call_data,
     ci: *const rb_callinfo,
     flags: u32,
     mid: ID,
     args: Vec<InsnId>,
     send_block: Option<BlockHandler>,
     caller_splat_length: Option<SplatLength>,
+    /// Frame state as the interpreter sees it before the send; side exits use this.
     state: InsnId,
+    /// Frame state for the callee frame setup. Same as `state` unless the call is a rewritten
+    /// `recv.send(:name, args...)`, in which case the method name is removed from the stack.
+    send_frame_state: InsnId,
     /// The receiver class the Send is specialized for.
     klass: VALUE,
     /// The profiled receiver type to guard on, or None if `klass` is known statically.
@@ -820,6 +823,8 @@ pub enum SendFallbackReason {
     SendNotOptimizedNeedPermission,
     /// The block argument is not nil, so we can't optimize to SendWithoutBlockDirect
     SendBlockArgNotNil,
+    /// The method name passed to `send`/`__send__` is not a compile-time constant symbol
+    SendNameNotConstantSymbol,
     ObjToStringNotString,
     /// An operand doesn't fit in the integer type that encodes it,
     /// e.g. an argument count that overflows IseqCall's u16.
@@ -892,6 +897,7 @@ impl Display for SendFallbackReason {
             SendCfuncArrayVariadic => write!(f, "Send: C function expects array variadic"),
             SendNotOptimizedMethodType(method_type) => write!(f, "Send: unsupported method type {:?}", method_type),
             SendBlockArgNotNil => write!(f, "Send: block argument is not nil"),
+            SendNameNotConstantSymbol => write!(f, "Send: method name is not a compile-time constant symbol"),
             ObjToStringNotString => write!(f, "ObjToString: result is not a string"),
             OperandTooLarge => write!(f, "Operand doesn't fit in its encoding"),
             BmethodNonIseqProc => write!(f, "Bmethod: Proc object is not defined by an ISEQ"),
@@ -978,7 +984,6 @@ impl From<ID> for FieldName {
 /// Payload of [`Insn::CCallWithFrame`]. Boxed in the enum to keep `Insn` small.
 #[derive(Debug, Clone)]
 pub struct CCallWithFrameData {
-    pub cd: *const rb_call_data, // cd for falling back to Send
     pub cfunc: *const u8,
     pub recv: InsnId,
     pub args: Vec<InsnId>,
@@ -994,7 +999,7 @@ pub struct CCallWithFrameData {
 #[derive(Debug, Clone)]
 pub struct SendDirectData {
     pub recv: InsnId,
-    pub cd: *const rb_call_data,
+    pub ci: *const rb_callinfo,
     pub cme: *const rb_callable_method_entry_t,
     pub iseq: IseqPtr,
     pub args: Vec<InsnId>,
@@ -1353,7 +1358,6 @@ pub enum Insn {
     /// Optimized invokeblock for IFUNC block handlers.
     /// Calls rb_vm_yield_with_cfunc directly instead of going through rb_vm_invokeblock.
     InvokeBlockIfunc {
-        cd: *const rb_call_data,
         block_handler: InsnId,
         args: Vec<InsnId>,
         state: InsnId,
@@ -2434,7 +2438,7 @@ impl<'a> std::fmt::Display for InsnPrinter<'a> {
                 Ok(())
             }
             Insn::Test { val } => { write!(f, "Test {val}") }
-            Insn::IsMethodCfunc { val, cd, .. } => { write!(f, "IsMethodCFunc {val}, :{}", ruby_call_method_name(*cd)) }
+            Insn::IsMethodCfunc { val, cd, .. } => { write!(f, "IsMethodCFunc {val}, :{}", ruby_call_method_name(unsafe { (**cd).ci })) }
             Insn::IsBitEqual { left, right } => write!(f, "IsBitEqual {left}, {right}"),
             Insn::IsBitNotEqual { left, right } => write!(f, "IsBitNotEqual {left}, {right}"),
             Insn::BoxBool { val } => write!(f, "BoxBool {val}"),
@@ -2486,20 +2490,20 @@ impl<'a> std::fmt::Display for InsnPrinter<'a> {
                 // use as a "pointer" so we can check the rest of the HIR.
                 match *block {
                     Some(BlockHandler::BlockIseq(blockiseq)) =>
-                        write!(f, "Send {recv}, {:p}, :{}", self.ptr_map.map_ptr(blockiseq), ruby_call_method_name(*cd))?,
+                        write!(f, "Send {recv}, {:p}, :{}", self.ptr_map.map_ptr(blockiseq), ruby_call_method_name(unsafe { (**cd).ci }))?,
                     Some(BlockHandler::BlockArg) =>
-                        write!(f, "Send {recv}, &block, :{}", ruby_call_method_name(*cd))?,
+                        write!(f, "Send {recv}, &block, :{}", ruby_call_method_name(unsafe { (**cd).ci }))?,
                     Some(BlockHandler::BlockArgProc(_) | BlockHandler::SpecVal(_)) =>
                         unreachable!("BlockArgProc and SpecVal are not sent through Send"),
                     None =>
-                        write!(f, "Send {recv}, :{}", ruby_call_method_name(*cd))?,
+                        write!(f, "Send {recv}, :{}", ruby_call_method_name(unsafe { (**cd).ci }))?,
                 }
                 write_separated!(f, ", ", ", ", args);
                 write!(f, " # SendFallbackReason: {reason}")?;
                 Ok(())
             }
             Insn::SendForward { recv, cd, args, blockiseq, reason, .. } => {
-                write!(f, "SendForward {recv}, {:p}, :{}", self.ptr_map.map_ptr(*blockiseq), ruby_call_method_name(*cd))?;
+                write!(f, "SendForward {recv}, {:p}, :{}", self.ptr_map.map_ptr(*blockiseq), ruby_call_method_name(unsafe { (**cd).ci }))?;
                 write_separated!(f, ", ", ", ", args);
                 write!(f, " # SendFallbackReason: {reason}")?;
                 Ok(())
@@ -3654,7 +3658,7 @@ impl Function {
             if_false: BranchEdge { target: generic_block, args: vec![] },
         });
 
-        let ifunc_result = self.push_insn(ifunc_block, Insn::InvokeBlockIfunc { cd, block_handler, args: args.clone(), state });
+        let ifunc_result = self.push_insn(ifunc_block, Insn::InvokeBlockIfunc { block_handler, args: args.clone(), state });
         self.push_insn(ifunc_block, Insn::Jump(BranchEdge { target: join_block, args: vec![ifunc_result] }));
 
         let generic_result = self.push_insn(generic_block, Insn::InvokeBlock { cd, args, state, reason });
@@ -5300,14 +5304,13 @@ impl Function {
         };
         let recv = data.recv;
         let iseq = data.iseq;
-        let cd = data.cd;
+        let ci = data.ci;
         let state = data.state;
         let args = &data.args;
         // The trivial inliner runs first to handle simple cases (constant returns,
         // parameter returns, etc.) without frame push/pop overhead. The general
         // inliner then handles more complex methods that require full inlining.
-        let call_info = unsafe { (*cd).ci };
-        let ci_flags = unsafe { vm_ci_flag(call_info) };
+        let ci_flags = unsafe { vm_ci_flag(ci) };
         // .send call is not currently supported for builtins
         if ci_flags & VM_CALL_OPT_SEND != 0 {
             return self.push_insn(block, insn);
@@ -5347,6 +5350,82 @@ impl Function {
         }
     }
 
+    /// Rewrite `recv.send(:name, args...)` (`Kernel#send`/`BasicObject#__send__`) or
+    /// `recv.public_send(:name, args...)` into `recv.name(args...)` when `name` is a compile-time
+    /// constant symbol.
+    ///
+    /// `callee_must_be_public` says whether the named method has to be public for the call to
+    /// succeed. It is false for `send`, which can call methods of any visibility, so the
+    /// rewritten call is an FCALL. It is true for `public_send`, which can only call public
+    /// methods, even on self, so the rewritten call is not an FCALL.
+    ///
+    /// On success, emits a PatchPoint on `send` itself and a Snapshot with the method name removed
+    /// from the stack, and returns the callinfo, arguments, and FrameState of the rewritten
+    /// call.
+    ///
+    /// On failure, count complex call features and return the reason for the fallback.
+    fn rewrite_opt_send(
+        &mut self,
+        block: BlockId,
+        send_insn: InsnId,
+        klass: VALUE,
+        send_mid: ID,
+        send_cme: *const rb_callable_method_entry_struct,
+        callee_must_be_public: bool,
+        flags: u32,
+        args: &[InsnId],
+        send_frame_state: InsnId,
+        state: InsnId,
+    ) -> Result<OptSendRewrite, SendFallbackReason> {
+        // Keyword arguments, splats, and `...` need a non-packed callinfo, and a block arg is
+        // not supported for optimized methods (same as YJIT).
+        if flags & VM_CALL_KWARG != 0 || unspecializable_call_type(flags) {
+            self.count_complex_call_features(block, send_insn, flags, state);
+            return Err(ComplexArgPass);
+        }
+        // `send` without a method name raises ArgumentError; leave that to the interpreter.
+        let Some((&name, rest)) = args.split_first() else {
+            return Err(ArgcParamMismatch);
+        };
+        let Some(name) = self.type_of(name).ruby_object().filter(|v| v.symbol_p()) else {
+            return Err(SendNameNotConstantSymbol);
+        };
+        let mid = unsafe { rb_get_symbol_id(name) };
+        if mid.0 == 0 {
+            return Err(SendNameNotConstantSymbol);
+        }
+        // A missing method goes through method_missing (see vm_call_symbol); don't specialize that.
+        let cme = unsafe { rb_callable_method_entry(klass, mid) };
+        if cme.is_null() {
+            return Err(SendNotOptimizedMethodType(MethodType::Null));
+        }
+        // `public_send` can't call private or protected methods, not even on self. Check before
+        // emitting the PatchPoint so that the fallback doesn't leave one behind.
+        if callee_must_be_public && unsafe { METHOD_ENTRY_VISI(cme) } != METHOD_VISI_PUBLIC {
+            return Err(SendNotOptimizedNeedPermission);
+        }
+        // Reject nested cases such as `send(:send, :name)`, like YJIT does.
+        if cme_is_opt_send(cme) {
+            return Err(SendNotOptimizedMethodTypeOptimized(OptimizedMethodType::Send));
+        }
+        if cme_is_public_send(cme) {
+            return Err(SendNotOptimizedMethodType(MethodType::Cfunc));
+        }
+        let Ok(argc) = u32::try_from(rest.len()) else {
+            return Err(OperandTooLarge);
+        };
+        let flags = if callee_must_be_public { flags & !VM_CALL_FCALL } else { flags | VM_CALL_FCALL };
+        let ci = unsafe { rb_zjit_new_packed_callinfo(mid, flags | VM_CALL_OPT_SEND, argc) };
+        if ci.is_null() {
+            return Err(OperandTooLarge);
+        }
+        // Redefining `send`/`public_send` on the receiver's class must undo the rewrite.
+        self.push_insn(block, Insn::PatchPoint { invariant: Invariant::MethodRedefined { klass, method: send_mid, cme: send_cme }, state });
+        let new_state = self.frame_state(send_frame_state).with_replaced_args(rest, args.len());
+        let send_frame_state = self.push_insn(block, Insn::Snapshot { state: Box::new(new_state) });
+        Ok(OptSendRewrite { ci, args: rest.to_vec(), send_frame_state })
+    }
+
     /// Guard the receiver's profiled type if we don't know it already.
     fn guard_send_receiver(&mut self, block: BlockId, send: &SendSpecialization) -> InsnId {
         match send.profiled_type {
@@ -5363,32 +5442,57 @@ impl Function {
             &Insn::Send { recv, cd, state, block, caller_splat_length, ref args, .. } => (recv, cd, state, block, caller_splat_length, args.to_vec()),
             insn => panic!("Expected Send instruction, got {insn:?}"),
         };
-        let ci = unsafe { (*cd).ci }; // info about the call site
-
-        let flags = unsafe { rb_vm_ci_flag(ci) };
-
-        let mid = unsafe { vm_ci_mid(ci) };
-        // Do method lookup
-        let mut cme = unsafe { rb_callable_method_entry(klass, mid) };
-        if cme.is_null() {
-            return Err(SendNotOptimizedMethodType(MethodType::Null));
-        }
-        // Load an overloaded cme if applicable. See vm_search_cc().
-        // It allows you to use a faster ISEQ if possible.
-        cme = unsafe { rb_check_overloaded_cme(cme, ci) };
-        let visibility = unsafe { METHOD_ENTRY_VISI(cme) };
-        match (visibility, flags & VM_CALL_FCALL != 0) {
-            (METHOD_VISI_PUBLIC, _) => {}
-            (METHOD_VISI_PRIVATE, true) => {}
-            (METHOD_VISI_PROTECTED, true) => {}
-            _ => return Err(SendNotOptimizedNeedPermission),
-        }
-        // Guard the lookup entry: re-aliasing invalidates it, not the resolved target.
-        let lookup_cme = cme;
-        let mut def_type = unsafe { get_cme_def_type(cme) };
-        while def_type == VM_METHOD_TYPE_ALIAS {
-            cme = unsafe { rb_aliased_callable_method_entry(cme) };
+        // `ci` (and `flags`, `mid` derived from it) and `args` describe the call being
+        // specialized. When the call is `recv.send(:name, args...)` or
+        // `recv.public_send(:name, args...)` with a constant name, the loop below rewrites it
+        // into `recv.name(args...)` and looks up `name` instead.
+        //
+        // `state` keeps referring to the pre-send frame state as the interpreter sees it (method
+        // name still on the stack). Any guard that side-exits before the call re-executes the
+        // original send in the interpreter, so it must reconstruct the stack with the name
+        // present. Only the callee frame setup uses `send_frame_state`, which has the method name
+        // stripped from the stack.
+        let mut args = args;
+        let mut ci = unsafe { (*cd).ci }; // info about the call site
+        let mut send_frame_state = state;
+        let (mut flags, mut mid, mut cme, mut lookup_cme, mut def_type);
+        loop {
+            flags = unsafe { rb_vm_ci_flag(ci) };
+            mid = unsafe { vm_ci_mid(ci) };
+            // Do method lookup
+            cme = unsafe { rb_callable_method_entry(klass, mid) };
+            if cme.is_null() {
+                return Err(SendNotOptimizedMethodType(MethodType::Null));
+            }
+            // Load an overloaded cme if applicable. See vm_search_cc().
+            // It allows you to use a faster ISEQ if possible.
+            cme = unsafe { rb_check_overloaded_cme(cme, ci) };
+            let visibility = unsafe { METHOD_ENTRY_VISI(cme) };
+            match (visibility, flags & VM_CALL_FCALL != 0) {
+                (METHOD_VISI_PUBLIC, _) => {}
+                (METHOD_VISI_PRIVATE, true) => {}
+                (METHOD_VISI_PROTECTED, true) => {}
+                _ => return Err(SendNotOptimizedNeedPermission),
+            }
+            // Guard the lookup entry: re-aliasing invalidates it, not the resolved target.
+            lookup_cme = cme;
             def_type = unsafe { get_cme_def_type(cme) };
+            while def_type == VM_METHOD_TYPE_ALIAS {
+                cme = unsafe { rb_aliased_callable_method_entry(cme) };
+                def_type = unsafe { get_cme_def_type(cme) };
+            }
+            // `public_send` is a C method, so the rewrite elides its frame and its c_call/c_return
+            // events. Leave it alone when those events are being traced, like other C methods.
+            let public_send = cme_is_public_send(cme) && !unsafe { rb_zjit_method_tracing_currently_enabled() };
+            if public_send || cme_is_opt_send(cme) {
+                let rewrite = self.rewrite_opt_send(block, insn_id, klass, mid, lookup_cme, public_send, flags, &args, send_frame_state, state)?;
+                ci = rewrite.ci;
+                args = rewrite.args;
+                send_frame_state = rewrite.send_frame_state;
+                // Look up the named method instead
+                continue;
+            }
+            break;
         }
 
         // If the call site info indicates that the call site has overly complex arguments, then do not optimize into a `SendDirect`.
@@ -5400,7 +5504,7 @@ impl Function {
         }
 
         let has_block = send_block.is_some();
-        let send = SendSpecialization { insn_id, recv, cd, ci, flags, mid, args, send_block, caller_splat_length, state, klass, profiled_type, lookup_cme, cme };
+        let send = SendSpecialization { insn_id, recv, ci, flags, mid, args, send_block, caller_splat_length, state, send_frame_state, klass, profiled_type, lookup_cme, cme };
         match def_type {
             VM_METHOD_TYPE_ISEQ => return self.type_specialize_iseq(block, send),
             VM_METHOD_TYPE_BMETHOD if !has_block => self.type_specialize_bmethod(block, send),
@@ -5414,7 +5518,7 @@ impl Function {
 
     /// Specialize a Send to an ISEQ method into a SendDirect, and try to inline it.
     fn type_specialize_iseq(&mut self, mut block: BlockId, send: SendSpecialization) -> Result<(BlockId, InsnId), SendFallbackReason> {
-        let SendSpecialization { insn_id, cd, ci, flags, mid, state, klass, lookup_cme, cme, caller_splat_length, .. } = send;
+        let SendSpecialization { insn_id, ci, flags, mid, state, klass, lookup_cme, cme, caller_splat_length, .. } = send;
         // Check if we can optimize `foo(&block)` to a direct send: either `block` is
         // nil (strip it and send without a block) or `block` is monomorphically an
         // exact-class Proc (pass it through as the callee frame's specval).
@@ -5426,7 +5530,7 @@ impl Function {
         let mut args = send.args.clone();
         let mut send_block = send.send_block;
         let mut has_block = send_block.is_some();
-        let mut send_frame_state = state;
+        let mut send_frame_state = send.send_frame_state;
         let mut stripped_block_arg = false;
         let mut block_specval_arg = None;
         if send_block == Some(BlockHandler::BlockArg) {
@@ -5456,7 +5560,7 @@ impl Function {
                     _ = args.pop();
                     send_block = None;
                     stripped_block_arg = true;
-                    let new_state = self.frame_state(state).with_replaced_args(&args, original_argc);
+                    let new_state = self.frame_state(send_frame_state).with_replaced_args(&args, original_argc);
                     send_frame_state = self.push_insn(block, Insn::Snapshot { state: Box::new(new_state) });
                 } else if statically_nil || profiled_nil {
                     if !statically_nil {
@@ -5484,7 +5588,7 @@ impl Function {
                     stripped_block_arg = true;
                     // Frame state for the direct send only: the block arg is removed
                     // from the stack so the callee frame is laid out correctly.
-                    let new_state = self.frame_state(state).with_replaced_args(&args, original_argc);
+                    let new_state = self.frame_state(send_frame_state).with_replaced_args(&args, original_argc);
                     send_frame_state = self.push_insn(block, Insn::Snapshot { state: Box::new(new_state) });
                 } else if block_arg_profiled_type.is_some_and(|pt| pt.is_proc()) {
                     // Guard the Proc and pass it through as the callee frame's
@@ -5497,7 +5601,7 @@ impl Function {
                     _ = args.pop();
                     send_block = Some(BlockHandler::BlockArgProc(guarded));
                     stripped_block_arg = true;
-                    let new_state = self.frame_state(state).with_replaced_args(&args, original_argc);
+                    let new_state = self.frame_state(send_frame_state).with_replaced_args(&args, original_argc);
                     send_frame_state = self.push_insn(block, Insn::Snapshot { state: Box::new(new_state) });
                 } else {
                     // Can't prove block arg is nil, a Proc, or the block param proxy
@@ -5571,13 +5675,13 @@ impl Function {
 
         let SendDirectArgs { state: send_state, args: send_args, jit_entry_idx } =
             self.emit_send_direct_args(block, call, &args, send_frame_state, state);
-        let replacement = self.try_inline_send_direct(block, Insn::SendDirect(Box::new(SendDirectData { recv, cd, cme, iseq, args: send_args, jit_entry_idx, state: send_state, exit_state: state, block: send_block })));
+        let replacement = self.try_inline_send_direct(block, Insn::SendDirect(Box::new(SendDirectData { recv, ci, cme, iseq, args: send_args, jit_entry_idx, state: send_state, exit_state: state, block: send_block })));
         Ok((block, replacement))
     }
 
     /// Specialize a Send to a method whose body is a block (`define_method`) into a SendDirect.
     fn type_specialize_bmethod(&mut self, block: BlockId, send: SendSpecialization) -> Result<InsnId, SendFallbackReason> {
-        let SendSpecialization { insn_id, cd, ci, mid, state, klass, lookup_cme, cme, .. } = send;
+        let SendSpecialization { insn_id, ci, mid, state, klass, lookup_cme, cme, .. } = send;
         let procv = unsafe { rb_get_def_bmethod_proc((*cme).def) };
         let proc = unsafe { rb_jit_get_proc_ptr(procv) };
         let proc_block = unsafe { (*proc).block.as_ref() };
@@ -5611,8 +5715,8 @@ impl Function {
         let recv = self.guard_send_receiver(block, &send);
 
         let SendDirectArgs { state: send_state, args: send_args, jit_entry_idx } =
-            self.emit_send_direct_args(block, call, &send.args, state, state);
-        Ok(self.try_inline_send_direct(block, Insn::SendDirect(Box::new(SendDirectData { recv, cd, cme, iseq, args: send_args, jit_entry_idx, state: send_state, exit_state: state, block: None }))))
+            self.emit_send_direct_args(block, call, &send.args, send.send_frame_state, state);
+        Ok(self.try_inline_send_direct(block, Insn::SendDirect(Box::new(SendDirectData { recv, ci, cme, iseq, args: send_args, jit_entry_idx, state: send_state, exit_state: state, block: None }))))
     }
 
     /// The profiled receiver shapes that an ivar accessor branches on (with a generic fallback)
@@ -5856,7 +5960,7 @@ impl Function {
     /// Specialize a Send to a C method into an inlined replacement, a CCall, or a C call with a
     /// frame.
     fn type_specialize_cfunc(&mut self, block: BlockId, send: SendSpecialization) -> Result<InsnId, SendFallbackReason> {
-        let SendSpecialization { insn_id: send_insn_id, cd, ci: call_info, state, klass: recv_class, lookup_cme, cme, .. } = send;
+        let SendSpecialization { insn_id: send_insn_id, ci: call_info, state, klass: recv_class, lookup_cme, cme, .. } = send;
         let args = send.args.clone();
         let argc = unsafe { vm_ci_argc(call_info) };
         let method_id = unsafe { rb_vm_ci_mid(call_info) };
@@ -5938,13 +6042,12 @@ impl Function {
                     self.count_not_inlined_cfunc(block, cme);
                 }
                 let ccall = self.push_insn(block, Insn::CCallWithFrame(Box::new(CCallWithFrameData {
-                    cd,
                     cfunc: cfunc_ptr,
                     recv,
                     args,
                     cme,
                     name,
-                    state,
+                    state: send.send_frame_state,
                     return_type,
                     elidable,
                     block: blockiseq.map(BlockHandler::BlockIseq),
@@ -5994,7 +6097,7 @@ impl Function {
                     args,
                     cme,
                     name: method_id,
-                    state,
+                    state: send.send_frame_state,
                     return_type,
                     elidable,
                     block: blockiseq.map(BlockHandler::BlockIseq),
@@ -6364,7 +6467,7 @@ impl Function {
                             // Use SendDirect with the super method's CME and ISEQ.
                             let replacement = self.try_inline_send_direct(block, Insn::SendDirect(Box::new(SendDirectData {
                                 recv,
-                                cd,
+                                ci,
                                 cme: super_cme,
                                 iseq: super_iseq,
                                 args: send_args,
@@ -6428,7 +6531,6 @@ impl Function {
                                             self.count_not_inlined_cfunc(block, super_cme);
                                         }
                                         self.push_insn(block, Insn::CCallWithFrame(Box::new(CCallWithFrameData {
-                                            cd,
                                             cfunc: cfunc_ptr,
                                             recv,
                                             args,
@@ -10113,6 +10215,27 @@ fn unhandled_call_type(flags: u32) -> Result<(), CallType> {
 fn unspecializable_c_call_type(flags: u32) -> bool {
     ((flags & VM_CALL_KWARG) != 0) ||
     unspecializable_call_type(flags)
+}
+
+/// Is `cme` the optimized `send` method (`Kernel#send`/`BasicObject#__send__`)?
+fn cme_is_opt_send(cme: *const rb_callable_method_entry_t) -> bool {
+    let def_type = unsafe { get_cme_def_type(cme) };
+    def_type == VM_METHOD_TYPE_OPTIMIZED
+        && OptimizedMethodType::from(unsafe { get_cme_def_body_optimized_type(cme) }) == OptimizedMethodType::Send
+}
+
+/// Is `cme` the built-in `Kernel#public_send`?
+fn cme_is_public_send(cme: *const rb_callable_method_entry_t) -> bool {
+    let def_type = unsafe { get_cme_def_type(cme) };
+    def_type == VM_METHOD_TYPE_CFUNC && unsafe { rb_zjit_cme_is_cfunc(cme, rb_f_public_send as *const c_void) }
+}
+
+/// Result of optimizing `recv.send(:name, args...)` to `recv.name(args...)`. See `Function::rewrite_opt_send`.
+struct OptSendRewrite {
+    ci: *const rb_callinfo,
+    args: Vec<InsnId>,
+    /// Snapshot with the method name removed from the stack
+    send_frame_state: InsnId,
 }
 
 /// If a given call uses overly complex arguments, then we won't specialize.

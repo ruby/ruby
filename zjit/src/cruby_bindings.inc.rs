@@ -2488,6 +2488,11 @@ unsafe extern "C" {
         block_iseq: *const rb_iseq_t,
         epc: ::std::os::raw::c_uint,
     ) -> bool;
+    pub fn rb_zjit_new_packed_callinfo(
+        mid: ID,
+        flags: ::std::os::raw::c_uint,
+        argc: ::std::os::raw::c_uint,
+    ) -> *const rb_callinfo;
     pub fn rb_zjit_cme_is_cfunc(
         me: *const rb_callable_method_entry_t,
         func: *const ::std::os::raw::c_void,
@@ -2526,6 +2531,7 @@ unsafe extern "C" {
     pub fn rb_int_to_s(argc: ::std::os::raw::c_int, argv: *mut VALUE, x: VALUE) -> VALUE;
     pub fn rb_fix_to_s(x: VALUE) -> VALUE;
     pub fn rb_mod_to_s(klass: VALUE) -> VALUE;
+    pub fn rb_f_public_send(argc: ::std::os::raw::c_int, argv: *mut VALUE, recv: VALUE) -> VALUE;
     pub fn rb_iseq_encoded_size(iseq: *const rb_iseq_t) -> ::std::os::raw::c_uint;
     pub fn rb_iseq_pc_at_idx(iseq: *const rb_iseq_t, insn_idx: u32) -> *mut VALUE;
     pub fn rb_iseq_opcode_at_pc(iseq: *const rb_iseq_t, pc: *const VALUE) -> ::std::os::raw::c_int;
@@ -2591,6 +2597,7 @@ unsafe extern "C" {
     pub fn rb_get_iseq_flags_ambiguous_param0(iseq: *const rb_iseq_t) -> bool;
     pub fn rb_get_iseq_flags_accepts_no_kwarg(iseq: *const rb_iseq_t) -> bool;
     pub fn rb_get_iseq_flags_forwardable(iseq: *const rb_iseq_t) -> bool;
+    pub fn rb_get_symbol_id(namep: VALUE) -> ID;
     pub fn rb_get_iseq_body_param_kw_num(iseq: *const rb_iseq_t) -> ::std::os::raw::c_int;
     pub fn rb_get_iseq_body_param_kw_required_num(iseq: *const rb_iseq_t) -> ::std::os::raw::c_int;
     pub fn rb_get_iseq_body_param_kw_bits_start(iseq: *const rb_iseq_t) -> ::std::os::raw::c_int;
