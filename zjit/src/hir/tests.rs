@@ -54,7 +54,6 @@ mod printer_tests {
             });
             let ccall_with_frame = print_same_cfunc_twice(|| {
                 Insn::CCallWithFrame(Box::new(CCallWithFrameData {
-                    cd: std::ptr::null(),
                     cfunc,
                     recv: InsnId(0),
                     args: vec![],
