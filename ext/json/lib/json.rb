@@ -124,7 +124,7 @@ require 'json/common'
 # defaults to +100+;
 # You can set it to +false+ to disable depth checking entirely.
 #
-# *Unsafe with untrusted input* when set to +false+ or a very high value:
+# <b>Unsafe with untrusted input</b> when set to +false+ or a very high value:
 # deeply nested objects can exhaust the stack in code that walks them recursively,
 # such as JSON.generate or Object#inspect.
 #
@@ -151,7 +151,7 @@ require 'json/common'
 #   # The last value is used.
 #   JSON.parse('{"a": 1, "a": 2}', allow_duplicate_key: true) # => {"a" => 2}
 #
-# *Unsafe with untrusted input* when set to +true+: the last value silently wins,
+# <b>Unsafe with untrusted input</b> when set to +true+: the last value silently wins,
 # which can be used to smuggle values past other systems that read the first one.
 #
 # ---
@@ -172,7 +172,7 @@ require 'json/common'
 #   ruby = JSON.parse(source, allow_nan: true)
 #   ruby # => [NaN, Infinity, -Infinity]
 #
-# *Potentially unsafe with untrusted input* when set to +true+: +NaN+ and +Infinity+
+# <b>Potentially unsafe with untrusted input</b> when set to +true+: +NaN+ and +Infinity+
 # can break comparisons, arithmetic and validations, and application code is
 # responsible for handling them safely.
 #
@@ -264,7 +264,7 @@ require 'json/common'
 #   ruby = JSON.parse(source, object_class: OpenStruct)
 #   ruby # => #<OpenStruct a="foo", b=1.0, c=true, d=false, e=nil>
 #
-# *Potentially unsafe with untrusted input*: keys and values from the document are passed
+# <b>Potentially unsafe with untrusted input</b>: keys and values from the document are passed
 # to the given class, which is responsible for handling them safely.
 # For instance with \OpenStruct, keys can shadow existing methods.
 #
@@ -282,7 +282,7 @@ require 'json/common'
 #   ruby = JSON.parse(source, array_class: Set)
 #   ruby # => Set["foo", 1.0, true, false, nil]
 #
-# *Potentially unsafe with untrusted input*: values from the document are passed
+# <b>Potentially unsafe with untrusted input</b>: values from the document are passed
 # to the given class, which is responsible for handling them safely.
 #
 # ---
@@ -296,7 +296,7 @@ require 'json/common'
 # Use class \BigDecimal:
 #   JSON.parse('[1.5]', decimal_class: BigDecimal) # => [0.15e1]
 #
-# *Potentially unsafe with untrusted input*: numbers from the document are passed
+# <b>Potentially unsafe with untrusted input</b>: numbers from the document are passed
 # to the given class, which is responsible for handling them safely. For instance with \BigDecimal,
 # huge exponents or digit counts can make later arithmetic or conversions extremely slow.
 #
@@ -403,7 +403,7 @@ require 'json/common'
 #   JSON.generate({foo: 1, "foo" => 2}, allow_duplicate_key: true)
 #   # => '{"foo":1,"foo":2}'
 #
-# *Unsafe with untrusted input* when set to +true+: parsers disagree on which
+# <b>Unsafe with untrusted input</b> when set to +true+: parsers disagree on which
 # duplicate wins, which can be used to smuggle values past some of them.
 #
 # ---
@@ -425,7 +425,7 @@ require 'json/common'
 #   # Raises SystemStackError (stack level too deep):
 #   JSON.generate(obj, max_nesting: false)
 #
-# *Unsafe with untrusted input* when set to +false+ or a very high value:
+# <b>Unsafe with untrusted input</b> when set to +false+ or a very high value:
 # deeply nested objects can lead to a stack overflow which may leave the process
 # in an unrecoverable state.
 #
