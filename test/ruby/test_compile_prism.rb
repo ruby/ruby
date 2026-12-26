@@ -1839,6 +1839,15 @@ a
       assert_prism_eval("proc {|_, _, _ = 1, *_, _:, _: 2, **_, &_| }.parameters")
     end
 
+    def test_repeated_block_locals
+      # [Bug #22814]
+      assert_prism_eval("proc { |; _a, _a| _a = 1; _a }.call")
+      assert_prism_eval("->(; _a, _a) { _a = 1; _a }.call")
+      assert_prism_eval("proc { |_a; _a| _a }.call(1)")
+      assert_prism_eval("proc { |_a, _a; _a, _b, _b| _b = 3; [_a, _b, binding.local_variables] }.call(1, 2)")
+      assert_prism_eval("proc { |; #{(["_a"] * 1000).join(", ")}| _a = 1; _a }.call")
+    end
+
     def test_forward_parameters_block
       assert_prism_eval("def self.m(&); end; method(:m).parameters")
     end
