@@ -176,6 +176,15 @@ require 'json/common'
 # can break comparisons, arithmetic and validations, and application code is
 # responsible for handling them safely.
 #
+# Option +allow_nan+ only governs the +NaN+, +Infinity+ and +-Infinity+ literals.
+# Whatever its value, a number with a fraction or exponent that is too large
+# for a \Float parses as +Infinity+ or +-Infinity+:
+#   JSON.parse('[1e400, -1e400]') # => [Infinity, -Infinity]
+# Option +decimal_class+ keeps such numbers exact, but applies to every number
+# with a fraction or exponent:
+#   JSON.parse('[1.5, 1e400]', decimal_class: BigDecimal) # => [0.15e1, 0.1e401]
+# Otherwise, check <tt>Float#finite?</tt> on numbers parsed from untrusted input.
+#
 # ---
 #
 # Option +allow_trailing_comma+ (boolean) specifies whether to allow
