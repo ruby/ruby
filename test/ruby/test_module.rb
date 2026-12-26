@@ -676,6 +676,17 @@ class TestModule < Test::Unit::TestCase
     assert_equal(2, a2.b)
   end
 
+  def test_include_into_shared_prepend_module_after_class_dup
+    base = Module.new
+    a = Module.new { prepend base }
+    b = Module.new { prepend base; def foo = :b }
+    klass = Class.new { prepend a; prepend b }
+    copy = klass.dup
+
+    b.include(Module.new { def foo = :included })
+    assert_equal([:b, :b], [klass.new.foo, copy.new.foo])
+  end
+
   def test_ancestry_of_duped_classes
     m = Module.new
     sc = Class.new
