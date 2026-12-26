@@ -255,6 +255,28 @@ class TestBox < Test::Unit::TestCase
     end
   end
 
+  def test_command_line_require_activates_gem
+    require 'tmpdir'
+    require 'fileutils'
+    Dir.mktmpdir do |gem_home|
+      FileUtils.mkdir_p(File.join(gem_home, "gems/box_cmdline_gem-1.0/lib"))
+      File.write(File.join(gem_home, "gems/box_cmdline_gem-1.0/lib/box_cmdline_gem.rb"), "module BoxCmdlineGem; end\n")
+      FileUtils.mkdir_p(File.join(gem_home, "specifications"))
+      File.write(File.join(gem_home, "specifications/box_cmdline_gem-1.0.gemspec"), <<~'SPEC')
+        Gem::Specification.new("box_cmdline_gem", "1.0") do |s|
+          s.files = ["lib/box_cmdline_gem.rb"]
+        end
+      SPEC
+      code = 'p [defined?(BoxCmdlineGem), Gem.loaded_specs.key?("box_cmdline_gem")]'
+      expected = ['["constant", true]']
+      [{'RUBY_BOX' => nil}, ENV_ENABLE_BOX].each do |env|
+        env = env.merge('GEM_HOME' => gem_home, 'GEM_PATH' => gem_home)
+        assert_in_out_err([env, "--enable=gems", "-W:no-experimental", "-rbox_cmdline_gem", "-e", code], "", expected, [])
+        assert_in_out_err([env.merge('RUBYOPT' => '-rbox_cmdline_gem'), "--enable=gems", "-W:no-experimental", "-e", code], "", expected, [])
+      end
+    end
+  end
+
   def test_autoload_of_the_same_name_registered_in_two_boxes
     # Each box has its own autoload table, as it has its own constant table.
     assert_separately([ENV_ENABLE_BOX], __FILE__, __LINE__, "#{<<~"begin;"}\n#{<<~'end;'}", ignore_stderr: true)
