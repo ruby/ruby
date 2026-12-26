@@ -2065,4 +2065,60 @@ class TestGc < Test::Unit::TestCase
       assert_operator gc_count, :<, 800
     RUBY
   end
+
+  def test_array_slice_frees_elements_out_of_range
+    omit "only the default GC does this" unless GC.config[:implementation] == "default"
+
+    assert_separately([], "#{<<~"begin;"}\n#{<<~'end;'}")
+    begin;
+      klass = Class.new
+      slices = 20.times.map do
+        ary = Array.new(500) { klass.new }
+        [ary.first(100), ary[200, 50], ary.last(30)]
+      end
+      Array.new(500) { klass.new }.last(100)
+
+      4.times { GC.start }
+
+      assert_equal([[klass] * 100, [klass] * 50, [klass] * 30] * 20, slices.flatten(1).map { |s| s.map(&:class) })
+      assert_operator(ObjectSpace.each_object(klass).count, :<, 20 * 180 + 1000)
+    end;
+  end
+
+  def test_array_slice_is_usable_after_gc
+    ary = Array.new(500) { |i| "elt #{i}" }
+    head, tail, overlap = ary.first(300), ary.last(300), ary[250, 100]
+    ary = nil
+    3.times { GC.start }
+
+    assert_equal((0...300).map { |i| "elt #{i}" }, head)
+    assert_equal((200...500).map { |i| "elt #{i}" }, tail)
+    assert_equal((250...350).map { |i| "elt #{i}" }, overlap)
+
+    head.push("a")
+    tail.unshift("b")
+    overlap.shift(50)
+    overlap.push("c")
+    GC.start
+
+    assert_equal((0...300).map { |i| "elt #{i}" } << "a", head)
+    assert_equal(["b"] + (200...500).map { |i| "elt #{i}" }, tail)
+    assert_equal((300...350).map { |i| "elt #{i}" } << "c", overlap)
+  end
+
+  def test_array_slices_reachable_only_through_slices
+    ary = nil
+    30.times do |i|
+      base = Array.new(100) { |j| "#{i} #{j}" }
+      base[50] = ary
+      ary = base[40, 20]
+    end
+    3.times { GC.start }
+
+    29.downto(0) do |i|
+      assert_equal((40...60).map { |j| j == 50 ? nil : "#{i} #{j}" }, ary.each_with_index.map { |x, k| k == 10 ? nil : x })
+      ary = ary[10]
+    end
+    assert_nil(ary)
+  end
 end

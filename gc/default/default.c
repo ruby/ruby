@@ -630,6 +630,13 @@ struct gc_process_stat_total {
     uint64_t sweeping_time_ns;
 };
 
+struct array_slice {
+    VALUE root;
+    VALUE slice;
+    size_t beg;
+    size_t end;
+};
+
 typedef struct rb_objspace {
     struct {
         size_t increase;
@@ -823,6 +830,8 @@ typedef struct rb_objspace {
 #endif
 
     rb_darray(VALUE) weak_references;
+    rb_darray(struct array_slice) array_slices;
+    bool defer_array_slices;
     rb_postponed_job_handle_t finalize_deferred_pjob;
 
     /* Partially filled chunk of deferred non-thread-safe T_DATA metadata. */
@@ -4426,6 +4435,8 @@ gc_abort_incremental_marking(rb_objspace_t *objspace)
     /* gc_grey records the weak references it greys for gc_marks_finish to resolve; this
      * cycle never reaches it, and the entries would outlive their objects. */
     rb_darray_clear(objspace->weak_references);
+    rb_darray_clear(objspace->array_slices);
+    objspace->defer_array_slices = false;
 
     gc_set_incremental_marking(objspace, FALSE);
     gc_mode_set(objspace, gc_mode_none);
@@ -7178,6 +7189,13 @@ check_generation_i(const VALUE child, void *ptr)
     }
 }
 
+static bool
+array_slice_p(VALUE obj)
+{
+    return BUILTIN_TYPE(obj) == T_ARRAY && !RB_FL_ANY_RAW(obj, RARRAY_EMBED_FLAG) &&
+        RB_FL_ANY_RAW(obj, RUBY_ELTS_SHARED);
+}
+
 static void
 check_color_i(const VALUE child, void *ptr)
 {
@@ -7187,6 +7205,8 @@ check_color_i(const VALUE child, void *ptr)
     /* This cycle never marks a foreign child (gc_skip_foreign_object_p) and the write
      * barrier is a no-op across objspaces, so its colour says nothing here. */
     if (GET_HEAP_OBJSPACE(child) != data->objspace) return;
+
+    if (data->objspace->defer_array_slices && array_slice_p(parent)) return;
 
     if (!RVALUE_WB_UNPROTECTED(data->objspace, parent) && RVALUE_WHITE_P(data->objspace, child)) {
         fprintf(stderr, "verify_internal_consistency_reachable_i: WB miss (B->W) - %s -> %s\n",
@@ -7879,6 +7899,155 @@ gc_compute_freeable_pages(rb_objspace_t *objspace)
     return 0;
 }
 
+#define ARRAY_SLICE_MAX_PASSES 8
+
+bool
+rb_gc_impl_defer_array_slice(void *objspace_ptr, VALUE slice)
+{
+    rb_objspace_t *objspace = objspace_ptr;
+    VALUE root = RARRAY(slice)->as.heap.aux.shared_root;
+
+    if (!objspace->defer_array_slices || RVALUE_MARKED(objspace, root)) return false;
+
+    struct array_slice entry = { .root = root, .slice = slice };
+    rb_darray_append_without_gc(&objspace->array_slices, entry);
+    return true;
+}
+
+static void
+array_slices_load_ranges(rb_objspace_t *objspace, size_t beg, size_t end)
+{
+    for (size_t i = beg; i < end; i++) {
+        struct array_slice *entry = rb_darray_ref(objspace->array_slices, i);
+        VALUE slice = entry->slice, root = entry->root;
+
+        if (!array_slice_p(slice) || RARRAY(slice)->as.heap.aux.shared_root != root) {
+            entry->root = Qfalse;
+        }
+        else if (BUILTIN_TYPE(root) != T_ARRAY || RB_FL_ANY_RAW(root, RARRAY_EMBED_FLAG | RUBY_FL_FREEZE)) {
+            entry->root = Qfalse;
+            gc_mark_set_parent(objspace, slice);
+            gc_mark_and_pin(objspace, root);
+        }
+        else {
+            entry->beg = RARRAY(slice)->as.heap.ptr - RARRAY(root)->as.heap.ptr;
+            entry->end = entry->beg + RARRAY(slice)->as.heap.len;
+        }
+    }
+}
+
+static int
+array_slice_cmp(const void *ap, const void *bp)
+{
+    const struct array_slice *a = ap, *b = bp;
+
+    if (a->root != b->root) return a->root < b->root ? -1 : 1;
+    if (a->beg != b->beg) return a->beg < b->beg ? -1 : 1;
+    return 0;
+}
+
+static void
+array_slices_sort(rb_objspace_t *objspace, size_t beg, size_t end)
+{
+    qsort(rb_darray_ref(objspace->array_slices, beg), end - beg, sizeof(struct array_slice), array_slice_cmp);
+}
+
+static void
+array_slices_mark_elements(rb_objspace_t *objspace, size_t beg, size_t end)
+{
+    VALUE root = Qfalse;
+    size_t pos = 0;
+
+    array_slices_sort(objspace, beg, end);
+
+    gc_mark_set_parent_raw(objspace, Qundef, false);
+    for (size_t i = beg; i < end; i++) {
+        const struct array_slice *entry = rb_darray_ref(objspace->array_slices, i);
+
+        if (entry->root != root) {
+            root = entry->root;
+            pos = 0;
+        }
+        if (!root || RVALUE_MARKED(objspace, root)) continue;
+        for (pos = MAX(pos, entry->beg); pos < entry->end; pos++) {
+            VALUE elt = RARRAY(root)->as.heap.ptr[pos];
+            if (!RB_SPECIAL_CONST_P(elt)) gc_mark(objspace, elt);
+        }
+    }
+}
+
+static void
+array_slice_clear_unused(VALUE root, size_t beg, size_t end)
+{
+    VALUE *ptr = (VALUE *)RARRAY(root)->as.heap.ptr;
+
+    for (size_t i = beg; i < end; i++) {
+        if (!RB_SPECIAL_CONST_P(ptr[i])) ptr[i] = Qnil;
+    }
+}
+
+static void
+array_slices_finish_root(rb_objspace_t *objspace, VALUE root, size_t beg, size_t end)
+{
+    if (!RVALUE_MARKED(objspace, root)) {
+        size_t pos = 0;
+
+        for (size_t i = beg; i < end; i++) {
+            const struct array_slice *entry = rb_darray_ref(objspace->array_slices, i);
+            if (entry->beg == entry->end) continue;
+            array_slice_clear_unused(root, pos, entry->beg);
+            pos = MAX(pos, entry->end);
+        }
+        array_slice_clear_unused(root, pos, RARRAY(root)->as.heap.len);
+
+        gc_mark_set_parent_raw(objspace, Qundef, false);
+        gc_mark(objspace, root);
+    }
+
+    for (size_t i = beg; i < end; i++) {
+        gc_mark_set_parent(objspace, rb_darray_get(objspace->array_slices, i).slice);
+        rgengc_check_relation(objspace, root);
+    }
+}
+
+static void
+gc_mark_array_slices(rb_objspace_t *objspace)
+{
+    size_t done = 0, size;
+
+    for (int pass = 0; done < (size = rb_darray_size(objspace->array_slices)); pass++) {
+        array_slices_load_ranges(objspace, done, size);
+        if (pass == ARRAY_SLICE_MAX_PASSES) {
+            objspace->defer_array_slices = false;
+            gc_mark_set_parent_raw(objspace, Qundef, false);
+            for (size_t i = 0; i < size; i++) {
+                VALUE root = rb_darray_get(objspace->array_slices, i).root;
+                if (root) gc_mark(objspace, root);
+            }
+        }
+        array_slices_mark_elements(objspace, done, size);
+        gc_mark_stacked_objects_all(objspace);
+        done = size;
+    }
+    objspace->defer_array_slices = false;
+
+    if (size > 0) {
+        array_slices_sort(objspace, 0, size);
+        for (size_t beg = 0, end; beg < size; beg = end) {
+            VALUE root = rb_darray_get(objspace->array_slices, beg).root;
+
+            for (end = beg + 1; end < size && rb_darray_get(objspace->array_slices, end).root == root; end++);
+            if (root) array_slices_finish_root(objspace, root, beg, end);
+        }
+        gc_mark_stacked_objects_all(objspace);
+        rb_darray_clear(objspace->array_slices);
+    }
+
+    if (rb_darray_capa(objspace->array_slices) > size * 4) {
+        rb_darray_resize_capa_without_gc(&objspace->array_slices, size * 2);
+    }
+}
+
 static void
 gc_marks_finish(rb_objspace_t *objspace)
 {
@@ -7926,6 +8095,8 @@ gc_marks_finish(rb_objspace_t *objspace)
         /* And everything they keep alive. */
         gc_mark_stacked_objects_all(objspace);
     }
+
+    gc_mark_array_slices(objspace);
 
     gc_update_weak_references(objspace);
 
@@ -8332,6 +8503,7 @@ gc_marks_start(rb_objspace_t *objspace, int full_mark)
                        "objspace->rincgc.step_slots: %"PRIdSIZE", \n",
                        objspace->marked_slots, objspace->rincgc.pooled_slots, objspace->rincgc.step_slots);
         objspace->flags.during_minor_gc = FALSE;
+        objspace->defer_array_slices = rb_gc_single_objspace_p();
         if (ruby_enable_autocompact && rb_gc_single_objspace_p()) {
             objspace->flags.during_compacting |= TRUE;
         }
@@ -10474,6 +10646,7 @@ objspace_absorb(rb_objspace_t *dst, rb_objspace_t *src)
     mark_stack_free_cache(&src->mark_stack);
     GC_ASSERT(rb_darray_size(src->weak_references) == 0);
     rb_darray_free_without_gc(src->weak_references);
+    rb_darray_free_without_gc(src->array_slices);
     free(src);
 
     if (dst_gc_was_enabled) rb_gc_impl_gc_enable(dst);
@@ -13471,6 +13644,7 @@ rb_gc_impl_objspace_free(void *objspace_ptr)
     mark_stack_free_cache(&objspace->mark_stack);
 
     rb_darray_free_without_gc(objspace->weak_references);
+    rb_darray_free_without_gc(objspace->array_slices);
 
     rb_native_mutex_destroy(&objspace->process_stat.lock);
 
@@ -13660,6 +13834,7 @@ rb_gc_impl_objspace_init(void *objspace_ptr)
 
     rb_darray_make_without_gc(&objspace->heap_pages.sorted, 0);
     rb_darray_make_without_gc(&objspace->weak_references, 0);
+    rb_darray_make_without_gc(&objspace->array_slices, 0);
 
 #if RGENGC_ESTIMATE_OLDMALLOC
     objspace->rgengc.oldmalloc_increase_limit = gc_params.oldmalloc_limit_min;
