@@ -2652,6 +2652,14 @@ rb_enc_strlen(const char *p, const char *e, rb_encoding *enc)
     return enc_strlen(p, e, enc, ENC_CODERANGE_UNKNOWN);
 }
 
+/* rb_enc_strlen() for a caller that already knows the coderange of the
+ * string that +p+ and +e+ point into */
+rb_len_t
+rb_enc_strlen_known_cr(const char *p, const char *e, rb_encoding *enc, int cr)
+{
+    return enc_strlen(p, e, enc, cr);
+}
+
 /* To get strlen with cr
  * Note that given cr is not used.
  */

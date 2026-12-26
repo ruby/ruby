@@ -763,6 +763,30 @@ class TestRegexp < Test::Unit::TestCase
     end;
   end
 
+  def test_match_char_offset_across_coderanges
+    ["ab,cd,".encode(Encoding::UTF_8),
+     "\u00e9t\u00e9,\u3042\u{20bb7},",
+     "\u3042\u3044,\u3046,".encode(Encoding::EUC_JP),
+    ].each do |s|
+      s.scan(",".encode(s.encoding)) do
+        m = $~
+        char = s.byteslice(0, m.bytebegin(0)).length
+        assert_equal([char, char + 1], m.offset(0), s.inspect)
+      end
+    end
+  end
+
+  def test_match_char_offset_performance
+    pre = ->(n) {[n, ("a" * (n * 1000) + ",").force_encoding(Encoding::UTF_8)]}
+    assert_linear_performance([100, 10_000], rehearsal: 10, pre: pre) do |n, s|
+      pos = s.bytesize - 1
+      n.times do
+        s.byteindex(/,/, pos)
+        $~.begin(0)
+      end
+    end
+  end
+
   def test_match_byteoffset_begin_end
     m = /(?<x>b..)/.match("foobarbaz")
     assert_equal([3, 6], m.byteoffset("x"))
