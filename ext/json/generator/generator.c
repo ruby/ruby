@@ -1445,7 +1445,8 @@ static inline VALUE cState_partial_generate(VALUE self, VALUE obj, generator_fun
  *
  * Generates a valid JSON document from object +obj+ and returns the
  * result. If no valid JSON document can be created this method raises a
- * GeneratorError exception.
+ * GeneratorError exception, or a NestingError if +obj+ is nested deeper
+ * than #max_nesting.
  */
 static VALUE cState_generate(int argc, VALUE *argv, VALUE self)
 {
@@ -1555,8 +1556,7 @@ static VALUE cState_indent_set(VALUE self, VALUE indent)
 /*
  * call-seq: space()
  *
- * Returns the string that is used to insert a space between the tokens in a JSON
- * string.
+ * Returns the string inserted after the ':' in each JSON object pair.
  */
 static VALUE cState_space(VALUE self)
 {
@@ -1567,8 +1567,7 @@ static VALUE cState_space(VALUE self)
 /*
  * call-seq: space=(space)
  *
- * Sets _space_ to the string that is used to insert a space between the tokens in a JSON
- * string.
+ * Sets the string inserted after the ':' in each JSON object pair.
  */
 static VALUE cState_space_set(VALUE self, VALUE space)
 {
@@ -1581,7 +1580,7 @@ static VALUE cState_space_set(VALUE self, VALUE space)
 /*
  * call-seq: space_before()
  *
- * Returns the string that is used to insert a space before the ':' in JSON objects.
+ * Returns the string inserted before the ':' in each JSON object pair.
  */
 static VALUE cState_space_before(VALUE self)
 {
@@ -1592,7 +1591,7 @@ static VALUE cState_space_before(VALUE self)
 /*
  * call-seq: space_before=(space_before)
  *
- * Sets the string that is used to insert a space before the ':' in JSON objects.
+ * Sets the string inserted before the ':' in each JSON object pair.
  */
 static VALUE cState_space_before_set(VALUE self, VALUE space_before)
 {
@@ -1605,8 +1604,8 @@ static VALUE cState_space_before_set(VALUE self, VALUE space_before)
 /*
  * call-seq: object_nl()
  *
- * This string is put at the end of a line that holds a JSON object (or
- * Hash).
+ * Returns the string inserted after the opening brace, after each comma, and
+ * before the closing brace of each non-empty JSON object.
  */
 static VALUE cState_object_nl(VALUE self)
 {
@@ -1617,8 +1616,8 @@ static VALUE cState_object_nl(VALUE self)
 /*
  * call-seq: object_nl=(object_nl)
  *
- * This string is put at the end of a line that holds a JSON object (or
- * Hash).
+ * Sets the string inserted after the opening brace, after each comma, and
+ * before the closing brace of each non-empty JSON object.
  */
 static VALUE cState_object_nl_set(VALUE self, VALUE object_nl)
 {
@@ -1631,7 +1630,8 @@ static VALUE cState_object_nl_set(VALUE self, VALUE object_nl)
 /*
  * call-seq: array_nl()
  *
- * This string is put at the end of a line that holds a JSON array.
+ * Returns the string inserted after the opening bracket, after each comma, and
+ * before the closing bracket of each non-empty JSON array.
  */
 static VALUE cState_array_nl(VALUE self)
 {
@@ -1642,7 +1642,8 @@ static VALUE cState_array_nl(VALUE self)
 /*
  * call-seq: array_nl=(array_nl)
  *
- * This string is put at the end of a line that holds a JSON array.
+ * Sets the string inserted after the opening bracket, after each comma, and
+ * before the closing bracket of each non-empty JSON array.
  */
 static VALUE cState_array_nl_set(VALUE self, VALUE array_nl)
 {
@@ -1897,7 +1898,11 @@ static VALUE normalize_sort_keys(VALUE value)
 /*
  * call-seq: sort_keys
  *
- * Get the value of sort_keys.
+ * Returns +false+ if keys are not sorted, the proc passed to #sort_keys=, or,
+ * after <tt>state.sort_keys = true</tt>, the default proc, which orders the
+ * pairs with Hash#sort.
+ * When #rfc8785? is true, keys are sorted as RFC 8785 requires, whatever
+ * this value is.
  */
 static VALUE cState_sort_keys(VALUE self)
 {
@@ -1908,8 +1913,8 @@ static VALUE cState_sort_keys(VALUE self)
 /*
  * call-seq: sort_keys=(value)
  *
- * value is a boolean or a proc. If the value is the boolean true, object keys
- * will be sorted lexicographically in ascending order.
+ * value is a boolean or a proc. If the value is the boolean true, the pairs
+ * of each object are ordered with Hash#sort.
  *
  * If the value is a proc, it receives the entire Hash and must return a Hash
  * with its pairs in the desired order, allowing for arbitrary sorting.

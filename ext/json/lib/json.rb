@@ -48,7 +48,7 @@ require 'json/common'
 # - <tt>JSON.parse!(source, **opts)</tt>
 #
 # where
-# - +source+ is a Ruby object.
+# - +source+ is a \String, or an object that responds to +to_str+.
 # - +opts+ are keyword arguments that control both input
 #   allowed and output formatting.
 #
@@ -216,7 +216,7 @@ require 'json/common'
 # defaults to +false+.
 #
 # With the default, +false+:
-#   JSON.parse(%{"Hello\nWorld"}) # invalid ASCII control character in string: \nWorld" at line 2 column 0 (JSON::ParserError)
+#   JSON.parse(%{"Hello\nWorld"}) # invalid ASCII control character in string: \nWorld" at line 1 column 7 (JSON::ParserError)
 #
 # When enabled:
 #   JSON.parse(%{"Hello\nWorld"}, allow_control_characters: true) # => "Hello\nWorld"
@@ -416,7 +416,7 @@ require 'json/common'
 #   JSON.generate(obj) # => '[[[[[[0]]]]]]'
 #
 # Too deep:
-#   # Raises JSON::NestingError (nesting of 2 is too deep. Did you try to serialize objects with circular references?):
+#   # Raises JSON::NestingError (nesting of 3 is too deep. Did you try to serialize objects with circular references?):
 #   JSON.generate(obj, max_nesting: 2)
 #
 # With +false+:
@@ -451,9 +451,11 @@ require 'json/common'
 # See also JSON.pretty_generate.
 #
 # - Option +array_nl+ (\String) specifies a string (usually a newline)
-#   to be inserted after each \JSON array; defaults to the empty \String, <tt>''</tt>.
+#   to be inserted after the opening bracket, after each comma, and before the closing bracket
+#   of each non-empty \JSON array; defaults to the empty \String, <tt>''</tt>.
 # - Option +object_nl+ (\String) specifies a string (usually a newline)
-#   to be inserted after each \JSON object; defaults to the empty \String, <tt>''</tt>.
+#   to be inserted after the opening brace, after each comma, and before the closing brace
+#   of each non-empty \JSON object; defaults to the empty \String, <tt>''</tt>.
 # - Option +indent+ (\String) specifies the string (usually spaces) to be
 #   used for indentation; defaults to the empty \String, <tt>''</tt>;
 #   has no effect unless options +array_nl+ or +object_nl+ specify newlines.
@@ -465,7 +467,7 @@ require 'json/common'
 #   defaults to the empty \String, <tt>''</tt>.
 # - Option +sort_keys+ (boolean or \Proc) controls whether and how the keys of a
 #   hash are sorted when generating the output; defaults to +false+.
-#   When +true+, keys are sorted lexicographically. When a \Proc, it receives
+#   When +true+, the pairs are ordered with Hash#sort. When a \Proc, it receives
 #   the entire \Hash and must return a \Hash with its pairs in the desired
 #   order, allowing for arbitrary sort orders.
 # - Option +rfc8785+ (boolean) controls whether the generated JSON will be canonicalized

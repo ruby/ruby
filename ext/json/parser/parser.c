@@ -2207,11 +2207,11 @@ static void parser_config_init(JSON_ParserConfig *config, VALUE opts, VALUE self
 }
 
 /*
- * call-seq: new(opts => {})
+ * call-seq: new(opts)
  *
  * Creates a new JSON::Ext::ParserConfig instance.
  *
- * Argument +opts+, if given, contains a \Hash of options for the parsing.
+ * Argument +opts+ is a \Hash of options for the parsing, or +nil+.
  * See {Parsing Options}[rdoc-ref:JSON@Parsing+Options].
  *
  */
@@ -2480,11 +2480,11 @@ static inline JSON_ResumableParser *cResumableParser_get(VALUE self)
 }
 
 /*
- * call-seq: new(opts => {})
+ * call-seq: new(**opts)
  *
  * Creates a new JSON::ResumableParser instance.
  *
- * Argument +opts+, if given, contains a \Hash of options for the parsing.
+ * Keyword arguments +opts+, if given, are options for the parsing.
  * See {Parsing Options}[rdoc-ref:JSON@Parsing+Options].
  *
  * A ResumableParser is able to parse partial documents and resume parsing later
@@ -2493,7 +2493,7 @@ static inline JSON_ResumableParser *cResumableParser_get(VALUE self)
  *   parser = JSON::ResumableParser.new
  *   parser << '{"user": "george", "role": "ad'
  *   parser.parse # => false
- *   parser.eos? # => true
+ *   parser.eos? # => false
  *   parser.partial_value # => { "user" => "george", "role" => nil }
  *   parser.rest # => '"ad'
  *
@@ -2920,10 +2920,10 @@ static VALUE cResumableParser_partial_value(VALUE self)
 /*
  * call-seq: rest -> string
  *
- * Returns a string containing what remains to be parsed in the buffer
+ * Returns a string containing what remains to be parsed in the buffer:
  *   parser << '{ "message": "unterminated message'
  *   parser.parse # => false
- *   parser.rest # => '"unterminated message"'
+ *   parser.rest # => '"unterminated message'
  */
 static VALUE cResumableParser_rest(VALUE self)
 {
@@ -2989,7 +2989,8 @@ static VALUE cResumableParser_partial_value_p(VALUE self)
 /*
  * call-seq: parsed_bytes -> integer
  *
- * Returns the number of bytes parsed since the start of the current partial value.
+ * Returns the number of bytes of the current document consumed by the last
+ * call to #parse, including any incomplete value left in the buffer.
  * This is intended to be used for securing against untrusted input:
  *
  *  loop do
