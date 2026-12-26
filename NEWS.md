@@ -62,7 +62,7 @@ Note: We're only listing outstanding class updates.
 * bundler 4.1.4
 * date 3.7.1
 * delegate 0.7.0
-* did_you_mean 2.0.0
+* did_you_mean 2.0.1
 * digest 3.3.1
 * english 0.8.1
 * erb 6.1.0
@@ -85,7 +85,7 @@ Note: We're only listing outstanding class updates.
 * optparse 0.8.1
 * pp 0.6.4
 * prettyprint 0.2.1
-* psych 5.5.4
+* psych 5.5.5
 * resolv 0.8.3
 * ruby2_keywords 0.0.5
 * securerandom 0.4.1
