@@ -3966,6 +3966,10 @@ fn gen_opt_aset(
     let _val = asm.stack_opnd(0);
 
     if comptime_recv.class_of() == unsafe { rb_cArray } && comptime_key.fixnum_p() {
+        if !assume_bop_not_redefined(jit, asm, ARRAY_REDEFINED_OP_FLAG, BOP_ASET) {
+            return gen_opt_send_without_block(jit, asm);
+        }
+
         // Guard receiver is an Array
         jit_guard_known_klass(
             jit,
@@ -4009,6 +4013,10 @@ fn gen_opt_aset(
 
         return jump_to_next_insn(jit, asm)
     } else if comptime_recv.class_of() == unsafe { rb_cHash } {
+        if !assume_bop_not_redefined(jit, asm, HASH_REDEFINED_OP_FLAG, BOP_ASET) {
+            return gen_opt_send_without_block(jit, asm);
+        }
+
         // Guard receiver is a Hash
         jit_guard_known_klass(
             jit,
