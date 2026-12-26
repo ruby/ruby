@@ -1231,26 +1231,33 @@ rb_struct_to_a(VALUE s)
 }
 
 /*
+ *  :markup: markdown
+ *
  *  call-seq:
  *    to_h -> hash
  *    to_h {|name, value| ... } -> hash
  *
- *  Returns a hash containing the name and value for each member:
+ *  Returns a hash containing a name/value pair for each member.
  *
- *    Customer = Struct.new(:name, :address, :zip)
- *    joe = Customer.new("Joe Smith", "123 Maple, Anytown NC", 12345)
- *    h = joe.to_h
- *    h # => {name: "Joe Smith", address: "123 Maple, Anytown NC", zip: 12345}
+ *  With no block given, returns a hash of the name/value pair for each member:
  *
- *  If a block is given, it is called with each name/value pair;
- *  the block should return a 2-element array whose elements will become
- *  a key/value pair in the returned hash:
+ *  ```
+ *  Customer = Struct.new(:name, :address, :zip)
+ *  joe = Customer.new("Joe Smith", "123 Maple, Anytown NC", 12345)
+ *  joe.to_h
+ *  # => {name: "Joe Smith", address: "123 Maple, Anytown NC", zip: 12345}
+ *  ```
  *
- *    h = joe.to_h{|name, value| [name.upcase, value.to_s.upcase]}
- *    h # => {NAME: "JOE SMITH", ADDRESS: "123 MAPLE, ANYTOWN NC", ZIP: "12345"}
+ *  With a block given, calls the block with the name/value pair for each member;
+ *  the block should return a 2-element array,
+ *  which becomes a key/value pair in the returned hash:
+ *
+ *  ```
+ *  joe.to_h {|name, value| [name.upcase, value.to_s.upcase] }
+ *  # => {NAME: "JOE SMITH", ADDRESS: "123 MAPLE, ANYTOWN NC", ZIP: "12345"}
+ *  ```
  *
  *  Raises ArgumentError if the block returns an inappropriate value.
- *
  */
 
 static VALUE
