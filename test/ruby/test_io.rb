@@ -3149,6 +3149,67 @@ class TestIO < Test::Unit::TestCase
     }
   end
 
+  def test_reopen_duplex_io_to_io
+    expected = {old: "", new: "hello\n"}
+    mkcdtmpdir {
+      ruby("-e", "File.write(ARGV[0], $stdin.read)", "old.txt") do |io|
+        File.open("new.txt", "w+") {|f| io.reopen(f)}
+        io.write(expected[:new])
+        io.close
+      end
+
+      old = File.read("old.txt")
+      new = File.read("new.txt")
+      assert_equal(expected, {old:, new:})
+    }
+  end
+
+  def test_reopen_duplex_io_to_duplex_io
+    expected = {old: "", new: "hello\n"}
+    mkcdtmpdir {
+      ruby("-e", "File.write(ARGV[0], $stdin.read)", "old.txt") do |io|
+        ruby("-e", "File.write(ARGV[0], $stdin.read)", "new.txt") do |io2|
+          io.reopen(io2)
+          io2.close_write
+          io.write(expected[:new])
+          io.close
+        end
+      end
+
+      old = File.read("old.txt")
+      new = File.read("new.txt")
+      assert_equal(expected, {old:, new:})
+    }
+  end
+
+  def test_reopen_closed_duplex_io
+    mkcdtmpdir {
+      ruby("-e", "$stdin.read") do |io|
+        io.close
+        io.reopen("new.txt", "w+")
+        io.write("hello\n")
+        io.close
+      end
+
+      assert_equal("hello\n", File.read("new.txt"))
+    }
+  end
+
+  def test_reopen_io_to_duplex_io
+    mkcdtmpdir {
+      ruby("-e", "File.write(ARGV[0], $stdin.read)", "new.txt") do |io2|
+        File.open("old.txt", "w+") do |io|
+          io.reopen(io2)
+          io2.close_write
+          io.write("hello\n")
+        end
+      end
+
+      assert_equal("hello\n", File.read("new.txt"))
+      assert_equal("", File.read("old.txt"))
+    }
+  end
+
   def make_tempfile_for_encoding
     t = make_tempfile
     open(t.path, "rb+:utf-8") {|f| f.puts "\u7d05\u7389bar\n"}
