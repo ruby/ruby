@@ -199,7 +199,7 @@ module Ruby::Prism
     end
 
     def test_argument_error
-      assert_raise(ArgumentError) { Ruby::Prism.parse("# encoding: bogus\n1 + 1\n", raise_error: :plain, filepath: "enc.rb") }
+      assert_raise(SyntaxError) { Ruby::Prism.parse("# encoding: bogus\n1 + 1\n", raise_error: :plain, filepath: "enc.rb") }
     end
 
     def test_load_error
