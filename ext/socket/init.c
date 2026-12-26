@@ -75,6 +75,36 @@ rsock_raise_resolution_error_for_host(const char *reason, int error, VALUE host)
 # define do_write_retry(code) ret = code
 #endif
 
+static bool
+socket_open_p(VALUE sock)
+{
+    rb_io_t *fp = RFILE(sock)->fptr;
+    return fp && fp->fd >= 0;
+}
+
+NORETURN(static void raise_reinitializing(VALUE sock));
+
+static void
+raise_reinitializing(VALUE sock)
+{
+    rb_raise(rb_eRuntimeError, "reinitializing %"PRIsVALUE, rb_obj_class(sock));
+}
+
+void
+rsock_check_not_initialized(VALUE sock)
+{
+    if (socket_open_p(sock)) raise_reinitializing(sock);
+}
+
+void
+rsock_check_not_initialized_or_close(VALUE sock, int fd)
+{
+    if (socket_open_p(sock)) {
+        close(fd);
+        raise_reinitializing(sock);
+    }
+}
+
 VALUE
 rsock_init_sock(VALUE sock, int fd)
 {
