@@ -241,8 +241,17 @@ describe "Kernel#Complex" do
     end
 
     describe "and [non-Numeric, Numeric] argument" do
-      it "throws a TypeError" do
-        -> { Complex(:sym, 0, exception: false) }.should.raise(TypeError, "not a real")
+      ruby_version_is ""..."4.1" do
+        it "throws a TypeError" do
+          -> { Complex(:sym, 0, exception: false) }.should.raise(TypeError, "not a real")
+        end
+      end
+
+      ruby_version_is "4.1" do
+        it "swallows an error" do
+          Complex(:sym, 0, exception: false).should == nil
+          Complex(:sym, 1.0, exception: false).should == nil
+        end
       end
     end
 
