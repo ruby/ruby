@@ -6661,6 +6661,8 @@ rb_str_subpat_set(VALUE str, VALUE re, VALUE backref, VALUE val)
     rb_len_t start, end, len;
     rb_encoding *enc;
 
+    str_modifiable(str);
+
     if (rb_reg_search(re, str, 0, 0) < 0) {
         rb_raise(rb_eIndexError, "regexp not matched");
     }
@@ -11406,6 +11408,7 @@ tr_trans(VALUE str, VALUE src, VALUE repl, int sflag)
         return rb_str_delete_bang(1, &src, str);
     }
 
+    str_modifiable(str);
     singlebyte = single_byte_optimizable(str);
     cr = ENC_CODERANGE(str);
     e1 = rb_enc_check(str, src);
@@ -12519,8 +12522,11 @@ rb_str_squeeze_bang(int argc, VALUE *argv, VALUE str)
     VALUE del = 0, nodel = 0;
     unsigned char *s, *send, *t;
     int i, modify = 0;
-    int ascompat, singlebyte = single_byte_optimizable(str);
+    int ascompat, singlebyte;
     unsigned int save;
+
+    str_modifiable(str);
+    singlebyte = single_byte_optimizable(str);
 
     if (argc == 0) {
         enc = STR_ENC_GET(str);
