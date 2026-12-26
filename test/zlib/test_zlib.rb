@@ -55,6 +55,7 @@ if defined? Zlib
       # it still holds the original, compaction passes the freed original to
       # rb_gc_location.  The crash needs the original's heap page freed; where
       # it is not, the child prints "setup failed" and the test is omitted.
+      omit "compaction unavailable" unless GC.respond_to?(:compact)
       begin
         GC.compact
       rescue NotImplementedError
