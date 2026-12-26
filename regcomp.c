@@ -5871,7 +5871,7 @@ extern int
 onig_compile(regex_t* reg, const UChar* pattern, const UChar* pattern_end,
              OnigErrorInfo* einfo)
 {
-  return onig_compile_ruby(reg, pattern, pattern_end, einfo, NULL, 0, NULL);
+  return onig_compile_ruby(reg, pattern, pattern_end, einfo, NULL, 0, NULL, NULL);
 }
 #endif
 
@@ -5879,7 +5879,7 @@ onig_compile(regex_t* reg, const UChar* pattern, const UChar* pattern_end,
 extern int
 onig_compile_ruby(regex_t* reg, const UChar* pattern, const UChar* pattern_end,
               OnigErrorInfo* einfo, const char *sourcefile, int sourceline,
-              VALUE *warnings)
+              VALUE *warnings, int *has_trailing_comment)
 #else
 extern int
 onig_compile(regex_t* reg, const UChar* pattern, const UChar* pattern_end,
@@ -5892,6 +5892,10 @@ onig_compile(regex_t* reg, const UChar* pattern, const UChar* pattern_end,
   OnigDistance init_size;
   Node*  root;
   ScanEnv  scan_env = {0};
+
+#ifdef RUBY
+  if (IS_NOT_NULL(has_trailing_comment)) *has_trailing_comment = 0;
+#endif
 #ifdef USE_SUBEXP_CALL
   UnsetAddrList  uslist;
 #endif
@@ -5931,6 +5935,10 @@ onig_compile(regex_t* reg, const UChar* pattern, const UChar* pattern_end,
 #endif
 
   r = onig_parse_make_tree(&root, pattern, pattern_end, reg, &scan_env);
+#ifdef RUBY
+  if (r == 0 && IS_NOT_NULL(has_trailing_comment))
+    *has_trailing_comment = scan_env.has_trailing_comment;
+#endif
   if (r != 0) goto err;
 
 #ifdef ONIG_DEBUG_PARSE_TREE

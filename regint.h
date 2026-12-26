@@ -993,7 +993,7 @@ PRINTF_ARGS(extern void onig_snprintf_with_pattern(UChar buf[], int bufsize, Oni
 extern int  onig_bbuf_init(BBuf* buf, OnigDistance size);
 extern int  onig_compile(regex_t* reg, const UChar* pattern, const UChar* pattern_end, OnigErrorInfo* einfo);
 #ifdef RUBY
-extern int  onig_compile_ruby(regex_t* reg, const UChar* pattern, const UChar* pattern_end, OnigErrorInfo* einfo, const char *sourcefile, int sourceline, VALUE *warnings);
+extern int  onig_compile_ruby(regex_t* reg, const UChar* pattern, const UChar* pattern_end, OnigErrorInfo* einfo, const char *sourcefile, int sourceline, VALUE *warnings, int *has_trailing_comment);
 #endif
 extern void onig_transfer(regex_t* to, regex_t* from);
 extern int  onig_is_code_in_cc(OnigEncoding enc, OnigCodePoint code, CClassNode* cc);

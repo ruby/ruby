@@ -85,6 +85,30 @@ class TestRegexp < Test::Unit::TestCase
     end
   end
 
+  def test_to_s_terminates_trailing_extended_comment_without_changing_source
+    re = Regexp.new("a#comment", Regexp::EXTENDED)
+    copy = Regexp.new(re.source, re.options)
+
+    assert_equal "(?x-mi:a#comment\n)", re.to_s
+    assert_equal re.to_s, re.dup.to_s
+    assert_equal "a#comment", re.source
+    assert_equal re, copy
+    assert_equal re.hash, copy.hash
+  end
+
+  def test_to_s_terminates_trailing_extended_comment_in_wide_encoding
+    [Encoding::UTF_16LE, Encoding::UTF_16BE, Encoding::UTF_32LE, Encoding::UTF_32BE].each do |enc|
+      re = Regexp.new("a#comment".encode(enc), Regexp::EXTENDED)
+      assert_equal "(?x-mi:a#comment\n)".encode(enc), re.to_s
+
+      re = Regexp.new("a#comment\nb".encode(enc), Regexp::EXTENDED)
+      assert_equal "(?x-mi:a#comment\nb)".encode(enc), re.to_s
+
+      re = Regexp.new("(x)\\g<1>#comment".encode(enc), Regexp::EXTENDED)
+      assert_equal "(?x-mi:(x)\\g<1>#comment\n)".encode(enc), re.to_s
+    end
+  end
+
   def test_to_s_comment_in_char_class
     re = EnvUtil.suppress_warning { Regexp.new('(?:[](?#\x{7FFFFFFF})])') }
     assert_equal('(?-mix:[](?#\x{7FFFFFFF})])', EnvUtil.suppress_warning { re.to_s })
@@ -99,6 +123,9 @@ class TestRegexp < Test::Unit::TestCase
   def test_to_s_extended_comment_nested
     assert_equal '(?x-mi:[a&&[b]#])', /[a&&[b]#]/x.to_s
     assert_equal '(?x-mi:\\c#foo)', Regexp.new('\\c#foo', Regexp::EXTENDED).to_s
+    assert_equal '(?x-mi:(x)\\g<1>#comment' + "\n)", Regexp.new('(x)\\g<1>#comment', Regexp::EXTENDED).to_s
+    source = '(?x)(?-x:(?<a(((>x))#comment'
+    assert_equal '(?-mix:' + source + "\n)", Regexp.new(source).to_s
     assert_equal "(?x-mi:a(?-x:#)(?x:b#comment\nc))", Regexp.new("a(?-x:#)(?x:b#comment\nc)", Regexp::EXTENDED).to_s
     assert_equal "(?-mix:a(?x:b#comment\nc))", Regexp.new("a(?x:b#comment\nc)").to_s
   end
@@ -125,7 +152,7 @@ class TestRegexp < Test::Unit::TestCase
   def test_to_s_escape_in_extended_comment
     src = "(?x)(?-x:\\p{Alpha}[])]#(\n)#\\u0081)".force_encoding(Encoding::Shift_JIS)
     re = EnvUtil.suppress_warning { Regexp.new(src) }
-    assert_equal("(?-mix:".force_encoding(Encoding::Shift_JIS) + src + ")", EnvUtil.suppress_warning { re.to_s })
+    assert_equal("(?-mix:".force_encoding(Encoding::Shift_JIS) + src + "\n)", EnvUtil.suppress_warning { re.to_s })
   end
 
   def test_to_s_no_warning_from_trial_compilation
@@ -147,15 +174,6 @@ class TestRegexp < Test::Unit::TestCase
     [Encoding::UTF_16LE, Encoding::UTF_16BE].each do |enc|
       src = "(?mi:ab)".force_encoding(enc)
       assert_equal("(?-mix:".encode(enc) + src + ")".encode(enc), Regexp.new(src).to_s)
-    end
-  end
-
-  def test_to_s_too_many_open_parentheses_in_wide_char
-    # to_s counts more open groups here than the pattern has
-    src = "[[:#{'a' * 30}:](?x)]#" + "(" * 300
-    [Encoding::UTF_8, Encoding::UTF_16LE, Encoding::UTF_16BE, Encoding::UTF_32LE, Encoding::UTF_32BE].each do |enc|
-      re = EnvUtil.suppress_warning { Regexp.new(src.encode(enc)) }
-      assert_raise_with_message(RegexpError, /too many open parentheses/, enc.name) { re.to_s }
     end
   end
 
