@@ -420,7 +420,9 @@ box_initialize(VALUE box_value)
         rb_raise(rb_eTypeError, "already initialized %"PRIsVALUE, rb_obj_class(box_value));
     }
 
-    entry = rb_class_new_instance_pass_kw(0, NULL, rb_cBoxEntry);
+    // Don't call Ruby::Box::Entry#initialize, which can be redefined to
+    // re-enter this method; rb_box_entry_alloc initializes the entry.
+    entry = rb_obj_alloc(rb_cBoxEntry);
     box = get_box_struct_internal(entry);
 
     box->box_object = box_value;
