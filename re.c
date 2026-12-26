@@ -759,6 +759,15 @@ rb_reg_trailing_comment_start(const UChar *ptr, rb_len_t len, rb_encoding *enc, 
             if (class_depth) class_start = 0;
         }
         else if (c == '\\') {
+            const char *q = p;
+            if (!class_depth && q < end && ((c = NEXT(q)) == 'k' || c == 'g') &&
+                q < end && ((c = NEXT(q)) == '<' || c == '\'')) {
+                /* \k<name>, \g<name>: the name is not a pattern */
+                const int term = c == '<' ? '>' : c;
+                while (q < end && NEXT(q) != term);
+                p = q;
+                continue;
+            }
             while (p < end) {
                 c = NEXT(p);
                 if (c == 'c' ||
@@ -824,6 +833,12 @@ rb_reg_trailing_comment_start(const UChar *ptr, rb_len_t len, rb_encoding *enc, 
                 }
                 else if (c == '\'') {
                     while (q < end && NEXT(q) != '\'');
+                    p = q;
+                }
+                else if (c == '(') {
+                    /* (?(cond)...): cond is a group number or name, and
+                     * cannot contain ')' */
+                    while (q < end && NEXT(q) != ')');
                     p = q;
                 }
                 if (option_allowed) {

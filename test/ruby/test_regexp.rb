@@ -171,6 +171,33 @@ class TestRegexp < Test::Unit::TestCase
     end
   end
 
+  def test_to_s_group_name_in_reference
+    bug22819 = '[Bug #22819]'
+    refs = ["\\k<%s>", "\\k'%s'", "\\g<%s>", "\\g'%s'", "(?(<%s>)y|z)", "(?('%s')y|z)"]
+    ["a[", "a("].product(refs) do |name, ref|
+      src = "(?-x:(?<#{name}>x)#{ref % name}) # comment"
+      [Encoding::UTF_8, Encoding::UTF_16LE, Encoding::UTF_32BE].each do |enc|
+        re = Regexp.new(src.encode(enc), Regexp::EXTENDED)
+        assert_equal("(?x-mi:#{src}\n)".encode(enc), re.to_s, "#{bug22819} #{src} in #{enc}")
+      end
+      re = Regexp.new(src, Regexp::EXTENDED)
+      assert_match(Regexp.union(re, /zzz/x), "zzz", "#{bug22819} #{src}")
+    end
+
+    # "#c" is out of the extended group, and not a comment
+    src = "(?<a[>x)(?x:\\k<a[>)]#c"
+    re = EnvUtil.suppress_warning { Regexp.new(src) }
+    assert_equal("(?-mix:#{src})", re.to_s, bug22819)
+
+    # parentheses in the names are not open groups
+    src = "(?<a#{'(' * 200}>x)" + "\\k<a#{'(' * 200}>" * 3
+    assert_equal("(?-mix:#{src})", Regexp.new(src).to_s, bug22819)
+
+    # "\k" in a character class is not a reference
+    re = EnvUtil.suppress_warning { Regexp.new("[\\k<a]#>]", Regexp::EXTENDED) }
+    assert_equal("(?x-mi:[\\k<a]#>]\n)", re.to_s, bug22819)
+  end
+
   def test_to_s_under_gc_compact_stress
     EnvUtil.under_gc_compact_stress do
       str = "abcd\u3042"
