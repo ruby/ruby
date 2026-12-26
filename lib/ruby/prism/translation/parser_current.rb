@@ -14,6 +14,8 @@ module Ruby::Prism
       ParserCurrent = Parser40
     when /^4\.1\./
       ParserCurrent = Parser41
+    when /^4\.2\./
+      ParserCurrent = Parser42
     else
       # Keep this in sync with released Ruby.
       parser = Parser40

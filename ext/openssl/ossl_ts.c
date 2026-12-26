@@ -186,7 +186,8 @@ ossl_ts_req_get_algorithm(VALUE self)
  * Allows to set the object identifier  or the 'short name' of the
  * algorithm that was used to create the message imprint digest.
  *
- * ===Example:
+ * Example:
+ *
  *      request.algorithm = "SHA1"
  *
  *  call-seq:
@@ -317,7 +318,8 @@ ossl_ts_req_get_policy_id(VALUE self)
  * may be left +nil+, implying that the timestamp server will issue the
  * timestamp using some default policy.
  *
- * ===Example:
+ * Example:
+ *
  *      request.policy_id = "1.2.3.4.5"
  *
  * call-seq:
@@ -881,7 +883,8 @@ ossl_ts_token_info_get_version(VALUE self)
  * was created under. If status is GRANTED or GRANTED_WITH_MODS, this is never
  * +nil+.
  *
- * ===Example:
+ * Example:
+ *
  *      id = token_info.policy_id
  *      puts id                 -> "1.2.3.4.5"
  *
@@ -903,7 +906,8 @@ ossl_ts_token_info_get_policy_id(VALUE self)
  * this is the same value that was already given in the Request. If status is
  * GRANTED or GRANTED_WITH_MODS, this is never +nil+.
  *
- * ===Example:
+ * Example:
+ *
  *      algo = token_info.algorithm
  *      puts algo                -> "SHA1"
  *
@@ -930,7 +934,8 @@ ossl_ts_token_info_get_algorithm(VALUE self)
  * this is the same value that was already given in the Request.
  * If status is GRANTED or GRANTED_WITH_MODS, this is never +nil+.
  *
- * ===Example:
+ * Example:
+ *
  *      mi = token_info.msg_imprint
  *      puts mi                -> "DEADBEEF"
  *
@@ -1266,7 +1271,7 @@ Init_ossl_ts(void)
      * Please note that Response is read-only and immutable. To create a
      * Response, an instance of Factory as well as a valid Request are needed.
      *
-     * ===Create a Response:
+     * == Create a Response:
      *      #Assumes ts.p12 is a PKCS#12-compatible file with a private key
      *      #and a certificate that has an extended key usage of 'timeStamping'
      *      p12 = OpenSSL::PKCS12.new(File.binread('ts.p12'), 'pwd')
@@ -1282,7 +1287,7 @@ Init_ossl_ts(void)
      *      fac.serial_number = 1
      *      timestamp = fac.create_timestamp(p12.key, p12.certificate, req)
      *
-     * ===Verify a timestamp response:
+     * == Verify a timestamp response:
      *      #Assume we have a timestamp token in a file called ts.der
      *      ts = OpenSSL::Timestamp::Response.new(File.binread('ts.der'))
      *      #Assume we have the Request for this token in a file called req.der
@@ -1418,7 +1423,7 @@ Init_ossl_ts(void)
      * external parameters to Response#verify anymore, thus minimizing external
      * resources needed for verification.
      *
-     * ===Example: Inclusion of (untrusted) intermediate certificates
+     * == Example: Inclusion of (untrusted) intermediate certificates
      *
      * Assume we received a timestamp request that has set Request#policy_id to
      * +nil+ and Request#cert_requested? to true. The raw request bytes are

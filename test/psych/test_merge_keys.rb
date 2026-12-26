@@ -202,5 +202,50 @@ bar:
 
       assert_equal hash, Psych.unsafe_load(yaml)[4]
     end
+
+    def test_merge_limit
+      big = (0...1000).map { |i| "k#{i}: #{i}" }.join(", ")
+      [
+        "big: &big {#{big}}\nlist:\n" + "- {<<: *big}\n" * 2000,
+        "big: &big {#{big}}\nlist:\n" + "- {<<: [*big]}\n" * 2000,
+        "big: &big {#{big}}\nmap: {" + "<<: *big, " * 2000 + "}\n",
+      ].each do |yaml|
+        assert_raise(Psych::MergeLimitExceeded) { Psych.safe_load(yaml, aliases: true) }
+      end
+      assert_raise(Psych::MergeLimitExceeded) { Psych.unsafe_load("big: &big {#{big}}\nlist:\n" + "- {<<: *big}\n" * 2000) }
+    end
+
+    class MiscountedHash < Hash
+      def size
+        0
+      end
+    end
+
+    class HashLike
+      def to_hash
+        @hash
+      end
+    end
+
+    def test_merge_limit_counts_hash_subclasses_and_to_hash
+      big = (0...1000).map { |i| "k#{i}: #{i}" }.join(", ")
+      list = "list:\n" + "- {<<: *big}\n" * 2000
+      [
+        "big: &big !ruby/hash:#{MiscountedHash} {#{big}}\n#{list}",
+        "big: &big !ruby/object:#{HashLike}\n  hash: {#{big}}\n#{list}",
+      ].each do |yaml|
+        assert_raise(Psych::MergeLimitExceeded) do
+          Psych.safe_load(yaml, aliases: true, permitted_classes: [MiscountedHash, HashLike])
+        end
+      end
+    end
+
+    def test_merge_many_small_maps
+      small = (0...10).map { |i| "k#{i}: #{i}" }.join(", ")
+      yaml = "small: &small {#{small}}\nlist:\n" + "- {<<: *small, x: 1}\n" * 5000
+      list = Psych.safe_load(yaml, aliases: true)["list"]
+      assert_equal 5000, list.size
+      assert_equal 11, list.last.size
+    end
   end
 end

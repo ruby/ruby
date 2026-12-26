@@ -10,13 +10,13 @@ minitest            6.1.0  https://github.com/minitest/minitest
 power_assert        3.1.1   https://github.com/ruby/power_assert
 rake                13.4.2  https://github.com/ruby/rake
 test-unit           3.8.0   https://github.com/test-unit/test-unit
-rexml               3.5.2   https://github.com/ruby/rexml
+rexml               3.5.3   https://github.com/ruby/rexml
 rss                 0.3.4   https://github.com/ruby/rss
 net-imap            0.7.0   https://github.com/ruby/net-imap
 net-smtp            0.5.2   https://github.com/ruby/net-smtp
 matrix              0.4.3   https://github.com/ruby/matrix
 prime               0.1.4   https://github.com/ruby/prime
-rbs                 4.4.0   https://github.com/ruby/rbs
+rbs                 4.4.0   https://github.com/ruby/rbs 848e15e773bf2515257a55eed6236c47f5873c21
 typeprof            0.33.3  https://github.com/ruby/typeprof
 debug               1.13.3  https://github.com/ruby/debug
 racc                1.8.1   https://github.com/ruby/racc
@@ -38,7 +38,7 @@ pstore              0.3.0   https://github.com/ruby/pstore
 benchmark           0.5.0   https://github.com/ruby/benchmark
 logger              1.7.0   https://github.com/ruby/logger
 rdoc                8.2.0   https://github.com/ruby/rdoc
-prism               2.3.0   https://github.com/ruby/prism 7ff20e7095fc78a5aaec89b007885295c77c1f7e
+prism               2.3.0   https://github.com/ruby/prism 1901944ff3d872882b1cff6ae87e682d841cbe72
 win32ole            1.9.3   https://github.com/ruby/win32ole
 irb                 1.19.0  https://github.com/ruby/irb
 reline              0.8.0   https://github.com/ruby/reline

@@ -137,6 +137,8 @@ class TestDateMarshal < Test::Unit::TestCase
   def test_marshal_load_yaml_marshalable
     require "yaml"
     doc = "--- !ruby/marshalable:Date\n0: 0\n0: !ruby/marshalable:Date {1.5: 0, 0: 0, 0: 0.0}\n0: 0.0\n"
-    assert_raise(TypeError) { YAML.safe_load(doc, permitted_classes: [Date]) }
+    # Psych before 3.3.2 has no unsafe_load, and its load is unrestricted
+    load = YAML.respond_to?(:unsafe_load) ? :unsafe_load : :load
+    assert_raise(TypeError) { YAML.public_send(load, doc) }
   end
 end

@@ -25,6 +25,8 @@ static inline rb_method_entry_t *lookup_method_table(VALUE klass, ID id);
 #define ruby_running (GET_VM()->running)
 /* int ruby_running = 0; */
 
+static void rb_vm_ccs_invalidate_and_free(struct rb_class_cc_entries *ccs);
+
 static enum rb_id_table_iterator_result
 mark_cc_entry_i(VALUE ccs_ptr, void *data)
 {
@@ -33,14 +35,25 @@ mark_cc_entry_i(VALUE ccs_ptr, void *data)
     VM_ASSERT(vm_ccs_p(ccs));
 
     if (METHOD_ENTRY_INVALIDATED(ccs->cme)) {
-        /* Never prune from a GC, only mark.  A cc table walk (dup and friends) can trigger a
-         * GC from an allocation midway, so an xfree+DELETE while marking would derail the
-         * walking iterator into freed ccs.  The mutator cleans up, under the VM lock. */
-        rb_gc_mark_movable((VALUE)ccs->cme);
-        for (int i = 0; i < ccs->len; i++) {
-            rb_gc_mark_movable((VALUE)ccs->entries[i].cc);
+        if (rb_multi_ractor_p()) {
+            /* With multiple Ractors, never prune from a GC, only mark. A cc table walk (dup and
+            * friends) can trigger a GC from an allocation midway, so an xfree+DELETE while marking
+            * would derail the walking iterator into freed ccs. The mutator cleans up, under the
+            * VM lock. */
+            rb_gc_mark_movable((VALUE)ccs->cme);
+            for (int i = 0; i < ccs->len; i++) {
+                rb_gc_mark_movable((VALUE)ccs->entries[i].cc);
+            }
+            return ID_TABLE_CONTINUE;
         }
-        return ID_TABLE_CONTINUE;
+        else {
+            /* Entries are only removed when the same method is looked up again, which may
+             * never happen, so prune them here to not keep removed methods alive. This is
+             * safe because no other Ractor can be using the table, and no cc table walk
+             * allocates (rb_vm_cc_table_dup is only used with multiple Ractors). */
+            rb_vm_ccs_invalidate_and_free(ccs);
+            return ID_TABLE_DELETE;
+        }
     }
     else {
         rb_gc_mark_movable((VALUE)ccs->cme);

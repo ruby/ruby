@@ -324,6 +324,7 @@ module OpenSSL
       # See RFC 6125, section 6.4.1
       # Matching is case-insensitive.
       san_parts = san.downcase.split(".", -1)
+      return false if san_parts.empty? || san_parts.any?(&:empty?)
 
       # Matching is case-insensitive.
       host_parts = hostname.downcase.delete_suffix(".").split(".", -1)

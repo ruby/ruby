@@ -90,5 +90,23 @@ module Psych
     ensure
       TestData.send :remove_const, :D
     end
+
+    class NotAData
+    end
+
+    def test_data_tag_rejects_non_data_class
+      assert_raise(ArgumentError) do
+        Psych.unsafe_load "--- !ruby/data:#{NotAData}\nfoo: bar\n"
+      end
+      assert_raise(ArgumentError) do
+        Psych.unsafe_load "--- !ruby/data-with-ivars:#{NotAData}\nivars: {\"@foo\": bar}\n"
+      end
+    end
+
+    def test_data_tag_with_empty_class_name
+      data = Psych.unsafe_load "--- !ruby/data:\nfoo: bar\n"
+      assert_kind_of Data, data
+      assert_equal "bar", data.foo
+    end
   end
 end

@@ -360,7 +360,8 @@ Init_ossl_dh(void)
      * discrete logarithms in finite fields, the same basis that DSA is built
      * on.
      *
-     * === Accessor methods for the Diffie-Hellman parameters
+     * == Accessor methods for the Diffie-Hellman parameters
+     *
      * DH#p::
      *   The prime (an OpenSSL::BN) of the Diffie-Hellman parameters.
      * DH#g::
@@ -371,7 +372,8 @@ Init_ossl_dh(void)
      * DH#priv_key::
      *   The per-session private key, an OpenSSL::BN.
      *
-     * === Example of a key exchange
+     * == Example of a key exchange
+     *
      *   # you may send the parameters (der) and own public key (pub1) publicly
      *   # to the participating party
      *   dh1 = OpenSSL::PKey::DH.new(2048)

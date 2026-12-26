@@ -3,6 +3,7 @@
 
 #include "prism/compiler/inline.h"
 #include "prism/excludes.h"
+#include "prism/internal/memequal.h"
 #include "prism/internal/options.h"
 #include "prism/stringy.h"
 
@@ -89,6 +90,12 @@ static PRISM_INLINE pm_string_t
 pm_encoding_string(const pm_encoding_t *encoding) {
     pm_string_t name = { (const uint8_t *) encoding->name, encoding->name_length };
     return name;
+}
+
+/* Compare an encoding's canonical name with the given bytes. */
+static PRISM_INLINE bool
+pm_encoding_name_equal(const pm_encoding_t *encoding, pm_string_t name) {
+    return encoding->name_length == name.length && pm_memequal(encoding->name, name.source, name.length);
 }
 
 /* Join the encodings of two strings' non-ASCII bytes. NULL means all ASCII. */
