@@ -1235,9 +1235,16 @@ vm_caller_setup_fwd_args(const rb_execution_context_t *ec, rb_control_frame_t *r
 
     vm_adjust_stack_forwarding(ec, GET_CFP(), caller_argc, splat);
 
+    // The splatted array and hash stay in our frame and `...` may be forwarded
+    // again, so the callee must not modify them even if our caller allocated them.
+    // Without the MUT flags, a callee that keeps the array or the hash (`*rest`,
+    // `**opts`, or the hash as a positional argument, C methods included) copies
+    // it first.  That is one extra allocation, and only when our caller built
+    // the array or hash for this call, as in `foo(*a, 1)` or `foo(**h, k: 1)`.
     *adjusted_ci = VM_CI_ON_STACK(
             site_mid,
-            ((caller_flag & ~(VM_CALL_ARGS_SIMPLE | VM_CALL_FCALL | VM_CALL_SUPER | VM_CALL_TAILCALL)) |
+            ((caller_flag & ~(VM_CALL_ARGS_SIMPLE | VM_CALL_FCALL | VM_CALL_SUPER | VM_CALL_TAILCALL |
+                              VM_CALL_ARGS_SPLAT_MUT | VM_CALL_KW_SPLAT_MUT)) |
                 (site_flag & (VM_CALL_FCALL | VM_CALL_FORWARDING | VM_CALL_SUPER))),
             site_argc + caller_argc,
             kw
