@@ -237,7 +237,7 @@ module Timeout
   # Timeout</tt> into your classes so they have a #timeout method, as well as
   # a module method, so you can call it directly as Timeout.timeout().
   #
-  # ==== Ensuring the exception does not fire inside ensure blocks
+  # <b>Ensuring the exception does not fire inside ensure blocks</b>
   #
   # When using Timeout.timeout, it can be desirable to ensure the timeout exception does not fire inside an +ensure+ block.
   # The simplest and best way to do so is to put the Timeout.timeout call inside the body of the +begin+/+ensure+/+end+:
