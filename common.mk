@@ -1058,7 +1058,7 @@ $(ENC_MK): $(srcdir)/enc/make_encmake.rb $(srcdir)/enc/Makefile.in $(srcdir)/enc
 
 PHONY:
 
-parse.c: {$(VPATH)}parse.y {$(VPATH)}id.h
+parse.c: {$(VPATH)}parse.y {$(VPATH)}id.h $(tooldir)/id2token.rb $(tooldir)/lrama/lib/lrama/version.rb
 parse.h: {$(VPATH)}parse.c
 
 {$(srcdir)}.y.c:
