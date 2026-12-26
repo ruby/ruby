@@ -243,22 +243,6 @@ class TestSocket_BasicSocket < Test::Unit::TestCase
     end
   end
 
-  def test_recv_chilled_buffer_encoding_changed_by_warning
-    buf = eval('""')
-    EnvUtil.with_chilled_string_warning(proc {buf.force_encoding(Encoding::UTF_32BE)}) do
-      r = UDPSocket.new
-      r.bind("127.0.0.1", 0)
-      s = UDPSocket.new
-      s.send("D" * 4096, 0, "127.0.0.1", r.addr[1])
-      r.recv(4096, 0, buf)
-      assert_equal(Encoding::UTF_32BE, buf.encoding)
-      assert_equal(4096, buf.bytesize)
-    ensure
-      r&.close
-      s&.close
-    end
-  end
-
   def test_recv_gc_compact
     omit "UNIXSocket is not supported" unless defined?(UNIXSocket)
     omit "fork is not supported" unless Process.respond_to?(:fork)

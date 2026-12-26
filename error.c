@@ -40,10 +40,13 @@
 #include "internal/symbol.h"
 #include "internal/thread.h"
 #include "internal/variable.h"
+#include "ruby/debug.h"
 #include "ruby/encoding.h"
+#include "ruby/ractor.h"
 #include "ruby/st.h"
 #include "ruby/util.h"
 #include "internal/vm.h"
+#include "ractor_core.h"
 #include "ruby_assert.h"
 #include "vm_core.h"
 #include "yjit.h"
@@ -3780,9 +3783,38 @@ exception_loader(VALUE exc, VALUE obj)
     return exc;
 }
 
+static rb_ractor_local_key_t pending_unchilled_warnings;
+static rb_postponed_job_handle_t unchilled_warning_job;
+
+static VALUE
+warn_unchilled_literal_deferred(VALUE mesg)
+{
+    rb_warning_category_t category = RB_WARN_CATEGORY_DEPRECATED;
+    return rb_warn_category(mesg, rb_warning_category_to_name(category));
+}
+
+static void
+flush_unchilled_literal_warnings(void *unused)
+{
+    VALUE pending = rb_ractor_local_storage_value(pending_unchilled_warnings);
+    if (NIL_P(pending)) return;
+
+    while (RARRAY_LEN(pending) > 0) {
+        int state;
+        rb_protect(warn_unchilled_literal_deferred, rb_ary_shift(pending), &state);
+        if (state) rb_set_errinfo(Qnil);
+    }
+}
+
 void
 Init_Exception(void)
 {
+    pending_unchilled_warnings = rb_ractor_local_storage_value_newkey();
+    unchilled_warning_job = rb_postponed_job_preregister(0, flush_unchilled_literal_warnings, NULL);
+    if (unchilled_warning_job == POSTPONED_JOB_HANDLE_INVALID) {
+        rb_bug("Init_Exception: failed to register a postponed job");
+    }
+
     rb_eException   = rb_define_class("Exception", rb_cObject);
     rb_define_alloc_func(rb_eException, exception_alloc);
     rb_marshal_define_compat(rb_eException, rb_eException, exception_dumper, exception_loader);
@@ -4362,7 +4394,15 @@ rb_warn_unchilled_literal(VALUE obj)
             if (line) rb_str_catf(mesg, ":%d", line);
             rb_str_cat2(mesg, ": info: the string was created here\n");
         }
-        rb_warn_category(mesg, rb_warning_category_to_name(category));
+        /* Deferred so that Warning.warn does not run in the middle of a C
+         * function that is about to modify the string. */
+        VALUE pending = rb_ractor_local_storage_value(pending_unchilled_warnings);
+        if (NIL_P(pending)) {
+            pending = rb_ary_hidden_new(1);
+            rb_ractor_local_storage_value_set(pending_unchilled_warnings, pending);
+        }
+        rb_ary_push(pending, mesg);
+        rb_postponed_job_trigger_for_ractor(unchilled_warning_job, rb_ractor_self(GET_RACTOR()));
     }
 }
 

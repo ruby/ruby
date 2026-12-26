@@ -14,6 +14,7 @@ class TestWarning < Test::Unit::TestCase
         end
         assert_equal(0, $warnings.length)
         "" << 12
+        Thread.pass
         assert_equal(1, $warnings.length)
       end;
 
