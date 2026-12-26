@@ -1479,32 +1479,50 @@ rb_struct_aref(VALUE s, VALUE idx)
 }
 
 /*
+ *  :markup: markdown
+ *
  *  call-seq:
- *    struct[name] = value -> value
- *    struct[n] = value -> value
+ *    self[name] = value -> value
+ *    self[n] = value -> value
  *
- *  Assigns a value to a member.
+ *  Assigns a value to a member of `self`; returns the value.
  *
- *  With symbol or string argument +name+ given, assigns the given +value+
- *  to the named member; returns +value+:
+ *  With symbol or string argument `name` given, assigns the given `value`
+ *  to the named member:
  *
- *    Customer = Struct.new(:name, :address, :zip)
- *    joe = Customer.new("Joe Smith", "123 Maple, Anytown NC", 12345)
- *    joe[:zip] = 54321 # => 54321
- *    joe # => #<struct Customer name="Joe Smith", address="123 Maple, Anytown NC", zip=54321>
+ *  ```
+ *  Rectangle = Struct.new(:x, :y, :width, :height)
+ *  rect = Rectangle.new(2, 4, 10, 20)
+ *  # => #<struct Rectangle x=2, y=4, width=10, height=20>
+ *  rect['x'] = 3 # => 3
+ *  rect[:y] = 5  # => 5
+ *  rect
+ *  # => #<struct Rectangle x=3, y=5, width=10, height=20>
+ *  rect[:z] = 0  # Raises NameError: no member 'z' in struct.
+ *  ```
  *
- *  Raises NameError if +name+ is not the name of a member.
+ *  With non-negative integer argument `n` given,
+ *  assigns the given `value`
+ *  to the `n`-th member of `self`:
  *
- *  With integer argument +n+ given, assigns the given +value+
- *  to the +n+-th member if +n+ is in range;
- *  see Array@Array+Indexes:
+ *  ```
+ *  rect[0] = 4   # => 4
+ *  rect[3] = 50  # => 50
+ *  rect
+ *  # => #<struct Rectangle x=4, y=5, width=10, height=50>
+ *  rect[4] = 1   # Raises IndexError: offset 4 too large for struct(size:4).
+ *  ```
  *
- *    joe = Customer.new("Joe Smith", "123 Maple, Anytown NC", 12345)
- *    joe[2] = 54321           # => 54321
- *    joe[-3] = 'Joseph Smith' # => "Joseph Smith"
- *    joe # => #<struct Customer name="Joseph Smith", address="123 Maple, Anytown NC", zip=54321>
+ *  With negative integer argument `n` given,
+ *  counts backward from the last member in `self`:
  *
- *  Raises IndexError if +n+ is out of range.
+ *  ```
+ *  rect[-1] = 40 # => 40
+ *  rect[-4] = 7  # => 7
+ *  rect
+ *  # => #<struct Rectangle x=7, y=5, width=10, height=40>
+ *  rect[-5] = 1  # Raises IndexError: offset -5 too small for struct(size:4).
+ *  ```
  *
  */
 
