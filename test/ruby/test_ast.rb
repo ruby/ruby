@@ -1371,6 +1371,28 @@ dummy
     EXP
   end
 
+  def test_error_tolerant_distinguishes_end_by_indentation
+    # Grow the parser stack both before and after saving the position of def.
+    depth = 300
+    node = RubyVM::AbstractSyntaxTree.parse(<<~RUBY, error_tolerant: true, keep_tokens: true)
+      module M
+        #{"(" * depth}
+        def foo
+          #{"(" * depth}0#{")" * depth}
+          obj.
+            end
+          obj.
+        end
+        #{")" * depth}
+      end
+    RUBY
+
+    tokens = node.all_tokens
+    assert_not_nil(tokens)
+    assert_equal([:tIDENTIFIER, :keyword_end, :keyword_end],
+                 tokens.filter_map { _2 if _3 == "end" })
+  end
+
   def test_error_tolerant_expr_value_can_be_error
     assert_error_tolerant(<<~STR, <<~EXP)
       def m
