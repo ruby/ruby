@@ -2811,6 +2811,7 @@ rb_vm_init_redefined_flag(void)
     OP(Cmp, CMP), (C(Integer), C(Float), C(String));
     OP(Default, DEFAULT), (C(Hash));
     OP(IncludeP, INCLUDE_P), (C(Array));
+    OP(To_proc, TO_PROC), (C(Symbol));
 #undef C
 #undef OP
 }

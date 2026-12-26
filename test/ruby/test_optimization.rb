@@ -1183,6 +1183,72 @@ class TestRubyOptimization < Test::Unit::TestCase
   def bptest_dot_yield(&b) = b.yield(1, 2)
   def bptest_eqq(&b) = b === 2
 
+  def test_symbol_to_proc
+    assert_equal ["1"], [1].map(&:to_s)
+    assert_performance_warning('Symbol', 'to_proc')
+  end
+
+  def test_symbol_to_proc_redefined
+    {
+      "def" => "class Symbol; def to_proc = proc { :redefined }; end",
+      "prepend" => "Symbol.prepend(Module.new { def to_proc = proc { :redefined } })",
+      "prepend then def" => "m = Module.new; Symbol.prepend(m); m.define_method(:to_proc) { proc { :redefined } }",
+      "alias" => "class Symbol; def other = proc { :redefined }; alias to_proc other; end",
+      "refine then def" => "Module.new { refine(Symbol) { def to_proc = super } }; class Symbol; def to_proc = proc { :redefined }; end",
+      "refine then prepend" => "Module.new { refine(Symbol) { def to_proc = super } }; Symbol.prepend(Module.new { def to_proc = proc { :redefined } })",
+      "prepend, refine, then def" => "Symbol.prepend(Module.new); Module.new { refine(Symbol) { def to_proc = super } }; class Symbol; def to_proc = proc { :redefined }; end",
+      "private then def" => "Symbol.send(:private, :to_proc); class Symbol; def to_proc = proc { :redefined }; end",
+    }.each do |name, redefine|
+      assert_separately([], "#{<<~"begin;"}\n#{<<~'end;'}")
+        $VERBOSE = nil
+        redefine, name = #{redefine.dump}, #{name.dump}
+        begin;
+          def pass = [1].map(&:to_s)
+          assert_equal ["1"], pass
+          eval(redefine, TOPLEVEL_BINDING)
+          assert_equal [:redefined], pass, name
+        end;
+    end
+  end
+
+  def test_symbol_to_proc_removed
+    %w[undef_method remove_method].each do |remove|
+      assert_separately([], "#{<<~"begin;"}\n#{<<~'end;'}")
+        remove = :#{remove}
+        begin;
+          def pass = [1].map(&:to_s)
+          assert_equal ["1"], pass
+          Symbol.send(remove, :to_proc)
+          assert_raise(TypeError, remove.to_s) { pass }
+        end;
+    end
+  end
+
+  # These set the redefinition flag but leave the builtin Symbol#to_proc in
+  # place, so refinements at the call site must still apply to the symbol.
+  def test_symbol_to_proc_flagged_but_builtin
+    refine = "Module.new { refine(Symbol) { def to_proc = proc { :redefined } } }"
+    {
+      "refine" => refine,
+      "refine then prepend" => "#{refine}; Symbol.prepend(Module.new)",
+      "prepend then refine" => "Symbol.prepend(Module.new); #{refine}",
+      "private" => "Symbol.send(:private, :to_proc)",
+      "refine then private" => "#{refine}; Symbol.send(:private, :to_proc)",
+    }.each do |name, change|
+      assert_separately([], "#{<<~"begin;"}\n#{<<~'end;'}")
+        change, name = #{change.dump}, #{name.dump}
+        begin;
+          # Defined before `using`, so only the block can carry the refinement.
+          def yield_one = yield(1)
+          using Module.new { refine(Integer) { def refined_only = :refined } }
+          def pass = yield_one(&:refined_only)
+          assert_equal :refined, pass
+          eval(change, TOPLEVEL_BINDING)
+          assert_equal :refined, pass, name
+        end;
+    end
+  end
+
   def test_block_param_proxy_aref_yield_and_eqq
     %i[bptest_call bptest_aref bptest_dot_yield bptest_eqq].each do |name|
       assert_include(RubyVM::InstructionSequence.of(method(name)).disasm,

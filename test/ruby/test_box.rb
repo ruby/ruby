@@ -1742,6 +1742,22 @@ class TestBox < Test::Unit::TestCase
     end;
   end
 
+  def test_symbol_to_proc_redefined_in_another_box
+    assert_separately([ENV_ENABLE_BOX], __FILE__, __LINE__, "#{<<~"begin;"}\n#{<<~'end;'}", ignore_stderr: true)
+    begin;
+      # Defined before `using`, so only the block can carry the refinement.
+      def yield_one = yield(1)
+      using Module.new { refine(Integer) { def to_s = "refined" } }
+      def pass = yield_one(&:to_s)
+      assert_equal "refined", pass
+
+      box = Ruby::Box.new
+      box.eval("class Symbol; def to_proc = proc { :boxed }; end")
+      assert_equal [:boxed], box.eval("[1].map(&:to_s)")
+      assert_equal "refined", pass
+    end;
+  end
+
   def test_builtin_module_copied_into_box_survives_gc_stress
     # Not assert_separately, since loading test/unit copies Kernel into the main box first.
     assert_in_out_err([ENV_ENABLE_BOX, "--disable-gems"], "#{<<-"begin;"}\n#{<<-'end;'}") do |output, error|
