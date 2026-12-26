@@ -1072,10 +1072,6 @@ struct_enum_size(VALUE s, VALUE args, VALUE eobj)
  *    each {|value| ... } -> self
  *    each -> enumerator
  *
- *  This method is suitable when only the members' values themselves matter
- *  (and not their order or names);
- *  when the order or names do matter, method #each_pair is the better choice.
- *
  *  With a block given, calls the block with the value of each member;
  *  returns `self`.
  *
