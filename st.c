@@ -2493,7 +2493,8 @@ void
 rb_st_compact_table(st_table *tab)
 {
     st_index_t num = tab->num_entries;
-    if (REBUILD_THRESHOLD * num <= get_allocated_entries(tab)) {
+    if (tab->entry_power > MINIMAL_POWER2
+        && REBUILD_THRESHOLD * num <= get_allocated_entries(tab)) {
         /* Compaction: */
         st_table new_tab;
         st_init_existing_table_with_size(&new_tab, tab->type, 2 * num);
