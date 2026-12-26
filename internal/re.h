@@ -79,7 +79,6 @@ bool rb_reg_start_with_p(VALUE re, VALUE str);
 VALUE rb_reg_hash(VALUE re);
 VALUE rb_reg_equal(VALUE re1, VALUE re2);
 VALUE rb_backref_set_string(VALUE string, rb_len_t pos, rb_len_t len);
-void rb_match_unbusy(VALUE);
 int rb_match_count(VALUE match);
 VALUE rb_reg_new_from_values(rb_len_t cnt, const VALUE *elements, int opt);
 VALUE rb_reg_last_defined(VALUE match);

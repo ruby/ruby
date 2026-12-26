@@ -67,11 +67,6 @@ int rb_memcicmp(const void *s1,const void *s2, rb_len_t n);
  *
  * @param[out]  md  Target instance of ::rb_cMatch.
  * @post        The object is "busy".
- *
- * @internal
- *
- * There is rb_match_unbusy internally, but extension libraries are left unable
- * to do so.
  */
 void rb_match_busy(VALUE md);
 
