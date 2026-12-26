@@ -1033,9 +1033,13 @@ init_fast_fallback_inetsock_internal(VALUE v)
                     if (!rb_fd_isset(fd, &arg->writefds) &&
                         !rb_fd_isset(fd, &arg->exceptfds)) continue;
 
-                    int err;
+                    int err = 0;
                     socklen_t len = sizeof(err);
 
+#ifdef _WIN32
+                    /* see wait_connectable */
+                    if (rb_fd_isset(fd, &arg->exceptfds))
+#endif
                     status = getsockopt(fd, SOL_SOCKET, SO_ERROR, (void *)&err, &len);
 
                     if (status < 0) {

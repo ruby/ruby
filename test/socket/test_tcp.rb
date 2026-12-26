@@ -164,6 +164,20 @@ class TestSocket_TCPSocket < Test::Unit::TestCase
     assert_operator elapsed, :>=, 0.4 if IO::TimeoutError === error
   end
 
+  def test_initialize_connect_timeout_does_not_delay_connection
+    # Winsock takes a timer tick (about 15ms) to answer SO_ERROR right after a
+    # non-blocking connect(2).  Take the fastest, as a busy machine only adds.
+    TCPServer.open("127.0.0.1", 0) do |svr|
+      port = svr.addr[1]
+      elapsed = Array.new(10) do
+        started_at = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+        TCPSocket.new("127.0.0.1", port, connect_timeout: 10).close
+        Process.clock_gettime(Process::CLOCK_MONOTONIC) - started_at
+      end
+      assert_operator elapsed.min, :<, 0.005
+    end
+  end
+
   def test_initialize_connection_refused
     server = TCPServer.new("127.0.0.1", 0)
     port = server.connect_address.ip_port
