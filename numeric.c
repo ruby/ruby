@@ -1288,7 +1288,8 @@ flodivmod(double x, double y, double *divp, double *modp)
     }
     if (y*mod < 0) {
         mod += y;
-        div -= 1.0;
+        /* x / y is -0.0 for an infinite y, and its floor is 0 as in #div. */
+        if (!isinf(y)) div -= 1.0;
     }
     if (modp) *modp = mod;
     if (divp) *divp = div;
