@@ -188,6 +188,7 @@ COMMONOBJS    = \
 		range.$(OBJEXT) \
 		rational.$(OBJEXT) \
 		re.$(OBJEXT) \
+		re_engine.$(OBJEXT) \
 		regcomp.$(OBJEXT) \
 		regenc.$(OBJEXT) \
 		regerror.$(OBJEXT) \
@@ -306,6 +307,13 @@ ZJIT_RUSTC_ARGS = --crate-name=zjit \
 	--edition=2024 \
 	'--out-dir=$(CARGO_TARGET_DIR)/release/' \
 	'$(top_srcdir)/zjit/src/lib.rs'
+
+ONIGAWARA_RUSTC_ARGS = --crate-name=onigawara \
+	$(JIT_RUST_FLAGS) \
+	$(RUSTC_FLAGS) -C overflow-checks=off \
+	--edition=2024 \
+	'--out-dir=$(CARGO_TARGET_DIR)/release/' \
+	'$(top_srcdir)/onigawara/src/lib.rs'
 
 all: $(SHOWFLAGS) main
 
@@ -1916,6 +1924,13 @@ $(UNICODE_HDR_DIR)/$(ALWAYS_UPDATE_UNICODE:yes=name2ctype.h): \
 		$(UNICODE_PROPERTY_FILES) \
 		$(UNICODE_UCD_EMOJI_FILES) \
 		$(UNICODE_EMOJI_FILES)
+
+.PHONY: onigawara-unicode
+onigawara-unicode: $(UNICODE_FILES) $(UNICODE_PROPERTY_FILES) \
+		$(UNICODE_AUXILIARY_FILES) $(UNICODE_UCD_EMOJI_FILES) $(UNICODE_EMOJI_FILES)
+	$(BASERUBY) $(tooldir)/enc-unicode.rb --rust \
+		$(UNICODE_SRC_DATA_DIR) $(UNICODE_SRC_EMOJI_DATA_DIR) > $(srcdir)/onigawara/src/tables.rs.new
+	$(MV) $(srcdir)/onigawara/src/tables.rs.new $(srcdir)/onigawara/src/tables.rs
 
 $(UNICODE_HDR_DIR)/name2ctype.h:
 	$(MAKEDIRS) $(@D)

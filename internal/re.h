@@ -65,7 +65,21 @@ RMATCH_NREGS(VALUE match)
 VALUE rb_reg_s_alloc(VALUE klass);
 VALUE rb_reg_compile(VALUE str, int options, const char *sourcefile, int sourceline);
 VALUE rb_reg_check_preprocess(VALUE);
-rb_len_t rb_reg_search0(VALUE, VALUE, rb_len_t, int, int, VALUE *);
+#if USE_ONIGAWARA
+struct rb_reg_batch {
+    OnigPosition beg[16], end[16];
+};
+VALUE rb_reg_batch_match(VALUE re, VALUE subject, OnigPosition beg, OnigPosition end);
+int rb_reg_search_batch(VALUE re, VALUE str, rb_len_t start, struct rb_reg_batch *batch);
+#endif
+struct rb_reg_search_cache {
+    VALUE subject;
+    VALUE bits;
+    const void *reg;
+    size_t size;
+};
+rb_len_t rb_reg_search0(VALUE, VALUE, rb_len_t, int, int, VALUE *, struct rb_reg_search_cache *);
+VALUE rb_reg_match_data(VALUE re, VALUE str);
 VALUE rb_reg_match_p(VALUE re, VALUE str, rb_len_t pos);
 VALUE rb_reg_regsub_match(VALUE str, VALUE src, VALUE match);
 VALUE rb_reg_init_copy(VALUE copy, VALUE re);
@@ -88,5 +102,23 @@ VALUE rb_reg_last_defined(VALUE match);
     (ONIG_OPTION_IGNORECASE|ONIG_OPTION_MULTILINE|ONIG_OPTION_EXTEND)
 #define ARG_ENCODING_FIXED    16
 #define ARG_ENCODING_NONE     32
+
+#ifndef USE_ONIGAWARA
+# define USE_ONIGAWARA 0
+#endif
+
+/* The engine that compiles new Regexp objects (re_engine.c). */
+typedef enum {
+    RB_REGEXP_ENGINE_ONIGMO,
+    RB_REGEXP_ENGINE_ONIGAWARA,
+} rb_regexp_engine_t;
+
+RUBY_SYMBOL_EXPORT_BEGIN
+/* exported for ext/-test-/regexp */
+rb_regexp_engine_t rb_reg_default_engine(void);
+bool rb_reg_default_engine_set(rb_regexp_engine_t engine);
+RUBY_SYMBOL_EXPORT_END
+
+#define rb_reg_onigawara_engine_p() (rb_reg_default_engine() == RB_REGEXP_ENGINE_ONIGAWARA)
 
 #endif /* INTERNAL_RE_H */
