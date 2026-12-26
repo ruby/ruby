@@ -3939,6 +3939,35 @@ class TestString < Test::Unit::TestCase
     end
   end
 
+  def test_squeeze_modify_receiver
+    other = "\u0820\u0821"
+    [[], ["^Y"]].each do |rest|
+      str = S("aa")
+      sel = Object.new
+      sel.define_singleton_method(:to_str) do
+        str.replace(other)
+        "^Z"
+      end
+      assert_nil(str.squeeze!(*rest, sel))
+      assert_equal(other, str)
+    end
+  end
+
+  def test_aset_modify_receiver
+    str = S("aa")
+    val = Object.new
+    val.define_singleton_method(:to_str) do
+      str.replace("\u0820\u0821")
+      "Z"
+    end
+    str[1, 1] = val
+    assert_equal("\u0820Z", str)
+
+    str.replace("aa")
+    str.insert(1, val)
+    assert_equal("\u0820Z\u0821", str)
+  end
+
   def test_tr_hash_no_match_memory_leak
     assert_no_memory_leak([], "#{<<~"begin;"}", "#{<<~'end;'}", rss: true, samples: 2..100)
     begin;

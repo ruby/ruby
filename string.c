@@ -6622,11 +6622,12 @@ rb_str_update(VALUE str, rb_len_t beg, rb_len_t len, VALUE val)
     rb_len_t slen;
     char *p, *e;
     rb_encoding *enc;
-    int singlebyte = single_byte_optimizable(str);
+    int singlebyte;
 
     if (len < 0) rb_raise(rb_eIndexError, "negative length %"PRIdLEN, len);
 
     StringValue(val);
+    singlebyte = single_byte_optimizable(str);
     enc = rb_enc_check(str, val);
     slen = str_strlen(str, enc); /* rb_enc_check */
 
@@ -12519,7 +12520,7 @@ rb_str_squeeze_bang(int argc, VALUE *argv, VALUE str)
     VALUE del = 0, nodel = 0;
     unsigned char *s, *send, *t;
     int i, modify = 0;
-    int ascompat, singlebyte = single_byte_optimizable(str);
+    int ascompat, singlebyte = 1;
     unsigned int save;
 
     if (argc == 0) {
@@ -12536,6 +12537,8 @@ rb_str_squeeze_bang(int argc, VALUE *argv, VALUE str)
             tr_setup_table(s, squeez, i==0, &del, &nodel, enc);
         }
     }
+    if (singlebyte && !single_byte_optimizable(str))
+        singlebyte = 0;
 
     str_modify_keep_cr(str);
     s = t = (unsigned char *)RSTRING_PTR(str);
