@@ -582,8 +582,10 @@ ossl_ocspres_get_basic(VALUE self)
 
     GetOCSPRes(self, res);
     ret = ossl_ocspbres_alloc(cOCSPBasicRes);
-    if (!(bs = OCSP_response_get1_basic(res)))
+    if (!(bs = OCSP_response_get1_basic(res))) {
+        ossl_clear_error(); /* no BasicOCSPResponse, or one that does not decode */
         return Qnil;
+    }
     RTYPEDDATA_DATA(ret) = bs;
 
     return ret;
