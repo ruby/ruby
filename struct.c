@@ -1115,7 +1115,12 @@ rb_struct_each(VALUE s)
  *  # => #<struct Query page="2,", per_page="20,", sort="date,", order="desc">
  *  # Form query string.
  *  query.each_pair.map { |name, value| "#{name}=#{value}" }.join('&')
- *  # => "page=2,&per_page=20,&sort=date,&order=desc"
+
+ *  query = Query.new(*%w[2 20 date desc])
+ *  # => <struct Query page="2", per_page="20", sort="date", order="desc">
+ *  # Form query string.
+ *  query.each_pair.map { |name, value| "#{name}=#{value}" }.join('&')
+ *  # => "page=2&per_page=20&sort=date&order=desc"
  *  ```
  *
  *  With no block given, returns an Enumerator.
