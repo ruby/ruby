@@ -61,6 +61,14 @@ inputs:
     description: >-
       Whether this workflow is executed on ZJIT.
 
+  subset-sample-rate:
+    required: false
+    default: '0'
+    description: >-
+      Percentage (0-100) of jobs that request a Launchable subset for test-all in
+      observation mode. The subset result is not used, so the tests that run do not
+      change. '0' disables it. This lets us roll out Predictive Test Selection gradually.
+
 outputs:
   stdout_report_path:
     value: ${{ steps.global.outputs.stdout_report_path }}
@@ -230,6 +238,26 @@ runs:
             --test-suite ${suite} \
             )
           echo "${target}_session=${session}" >> $GITHUB_OUTPUT
+          launchable_subset "${target}" "${session}"
+        }
+
+        # Request a subset in observation mode for a sample of test-all sessions.
+        # The result is discarded, so it runs in the background: neither this step
+        # nor the tests wait for it, and a failed or slow request changes nothing.
+        launchable_subset() {
+          local target=$1 session=$2 rate="${INPUT_SUBSET_SAMPLE_RATE:-0}"
+          [ "${target}" = test_all ] || return 0
+          [ "$((RANDOM % 100))" -lt "${rate}" ] || return 0
+          local timeout_cmd=
+          if command -v timeout > /dev/null; then
+            timeout_cmd="timeout 300"
+          fi
+          (${timeout_cmd} launchable subset \
+            --observation \
+            --get-tests-from-previous-sessions \
+            --target 90% \
+            --session "${session}" \
+            raw > /dev/null 2>&1 &)
         }
 
         launchable record build --name "${build_name}"
@@ -254,6 +282,7 @@ runs:
         INPUT_OS: ${{ inputs.os }}
         INPUT_TEST_TASK: ${{ inputs.test-task }}
         INPUT_WORKFLOW: ${{ github.workflow }}
+        INPUT_SUBSET_SAMPLE_RATE: ${{ inputs.subset-sample-rate }}
         test_all_enabled: ${{ steps.global.outputs.test_all_enabled }}
         btest_enabled: ${{ steps.global.outputs.btest_enabled }}
         test_spec_enabled: ${{ steps.global.outputs.test_spec_enabled }}
