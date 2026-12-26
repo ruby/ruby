@@ -782,6 +782,7 @@ fn gen_insn(cb: &mut CodeBlock, jit: &mut JITState, asm: &mut Assembler, functio
         &Insn::InvokeBlock { cd, state, reason, .. } => gen_invokeblock(jit, asm, function, cd, &function.frame_state(state), reason),
         Insn::InvokeBlockIfunc { cd, block_handler, args, state, .. } => gen_invokeblock_ifunc(jit, asm, function, *cd, opnd!(block_handler), opnds!(args), &function.frame_state(*state)),
         Insn::InvokeProc { recv, args, state } => gen_invokeproc(jit, asm, function, opnd!(recv), opnds!(args), &function.frame_state(*state)),
+        Insn::InvokeProcIseqDynamic { proc, args, state } => gen_invoke_proc_iseq_dynamic(cb, jit, asm, function, opnd!(proc), opnds!(args), &function.frame_state(*state)),
         Insn::InvokeBuiltin { bf, leaf, args, state, .. } => gen_invokebuiltin(jit, asm, function, &function.frame_state(*state), unsafe { &**bf }, *leaf, opnds!(args)),
         Insn::InvokeBlockIseqDirect { iseq, captured, args, state } => gen_invoke_block_iseq_direct(cb, jit, asm, function, *iseq, opnd!(captured), opnds!(args), &function.frame_state(*state)),
         &Insn::EntryPoint { jit_entry_idx } => no_output!(gen_entry_point(jit, asm, function, jit_entry_idx)),
@@ -2098,6 +2099,148 @@ fn gen_invokeproc(
         Opnd::Imm(0), // kw_splat
         VM_BLOCK_HANDLER_NONE.into()
     )
+}
+
+unsafe extern "C" {
+    pub(crate) fn rb_zjit_resolve_proc_iseq_dynamic(
+        recv: VALUE,
+        cd: *const rb_call_data,
+    ) -> *const rb_proc_t;
+}
+
+/// Return true if `iseq`'s latest version is [`IseqStatus::Compiled`].
+#[unsafe(no_mangle)]
+pub extern "C" fn rb_zjit_iseq_compiled_p(iseq: IseqPtr) -> bool {
+    let payload = get_iseq_payload_ptr(iseq);
+    if payload.is_null() {
+        return false;
+    }
+    let versions = unsafe { &*std::ptr::addr_of!((*payload).versions) };
+    matches!(
+        versions.last().map(|version| &unsafe { version.as_ref() }.status),
+        Some(IseqStatus::Compiled(_))
+    )
+}
+
+/// Emit a direct call to a runtime-resolved lambda ISEQ's interpreter entry
+/// (`ISEQ_BODY(iseq)->jit_entry`) via trampoline (see `ZJITState::get_jit_entry_call_trampoline`).
+///
+/// VM stack layout pushed for the callee:
+///
+/// ```text
+///                         low addr
+///                +---------------------------------+
+///          SP -> | caller stack (stack_size)       |
+///                +---------------------------------+
+///                | args..., kw_bits=0, Qnil...     | (local_table_size)
+///                +---------------------------------+
+///                | 0 (cref)                        | ep[-2]
+///                | VM_GUARDED_PREV_EP(captured_ep) | ep[-1]
+///          ep -> | BLOCK / LAMBDA frame flags      | ep[0]
+///                +---------------------------------+
+///      new_sp -> | callee temp stack (stack_max)   |
+///                +---------------------------------+
+///                         high addr
+/// ```
+fn gen_invoke_proc_iseq_dynamic(
+    cb: &CodeBlock,
+    jit: &mut JITState,
+    asm: &mut Assembler,
+    function: &Function,
+    proc: Opnd,
+    args: Vec<Opnd>,
+    state: &FrameState,
+) -> lir::Opnd {
+    gen_incr_counter(asm, Counter::proc_iseq_dynamic_optimized_send_count);
+
+    let argc = args.len();
+    let stack_size = state.stack().len() - argc - 1; // -1 for receiver
+
+    // Read captured self, captured EP, and ISEQ body from the validated rb_proc_t.
+    let captured_offset = std::mem::offset_of!(rb_proc_captured_t, captured) as i32;
+    let captured_self = asm.load(Opnd::mem(64, proc, captured_offset + std::mem::offset_of!(rb_captured_block, self_) as i32));
+    let captured_ep = asm.load(Opnd::mem(64, proc, captured_offset + std::mem::offset_of!(rb_captured_block, ep) as i32));
+    let specval = asm.or(captured_ep, Opnd::Imm(0x1)); // VM_GUARDED_PREV_EP(captured->ep)
+
+    // proc->captured.captured.code.iseq -> body -> jit_entry
+    let iseq = asm.load(Opnd::mem(64, proc, captured_offset + std::mem::offset_of!(rb_captured_block, code) as i32));
+    let body = asm.load(Opnd::mem(64, iseq, std::mem::offset_of!(rb_iseq_struct, body) as i32));
+    let jit_entry = asm.load(Opnd::mem(64, body, ISEQ_BODY_OFFSET_JIT_ENTRY as i32));
+    // Zero-extend 32-bit loads into 64-bit VRegs immediately so a register spill
+    // cannot leave garbage in the upper 32 bits of the stack slot on 64-bit reload.
+    let local_table_size = asm.load(Opnd::mem(32, body, ISEQ_BODY_OFFSET_LOCAL_TABLE_SIZE as i32));
+    let local_table_size = asm.and(local_table_size.with_num_bits(64), Opnd::UImm(u32::MAX as u64));
+    let stack_max = asm.load(Opnd::mem(32, body, ISEQ_BODY_OFFSET_STACK_MAX as i32));
+    let stack_max = asm.and(stack_max.with_num_bits(64), Opnd::UImm(u32::MAX as u64));
+
+    let callee_slots = asm.add(local_table_size, stack_max);
+    gen_dynamic_stack_overflow_check(jit, asm, function, state, stack_size + VM_ENV_DATA_SIZE.to_usize(), callee_slots);
+
+    // Lay out the callee's local area on the VM stack: [args..., kw_bits=0, Qnil...].
+    // The interpreter entry (jit_entry) reads parameters and kw_bits back from this VM frame.
+    asm_comment!(asm, "write callee arguments, kw_bits, and extra locals");
+    for (i, &arg) in args.iter().enumerate() {
+        asm.store(Opnd::mem(64, SP, (stack_size + i) as i32 * SIZEOF_VALUE_I32), arg);
+    }
+    // kw_bits = 0: all keyword parameters are explicitly passed here.
+    asm.store(Opnd::mem(64, SP, (stack_size + argc) as i32 * SIZEOF_VALUE_I32), VALUE::fixnum_from_usize(0).into());
+
+    // Unroll Qnil initialization for extra locals (past args + kw_bits) up to
+    // ZJIT_MAX_DYNAMIC_PROC_EXTRA_LOCALS (see: rb_zjit_resolve_proc_iseq_dynamic).
+    // The interpreter entry expects extra locals to be pre-initialized to Qnil for GC/EP-escape safety.
+    let hir_block_id = asm.current_block().hir_block_id;
+    let rpo_idx = asm.current_block().rpo_index;
+    let locals_done = asm.new_block(hir_block_id, false, rpo_idx);
+    let locals_done_edge = || Target::Block(Box::new(lir::BranchEdge { target: locals_done, args: vec![] }));
+    let first_extra = argc + 1;
+    for slot in first_extra..(first_extra + ZJIT_MAX_DYNAMIC_PROC_EXTRA_LOCALS as usize) {
+        asm.cmp(local_table_size, Opnd::UImm(slot as u64));
+        asm.jbe(jit, locals_done_edge());
+        asm.store(Opnd::mem(64, SP, (stack_size + slot) as i32 * SIZEOF_VALUE_I32), Qnil.into());
+    }
+    asm.jmp(locals_done_edge());
+    asm.set_current_block(locals_done);
+    let label = jit.get_label(asm, locals_done, hir_block_id);
+    asm.write_label(label);
+
+    // Publish caller frame and stack map before entering the callee.
+    let stack_map = build_stack_map(jit, function, &state.with_stack_size(stack_size));
+    let jit_frame = gen_write_jit_frame(asm, state);
+    gen_save_sp(asm, stack_size);
+    asm.stack_map(stack_map, jit_frame, state.depth);
+
+    // Push callee environment and control frame with dynamic local_table_size.
+    let ep = gen_push_frame(asm, PushFrameLayout::DynamicIseq { base: stack_size, local_size: local_table_size }, PushFrameArgs {
+        recv: captured_self,
+        cme: std::ptr::null(),
+        frame_type: VM_FRAME_MAGIC_BLOCK | VM_FRAME_FLAG_LAMBDA,
+        specval,
+        write_block_code: true,
+    });
+
+    asm_comment!(asm, "switch to new SP register");
+    let new_sp = asm.add(ep, (SIZEOF_VALUE as i64).into());
+    asm.mov(SP, new_sp);
+
+    asm_comment!(asm, "switch to new CFP");
+    let new_cfp = asm.sub(CFP, ControlFrame::SIZE.into());
+    asm.mov(CFP, new_cfp); // will be published at `ec->cfp` after callee's entrypoint
+
+    let ret = asm.ccall(ZJITState::get_jit_entry_call_trampoline().raw_ptr(cb), vec![jit_entry]);
+
+    // If the callee side-exits (returns Qundef), propagate to the caller.
+    asm_comment!(asm, "side-exit if callee side-exits");
+    asm.cmp(ret, Qundef.into());
+    asm.je(jit, ZJITState::get_exit_trampoline().into());
+
+    // Recover caller SP from CFP->sp (= old_sp + stack_size * SIZEOF_VALUE) saved by gen_save_sp().
+    asm_comment!(asm, "restore SP register for the caller");
+    asm.load_into(SP, ControlFrame::CURRENT.sp());
+    if stack_size > 0 {
+        asm.sub_into(SP, ((stack_size * SIZEOF_VALUE) as i64).into());
+    }
+
+    ret
 }
 
 /// Compile `yield`. Inlines the block ISEQ frame like `invokeblock` instead of calling vm_yield.
@@ -3845,6 +3988,19 @@ fn gen_prepare_non_leaf_call_with_operand_stack(
     asm.stack_map(stack_map, jit_frame, state.depth);
 }
 
+/// Layout of a frame pushed by gen_push_frame()
+#[derive(Clone, Copy)]
+enum PushFrameLayout {
+    Static(FrameLayout),
+    DynamicIseq { base: usize, local_size: Opnd },
+}
+
+impl From<FrameLayout> for PushFrameLayout {
+    fn from(layout: FrameLayout) -> Self {
+        Self::Static(layout)
+    }
+}
+
 /// Frame metadata written by gen_push_frame()
 struct PushFrameArgs {
     recv: Opnd,
@@ -3858,51 +4014,73 @@ struct PushFrameArgs {
     write_block_code: bool,
 }
 
-/// Compile an interpreter frame
-fn gen_push_frame(asm: &mut Assembler, layout: FrameLayout, frame: PushFrameArgs) {
+/// Compile an interpreter frame and return its EP operand.
+fn gen_push_frame(asm: &mut Assembler, layout: impl Into<PushFrameLayout>, frame: PushFrameArgs) -> Opnd {
+    let layout = layout.into();
     // Locals are written by the callee frame on side-exits or non-leaf calls
 
     // See vm_push_frame() for details
     asm_comment!(asm, "push cme, specval, frame type");
-    // ep[-2]: CME
-    asm.store(layout.env_slot(EnvField::MeCref), VALUE::from(frame.cme).into());
+    let ep = match layout {
+        PushFrameLayout::Static(_) => None,
+        PushFrameLayout::DynamicIseq { base, local_size } => {
+            let local_bytes = asm.lshift(local_size, Opnd::UImm(u64::from(SIZEOF_VALUE.trailing_zeros())));
+            let sp_plus_locals = asm.add(SP, local_bytes);
+            let disp = u64::try_from((base + VM_ENV_DATA_SIZE.to_usize() - 1) * SIZEOF_VALUE).unwrap();
+            Some(asm.add(sp_plus_locals, Opnd::UImm(disp)))
+        }
+    };
+    let env_slot = |field: EnvField| match layout {
+        PushFrameLayout::Static(layout) => layout.env_slot(field),
+        PushFrameLayout::DynamicIseq { .. } => Opnd::mem(VALUE_BITS, ep.unwrap(), field.disp()),
+    };
+    // ep[-2]: CME (or 0 for block/proc)
+    asm.store(env_slot(EnvField::MeCref), VALUE::from(frame.cme).into());
     // ep[-1]: specval
-    asm.store(layout.env_slot(EnvField::Specval), frame.specval);
+    asm.store(env_slot(EnvField::Specval), frame.specval);
     // ep[0]: ENV_FLAGS
-    asm.store(layout.env_slot(EnvField::Flags), frame.frame_type.into());
+    asm.store(env_slot(EnvField::Flags), frame.frame_type.into());
 
     asm_comment!(asm, "push callee control frame");
 
-    if layout.has_iseq() {
-        // PC, SP, and ISEQ are written lazily by the callee on side-exits, non-leaf calls, or GC.
-        // cfp->jit_return will be written by gen_entry_point() on the callee after this frame push.
-        if frame.write_block_code {
-            asm_comment!(asm, "write block_code for iseq that may use it");
+    match layout {
+        PushFrameLayout::Static(layout) if !layout.has_iseq() => {
+            // C frames don't have a PC and ISEQ in normal operation. ISEQ frames set PC on gen_write_jit_frame().
+            // When runtime checks are enabled we poison the PC for C frames so accidental reads stand out.
+            if let Some(pc) = PC_POISON {
+                asm.mov(ControlFrame::CALLEE.pc(), Opnd::const_ptr(pc));
+            }
+            let new_sp = asm.lea(layout.sp());
+            asm.mov(ControlFrame::CALLEE.sp(), new_sp);
+            // block_code must be written explicitly because the interpreter reads
+            // captured->code.ifunc directly from cfp->block_code (not through JITFrame).
+            // Without this, stale data from a previous frame occupying this CFP slot
+            // can be used as an ifunc pointer, causing a segfault.
             asm.mov(ControlFrame::CALLEE.block_code(), 0.into());
+            // C frames share a single static JITFrame (rb_zjit_c_frame). Setting
+            // cfp->jit_return to the ZJIT_JIT_RETURN_C_FRAME sentinel tells
+            // CFP_ZJIT_FRAME() to use that shared frame, so we don't need to
+            // allocate a per-call JITFrame for C method pushes.
+            asm.mov(ControlFrame::CALLEE.jit_return(), (ZJIT_JIT_RETURN_C_FRAME as usize).into());
         }
-    } else {
-        // C frames don't have a PC and ISEQ in normal operation. ISEQ frames set PC on gen_write_jit_frame().
-        // When runtime checks are enabled we poison the PC for C frames so accidental reads stand out.
-        if let Some(pc) = PC_POISON {
-            asm.mov(ControlFrame::CALLEE.pc(), Opnd::const_ptr(pc));
+        PushFrameLayout::Static(_) | PushFrameLayout::DynamicIseq { .. } => {
+            // PC, SP, and ISEQ are written lazily by the callee on side-exits, non-leaf calls, or GC.
+            // cfp->jit_return will be written by gen_entry_point() on the callee after this frame push.
+            if frame.write_block_code {
+                asm_comment!(asm, "write block_code for iseq that may use it");
+                asm.mov(ControlFrame::CALLEE.block_code(), 0.into());
+            }
         }
-        let new_sp = asm.lea(layout.sp());
-        asm.mov(ControlFrame::CALLEE.sp(), new_sp);
-        // block_code must be written explicitly because the interpreter reads
-        // captured->code.ifunc directly from cfp->block_code (not through JITFrame).
-        // Without this, stale data from a previous frame occupying this CFP slot
-        // can be used as an ifunc pointer, causing a segfault.
-        asm.mov(ControlFrame::CALLEE.block_code(), 0.into());
-        // C frames share a single static JITFrame (rb_zjit_c_frame). Setting
-        // cfp->jit_return to the ZJIT_JIT_RETURN_C_FRAME sentinel tells
-        // CFP_ZJIT_FRAME() to use that shared frame, so we don't need to
-        // allocate a per-call JITFrame for C method pushes.
-        asm.mov(ControlFrame::CALLEE.jit_return(), (ZJIT_JIT_RETURN_C_FRAME as usize).into());
     }
 
     asm.mov(ControlFrame::CALLEE.self_(), frame.recv);
-    let ep = asm.lea(layout.ep());
+    let ep = ep.unwrap_or_else(|| match layout {
+        PushFrameLayout::Static(layout) => asm.lea(layout.ep()),
+        PushFrameLayout::DynamicIseq { .. } => unreachable!(),
+    });
     asm.mov(ControlFrame::CALLEE.ep(), ep);
+
+    ep
 }
 
 /// Jump to `target` if CFP <= SP + peak_bytes.
@@ -3911,6 +4089,28 @@ fn gen_check_stack_overflow(jit: &mut JITState, asm: &mut Assembler, peak_bytes:
     let stack_limit = asm.lea(Opnd::mem(64, SP, i32::try_from(peak_bytes).expect("stack overflow check offset overflow")));
     asm.cmp(CFP, stack_limit);
     asm.jbe(jit, target);
+}
+
+/// Dynamic stack overflow check: same margin as `gen_stack_overflow_check`, plus a runtime
+/// `dynamic_growth` slot count in VALUEs.
+fn gen_dynamic_stack_overflow_check(
+    jit: &mut JITState,
+    asm: &mut Assembler,
+    function: &Function,
+    state: &FrameState,
+    fixed_growth: usize,
+    dynamic_growth: Opnd,
+) {
+    asm_comment!(asm, "dynamic stack overflow check");
+    const { assert!(ControlFrame::SIZE % SIZEOF_VALUE == 0, "sizeof(rb_control_frame_t) is a multiple of sizeof(VALUE)"); }
+    let cfp_growth = 2 * (ControlFrame::SIZE / SIZEOF_VALUE);
+    let fixed_peak_bytes = ((cfp_growth + fixed_growth) * SIZEOF_VALUE) as i64;
+    // Convert VALUE slot count to bytes (dynamic_growth * SIZEOF_VALUE).
+    let dynamic_bytes = asm.lshift(dynamic_growth, Opnd::UImm(SIZEOF_VALUE.trailing_zeros() as u64));
+    let total_peak_bytes = asm.add(dynamic_bytes, fixed_peak_bytes.into());
+    let stack_limit = asm.add(SP, total_peak_bytes);
+    asm.cmp(CFP, stack_limit);
+    asm.jbe(jit, side_exit(jit, function, state, StackOverflow));
 }
 
 /// Convert ISEQ into High-level IR
@@ -4400,6 +4600,20 @@ pub fn gen_materialize_exit_trampoline_with_counter(cb: &mut CodeBlock, material
     asm.compile(cb).map(|(code_ptr, gc_offsets)| {
         assert_eq!(gc_offsets.len(), 0);
         perf::register_current_code_range(cb, "materialize_exit_with_counter trampoline", code_ptr);
+        code_ptr
+    })
+}
+
+/// Compile a trampoline that tail-jumps to the callee entry point passed in `C_ARG_OPNDS[0]`.
+pub fn gen_jit_entry_call_trampoline(cb: &mut CodeBlock) -> Result<CodePtr, CompileError> {
+    let mut asm = Assembler::new();
+    asm.new_block_without_id("jit_entry_call_trampoline");
+    asm_comment!(asm, "tail-jump to the callee entry point");
+    asm.jmp_opnd(C_ARG_OPNDS[0]);
+
+    asm.compile(cb).map(|(code_ptr, gc_offsets)| {
+        assert_eq!(gc_offsets.len(), 0);
+        perf::register_current_code_range(cb, "jit entry call trampoline", code_ptr);
         code_ptr
     })
 }
