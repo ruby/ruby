@@ -107,6 +107,35 @@ class TestNoMethodError < Test::Unit::TestCase
     assert_match(/undefined method.+this_method_does_not_exist.+for.+Module/, err.to_s)
   end
 
+  def test_to_s_restores_errinfo
+    # Run in a subprocess, as a leaked throw data in $! crashes the process.
+    assert_separately([], "#{<<~"begin;"}\n#{<<~'end;'}")
+    begin;
+      exits = {
+        throw: proc {throw :tag},
+        raise: proc {raise "error in name"},
+      }
+      exits.each do |type, block|
+        klass = Class.new
+        klass.define_singleton_method(:name, &block)
+        klass.define_singleton_method(:inspect) {"inspected"}
+
+        [klass, klass.new].each do |receiver|
+          err = assert_raise(NoMethodError) {receiver.this_method_does_not_exist}
+          mesg = catch(:tag) {err.to_s}
+          assert_operator(nil, :equal?, $!, "$! after #{type}")
+          assert_include(mesg, "inspected")
+        end
+
+        # "%2$s" in the message formats the receiver itself
+        err = NameError.new("receiver: %2$s", :foo, receiver: klass)
+        mesg = catch(:tag) {err.to_s}
+        assert_operator(nil, :equal?, $!, "$! after #{type}")
+        assert_include(mesg, "receiver: ")
+      end
+    end;
+  end
+
   def test_send_forward_raises
     t = EnvUtil.labeled_class("Test") do
       def foo(...)
