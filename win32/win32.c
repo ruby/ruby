@@ -8728,27 +8728,77 @@ rb_w32_uchmod(const char *path, int mode)
     return ret;
 }
 
+#ifndef FILE_ATTRIBUTE_INTEGRITY_STREAM
+# define FILE_ATTRIBUTE_INTEGRITY_STREAM 0x00008000
+#endif
+#ifndef FILE_ATTRIBUTE_VIRTUAL
+# define FILE_ATTRIBUTE_VIRTUAL 0x00010000
+#endif
+#ifndef FILE_ATTRIBUTE_RECALL_ON_OPEN
+# define FILE_ATTRIBUTE_RECALL_ON_OPEN 0x00040000
+#endif
+#ifndef FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS
+# define FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS 0x00400000
+#endif
+
+/* License: Ruby's */
+static DWORD
+set_file_attributes(HANDLE file, DWORD attr, int mode)
+{
+    FILE_BASIC_INFO info = {0};
+    if (mode & 0200)
+        attr &= ~FILE_ATTRIBUTE_READONLY;
+    else
+        attr |= FILE_ATTRIBUTE_READONLY;
+    /* Zero leaves the attributes unchanged. */
+    info.FileAttributes = attr ? attr : FILE_ATTRIBUTE_NORMAL;
+    if (!SetFileInformationByHandle(file, FileBasicInfo, &info, sizeof(info))) {
+        return GetLastError();
+    }
+    return ERROR_SUCCESS;
+}
+
+/* License: Ruby's */
+static DWORD
+chmod_handle(HANDLE file, int mode)
+{
+    FILE_BASIC_INFO current;
+    if (!GetFileInformationByHandleEx(file, FileBasicInfo, &current, sizeof(current))) {
+        return GetLastError();
+    }
+
+    /* Leave out the attributes that only the file system sets. */
+    DWORD attr = current.FileAttributes &
+        ~(FILE_ATTRIBUTE_NORMAL | FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_DEVICE |
+          FILE_ATTRIBUTE_SPARSE_FILE | FILE_ATTRIBUTE_REPARSE_POINT |
+          FILE_ATTRIBUTE_COMPRESSED | FILE_ATTRIBUTE_ENCRYPTED |
+          FILE_ATTRIBUTE_INTEGRITY_STREAM | FILE_ATTRIBUTE_VIRTUAL |
+          FILE_ATTRIBUTE_RECALL_ON_OPEN | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS);
+    return set_file_attributes(file, attr, mode);
+}
+
 /* License: Ruby's */
 int
 fchmod(int fd, int mode)
 {
-    /* from winbase.h of the mingw-w64 runtime package. */
-    struct {
-        LARGE_INTEGER CreationTime;
-        LARGE_INTEGER LastAccessTime;
-        LARGE_INTEGER LastWriteTime;
-        LARGE_INTEGER ChangeTime;
-        DWORD         FileAttributes;
-    } info = {{{0}}, {{0}}, {{0}},}; /* fields with 0 are unchanged */
-    HANDLE h = (HANDLE)_get_osfhandle(fd);
-
-    info.FileAttributes = FILE_ATTRIBUTE_NORMAL;
-    if (!(mode & 0200)) info.FileAttributes |= FILE_ATTRIBUTE_READONLY;
-    if (!SetFileInformationByHandle(h, 0, &info, sizeof(info))) {
-        errno = map_errno(GetLastError());
-        return -1;
+    HANDLE file = (HANDLE)_get_osfhandle(fd);
+    DWORD error = chmod_handle(file, mode);
+    if (error == ERROR_ACCESS_DENIED) {
+        HANDLE attr_file = ReOpenFile(file, FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES,
+                                      FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                      FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT);
+        if (attr_file == INVALID_HANDLE_VALUE) {
+            /* Without reading the attributes, replace them as before. */
+            error = set_file_attributes(file, 0, mode);
+        }
+        else {
+            error = chmod_handle(attr_file, mode);
+            CloseHandle(attr_file);
+        }
     }
-    return 0;
+    if (error == ERROR_SUCCESS) return 0;
+    errno = map_errno(error);
+    return -1;
 }
 
 /* License: Ruby's */
