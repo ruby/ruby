@@ -4585,20 +4585,6 @@ rb_reg_init_str(VALUE re, VALUE s, int options)
     return re;
 }
 
-static VALUE
-rb_reg_init_str_enc(VALUE re, VALUE s, rb_encoding *enc, int options)
-{
-    onig_errmsg_buffer err = "";
-
-    if (rb_reg_initialize(re, RSTRING_PTR(s), RSTRING_LEN(s),
-                          enc, options, err, NULL, 0) != 0) {
-        rb_reg_raise_str(s, options, err);
-    }
-    reg_set_source(re, s);
-
-    return re;
-}
-
 VALUE
 rb_reg_new_from_values(rb_len_t cnt, const VALUE *elements, int opt)
 {
@@ -5234,12 +5220,10 @@ reg_copy(VALUE copy, VALUE orig)
 struct reg_init_args {
     VALUE str;
     VALUE timeout;
-    rb_encoding *enc;
     int flags;
 };
 
 static VALUE reg_extract_args(int argc, VALUE *argv, struct reg_init_args *args);
-static VALUE reg_init_args(VALUE self, VALUE str, rb_encoding *enc, int flags);
 
 /*
  *  call-seq:
@@ -5305,7 +5289,7 @@ rb_reg_initialize_m(int argc, VALUE *argv, VALUE self)
     VALUE re = reg_extract_args(argc, argv, &args);
 
     if (NIL_P(re)) {
-        reg_init_args(self, args.str, args.enc, args.flags);
+        rb_reg_init_str(self, args.str, args.flags);
     }
     else {
         reg_copy(self, re);
@@ -5323,7 +5307,6 @@ static VALUE
 reg_extract_args(int argc, VALUE *argv, struct reg_init_args *args)
 {
     int flags = 0;
-    rb_encoding *enc = 0;
     VALUE str, src, opts = Qundef, kwargs;
     VALUE re = Qnil;
 
@@ -5359,19 +5342,8 @@ reg_extract_args(int argc, VALUE *argv, struct reg_init_args *args)
         str = StringValue(src);
     }
     args->str = str;
-    args->enc = enc;
     args->flags = flags;
     return re;
-}
-
-static VALUE
-reg_init_args(VALUE self, VALUE str, rb_encoding *enc, int flags)
-{
-    if (enc && rb_enc_get(str) != enc)
-        rb_reg_init_str_enc(self, str, enc, flags);
-    else
-        rb_reg_init_str(self, str, flags);
-    return self;
 }
 
 VALUE
@@ -5728,7 +5700,7 @@ rb_reg_s_linear_time_p(int argc, VALUE *argv, VALUE self)
     VALUE re = reg_extract_args(argc, argv, &args);
 
     if (NIL_P(re)) {
-        re = reg_init_args(rb_reg_alloc(), args.str, args.enc, args.flags);
+        re = rb_reg_new_str(args.str, args.flags);
     }
 
     return RBOOL(onig_check_linear_time(RREGEXP_PTR(re)));
