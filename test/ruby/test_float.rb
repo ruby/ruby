@@ -847,6 +847,26 @@ class TestFloat < Test::Unit::TestCase
     assert_equal(-7.1364, -7.1364499.round(4, half: nil))
   end
 
+  def test_round_half_with_negative_precision
+    [nil, :up, :down, :even].each do |half|
+      assert_equal(30, 25.1.round(-1, half: half), "half: #{half.inspect}")
+      assert_equal(-30, -25.1.round(-1, half: half), "half: #{half.inspect}")
+      assert_equal(10, 5.5.round(-1, half: half), "half: #{half.inspect}")
+      assert_equal(-10, -5.5.round(-1, half: half), "half: #{half.inspect}")
+      assert_equal(1100, 1050.8.round(-2, half: half), "half: #{half.inspect}")
+      assert_equal(-1100, -1050.8.round(-2, half: half), "half: #{half.inspect}")
+      assert_equal(20, 24.9.round(-1, half: half), "half: #{half.inspect}")
+    end
+
+    assert_equal(30, 25.0.round(-1, half: :up))
+    assert_equal(20, 25.0.round(-1, half: :down))
+    assert_equal(20, 25.0.round(-1, half: :even))
+    assert_equal(40, 35.0.round(-1, half: :even))
+    assert_equal(-30, -25.0.round(-1, half: :up))
+    assert_equal(-20, -25.0.round(-1, half: :down))
+    assert_equal(-20, -25.0.round(-1, half: :even))
+  end
+
   def test_round_half_invalid
     assert_raise_with_message(ArgumentError, /Object/) {
       1.0.round(half: Object)
