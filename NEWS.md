@@ -58,8 +58,8 @@ Note: We're only listing outstanding class updates.
 
 ### The following default gems are added.
 
-* RubyGems 4.1.4
-* bundler 4.1.4
+* RubyGems 4.2.0.dev
+* bundler 4.2.0.dev
 * date 3.7.1
 * delegate 0.7.0
 * did_you_mean 2.0.1
