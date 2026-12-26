@@ -710,19 +710,47 @@ location_absolute_path_m(VALUE self)
     return location_realpath(location_ptr(self));
 }
 
+static void
+location_cat_str(VALUE s, VALUE str)
+{
+    rb_encoding *enc = rb_enc_compatible(s, str);
+    if (enc && rb_enc_asciicompat(enc)) {
+        rb_enc_associate(s, enc);
+    }
+    else {
+        str = rb_str_conv_enc_opts(str, rb_enc_get(str), rb_enc_get(s),
+                                   ECONV_UNDEF_REPLACE|ECONV_INVALID_REPLACE, Qnil);
+    }
+    rb_str_cat(s, RSTRING_PTR(str), RSTRING_LEN(str));
+    RB_GC_GUARD(str);
+}
+
 static VALUE
 location_format(VALUE file, int lineno, VALUE name)
 {
-    VALUE s = rb_enc_sprintf(rb_enc_compatible(file, name), "%"PRIsVALUE, file);
-    if (lineno != 0) {
-        rb_str_catf(s, ":%d", lineno);
+    rb_encoding *enc = rb_enc_compatible(file, name);
+    if (enc && !rb_enc_asciicompat(enc)) {
+        rb_raise(rb_eEncCompatError, "ASCII incompatible encoding: %s", rb_enc_name(enc));
     }
-    rb_str_cat_cstr(s, ":in ");
+    char line_buf[16];
+    int line_len = lineno != 0 ? snprintf(line_buf, sizeof(line_buf), ":%d", lineno) : 0;
+    long suffix_len = NIL_P(name) ? (long)(sizeof(":in unknown method") - 1)
+                                  : (long)(sizeof(":in ''") - 1) + RSTRING_LEN(name);
+    VALUE s = rb_str_buf_new(RSTRING_LEN(file) + line_len + suffix_len);
+    if (enc) {
+        rb_enc_associate(s, enc);
+    }
+    location_cat_str(s, file);
+    if (line_len > 0) {
+        rb_str_cat(s, line_buf, line_len);
+    }
     if (NIL_P(name)) {
-        rb_str_cat_cstr(s, "unknown method");
+        rb_str_cat_cstr(s, ":in unknown method");
     }
     else {
-        rb_str_catf(s, "'%"PRIsVALUE"'", name);
+        rb_str_cat_cstr(s, ":in '");
+        location_cat_str(s, name);
+        rb_str_cat_cstr(s, "'");
     }
     RB_GC_GUARD(name);
     return s;
