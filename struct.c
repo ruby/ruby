@@ -1681,22 +1681,23 @@ rb_struct_equal(VALUE s, VALUE s2)
 }
 
 /*
+ *  :markup: markdown
+ *
  *  call-seq:
  *    hash -> integer
  *
- *  Returns the integer hash value for +self+.
+ *  Returns the integer hash value for `self`.
  *
- *  Two structs of the same class and with the same content
- *  will have the same hash code (and will compare using Struct#eql?):
+ *  Two objects have the same hash value (and will compare using #eql?)
+ *  if they are of the same class and have the same content:
  *
- *    Customer = Struct.new(:name, :address, :zip)
- *    joe    = Customer.new("Joe Smith", "123 Maple, Anytown NC", 12345)
- *    joe_jr = Customer.new("Joe Smith", "123 Maple, Anytown NC", 12345)
- *    joe.hash == joe_jr.hash # => true
- *    joe_jr[:name] = 'Joe Smith, Jr.'
- *    joe.hash == joe_jr.hash # => false
+ *  ```
+ *  Point = Struct.new(:x, :y)
+ *  point = Point.new(3, 4)            # => #<struct Point x=3, y=4>
+ *  point.hash == Point.new(3, 4).hash # => true
+ *  point.hash == Point.new(3, 5).hash # => false
+ *  ```
  *
- *  Related: Object#hash.
  */
 
 static VALUE
