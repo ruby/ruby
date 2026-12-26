@@ -7930,9 +7930,9 @@ pipe_open(VALUE execarg_obj, const char *modestr, enum rb_io_mode fmode,
     VALUE write_port;
 #if defined(HAVE_WORKING_FORK)
     int status;
-    char errmsg[80] = { '\0' };
 #endif
 #if defined(HAVE_WORKING_FORK) || defined(HAVE_SPAWNV)
+    char errmsg[80] = { '\0' };
     int state;
     struct popen_arg arg;
 #endif
@@ -8013,21 +8013,25 @@ pipe_open(VALUE execarg_obj, const char *modestr, enum rb_io_mode fmode,
 # if defined(HAVE_WORKING_FORK)
         pid = rb_fork_async_signal_safe(&status, popen_exec, &arg, arg.eargp->redirect_fds, errmsg, sizeof(errmsg));
 # else
-        rb_execarg_run_options(eargp, sargp, NULL, 0);
-        while ((pid = DO_SPAWN(cmd, args)) < 0) {
-            /* exec failed */
-            switch (e = errno) {
-              case EAGAIN:
-#   if EWOULDBLOCK != EAGAIN
-              case EWOULDBLOCK:
-#   endif
-                rb_thread_sleep(1);
-                continue;
-            }
-            break;
+        if (rb_execarg_run_options(eargp, sargp, errmsg, sizeof(errmsg)) < 0) {
+            e = errno;
+            pid = -1;
         }
-        if (eargp)
-            rb_execarg_run_options(sargp, NULL, NULL, 0);
+        else {
+            while ((pid = DO_SPAWN(cmd, args)) < 0) {
+                /* exec failed */
+                switch (e = errno) {
+                  case EAGAIN:
+#   if EWOULDBLOCK != EAGAIN
+                  case EWOULDBLOCK:
+#   endif
+                    rb_thread_sleep(1);
+                    continue;
+                }
+                break;
+            }
+        }
+        rb_execarg_run_options(sargp, NULL, NULL, 0);
 # endif
         rb_execarg_parent_end(execarg_obj);
     }
@@ -8056,10 +8060,8 @@ pipe_open(VALUE execarg_obj, const char *modestr, enum rb_io_mode fmode,
             close(arg.write_pair[0]);
             close(arg.write_pair[1]);
         }
-# if defined(HAVE_WORKING_FORK)
         if (errmsg[0])
             rb_syserr_fail(e, errmsg);
-# endif
         rb_syserr_fail_str(e, prog);
     }
     if ((fmode & FMODE_READABLE) && (fmode & FMODE_WRITABLE)) {
