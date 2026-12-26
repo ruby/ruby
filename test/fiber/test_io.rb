@@ -275,4 +275,34 @@ class TestFiberIO < Test::Unit::TestCase
       reading_thread&.join rescue nil
     end
   end
+
+  # Copying is executed by `Scheduler#blocking_operation_wait` on another thread, which
+  # must not use the scheduler to wait for the source.
+  def test_copy_stream_while_another_fiber_is_running
+    source, input = IO.pipe
+    output, destination = IO.pipe
+    result = nil
+
+    Thread.new do
+      Fiber.set_scheduler(Scheduler.new)
+
+      Fiber.schedule do
+        result = IO.copy_stream(source, destination)
+      end
+
+      Fiber.schedule do
+        # Keep this fiber running while the other thread finds that the source is empty:
+        finish = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 0.2
+        Thread.pass until Process.clock_gettime(Process::CLOCK_MONOTONIC) > finish
+
+        input.write("Hello World")
+        input.close
+      end
+    end.join
+
+    assert_equal 11, result
+    assert_equal "Hello World", output.read_nonblock(20)
+  ensure
+    [source, input, output, destination].each {|io| io&.close}
+  end
 end
