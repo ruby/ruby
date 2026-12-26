@@ -8710,6 +8710,8 @@ static VALUE rb_mProcID_Syscall;
  *  * Invoke +malloc_trim+ if available to free empty malloc pages.
  *  * Stops marking methods as cached when first called, so that calling them
  *    in a forked child does not write to memory shared with the parent.
+ *  * With <tt>GC.config(permanent_generation: true)</tt>, makes all old objects
+ *    permanent: later major GCs skip them (see GC.config).
  *  * Eagerly loads the +error_highlight+, +did_you_mean+, and +syntax_suggest+
  *    gems, which are otherwise loaded lazily on the first error display.
  */
