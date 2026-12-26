@@ -101,18 +101,43 @@ args_check_block_arg0(struct args_info *args)
     VALUE ary = Qnil;
 
     if (args->rest && RARRAY_LEN(args->rest) == 1) {
+        VM_ASSERT(args->argc == 0 && args->rest_index == 0);
         VALUE arg0 = RARRAY_AREF(args->rest, 0);
         ary = rb_check_array_type(arg0);
+        if (NIL_P(ary)) {
+            if (RARRAY_LEN(args->rest) != 1 || RARRAY_AREF(args->rest, 0) != arg0) {
+                /*
+                 * Re-entrant #to_ary mutated args->rest (e.g., cleared or
+                 * resized the caller's splatted array). Detach it and keep
+                 * arg0 in args->argv[0] so given_argc == 1 stays consistent.
+                 */
+                args->argv[0] = arg0;
+                args->argc = 1;
+                args->rest = Qfalse;
+                args->rest_index = 0;
+                args->rest_dupped = FALSE;
+            }
+            return FALSE;
+        }
     }
     else if (args->argc == 1) {
         VALUE arg0 = args->argv[0];
         ary = rb_check_array_type(arg0);
-        args->argv[0] = arg0; /* see: https://bugs.ruby-lang.org/issues/8484 */
+        if (NIL_P(ary)) {
+            args->argv[0] = arg0; /* see: https://bugs.ruby-lang.org/issues/8484 */
+            if (args->rest && RARRAY_LEN(args->rest) != 0) {
+                args->rest = Qfalse;
+                args->rest_index = 0;
+                args->rest_dupped = FALSE;
+            }
+            return FALSE;
+        }
     }
 
     if (!NIL_P(ary)) {
         args->rest = ary;
         args->rest_index = 0;
+        args->rest_dupped = FALSE;
         args->argc = 0;
         return TRUE;
     }
