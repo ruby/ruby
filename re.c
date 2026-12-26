@@ -48,12 +48,15 @@ struct RRegexp_and_re_pattern_buffer {
  *            The regexp has been fully initialized and can be used.
  * 6:     REG_ENCODING_NONE
  *            The regexp has no encoding. Means the `n` modifier was used.
+ * 7:     HAS_TRAILING_COMMENT
+ *            The source ends with an unterminated extended comment.
  * 10-16: ENCODING
  *            Stores the encoding of the regexp.
  */
 
 #define KCODE_FIXED FL_USER4
 #define REG_ENCODING_NONE FL_USER6
+#define HAS_TRAILING_COMMENT FL_USER7
 
 /* Flags of RMatch
  *
@@ -714,160 +717,6 @@ static VALUE
 rb_reg_preprocess(const char *p, const char *end, rb_encoding *enc,
         rb_encoding **fixed_enc, onig_errmsg_buffer err, int options);
 
-static inline int
-next_char(const char **pp, const char *e, rb_encoding *enc, bool fast)
-{
-    const char *p = *pp;
-    if (LIKELY(fast)) {
-        if (p >= e) return -1;
-        int c = *p++;
-        *pp = p;
-        return ISASCII(c) ? c : -1;
-    }
-    else {
-        int r = rb_enc_precise_mbclen(p, e, enc);
-        if (MBCLEN_CHARFOUND_P(r)) {
-            *pp += MBCLEN_CHARFOUND_LEN(r);
-            return rb_enc_mbc_to_codepoint(p, e, enc);
-        }
-        else {
-            *pp += 1;
-            return -1;
-        }
-    }
-}
-
-static rb_len_t
-rb_reg_trailing_comment_start(const UChar *ptr, rb_len_t len, rb_encoding *enc, int options)
-{
-    const char *p = (const char *)ptr, *end = p + len;
-    /* each open group needs a closing one: at most half the characters
-     * (len / mbminlen), not half the bytes */
-    const size_t max_groups = (size_t)len / 2 / rb_enc_mbminlen(enc);
-    VALUE groups_tmp;
-    uint8_t *groups = ALLOCV_N(uint8_t, groups_tmp, (max_groups + 8) / 8);
-    size_t ngroups = 0, class_depth = 0;
-    int class_start = 0, extended = (options & ONIG_OPTION_EXTEND) != 0;
-    rb_len_t result = len;
-    const bool fast = rb_str_encindex_fastpath(rb_enc_to_index(enc));
-
-#define NEXT(p) next_char(&(p), end, enc, fast)
-    while (p < end) {
-        const char *start = p;
-        int c = NEXT(p);
-        if (c == -1) {
-            if (class_depth) class_start = 0;
-        }
-        else if (c == '\\') {
-            while (p < end) {
-                c = NEXT(p);
-                if (c == 'c' ||
-                    ((c == 'C' || c == 'M') && NEXT(p) == '-')) {
-                    if (NEXT(p) == '\\') {
-                        continue;
-                    }
-                }
-                break;
-            }
-            if (class_depth) class_start = 0;
-        }
-        else if (class_depth) {
-            if (c == '[') {
-                class_depth++;
-                class_start = 1;
-            }
-            else if (c == ']' && !class_start) {
-                class_depth--;
-                class_start = 0;
-            }
-            else if (c == '^' && class_start == 1) {
-                class_start = 2;
-            }
-            else {
-                class_start = 0;
-            }
-        }
-        else if (c == '[' /* ']' */) {
-            class_depth++;
-            class_start = 1;
-        }
-        else if (c == '#') {
-            if (!extended) continue;
-            do {
-                if (p >= end) {
-                    result = start - (const char *)ptr;
-                    break;
-                }
-            } while (NEXT(p) != '\n');
-        }
-        else if (c == '(') {
-            const char *q = p;
-            int next_extended = extended, negative = 0, has_option = 0;
-            bool option_allowed = true;
-            if (q < end && NEXT(q) == '?' && q < end) {
-                c = NEXT(q);
-                if (c == '#') {
-                    p = q;
-                    while (p < end && /*'(' '?' '#'*/(c = NEXT(p)) != ')') {
-                        if (c == '\\' && p < end) NEXT(p);
-                    }
-                    continue;
-                }
-                if (c == '<' && q < end) {
-                    const char *r = q;
-                    switch (NEXT(r)) {
-                      case '=': case '!': option_allowed = false; break;
-                      default:
-                        while (r < end && NEXT(r) != '>');
-                        p = r;
-                    }
-                }
-                else if (c == '\'') {
-                    while (q < end && NEXT(q) != '\'');
-                    p = q;
-                }
-                if (option_allowed) {
-                    do {
-                        if (c == '-') {
-                            negative = 1;
-                        }
-                        else if (c == 'x') {
-                            next_extended = !negative;
-                        }
-                        else if (!embeddable_option_p(c, negative)) {
-                            break;
-                        }
-                        has_option = 1;
-                    } while (q < end && (c = NEXT(q), 1));
-                    if (c == ':') {
-                        p = q;
-                    }
-                    else if (/*'(' '?'...*/ c == ')' && has_option) {
-                        p = q;
-                        extended = next_extended;
-                        continue;
-                    }
-                    else next_extended = extended; /* (? ... ) */
-                }
-            }
-            if (ngroups > max_groups)
-                rb_raise(rb_eRegexpError, "too many open parentheses");
-            size_t idx = ngroups / 8, bits = ngroups % 8;
-            uint8_t g = (bits ? groups[idx] & ~(~0u << bits) : 0);
-            groups[idx] = g | (extended << bits);
-            ngroups++;
-            extended = next_extended;
-        }
-        else if (c == ')' && ngroups) {
-            --ngroups;
-            extended = (groups[ngroups / 8] >> (ngroups % 8)) & 1;
-        }
-    }
-#undef NEXT
-    ALLOCV_END(groups_tmp);
-    return result;
-}
-
 static VALUE
 rb_reg_str_with_term(VALUE re, int term)
 {
@@ -962,12 +811,9 @@ rb_reg_str_with_term(VALUE re, int term)
     }
 
     rb_str_buf_cat2(str, ":");
-    const rb_len_t src_len = len;
     if (rb_enc_asciicompat(enc)) {
-        len = rb_reg_trailing_comment_start(ptr, len, enc, options);
         rb_reg_expr_str(str, (char*)ptr, len, enc, NULL, term);
-        if (len < src_len) {
-            rb_reg_expr_str(str, (char*)ptr + len, src_len - len, enc, NULL, term);
+        if (FL_TEST_RAW(re, HAS_TRAILING_COMMENT)) {
             rb_str_cat_cstr(str, "\n");
         }
         rb_str_buf_cat2(str, ")");
@@ -989,10 +835,8 @@ rb_reg_str_with_term(VALUE re, int term)
         memcpy(paren, s, n);
         rb_str_resize(str, RSTRING_LEN(str) - n);
 
-        len = rb_reg_trailing_comment_start(ptr, len, enc, options);
         rb_reg_expr_str(str, (char*)ptr, len, enc, NULL, term);
-        if (len < src_len) {
-            rb_reg_expr_str(str, (char*)ptr + len, src_len - len, enc, NULL, term);
+        if (FL_TEST_RAW(re, HAS_TRAILING_COMMENT)) {
             rb_str_cat_conv_enc_opts(str, RSTRING_LEN(str),
                                      "\n", 1, rb_usascii_encoding(), 0, Qnil);
         }
@@ -1200,7 +1044,7 @@ static int
 onig_new_with_source(regex_t* reg, const UChar* pattern, const UChar* pattern_end,
                      OnigOptionType option, OnigEncoding enc, const OnigSyntaxType* syntax,
                      OnigErrorInfo* einfo, const char *sourcefile, int sourceline,
-                     VALUE *warnings)
+                     VALUE *warnings, int *has_trailing_comment)
 {
     int r;
 
@@ -1209,7 +1053,8 @@ onig_new_with_source(regex_t* reg, const UChar* pattern, const UChar* pattern_en
     r = onig_reg_init(reg, option, ONIGENC_CASE_FOLD_DEFAULT, enc, syntax);
     if (r) goto err;
 
-    r = onig_compile_ruby(reg, pattern, pattern_end, einfo, sourcefile, sourceline, warnings);
+    r = onig_compile_ruby(reg, pattern, pattern_end, einfo, sourcefile, sourceline,
+                          warnings, has_trailing_comment);
     if (r) {
       err:
         onig_free_body(reg);
@@ -1219,7 +1064,8 @@ onig_new_with_source(regex_t* reg, const UChar* pattern, const UChar* pattern_en
 
 static bool
 make_regexp(Regexp *rp, const char *s, rb_len_t len, rb_encoding *enc, int flags, onig_errmsg_buffer err,
-            const char *sourcefile, int sourceline, VALUE *warnings)
+            const char *sourcefile, int sourceline, VALUE *warnings,
+            int *has_trailing_comment)
 {
     int r;
     OnigErrorInfo einfo;
@@ -1232,7 +1078,8 @@ make_regexp(Regexp *rp, const char *s, rb_len_t len, rb_encoding *enc, int flags
     */
 
     r = onig_new_with_source(rp, (UChar*)s, (UChar*)(s + len), flags,
-                 enc, OnigDefaultSyntax, &einfo, sourcefile, sourceline, warnings);
+                 enc, OnigDefaultSyntax, &einfo, sourcefile, sourceline, warnings,
+                 has_trailing_comment);
     if (r) {
         onig_error_code_to_str((UChar*)err, r, &einfo);
         return false;
@@ -2511,7 +2358,8 @@ reg_prepare_re(VALUE re, VALUE str, bool caller_owned)
     struct rb_regexp_variant *variant = ALLOC(struct rb_regexp_variant);
     /* frees what it has compiled if it fails */
     r = onig_new_with_source(&variant->reg, (UChar *)ptr, (UChar *)(ptr + len),
-                             reg->options, enc, OnigDefaultSyntax, &einfo, NULL, 0, &warnings);
+                             reg->options, enc, OnigDefaultSyntax, &einfo, NULL, 0,
+                             &warnings, NULL);
 
     if (r) {
         SIZED_FREE(variant);
@@ -4172,12 +4020,23 @@ escape_asis:
           case '#':
             if (extended_mode && !in_char_class) {
                 /* consume and ignore comment in extended regexp */
-                while ((p < end) && ((c = *p++) != '\n')) {
+                int terminated = 0;
+                while (p < end) {
+                    c = *p++;
+                    if (c == '\n') {
+                        terminated = 1;
+                        break;
+                    }
                     if ((c & 0x80) && fix_comment_encoding(enc, encp, err) != 0) {
                         return -1;
                     }
                 }
-                rb_str_buf_cat(buf, "(?#)", 4);
+                if (terminated) {
+                    rb_str_buf_cat(buf, "(?#)\n", 5);
+                }
+                else {
+                    rb_str_buf_cat(buf, "(?#)", 4);
+                }
                 break;
             }
             rb_str_buf_cat(buf, (char *)&c, 1);
@@ -4458,6 +4317,7 @@ rb_reg_initialize(VALUE obj, const char *s, rb_len_t len, rb_encoding *enc,
     VALUE unescaped;
     rb_encoding *fixed_enc = 0;
     rb_encoding *a_enc = rb_ascii8bit_encoding();
+    int compiled_has_trailing_comment = 0;
 
     rb_reg_initialize_check(obj);
 
@@ -4489,7 +4349,8 @@ rb_reg_initialize(VALUE obj, const char *s, rb_len_t len, rb_encoding *enc,
     VALUE warnings = 0;
     bool success = make_regexp(&reg, RSTRING_PTR(unescaped), RSTRING_LEN(unescaped), enc,
                           options & ARG_REG_OPTION_MASK, err,
-                          sourcefile, sourceline, &warnings);
+                          sourcefile, sourceline, &warnings,
+                          &compiled_has_trailing_comment);
     if (!success) {
         reg_warn_kept(warnings, sourcefile, sourceline);
         return -1;
@@ -4500,6 +4361,9 @@ rb_reg_initialize(VALUE obj, const char *s, rb_len_t len, rb_encoding *enc,
         rb_reg_initialize_check(obj);
     }
     *RREGEXP_PTR(obj) = reg;
+    if (compiled_has_trailing_comment) {
+        FL_SET_RAW(obj, HAS_TRAILING_COMMENT);
+    }
 
     rb_enc_associate((VALUE)re, enc);
     if ((options & ARG_ENCODING_FIXED) || fixed_enc) {
@@ -5228,7 +5092,7 @@ reg_copy(VALUE copy, VALUE orig)
     RB_OBJ_WRITE(copy, &RREGEXP(copy)->src, RREGEXP(orig)->src);
     RREGEXP_PTR(copy)->timelimit = RREGEXP_PTR(orig)->timelimit;
     rb_enc_copy(copy, orig);
-    FL_SET_RAW(copy, FL_TEST_RAW(orig, KCODE_FIXED|REG_ENCODING_NONE));
+    FL_SET_RAW(copy, FL_TEST_RAW(orig, KCODE_FIXED|REG_ENCODING_NONE|HAS_TRAILING_COMMENT));
     if (RBASIC_CLASS(copy) == rb_cRegexp) {
         OBJ_FREEZE(copy);
     }
