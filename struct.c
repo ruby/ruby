@@ -1668,7 +1668,7 @@ recursive_eql(VALUE s, VALUE s2, int recur)
  *  :markup: markdown
  *
  *  call-seq:
- *    self eql?(other) -> true or false
+ *    eql?(other) -> true or false
  *
  *  Returns whether each of the following is true:
  *
