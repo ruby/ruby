@@ -80,6 +80,36 @@ assert_match /^#<Ractor:#([^ ]*?) Test Ractor .+:[0-9]+ terminated>$/, %q{
   r.inspect
 }
 
+# Ractor.new(name:) keeps a shareable bare copy, not the given String subclass with its ivars
+assert_equal '["String", false, []]', %q{
+  class S < String; end
+  s = S.new('nm')
+  s.instance_variable_set(:@a, [])
+  s.freeze
+  r = Ractor.new(name: s) do
+    n = Ractor.current.name
+    [n.class.name, n.instance_variable_defined?(:@a)]
+  end
+  r.value + [s.instance_variable_get(:@a)]
+}
+
+# Module#set_temporary_name in a non-main Ractor with a frozen String sharing its buffer
+assert_equal '[1100, 500, 600]', %q{
+  port = Ractor::Port.new
+  r = Ractor.new(port) do |pt|
+    big = ('p' * 600) + ('q' * 600)
+    m = Module.new
+    m.set_temporary_name(big[100..].freeze)
+    pt << m
+    big = m = nil
+    20.times { Array.new(50_000) { 'z' * 40 } }
+  end
+  m = port.receive
+  r.join
+  a = Array.new(100_000) { 'w' * 40 }
+  [m.name.size, m.name.count('p'), m.name.count('q')]
+}
+
 # A return value of a Ractor block will be a message from the Ractor.
 assert_equal 'ok', %q{
   # join
@@ -729,6 +759,45 @@ assert_equal 'can not access global variable $gv from non-main Ractor', %q{
   rescue Ractor::RemoteError => e
     e.cause.message
   end
+}
+
+# $/ and $-i assigned in a non-main Ractor are process-wide: the value outlives that Ractor
+assert_equal '[["zz", true], "bak", "zz"]', %q{
+  $VERBOSE = nil
+  Ractor.new { $/ = 'zz'.dup; $-i = 'bak'.dup }.join
+  GC.start
+  a = Array.new(10_000) { 'x' * 40 }
+  [[$/, $/.frozen?], $-i, $-0]
+}
+
+# $/ assigned in a live non-main Ractor survives that Ractor's own GCs
+assert_equal '"zz"', %q{
+  $VERBOSE = nil
+  port = Ractor::Port.new
+  r = Ractor.new(port) do |pt|
+    $/ = 'zz'.dup
+    20.times { Array.new(50_000) { 'x' * 40 } }
+    pt << :ready
+    Ractor.receive
+  end
+  port.receive
+  rs = $/.inspect
+  r << :done
+  r.join
+  rs
+}
+
+# $/ assigned a frozen String sharing its buffer keeps the content after that Ractor's GCs
+assert_equal '[1100, 500, 600]', %q{
+  $VERBOSE = nil
+  Ractor.new do
+    big = ('r' * 600) + ('t' * 600)
+    $/ = big[100..].freeze
+    big = nil
+    20.times { Array.new(50_000) { 'z' * 40 } }
+  end.join
+  a = Array.new(100_000) { 'w' * 40 }
+  [$/.size, $/.count('r'), $/.count('t')]
 }
 
 # $stdin,out,err is Ractor local, but shared fds
