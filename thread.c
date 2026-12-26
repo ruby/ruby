@@ -1775,6 +1775,37 @@ rb_thread_resolve_unblock_function(rb_unblock_function_t **unblock_function, voi
     return false;
 }
 
+/*
+ * Call a resolved unblock function for an operation which may be about to finish
+ * on another thread. The GVL must be held, so that the other thread can't exit, and
+ * this must be retried until the operation has finished.
+ *
+ * Unlike calling ubf_select directly, this doesn't register the thread to be woken
+ * up repeatedly, as it would remain registered if it had already left the blocking
+ * region.
+ */
+void
+rb_thread_call_unblock_function(rb_unblock_function_t *unblock_function, void *data2)
+{
+    if (!unblock_function) return;
+
+#ifdef USE_UBF_LIST
+    if (unblock_function == ubf_select) {
+        rb_thread_t *th = data2;
+        if (!th) return;
+
+        rb_native_mutex_lock(&th->interrupt_lock);
+        if (th->unblock.func) {
+            ubf_wakeup_thread(th);
+        }
+        rb_native_mutex_unlock(&th->interrupt_lock);
+        return;
+    }
+#endif
+
+    unblock_function(data2);
+}
+
 void *
 rb_nogvl(void *(*func)(void *), void *data1,
          rb_unblock_function_t *ubf, void *data2,
@@ -2199,6 +2230,27 @@ blocking_call_retryable_p(int r, int eno)
       default:
         return false;
     }
+}
+
+/*
+ * Whether the given thread is the current thread. The GVL isn't required, and the
+ * current thread may not be a Ruby thread.
+ */
+bool
+rb_thread_executing_p(VALUE thval)
+{
+    rb_execution_context_t *ec = rb_current_execution_context(false);
+    return ec && rb_ec_thread_ptr(ec) == rb_thread_ptr(thval);
+}
+
+/*
+ * Whether the given thread is waiting for the blocking operation with the given data
+ * to stop. The GVL isn't required, as this is called by the operation itself.
+ */
+bool
+rb_thread_stopping_operation_p(VALUE thval, const void *data)
+{
+    return rb_thread_ptr(thval)->stopping_operation_data == data;
 }
 
 bool

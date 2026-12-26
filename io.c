@@ -12941,6 +12941,7 @@ struct copy_stream_struct {
     rb_io_t *dst_fptr;
     unsigned close_src : 1;
     unsigned close_dst : 1;
+    unsigned stopped : 1; /* the offloaded operation was interrupted */
     int error_no;
     rb_off_t total;
     const char *syserr;
@@ -12962,6 +12963,20 @@ exec_interrupts(void *arg)
 }
 
 /*
+ * If this is executed by another thread for a fiber scheduler, returns whether the
+ * waiting thread was interrupted and is waiting for the operation to stop.
+ */
+static bool
+copy_stream_stopped_p(struct copy_stream_struct *stp)
+{
+    if (rb_thread_executing_p(stp->th)) return false;
+
+    if (rb_thread_stopping_operation_p(stp->th, stp)) stp->stopped = 1;
+
+    return stp->stopped;
+}
+
+/*
  * returns TRUE if the preceding system call was interrupted
  * so we can continue.  If the thread was interrupted, we
  * reacquire the GVL to execute interrupts before continuing.
@@ -12974,7 +12989,10 @@ maygvl_copy_stream_continue_p(int has_gvl, struct copy_stream_struct *stp)
 #if defined(ERESTART)
       case ERESTART:
 #endif
-        if (rb_thread_interrupted(stp->th)) {
+        if (copy_stream_stopped_p(stp)) return FALSE;
+
+        /* Only the thread itself can execute its interrupts: */
+        if (rb_thread_executing_p(stp->th) && rb_thread_interrupted(stp->th)) {
             if (has_gvl)
                 rb_thread_execute_interrupts(stp->th);
             else
@@ -13011,7 +13029,8 @@ STATIC_ASSERT(pollout_expected, POLLOUT == RB_WAITFD_OUT);
 static int
 nogvl_wait_for(VALUE th, rb_io_t *fptr, short events, struct timeval *timeout)
 {
-    VALUE scheduler = rb_fiber_scheduler_current_for_thread(th);
+    // The scheduler can only be used by its own thread:
+    VALUE scheduler = rb_thread_executing_p(th) ? rb_fiber_scheduler_current_for_thread(th) : Qnil;
     if (scheduler != Qnil) {
         struct fiber_scheduler_wait_for_arguments args = {.scheduler = scheduler, .fptr = fptr, .events = events};
         rb_thread_call_with_gvl(fiber_scheduler_wait_for, &args);
@@ -13039,7 +13058,8 @@ nogvl_wait_for(VALUE th, rb_io_t *fptr, short events, struct timeval *timeout)
 static int
 nogvl_wait_for(VALUE th, rb_io_t *fptr, short events, struct timeval *timeout)
 {
-    VALUE scheduler = rb_fiber_scheduler_current_for_thread(th);
+    // The scheduler can only be used by its own thread:
+    VALUE scheduler = rb_thread_executing_p(th) ? rb_fiber_scheduler_current_for_thread(th) : Qnil;
     if (scheduler != Qnil) {
         struct fiber_scheduler_wait_for_arguments args = {.scheduler = scheduler, .fptr = fptr, .events = events};
         rb_thread_call_with_gvl(fiber_scheduler_wait_for, &args);
@@ -13557,6 +13577,12 @@ nogvl_copy_stream_read_write(struct copy_stream_struct *stp)
     }
 
     while (use_eof || 0 < copy_length) {
+        if (copy_stream_stopped_p(stp)) {
+            stp->syserr = "read";
+            stp->error_no = EINTR;
+            return;
+        }
+
         if (!use_eof && copy_length < (rb_off_t)sizeof(buf)) {
             len = (size_t)copy_length;
         }
@@ -13833,6 +13859,7 @@ copy_stream_body(VALUE arg)
     }
 
     IO_WITHOUT_GVL(nogvl_copy_stream_func, stp);
+    stp->stopped = 0; /* no exception was raised, so report the error */
     return Qnil;
 }
 
@@ -13853,7 +13880,7 @@ copy_stream_finalize(VALUE arg)
     if (stp->close_dst) {
         rb_io_close_m(stp->dst);
     }
-    if (stp->syserr) {
+    if (stp->syserr && !stp->stopped) {
         rb_syserr_fail(stp->error_no, stp->syserr);
     }
     if (stp->notimp) {

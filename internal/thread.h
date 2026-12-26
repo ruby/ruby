@@ -79,8 +79,11 @@ RUBY_SYMBOL_EXPORT_END
 
 int rb_threadptr_execute_interrupts(struct rb_thread_struct *th, int blocking_timing);
 bool rb_thread_mn_schedulable(VALUE thread);
+bool rb_thread_executing_p(VALUE thread);
+bool rb_thread_stopping_operation_p(VALUE thread, const void *data);
 
 bool rb_thread_resolve_unblock_function(rb_unblock_function_t **unblock_function, void **data2, struct rb_thread_struct *thread);
+void rb_thread_call_unblock_function(rb_unblock_function_t *unblock_function, void *data2);
 
 // interrupt exec
 
