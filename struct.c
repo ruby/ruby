@@ -1906,47 +1906,133 @@ rb_struct_dig(int argc, VALUE *argv, VALUE self)
  */
 
 /*
+ * :markup: markdown
+ *
  * call-seq:
- *   define(*symbols) -> class
+ *   define(*members) -> new_class
+ *   define(*members) {|new_class| ... } -> new_class
  *
- *  Defines a new \Data class.
+ * Returns a new class that is subclass of \Data;
+ * each of the given `members` must be a symbol or a string:
  *
- *     measure = Data.define(:amount, :unit)
- *     #=> #<Class:0x00007f70c6868498>
- *     measure.new(1, 'km')
- *     #=> #<data amount=1, unit="km">
+ * ```
+ * Point = Data.define('x', :y) # => Point
+ * ```
  *
- *     # It you store the new class in the constant, it will
- *     # affect #inspect and will be more natural to use:
- *     Measure = Data.define(:amount, :unit)
- *     #=> Measure
- *     Measure.new(1, 'km')
- *     #=> #<data Measure amount=1, unit="km">
+ * The new class itself has these singleton methods:
  *
+ * ```
+ * Point.new(3, 5) # => #<data Point x=3, y=5>
+ * Point[4, 3]     # => #<data Point x=4, y=3>  # ::[] is a shorthand for ::new.
+ * Point.inspect   # => "Point"
+ * Point.members   # => [:x, :y]
+ * ```
  *
- *  Note that member-less \Data is acceptable and might be a useful technique
- *  for defining several homogeneous data classes, like
+ * An instance of the new class has a method for each of the `members`
+ * given when the class was created:
  *
- *     class HTTPFetcher
- *       Response = Data.define(:body)
- *       NotFound = Data.define
- *       # ... implementation
+ * ```
+ * point = Point.new(2, 4) # => #<data Point x=2, y=4>
+ * point.x                 # => 2
+ * point.y                 # => 4
+ * ```
+ *
+ * These may be called with positional arguments or with keyword arguments:
+ *
+ * ```
+ * point = Point.new(3, 4)       # => #<data Point x=3, y=4>
+ * point = Point.new(y: 4, x: 3) # => #<data Point x=3, y=4>
+ * ```
+ *
+ * The instance also has these automatically generated methods:
+ *
+ * - #deconstruct
+ * - #deconstruct_keys
+ * - #members
+ * - #to_h
+ * - #with
+ *
+ * With a block given, calls the block with the new class
+ * and returns the new class;
+ * the block executes in the context of the new class,
+ * which means that within the block, `self` is the new class.
+ *
+ * The block may define methods for the new class:
+ *
+ * ```
+ * Point = Data.define(:x, :y) do
+ *
+ *   def origin?
+ *     self == self.class.origin
+ *   end
+ *
+ *   def self.origin
+ *     new(0, 0)
+ *   end
+ *
+ *   def distance
+ *     Math.hypot(x, y)
+ *   end
+ *
+ *   def radians
+ *     Math.atan2(y, x)
+ *   end
+ *
+ *   def degrees
+ *     radians * 180.0 / Math::PI
+ *   end
+ *
+ * end # => Point
+ *
+ * Point.origin            # => #<data Point x=0, y=0>
+ * point = Point.new(0, 0) # => #<data Point x=0, y=0>
+ * point.origin?           # => true
+ * point.distance          # => 0.0
+ * point = Point.new(3, 4) # => #<data Point x=3, y=4>
+ * point.origin?           # => false
+ * point.distance          # => 5.0
+ * point = Point.new(0, 5) # => #<data Point x=0, y=5>
+ * point.distance          # => 5.0
+ * point.radians           # => 1.5707963267948966  # Math.PI / 2
+ * point.degrees           # => 90.0
+ * ```
+ *
+ * Note that a class may be created with no members.
+ * The principal benefit of such a class is providing a lightweight,
+ * distinct type that has equality and immutability semantics.
+ *
+ * Example:
+ *
+ * ```
+ * require 'net/http'
+ *
+ * class HTTPFetcher
+ *   Response = Data.define(:body)
+ *   NotFound = Data.define
+ *
+ *   def self.fetch(url)
+ *     response = Net::HTTP.get_response(URI(url))
+ *
+ *     case response
+ *     when Net::HTTPSuccess
+ *       Response[response.body]
+ *     when Net::HTTPNotFound
+ *       NotFound[]
+ *     else
+ *       raise "Unexpected response: #{response.code}"
  *     end
+ *   end
+ * end
  *
- *  Now, different kinds of responses from +HTTPFetcher+ would have consistent
- *  representation:
+ * result = HTTPFetcher.fetch("https://example.com")
+ * case result
+ * in HTTPFetcher::Response(body:)
+ *   puts body.size
+ * in HTTPFetcher::NotFound
+ *   puts "Not found"
+ * end
+ * ```
  *
- *      #<data HTTPFetcher::Response body="<html...">
- *      #<data HTTPFetcher::NotFound>
- *
- *  And are convenient to use in pattern matching:
- *
- *     case fetcher.get(url)
- *     in HTTPFetcher::Response(body)
- *       # process body variable
- *     in HTTPFetcher::NotFound
- *       # handle not found case
- *     end
  */
 
 static VALUE
