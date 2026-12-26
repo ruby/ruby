@@ -1,3 +1,5 @@
+#include "psych_emitter.h"
+
 #ifndef PSYCH_USE_LIBFYAML
 
 /* The emitter API on top of libyaml.  No Ruby in this file. */
@@ -6,7 +8,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <yaml.h>
-#include "psych_emitter.h"
 
 /* Encodings and styles are handed through as they are, as in psych_parser.c. */
 struct psych_emitter {

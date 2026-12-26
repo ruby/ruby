@@ -1,3 +1,5 @@
+#include "psych_parser.h"
+
 #ifndef PSYCH_USE_LIBFYAML
 
 /* The parser API on top of libyaml.  No Ruby in this file. */
@@ -6,7 +8,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <yaml.h>
-#include "psych_parser.h"
 
 struct psych_parser {
     yaml_parser_t yaml_parser;

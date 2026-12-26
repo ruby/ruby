@@ -1,3 +1,5 @@
+#include "psych_emitter.h"
+
 #ifdef PSYCH_USE_LIBFYAML
 
 /*
@@ -8,7 +10,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <libfyaml.h>
-#include "psych_emitter.h"
 
 struct psych_emitter {
     struct fy_emitter *emit;
