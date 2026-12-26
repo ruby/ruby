@@ -10,6 +10,13 @@ runs:
   using: composite
 
   steps:
+    - name: Disable Spotlight indexing
+      shell: bash
+      # Fresh hosted runner; avoid mds/mdworker competing with builds.
+      run: |
+        sudo mdutil -a -i off
+        sudo mdutil -X /
+
     - name: brew
       shell: bash
       run: |
