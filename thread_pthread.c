@@ -245,6 +245,20 @@ rb_native_cond_wait(rb_nativethread_cond_t *cond, pthread_mutex_t *mutex)
     }
 }
 
+static rb_hrtime_t
+native_cond_timeout(rb_nativethread_cond_t *cond, const rb_hrtime_t rel)
+{
+    if (condattr_monotonic) {
+        return rb_hrtime_add(rb_hrtime_now(), rel);
+    }
+    else {
+        struct timespec ts;
+
+        rb_timespec_now(&ts);
+        return rb_hrtime_add(rb_timespec2hrtime(&ts), rel);
+    }
+}
+
 static int
 native_cond_timedwait(rb_nativethread_cond_t *cond, pthread_mutex_t *mutex, const rb_hrtime_t *abs)
 {
@@ -262,25 +276,17 @@ native_cond_timedwait(rb_nativethread_cond_t *cond, pthread_mutex_t *mutex, cons
         r = pthread_cond_timedwait(cond, mutex, &ts);
     } while (r == EINTR);
 
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+    // Without -pthread, pthread_cond_timedwait() is a stub that returns 0
+    // immediately. Report the timeout once the deadline has passed.
+    if (r == 0 && native_cond_timeout(cond, 0) >= *abs) r = ETIMEDOUT;
+#endif
+
     if (r != 0 && r != ETIMEDOUT) {
         rb_bug_errno("pthread_cond_timedwait", r);
     }
 
     return r;
-}
-
-static rb_hrtime_t
-native_cond_timeout(rb_nativethread_cond_t *cond, const rb_hrtime_t rel)
-{
-    if (condattr_monotonic) {
-        return rb_hrtime_add(rb_hrtime_now(), rel);
-    }
-    else {
-        struct timespec ts;
-
-        rb_timespec_now(&ts);
-        return rb_hrtime_add(rb_timespec2hrtime(&ts), rel);
-    }
 }
 
 void
@@ -1353,6 +1359,11 @@ rb_thread_create_timer_thread(void)
     }
 
     int err = pthread_create(&timer_th.pthread_id, NULL, timer_thread_func, GET_VM());
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+    // Without -pthread, pthread_create() is a stub that always fails with
+    // EAGAIN. Run without a timer thread there.
+    if (err == EAGAIN) return;
+#endif
     if (err != 0) {
         // The timer thread delivers signals and drives the M:N scheduler;
         // running without one only defers the failure to stranger places.
