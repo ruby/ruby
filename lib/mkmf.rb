@@ -2481,7 +2481,13 @@ RULES
     end
 
     if $extmk and not $extconf_h
-      create_header
+      if target
+        create_header
+      else
+        # cl.exe would find a stale one before extconf.h of the
+        # extensions in subdirectories that include headers from here.
+        MakeMakefile.rm_f "extconf.h"
+      end
     end
 
     libpath = libpathflag(libpath)
