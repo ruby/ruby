@@ -3,7 +3,7 @@ use std::ptr;
 
 use crate::cast::IntoU64;
 use crate::cruby::{IseqPtr, VALUE, Qnil, rb_gc_location};
-use crate::cruby::{ZJIT_STACK_MAP_OP_BITS, ZJIT_STACK_MAP_VARINT_BITS, ZJIT_STACK_MAP_OP_END, ZJIT_STACK_MAP_OP_VREG, ZJIT_STACK_MAP_OP_SKIP, ZJIT_STACK_MAP_OP_BASE_PTR, ZJIT_STACK_MAP_OP_IMM, ZJIT_STACK_MAP_OP_NIL, ZJIT_STACK_MAP_OP_SKIP_VM_ENV_DATA, ZJIT_STACK_MAP_OP_PREV_FRAME};
+use crate::cruby::{ZJIT_STACK_MAP_OP_BITS, ZJIT_STACK_MAP_VARINT_BITS, ZJIT_STACK_MAP_OP_END, ZJIT_STACK_MAP_OP_VREG, ZJIT_STACK_MAP_OP_SKIP, ZJIT_STACK_MAP_OP_BASE_PTR, ZJIT_STACK_MAP_OP_IMM, ZJIT_STACK_MAP_OP_NIL, ZJIT_STACK_MAP_OP_SKIP_VM_ENV_DATA, ZJIT_STACK_MAP_OP_PREV_FRAME, ZJIT_STACK_MAP_OP_F64};
 use crate::cruby::zjit_jit_frame;
 use crate::codegen::iseq_may_write_block_code;
 use crate::options::get_option;
@@ -121,8 +121,8 @@ fn test_bit_stream_example() {
     writer.skip(17); // two varint chunks
     // Fields are packed LSB first, so the literal reads right to left from bit 0. In each varint
     // chunk the continuation bit sits above the 4 payload bits, so 17 is lo=1_0001 then hi=0_0001.
-    //                  END 17(hi) 17(lo) SKIP 5      VREG materialize_block_code
-    let stream: u32 = 0b000_0_0001_1_0001_010__0_0101_001__1;
+    //                  END  17(hi) 17(lo) SKIP  5      VREG  materialize_block_code
+    let stream: u32 = 0b0000_0_0001_1_0001_0010__0_0101_0001__1;
     assert_eq!(writer.finish(), stream.to_le_bytes());
 }
 
@@ -165,6 +165,13 @@ impl StackMapWriter {
     /// Writes `jit_return[-slot_index]`.
     pub fn vreg(&mut self, slot_index: usize) {
         self.write_op(ZJIT_STACK_MAP_OP_VREG);
+        self.write_varint(slot_index.as_u64());
+    }
+
+    /// ZJIT_STACK_MAP_OP_F64. Operand: slot index below `cfp->jit_return`.
+    /// Reads raw IEEE 754 f64 bits at `jit_return[-slot_index]` and boxes as a Ruby Float.
+    pub fn f64(&mut self, slot_index: usize) {
+        self.write_op(ZJIT_STACK_MAP_OP_F64);
         self.write_varint(slot_index.as_u64());
     }
 
@@ -404,9 +411,9 @@ mod tests {
         // chunk is 4 payload bits followed by a continuation bit, so 17 is chunks
         // lo=1 and hi=1, and -1 is 15 chunks of 1111 with cont=1, then 1111 with cont=0.
         assert_eq!(writer.finish(), vec![
-            0b0101_001_1,   // 5 payload=0101 | VREG=001       | flag=1
-            0b1111_100_0,   // -1 chunk 0     | IMM=100        | 5 cont=0
-            0b11111111,     // -1 chunk 0 cont through chunk 15 payload[0], all ones
+            0b101_0001_1,   // 5[2:0]=101      | VREG=0001      | flag=1
+            0b11_0100_0_0,  // -1[1:0]=11      | IMM=0100       | 5 cont=0 | 5[3]=0
+            0b11111111,     // -1 ones
             0b11111111,
             0b11111111,
             0b11111111,
@@ -415,9 +422,9 @@ mod tests {
             0b11111111,
             0b11111111,
             0b11111111,
-            0b1_010_0_111,  // 17 lo[0]=1     | SKIP=010       | -1 chunk 15 cont=0 | -1 chunk 15 payload[3:1]=111
-            0b0001_1_000,   // 17 hi=0001     | 17 lo cont=1   | 17 lo[3:1]=000
-            0b0000_000_0,   // padding=0000   | END=000        | 17 hi cont=0
+            0b10_0_11111,   // SKIP[1:0]=10    | -1 ch15 cont=0 | -1 ch15[3:0]=1111 & ch14 cont=1
+            0b1_1_0001_00,  // 17 hi[0]=1      | 17 lo cont=1   | 17 lo[3:0]=0001 | SKIP[3:2]=00
+            0b0000_0_000,   // END=0000        | 17 hi cont=0   | 17 hi[3:1]=000
         ]);
     }
 

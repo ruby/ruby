@@ -103,14 +103,40 @@ pub const ALLOC_REGS: &[Reg] = &[
     RAX_REG,
 ];
 
+/// Floating-point registers available for FP virtual register allocation.
+/// XMM14 and XMM15 are reserved as FP scratch registers.
+pub const FP_ALLOC_REGS: &[Reg] = &[
+    XMM0_REG,
+    XMM1_REG,
+    XMM2_REG,
+    XMM3_REG,
+    XMM4_REG,
+    XMM5_REG,
+    XMM6_REG,
+    XMM7_REG,
+    XMM8_REG,
+    XMM9_REG,
+    XMM10_REG,
+    XMM11_REG,
+    XMM12_REG,
+    XMM13_REG,
+];
+
+/// C floating-point argument and return registers (SysV AMD64).
+pub const FP_C_ARG_REGS: [Reg; 8] = FP_C_ARG_REGREGS;
+pub const FP_C_RET_OPND: Opnd = Opnd::Reg(XMM0_REG);
+
 /// Special scratch registers for intermediate processing. They should be used only by
 /// [`Assembler::x86_scratch_split`] or [`Assembler::new_with_scratch_reg`].
 const SCRATCH0_OPND: Opnd = Opnd::Reg(R11_REG);
 const SCRATCH1_OPND: Opnd = Opnd::Reg(R10_REG);
+const FP_SCRATCH0_OPND: Opnd = Opnd::Reg(XMM14_REG);
+const FP_SCRATCH1_OPND: Opnd = Opnd::Reg(XMM15_REG);
 
-/// A scratch register for `handle_caller_saved_regs` to save a CCall return value
-/// across survivor pops. Must not overlap with ALLOC_REGS or other preserved registers.
+/// Scratch registers for `handle_caller_saved_regs` to save a CCall return value
+/// across survivor pops. Must not overlap with ALLOC_REGS / FP_ALLOC_REGS.
 pub const SCRATCH_REG: Reg = R11_REG;
+pub const FP_SCRATCH_REG: Reg = XMM14_REG;
 
 impl Assembler {
     // This keeps frame growth below the +/-4096-byte displacement range we rely
@@ -126,11 +152,18 @@ impl Assembler {
     pub fn has_scratch_reg(opnd: Opnd) -> bool {
         Self::has_reg(opnd, SCRATCH0_OPND.unwrap_reg())
             || Self::has_reg(opnd, SCRATCH1_OPND.unwrap_reg())
+            || Self::has_reg(opnd, FP_SCRATCH0_OPND.unwrap_reg())
+            || Self::has_reg(opnd, FP_SCRATCH1_OPND.unwrap_reg())
     }
 
     /// Get the list of registers from which we can allocate on this platform
     pub fn get_alloc_regs() -> Vec<Reg> {
         ALLOC_REGS.to_vec()
+    }
+
+    /// Get the list of FP registers from which we can allocate on this platform
+    pub fn get_fp_alloc_regs() -> Vec<Reg> {
+        FP_ALLOC_REGS.to_vec()
     }
 
     /// Get a list of all of the caller-save registers
@@ -187,6 +220,17 @@ impl Assembler {
                 Insn::Add { .. } |
                 Insn::Sub { .. } |
                 Insn::Mul { .. } |
+                Insn::F64BinOp { .. } |
+                Insn::F64UnaryOp { .. } |
+                Insn::F64BoolCmp { .. } |
+                Insn::F64Cmp { .. } |
+                Insn::BitsToF64 { .. } |
+                Insn::F64ToBits { .. } |
+                Insn::F64ToInt64 { .. } |
+                Insn::FixnumToF64 { .. } |
+                Insn::LoadF64 { .. } |
+                Insn::StoreF64 { .. } |
+                Insn::MovF64 { .. } |
                 Insn::And { .. } |
                 Insn::Or { .. } |
                 Insn::Xor { .. } => {
@@ -542,7 +586,8 @@ impl Assembler {
                     Insn::ByteSwap { opnd, out } |
                     Insn::LShift { opnd, out, .. } |
                     Insn::RShift { opnd, out, .. } |
-                    Insn::URShift { opnd, out, .. } => {
+                    Insn::URShift { opnd, out, .. } |
+                    Insn::Ror { opnd, out, .. } => {
                         // These instructions modify their operand in place, so move opnd into out and modify out.
                         // Modify SCRATCH0 for a memory out instead, since bswap can't modify memory.
                         *out = lower_stack_membase(asm, *out);
@@ -631,9 +676,195 @@ impl Assembler {
                         let src = split_stack_membase(asm, src, SCRATCH0_OPND);
                         asm_mov(asm, dest, src, SCRATCH0_OPND);
                     }
+                    Insn::MovF64 { dest, src } => {
+                        match (*dest, *src) {
+                            (Opnd::Reg(_), Opnd::Reg(_)) => asm.push_insn(insn),
+                            (Opnd::Reg(_), Opnd::Mem(_) | Opnd::UImm(_)) => {
+                                let src = split_stack_membase(asm, *src, SCRATCH0_OPND);
+                                asm.push_insn(Insn::LoadF64 { opnd: src, out: *dest });
+                            }
+                            (Opnd::Mem(_), Opnd::Reg(_)) => {
+                                let dest = lower_stack_membase(asm, *dest);
+                                asm.push_insn(Insn::StoreF64 { dest, src: *src });
+                            }
+                            (Opnd::Mem(_), Opnd::Mem(_) | Opnd::UImm(_)) => {
+                                let src = split_stack_membase(asm, *src, SCRATCH0_OPND);
+                                let dest = lower_stack_membase(asm, *dest);
+                                asm.push_insn(Insn::LoadF64 { opnd: src, out: FP_SCRATCH0_OPND });
+                                asm.push_insn(Insn::StoreF64 { dest, src: FP_SCRATCH0_OPND });
+                            }
+                            _ => unreachable!("unexpected MovF64 operands: {dest:?} <- {src:?}"),
+                        }
+                    }
+                    Insn::F64BinOp { left, right, out, .. } => {
+                        *left = match *left {
+                            Opnd::Mem(_) | Opnd::UImm(_) => {
+                                let src = split_stack_membase(asm, *left, SCRATCH0_OPND);
+                                asm.push_insn(Insn::LoadF64 { opnd: src, out: FP_SCRATCH0_OPND });
+                                FP_SCRATCH0_OPND
+                            }
+                            opnd => opnd,
+                        };
+                        *right = match *right {
+                            Opnd::Mem(_) | Opnd::UImm(_) => {
+                                let src = split_stack_membase(asm, *right, SCRATCH1_OPND);
+                                asm.push_insn(Insn::LoadF64 { opnd: src, out: FP_SCRATCH1_OPND });
+                                FP_SCRATCH1_OPND
+                            }
+                            opnd => opnd,
+                        };
+                        *out = lower_stack_membase(asm, *out);
+                        let mem_out = if let Opnd::Mem(_) = *out {
+                            let m = *out;
+                            *out = FP_SCRATCH0_OPND;
+                            Some(m)
+                        } else {
+                            None
+                        };
+                        let fp_out = *out;
+                        asm.push_insn(insn);
+                        if let Some(mem_out) = mem_out {
+                            asm.push_insn(Insn::StoreF64 { dest: mem_out, src: fp_out });
+                        }
+                    }
+                    Insn::F64UnaryOp { val, out, .. } => {
+                        *val = match *val {
+                            Opnd::Mem(_) | Opnd::UImm(_) => {
+                                let src = split_stack_membase(asm, *val, SCRATCH0_OPND);
+                                asm.push_insn(Insn::LoadF64 { opnd: src, out: FP_SCRATCH0_OPND });
+                                FP_SCRATCH0_OPND
+                            }
+                            opnd => opnd,
+                        };
+                        *out = lower_stack_membase(asm, *out);
+                        let mem_out = if let Opnd::Mem(_) = *out {
+                            let m = *out;
+                            *out = FP_SCRATCH0_OPND;
+                            Some(m)
+                        } else {
+                            None
+                        };
+                        let fp_out = *out;
+                        asm.push_insn(insn);
+                        if let Some(mem_out) = mem_out {
+                            asm.push_insn(Insn::StoreF64 { dest: mem_out, src: fp_out });
+                        }
+                    }
+                    Insn::F64Cmp { left, right } => {
+                        *left = match *left {
+                            Opnd::Mem(_) | Opnd::UImm(_) => {
+                                let src = split_stack_membase(asm, *left, SCRATCH0_OPND);
+                                asm.push_insn(Insn::LoadF64 { opnd: src, out: FP_SCRATCH0_OPND });
+                                FP_SCRATCH0_OPND
+                            }
+                            opnd => opnd,
+                        };
+                        *right = match *right {
+                            Opnd::Mem(_) | Opnd::UImm(_) => {
+                                let src = split_stack_membase(asm, *right, SCRATCH1_OPND);
+                                asm.push_insn(Insn::LoadF64 { opnd: src, out: FP_SCRATCH1_OPND });
+                                FP_SCRATCH1_OPND
+                            }
+                            opnd => opnd,
+                        };
+                        asm.push_insn(insn);
+                    }
+                    Insn::F64BoolCmp { left, right, out, .. } => {
+                        *left = match *left {
+                            Opnd::Mem(_) | Opnd::UImm(_) => {
+                                let src = split_stack_membase(asm, *left, SCRATCH0_OPND);
+                                asm.push_insn(Insn::LoadF64 { opnd: src, out: FP_SCRATCH0_OPND });
+                                FP_SCRATCH0_OPND
+                            }
+                            opnd => opnd,
+                        };
+                        *right = match *right {
+                            Opnd::Mem(_) | Opnd::UImm(_) => {
+                                let src = split_stack_membase(asm, *right, SCRATCH1_OPND);
+                                asm.push_insn(Insn::LoadF64 { opnd: src, out: FP_SCRATCH1_OPND });
+                                FP_SCRATCH1_OPND
+                            }
+                            opnd => opnd,
+                        };
+                        *out = lower_stack_membase(asm, *out);
+                        let mem_out = split_memory_write(out, SCRATCH0_OPND);
+                        asm.push_insn(insn);
+                        if let Some(mem_out) = mem_out {
+                            asm.store(mem_out, SCRATCH0_OPND);
+                        }
+                    }
+                    Insn::BitsToF64 { val, out } |
+                    Insn::FixnumToF64 { val, out } => {
+                        *val = split_stack_membase(asm, *val, SCRATCH0_OPND);
+                        *out = lower_stack_membase(asm, *out);
+                        let mem_out = if let Opnd::Mem(_) = *out {
+                            let m = *out;
+                            *out = FP_SCRATCH0_OPND;
+                            Some(m)
+                        } else {
+                            None
+                        };
+                        let fp_out = *out;
+                        asm.push_insn(insn);
+                        if let Some(mem_out) = mem_out {
+                            asm.push_insn(Insn::StoreF64 { dest: mem_out, src: fp_out });
+                        }
+                    }
+                    Insn::F64ToBits { val, out } |
+                    Insn::F64ToInt64 { val, out } => {
+                        *val = match *val {
+                            Opnd::Mem(_) | Opnd::UImm(_) => {
+                                let src = split_stack_membase(asm, *val, SCRATCH0_OPND);
+                                asm.push_insn(Insn::LoadF64 { opnd: src, out: FP_SCRATCH0_OPND });
+                                FP_SCRATCH0_OPND
+                            }
+                            opnd => opnd,
+                        };
+                        *out = lower_stack_membase(asm, *out);
+                        let mem_out = split_memory_write(out, SCRATCH0_OPND);
+                        asm.push_insn(insn);
+                        if let Some(mem_out) = mem_out {
+                            asm.store(mem_out, SCRATCH0_OPND);
+                        }
+                    }
+                    Insn::LoadF64 { opnd, out } => {
+                        *opnd = split_stack_membase(asm, *opnd, SCRATCH0_OPND);
+                        *out = lower_stack_membase(asm, *out);
+                        let mem_out = if let Opnd::Mem(_) = *out {
+                            let m = *out;
+                            *out = FP_SCRATCH0_OPND;
+                            Some(m)
+                        } else {
+                            None
+                        };
+                        let fp_out = *out;
+                        asm.push_insn(insn);
+                        if let Some(mem_out) = mem_out {
+                            asm.push_insn(Insn::StoreF64 { dest: mem_out, src: fp_out });
+                        }
+                    }
+                    Insn::StoreF64 { dest, src } => {
+                        *dest = split_stack_membase(asm, *dest, SCRATCH0_OPND);
+                        *src = match *src {
+                            Opnd::Mem(_) | Opnd::UImm(_) => {
+                                let s = split_stack_membase(asm, *src, SCRATCH1_OPND);
+                                asm.push_insn(Insn::LoadF64 { opnd: s, out: FP_SCRATCH1_OPND });
+                                FP_SCRATCH1_OPND
+                            }
+                            opnd => opnd,
+                        };
+                        asm.push_insn(insn);
+                    }
                     Insn::ParallelMov { moves } => {
+                        // Partition GP and FP moves so each register class uses its own
+                        // scratch register for cycle breaking without cross-domain transfers.
+                        let (fp_moves, gp_moves): (Vec<_>, Vec<_>) = moves
+                            .iter()
+                            .copied()
+                            .partition(|copy| copy.source.is_fp_reg() || copy.destination.is_fp_reg());
+
                         // Use SCRATCH0_OPND to break cycles and SCRATCH1_OPND to legalize each move.
-                        for copy in parcopy::sequentialize_register(moves, Some(SCRATCH0_OPND)).unwrap() {
+                        for copy in parcopy::sequentialize_register(&gp_moves, Some(SCRATCH0_OPND)).unwrap() {
                             let src = split_stack_membase(asm, copy.source, SCRATCH1_OPND);
                             let dest = lower_stack_membase(asm, copy.destination);
                             let dest = if dest == SCRATCH0_OPND { dest.with_num_bits(src.rm_num_bits()) } else { dest };
@@ -655,6 +886,30 @@ impl Assembler {
                                     };
                                     asm_mov(asm, dest, src, SCRATCH1_OPND);
                                 }
+                            }
+                        }
+
+                        // Sequentialize FP moves using FP_SCRATCH0_OPND for cycle breaking.
+                        for copy in parcopy::sequentialize_register(&fp_moves, Some(FP_SCRATCH0_OPND)).unwrap() {
+                            match (copy.destination, copy.source) {
+                                (dest @ Opnd::Reg(_), src @ Opnd::Reg(_)) => {
+                                    asm.push_insn(Insn::MovF64 { dest, src });
+                                }
+                                (dest @ Opnd::Reg(_), src @ (Opnd::Mem(_) | Opnd::UImm(_))) => {
+                                    let src = split_stack_membase(asm, src, SCRATCH1_OPND);
+                                    asm.push_insn(Insn::LoadF64 { opnd: src, out: dest });
+                                }
+                                (dest @ Opnd::Mem(_), src @ Opnd::Reg(_)) => {
+                                    let dest = lower_stack_membase(asm, dest);
+                                    asm.push_insn(Insn::StoreF64 { dest, src });
+                                }
+                                (dest @ Opnd::Mem(_), src @ (Opnd::Mem(_) | Opnd::UImm(_))) => {
+                                    let src = split_stack_membase(asm, src, SCRATCH1_OPND);
+                                    let dest = lower_stack_membase(asm, dest);
+                                    asm.push_insn(Insn::LoadF64 { opnd: src, out: FP_SCRATCH1_OPND });
+                                    asm.push_insn(Insn::StoreF64 { dest, src: FP_SCRATCH1_OPND });
+                                }
+                                _ => unreachable!("unexpected FP ParallelMov: {:?} <- {:?}", copy.destination, copy.source),
                             }
                         }
                     }
@@ -892,6 +1147,10 @@ impl Assembler {
                     shr(cb, opnd.into(), shift.into())
                 },
 
+                Insn::Ror { opnd, shift, .. } => {
+                    ror(cb, opnd.into(), shift.into())
+                },
+
                 // This assumes only load instructions can contain references to GC'd Value operands
                 Insn::Load { opnd, out } |
                 Insn::LoadInto { dest: out, opnd } => {
@@ -958,6 +1217,147 @@ impl Assembler {
                 Insn::CPopPairInto(opnd0, opnd1) => {
                     pop(cb, opnd0.into());
                     pop(cb, opnd1.into());
+                },
+                Insn::CPushF64Pair(opnd0, opnd1) => {
+                    sub(cb, RSP, uimm_opnd(16));
+                    if let Some(left) = opnd0 {
+                        movsd_store(cb, mem_opnd(64, RSP, 8), left.into());
+                    }
+                    movsd_store(cb, mem_opnd(64, RSP, 0), opnd1.into());
+                },
+                Insn::CPopF64PairInto(opnd0, opnd1) => {
+                    match opnd0 {
+                        Some(first_pop) => {
+                            movsd_load(cb, first_pop.into(), mem_opnd(64, RSP, 0));
+                            movsd_load(cb, opnd1.into(), mem_opnd(64, RSP, 8));
+                        }
+                        None => {
+                            movsd_load(cb, opnd1.into(), mem_opnd(64, RSP, 0));
+                        }
+                    }
+                    add(cb, RSP, uimm_opnd(16));
+                },
+                Insn::MovF64 { dest, src } => {
+                    if dest != src {
+                        movsd_load(cb, dest.into(), src.into());
+                    }
+                },
+                Insn::LoadF64 { opnd, out } => {
+                    match *opnd {
+                        Opnd::Mem(_) => movsd_load(cb, out.into(), opnd.into()),
+                        Opnd::UImm(0) => xorpd(cb, out.into(), out.into()),
+                        Opnd::UImm(bits) => {
+                            movabs(cb, R11, bits);
+                            movq_to_xmm(cb, out.into(), R11);
+                        }
+                        _ => unreachable!("unexpected LoadF64 operand: {opnd:?}"),
+                    }
+                },
+                Insn::StoreF64 { dest, src } => {
+                    movsd_store(cb, dest.into(), src.into());
+                },
+                Insn::BitsToF64 { val, out } => {
+                    movq_to_xmm(cb, out.into(), val.into());
+                },
+                Insn::F64ToBits { val, out } => {
+                    movq_from_xmm(cb, out.into(), val.into());
+                },
+                Insn::F64ToInt64 { val, out } => {
+                    cvttsd2si(cb, out.into(), val.into());
+                },
+                Insn::FixnumToF64 { val, out } => {
+                    mov(cb, R11, val.into());
+                    sar(cb, R11, uimm_opnd(1));
+                    cvtsi2sd(cb, out.into(), R11);
+                },
+                Insn::F64BinOp { op, left, right, out } => {
+                    let emit_op = |cb: &mut CodeBlock, dst, src| match op {
+                        F64BinOp::Add => addsd(cb, dst, src),
+                        F64BinOp::Sub => subsd(cb, dst, src),
+                        F64BinOp::Mul => mulsd(cb, dst, src),
+                        F64BinOp::Div => divsd(cb, dst, src),
+                    };
+
+                    if *out == *right && *out != *left && matches!(op, F64BinOp::Sub | F64BinOp::Div) {
+                        movsd_load(cb, FP_SCRATCH0_OPND.into(), (*left).into());
+                        emit_op(cb, FP_SCRATCH0_OPND.into(), (*right).into());
+                        movsd_load(cb, (*out).into(), FP_SCRATCH0_OPND.into());
+                    } else if *out == *right && *out != *left {
+                        emit_op(cb, (*out).into(), (*left).into());
+                    } else if *out != *left {
+                        movsd_load(cb, (*out).into(), (*left).into());
+                        emit_op(cb, (*out).into(), (*right).into());
+                    } else {
+                        emit_op(cb, (*out).into(), (*right).into());
+                    }
+                },
+                Insn::F64UnaryOp { op, val, out } => {
+                    match op {
+                        F64UnaryOp::Sqrt => {
+                            if *out != *val {
+                                movsd_load(cb, out.into(), val.into());
+                            }
+                            sqrtsd(cb, out.into(), out.into());
+                        }
+                        F64UnaryOp::Neg => {
+                            movabs(cb, R11, 1u64 << 63);
+                            movq_to_xmm(cb, FP_SCRATCH1_OPND.into(), R11);
+                            if *out != *val {
+                                movsd_load(cb, out.into(), val.into());
+                            }
+                            xorpd(cb, out.into(), FP_SCRATCH1_OPND.into());
+                        }
+                        F64UnaryOp::Abs => {
+                            movabs(cb, R11, !(1u64 << 63));
+                            movq_to_xmm(cb, FP_SCRATCH1_OPND.into(), R11);
+                            if *out != *val {
+                                movsd_load(cb, out.into(), val.into());
+                            }
+                            andpd(cb, out.into(), FP_SCRATCH1_OPND.into());
+                        }
+                    }
+                },
+                Insn::F64Cmp { left, right } => {
+                    ucomisd(cb, left.into(), right.into());
+                },
+                Insn::F64BoolCmp { op, left, right, out } => {
+                    let scratch = if *out == SCRATCH0_OPND { SCRATCH1_OPND } else { SCRATCH0_OPND };
+                    // Swap operands for Lt/Le so cmova/cmovae naturally yield false on NaN
+                    // (ucomisd sets CF=1, PF=1, ZF=1 for unordered), avoiding cmovp.
+                    match op {
+                        F64BoolCmpOp::Gt => {
+                            ucomisd(cb, left.into(), right.into());
+                            mov(cb, out.into(), Opnd::Value(Qfalse).into());
+                            mov(cb, scratch.into(), Opnd::Value(Qtrue).into());
+                            cmova(cb, out.into(), scratch.into());
+                        }
+                        F64BoolCmpOp::Ge => {
+                            ucomisd(cb, left.into(), right.into());
+                            mov(cb, out.into(), Opnd::Value(Qfalse).into());
+                            mov(cb, scratch.into(), Opnd::Value(Qtrue).into());
+                            cmovae(cb, out.into(), scratch.into());
+                        }
+                        F64BoolCmpOp::Lt => {
+                            ucomisd(cb, right.into(), left.into());
+                            mov(cb, out.into(), Opnd::Value(Qfalse).into());
+                            mov(cb, scratch.into(), Opnd::Value(Qtrue).into());
+                            cmova(cb, out.into(), scratch.into());
+                        }
+                        F64BoolCmpOp::Le => {
+                            ucomisd(cb, right.into(), left.into());
+                            mov(cb, out.into(), Opnd::Value(Qfalse).into());
+                            mov(cb, scratch.into(), Opnd::Value(Qtrue).into());
+                            cmovae(cb, out.into(), scratch.into());
+                        }
+                        F64BoolCmpOp::Eq => {
+                            ucomisd(cb, left.into(), right.into());
+                            mov(cb, out.into(), Opnd::Value(Qfalse).into());
+                            mov(cb, scratch.into(), Opnd::Value(Qtrue).into());
+                            cmove(cb, out.into(), scratch.into());
+                            mov(cb, scratch.into(), Opnd::Value(Qfalse).into());
+                            cmovp(cb, out.into(), scratch.into());
+                        }
+                    }
                 },
 
                 // C function call
@@ -1030,6 +1430,33 @@ impl Assembler {
                         Target::CodePtr(code_ptr) => jl_ptr(cb, code_ptr),
                         Target::Label(label) => jl_label(cb, label),
                         Target::Block(ref edge) => jl_label(cb, self.block_label(edge.target)),
+                        Target::SideExit(..) => unreachable!("Target::SideExit should have been compiled by compile_exits"),
+                    }
+                },
+
+                Insn::Ja(target) => {
+                    match *target {
+                        Target::CodePtr(code_ptr) => ja_ptr(cb, code_ptr),
+                        Target::Label(label) => ja_label(cb, label),
+                        Target::Block(ref edge) => ja_label(cb, self.block_label(edge.target)),
+                        Target::SideExit(..) => unreachable!("Target::SideExit should have been compiled by compile_exits"),
+                    }
+                },
+
+                Insn::Jae(target) => {
+                    match *target {
+                        Target::CodePtr(code_ptr) => jae_ptr(cb, code_ptr),
+                        Target::Label(label) => jae_label(cb, label),
+                        Target::Block(ref edge) => jae_label(cb, self.block_label(edge.target)),
+                        Target::SideExit(..) => unreachable!("Target::SideExit should have been compiled by compile_exits"),
+                    }
+                },
+
+                Insn::Jp(target) => {
+                    match *target {
+                        Target::CodePtr(code_ptr) => jp_ptr(cb, code_ptr),
+                        Target::Label(label) => jp_label(cb, label),
+                        Target::Block(ref edge) => jp_label(cb, self.block_label(edge.target)),
                         Target::SideExit(..) => unreachable!("Target::SideExit should have been compiled by compile_exits"),
                     }
                 },
@@ -1177,7 +1604,7 @@ impl Assembler {
     pub fn compile_with_regs(self, cb: &mut CodeBlock, regs: Vec<Reg>) -> Result<(CodePtr, Vec<CodePtr>), CompileError> {
         // The backend is allowed to use scratch registers only if it has not accepted them so far.
         let use_scratch_regs = !self.accept_scratch_reg;
-        let mut regs = RegPool::new(regs);
+        let mut regs = RegPools::new(regs, Self::get_fp_alloc_regs());
         asm_dump!(self, init);
 
         let mut asm = trace_compile_phase("split", || self.x86_split());
@@ -1216,7 +1643,7 @@ impl Assembler {
                     for (i, interval) in intervals.iter().enumerate() {
                         if let Some(alloc) = interval.assigned.get() {
                             let alloc_str = match alloc {
-                                Allocation::Reg(n) => format!("{}", regs.reg_at(n)),
+                                Allocation::Reg(n) => format!("{}", regs.for_class(interval.class).reg_at(n)),
                                 Allocation::Stack(n) => format!("Stack[{}]", n),
                             };
                             println!("  v{} => {} (ranges: {})", i, alloc_str, interval.ranges_string());
@@ -3262,6 +3689,42 @@ mod tests {
                 parcopy::RegisterCopy { source: s0, destination: s1 },
             ]);
             assert!(!cb.has_dropped_bytes());
+        }
+    }
+
+    #[test]
+    fn test_fp_parallel_mov_cycle_uses_xmm_scratch() {
+        let (_asm, cb, _) = emit_parallel_mov(vec![
+            parcopy::RegisterCopy { source: Opnd::Reg(XMM1_REG), destination: Opnd::Reg(XMM0_REG) },
+            parcopy::RegisterCopy { source: Opnd::Reg(XMM0_REG), destination: Opnd::Reg(XMM1_REG) },
+        ]);
+        assert!(!cb.has_dropped_bytes());
+
+        #[cfg(feature = "disasm")]
+        {
+            let disasm = cb.disasm();
+            assert!(disasm.contains("movsd xmm14"), "FP cycle should break through xmm14:\n{disasm}");
+            assert!(!disasm.contains("movq"), "FP cycle must not bounce through GP registers:\n{disasm}");
+        }
+    }
+
+    #[test]
+    fn test_f64_bool_cmp_ordered_avoids_cmovp() {
+        let (mut asm, mut cb) = setup_asm();
+        let a = asm.load_f64(Opnd::UImm(0.0_f64.to_bits()));
+        let b = asm.load_f64(Opnd::UImm(1.0_f64.to_bits()));
+        let lt = asm.f64_bool_cmp(F64BoolCmpOp::Lt, a, b);
+        asm.mov(C_RET_OPND, lt);
+        asm.compile_with_num_regs(&mut cb, ALLOC_REGS.len());
+        assert!(!cb.has_dropped_bytes());
+
+        #[cfg(feature = "disasm")]
+        {
+            let disasm = cb.disasm();
+            assert!(disasm.contains("xorpd"), "0.0 should use xorpd:\n{disasm}");
+            assert!(disasm.contains("ucomisd"), "expected ucomisd:\n{disasm}");
+            assert!(disasm.contains("cmova"), "Lt should swap operands and use cmova:\n{disasm}");
+            assert!(!disasm.contains("cmovp"), "Lt should not need cmovp:\n{disasm}");
         }
     }
 }
