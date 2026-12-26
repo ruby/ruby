@@ -206,7 +206,7 @@ module Random::Formatter
   #
   # See RFC9562[https://www.rfc-editor.org/rfc/rfc9562] for details of UUIDv7.
   #
-  # ==== Monotonicity
+  # <b>Monotonicity</b>
   #
   # UUIDv7 has millisecond precision by default, so multiple UUIDs created
   # within the same millisecond are not issued in monotonically increasing
