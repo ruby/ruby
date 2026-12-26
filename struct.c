@@ -1080,16 +1080,12 @@ struct_enum_size(VALUE s, VALUE args, VALUE eobj)
  *  returns `self`.
  *
  *  ```
- *  # Return the point's distance from the origin, using #each.
- *  def distance(point)
- *    point.each.sum { |coordinate| coordinate**2 }**0.5
- *  end
- *  Point2D = Struct.new(:x, :y)
- *  distance(Point2D.new(3, 4))    # => 5.0
- *  distance(Point2D.new(4, 3))    # => 5.0
- *  Point3D = Struct.new(:x, :y, :z)
- *  distance(Point3D.new(2, 3, 6)) # => 7.0
- *  distance(Point3D.new(6, 3, 2)) # => 7.0
+ *  Customer = Struct.new(:name, :address)
+ *  c = Customer.new("John Smith", "123 Street")
+ *  c.freeze       # Freezes the struct, but not its values.
+ *  c.name.frozen? # => false
+ *  c.each {|value| value.freeze }
+ *  c.name.frozen? # => true
  *  ```
  *
  *  With no block given, returns an Enumerator.
