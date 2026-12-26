@@ -648,7 +648,7 @@ class TestEnumerable < Test::Unit::TestCase
     assert_equal(expected, sorted)
     sorted = EnvUtil.under_gc_compact_stress { values.sort_by {|s| s.to_i } }
     assert_equal(expected, sorted)
-    # 4-cursor merge of movable payloads (two 256-element runs within scratch cap).
+    # Interleaved merge chains of movable payloads (four 256-element runs).
     runs = (0...1024).map(&:to_s)
     sorted_runs = EnvUtil.under_gc_stress { runs.sort_by {|s| s.to_i % 256 } }
     assert_equal(runs.sort_by {|s| s.to_i % 256 }, sorted_runs)
