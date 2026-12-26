@@ -1086,25 +1086,25 @@ struct_enum_size(VALUE s, VALUE args, VALUE eobj)
 }
 
 /*
+ *  :markup: markdown
+ *
  *  call-seq:
  *    each {|value| ... } -> self
  *    each -> enumerator
  *
- *  Calls the given block with the value of each member; returns +self+:
+ *  With a block given, calls the block with the value of each member;
+ *  returns `self`.
  *
- *    Customer = Struct.new(:name, :address, :zip)
- *    joe = Customer.new("Joe Smith", "123 Maple, Anytown NC", 12345)
- *    joe.each {|value| p value }
+ *  ```
+ *  Customer = Struct.new(:name, :address)
+ *  c = Customer.new("John Smith", "123 Street")
+ *  c.freeze       # Freezes the struct, but not its values.
+ *  c.name.frozen? # => false
+ *  c.each {|value| value.freeze }
+ *  c.name.frozen? # => true
+ *  ```
  *
- *  Output:
- *
- *    "Joe Smith"
- *    "123 Maple, Anytown NC"
- *    12345
- *
- *  Returns an Enumerator if no block is given.
- *
- *  Related: #each_pair.
+ *  With no block given, returns an Enumerator.
  */
 
 static VALUE
