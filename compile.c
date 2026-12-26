@@ -44,6 +44,7 @@
 #include "vm_core.h"
 #include "vm_callinfo.h"
 #include "vm_debug.h"
+#include "vm_sync.h"
 #include "yjit.h"
 
 #include "builtin.h"
@@ -13039,6 +13040,7 @@ struct ibf_load {
     VALUE dummy_frame_iseq;
     struct ibf_load_buffer *current_buffer;
     bool root_has_parent; /* the root's parent is not in the dump */
+    bool lazy;              /* leave child ISeqs unloaded until first use */
 };
 
 struct pinned_list {
@@ -14129,7 +14131,7 @@ ibf_dump_iseq_each(struct ibf_dump *dump, const rb_iseq_t *iseq)
 {
     RUBY_ASSERT(dump->current_buffer == &dump->global_buffer);
 
-    const struct rb_iseq_constant_body *body = ISEQ_BODY(iseq);
+    const struct rb_iseq_constant_body *body = ISEQ_BODY(rb_iseq_check(iseq));
 
     const VALUE location_pathobj_index = ibf_dump_object(dump, body->location.pathobj); /* TODO: freeze */
     const VALUE location_label_index = ibf_dump_location_label(dump, body);
@@ -15236,20 +15238,16 @@ static const ibf_load_object_function load_object_functions[RUBY_T_MASK+1] = {
     ibf_load_object_unsupported, /* 0x1f */
 };
 
-#if USE_LAZY_LOAD
-/* Lazily loaded iseqs are completed after the entry point returns, so the
+/* Lazily loaded iseqs are completed after the entry point returns, so a lazy
  * loader owns the offsets and frees them along with itself. */
-# define IBF_LOAD_ALLOC_OBJ_OFFSETS(load, ptr) \
+#define IBF_LOAD_ALLOC_OBJ_OFFSETS(load, ptr) \
     VALUE ptr##_tmp = 0; \
-    ibf_offset_t *ptr = ALLOC_N(ibf_offset_t, (load)->current_buffer->obj_list_size)
-# define IBF_LOAD_FREE_OBJ_OFFSETS(load, ptr) ((void)(ptr##_tmp))
-#else
-# define IBF_LOAD_ALLOC_OBJ_OFFSETS(load, ptr) \
-    VALUE ptr##_tmp; \
-    ibf_offset_t *ptr = ALLOCV_N(ibf_offset_t, ptr##_tmp, (load)->current_buffer->obj_list_size)
-# define IBF_LOAD_FREE_OBJ_OFFSETS(load, ptr) \
-    ((load)->current_buffer->obj_offsets = NULL, ALLOCV_END(ptr##_tmp))
-#endif
+    ibf_offset_t *ptr = (load)->lazy ? \
+        ALLOC_N(ibf_offset_t, (load)->current_buffer->obj_list_size) : \
+        ALLOCV_N(ibf_offset_t, ptr##_tmp, (load)->current_buffer->obj_list_size)
+#define IBF_LOAD_FREE_OBJ_OFFSETS(load, ptr) \
+    ((load)->lazy ? (void)(ptr##_tmp) : \
+        ((load)->current_buffer->obj_offsets = NULL, ALLOCV_END(ptr##_tmp)))
 
 static void
 ibf_load_object_offsets(const struct ibf_load *load, ibf_offset_t *offsets)
@@ -15482,8 +15480,12 @@ ibf_iseq_list(const struct ibf_load *load)
 void
 rb_ibf_load_iseq_complete(rb_iseq_t *iseq)
 {
-    struct ibf_load *load = RTYPEDDATA_DATA(iseq->aux.loader.obj);
+    VALUE loader_obj = iseq->aux.loader.obj;
+    struct ibf_load *load = RTYPEDDATA_DATA(loader_obj);
     rb_iseq_t *prev_src_iseq = load->iseq;
+    /* The loader may have been moved by compaction since the last load;
+     * aux.loader.obj is kept up to date by the ISeq's mark function. */
+    load->loader_obj = loader_obj;
     ibf_offset_t offset = ibf_iseq_list(load)[iseq->aux.loader.index];
     load->iseq = iseq;
 #if IBF_ISEQ_DEBUG
@@ -15496,13 +15498,48 @@ rb_ibf_load_iseq_complete(rb_iseq_t *iseq)
     FL_UNSET((VALUE)iseq, ISEQ_NOT_LOADED_YET);
     rb_iseq_init_trace(iseq);
     load->iseq = prev_src_iseq;
+    RB_GC_GUARD(loader_obj);
 }
 
 #if USE_LAZY_LOAD
+static VALUE
+iseq_complete_protected(VALUE iseq)
+{
+    rb_ibf_load_iseq_complete((rb_iseq_t *)iseq);
+    return Qnil;
+}
+
+/* Materialize a lazily loaded ISeq.  This can be reached from any Ractor, and
+ * the ISeq (e.g. a method body) can be shared by all of them, so load under
+ * the VM lock with a barrier: other Ractors must neither run the shared
+ * loader concurrently nor observe the body while it is half built (the body
+ * is attached to the ISeq before it is filled so that GC can mark it). */
 const rb_iseq_t *
 rb_iseq_complete(const rb_iseq_t *iseq)
 {
-    rb_ibf_load_iseq_complete((rb_iseq_t *)iseq);
+    int state = 0;
+
+    RB_VM_LOCKING() {
+        rb_vm_barrier();
+        if (ISEQ_BODY(iseq) == NULL) {
+            VM_ASSERT(FL_TEST_RAW((VALUE)iseq, ISEQ_NOT_LOADED_YET));
+            rb_protect(iseq_complete_protected, (VALUE)iseq, &state);
+            if (state) {
+                /* e.g. SystemStackError from the loader's frame on a first
+                 * call deep in the stack: drop (leak) the half-built body so
+                 * that the next use loads it again instead of running it. */
+                VM_ASSERT(FL_TEST_RAW((VALUE)iseq, ISEQ_NOT_LOADED_YET));
+                ((rb_iseq_t *)iseq)->body = NULL;
+                if (FL_TEST_RAW((VALUE)iseq, ISEQ_TRANSLATED)) {
+                    FL_UNSET_RAW((VALUE)iseq, ISEQ_TRANSLATED);
+#if USE_YJIT
+                    rb_yjit_live_iseq_count--;
+#endif
+                }
+            }
+        }
+    }
+    if (state) rb_jump_tag(state);
     return iseq;
 }
 #endif
@@ -15542,7 +15579,9 @@ ibf_load_iseq(const struct ibf_load *load, const rb_iseq_t *index_iseq)
 #endif
             pinned_list_store(load->iseq_list, iseq_index, (VALUE)iseq);
 
-            if (!USE_LAZY_LOAD || GET_VM()->builtin_function_table) {
+            /* The root is always needed right away; builtin ISeqs need the
+             * builtin function table, which only exists while loading. */
+            if (!load->lazy || iseq_index == 0 || GET_VM()->builtin_function_table) {
 #if IBF_ISEQ_DEBUG
                 fprintf(stderr, "ibf_load_iseq: loading iseq=%p\n", (void *)iseq);
 #endif
@@ -15610,12 +15649,24 @@ ibf_load_setup(struct ibf_load *load, VALUE loader_obj, VALUE str)
 {
     StringValue(str);
 
-    if (USE_LAZY_LOAD) {
-        str = rb_str_new(RSTRING_PTR(str), RSTRING_LEN(str));
+    if (load->lazy) {
+        /* Later loads read from the buffer, so it must not change. This
+         * shares the buffer with the caller's string instead of copying. */
+        str = rb_str_new_frozen(str);
     }
 
     ibf_load_setup_bytes(load, loader_obj, RSTRING_PTR(str), RSTRING_LEN(str));
     RB_OBJ_WRITE(loader_obj, &load->str, str);
+
+    if (load->lazy) {
+        /* Completion can run in any Ractor and store objects allocated there
+         * into the lists; with them shareable, the write barrier records those
+         * references for the Ractor-local GCs. */
+        RB_OBJ_SET_SHAREABLE(str);
+        RB_OBJ_SET_SHAREABLE(load->iseq_list);
+        RB_OBJ_SET_SHAREABLE(load->global_buffer.obj_list);
+        RB_OBJ_SET_SHAREABLE(loader_obj);
+    }
 }
 
 static void
@@ -15635,11 +15686,9 @@ static void
 ibf_loader_free(void *ptr)
 {
     struct ibf_load *load = (struct ibf_load *)ptr;
-#if USE_LAZY_LOAD
-    if (load->global_buffer.obj_offsets) {
+    if (load->lazy && load->global_buffer.obj_offsets) {
         SIZED_FREE_N(load->global_buffer.obj_offsets, load->global_buffer.obj_list_size);
     }
-#endif
     SIZED_FREE(load);
 }
 
@@ -15647,12 +15696,10 @@ static size_t
 ibf_loader_memsize(const void *ptr)
 {
     size_t size = sizeof(struct ibf_load);
-#if USE_LAZY_LOAD
     const struct ibf_load *load = (const struct ibf_load *)ptr;
-    if (load->global_buffer.obj_offsets) {
+    if (load->lazy && load->global_buffer.obj_offsets) {
         size += load->global_buffer.obj_list_size * sizeof(ibf_offset_t);
     }
-#endif
     return size;
 }
 
@@ -15661,6 +15708,22 @@ static const rb_data_type_t ibf_load_type = {
     {ibf_loader_mark, ibf_loader_free, ibf_loader_memsize,},
     0, 0, RUBY_TYPED_WB_PROTECTED | RUBY_TYPED_THREAD_SAFE_FREE
 };
+
+/* Finding a non-builtin encoding can require an encoding library, which can
+ * switch threads.  That must not happen while a lazily loaded body is half
+ * built (other threads could run it), so resolve them all up front. */
+static void
+ibf_load_resolve_encodings(const struct ibf_load *load)
+{
+    const struct ibf_load_buffer *buffer = load->current_buffer;
+
+    for (unsigned int i = 1; i < buffer->obj_list_size; i++) {
+        ibf_offset_t offset = buffer->obj_offsets[i];
+        const struct ibf_object_header header = ibf_load_object_object_header(load, &offset);
+        if (header.special_const || (header.type != T_STRING && header.type != T_SYMBOL)) continue;
+        ibf_load_enc_info(load, &offset);
+    }
+}
 
 static void
 ibf_load_set_path(struct ibf_load *load, VALUE path, VALUE realpath)
@@ -15676,6 +15739,7 @@ iseq_ibf_load(struct ibf_load *load, VALUE fname, VALUE path)
 {
     IBF_LOAD_ALLOC_OBJ_OFFSETS(load, obj_offsets);
     ibf_load_object_offsets(load, obj_offsets);
+    if (load->lazy) ibf_load_resolve_encodings(load);
     ibf_load_set_path(load, fname, path);
     rb_iseq_t *iseq = ibf_load_iseq(load, 0);
     IBF_LOAD_FREE_OBJ_OFFSETS(load, obj_offsets);
@@ -15683,16 +15747,24 @@ iseq_ibf_load(struct ibf_load *load, VALUE fname, VALUE path)
 }
 
 const rb_iseq_t *
-rb_iseq_ibf_load(VALUE str, VALUE fname, VALUE path)
+rb_iseq_ibf_load_lazy(VALUE str, VALUE fname, VALUE path, bool lazy)
 {
     struct ibf_load *load;
     VALUE loader_obj = TypedData_Make_Struct(0, struct ibf_load, &ibf_load_type, load);
+
+    load->lazy = USE_LAZY_LOAD && lazy;
     ibf_load_setup(load, loader_obj, str);
 
     const rb_iseq_t *iseq = iseq_ibf_load(load, fname, path);
 
     RB_GC_GUARD(loader_obj);
     return iseq;
+}
+
+const rb_iseq_t *
+rb_iseq_ibf_load(VALUE str, VALUE fname, VALUE path)
+{
+    return rb_iseq_ibf_load_lazy(str, fname, path, false);
 }
 
 const rb_iseq_t *
