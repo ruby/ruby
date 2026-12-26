@@ -1448,7 +1448,7 @@ rb_struct_aref(VALUE s, VALUE idx)
  *  rect[:y] = 5  # => 5
  *  rect
  *  # => #<struct Rectangle x=3, y=5, width=10, height=20>
- *  rect[:z] = 0  # Raises NameError': no member 'z' in struct.
+ *  rect[:z] = 0  # Raises NameError: no member 'z' in struct.
  *  ```
  *
  *  With non-negative integer argument `n` given,
