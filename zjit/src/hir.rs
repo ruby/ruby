@@ -10883,6 +10883,23 @@ fn add_iseq_to_hir(
                     };
                     state.stack_push(fun.push_insn(block, Insn::FixnumBitCheck { val, index }));
                 }
+                YARVINSN_checktype => {
+                    // compile.c emits checktype for builtin collection types.
+                    let type_val = get_arg(pc, 0).as_u32();
+                    let klass = match type_val {
+                        RUBY_T_STRING => unsafe { rb_cString },
+                        RUBY_T_ARRAY => unsafe { rb_cArray },
+                        RUBY_T_HASH => unsafe { rb_cHash },
+                        _ => {
+                            fun.push_insn(block, Insn::SideExit { state: exit_id, reason: Box::new(SideExitReason::UnhandledYARVInsn(opcode)), recompile: None });
+                            break;
+                        }
+                    };
+                    let val = state.stack_pop()?;
+                    let klass_insn = fun.push_insn(block, Insn::Const { val: Const::Value(klass) });
+                    let result = fun.push_insn(block, Insn::IsA { val, class: klass_insn });
+                    state.stack_push(result);
+                }
                 YARVINSN_checkmatch => {
                     let flag = get_arg(pc, 0).as_u32();
                     let pattern = state.stack_pop()?;

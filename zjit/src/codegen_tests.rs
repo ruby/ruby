@@ -10851,6 +10851,91 @@ fn test_opt_case_dispatch() {
 }
 
 #[test]
+fn test_checktype_array_and_hash_patterns() {
+    eval(r#"
+        def test_array(o)
+          case o
+          in [Integer => a, String => b]
+            [a, b]
+          else
+            :other
+          end
+        end
+
+        def test_hash(o)
+          case o
+          in {name: String => name}
+            name
+          else
+            :other
+          end
+        end
+    "#);
+    assert_contains_opcode("test_array", YARVINSN_checktype);
+    assert_contains_opcode("test_hash", YARVINSN_checktype);
+    assert_snapshot!(assert_compiles(r#"
+        [
+          test_array([1, "two"]),
+          test_array([1]),
+          test_hash({name: "ok"}),
+          test_hash({name: 1})
+        ]
+    "#), @r#"[[1, "two"], :other, "ok", :other]"#);
+}
+
+#[test]
+fn test_checktype_deconstruct_non_array_error() {
+    eval(r#"
+        class BadDeconstruct
+          def deconstruct = "not an array"
+        end
+
+        def test_bad_deconstruct(o)
+          case o
+          in [Integer]
+            1
+          else
+            2
+          end
+        end
+    "#);
+    assert_contains_opcode("test_bad_deconstruct", YARVINSN_checktype);
+    assert_snapshot!(assert_compiles_allowing_exits(r#"
+        begin
+          test_bad_deconstruct(BadDeconstruct.new)
+          :no_error
+        rescue TypeError => e
+          e.message
+        end
+    "#), @r#""deconstruct must return Array""#);
+}
+
+#[test]
+fn test_array_deconstruct_override_and_subclass() {
+    eval(r#"
+        class ArrayWithCustomDeconstruct < Array
+          def deconstruct = [:custom]
+        end
+
+        class ArrayWithoutCustomDeconstruct < Array
+        end
+
+        def test_array_deconstruct(o) = o.deconstruct
+
+        $overridden_array = [1, 2]
+        def $overridden_array.deconstruct = :singleton
+    "#);
+    assert_snapshot!(assert_compiles_allowing_exits(r#"
+        [
+          test_array_deconstruct([1, 2]),
+          test_array_deconstruct($overridden_array),
+          test_array_deconstruct(ArrayWithCustomDeconstruct.new([3, 4])),
+          test_array_deconstruct(ArrayWithoutCustomDeconstruct.new([5, 6]))
+        ]
+    "#), @r#"[[1, 2], :singleton, [:custom], [5, 6]]"#);
+}
+
+#[test]
 fn test_checkmatch_case() {
     eval(r#"
         def test(o)
