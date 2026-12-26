@@ -10,6 +10,7 @@ typedef struct rb_mutex_struct {
     rb_thread_t *th; // even if the fiber is collected, we might need access to the thread in mutex_free
     struct rb_mutex_struct *next_mutex;
     struct ccan_list_head waitq; /* protected by GVL */
+    rb_serial_t fork_gen;
 } rb_mutex_t;
 
 /* sync_waiter is always on-stack */
@@ -122,12 +123,27 @@ static const rb_data_type_t mutex_data_type = {
     0, 0, RUBY_TYPED_FREE_IMMEDIATELY
 };
 
+static inline void
+mutex_fork_check(rb_mutex_t *mutex)
+{
+    rb_serial_t fork_gen = GET_VM()->fork_gen;
+
+    if (RB_LIKELY(mutex->fork_gen == fork_gen)) {
+        return;
+    }
+    /* Waiters of other threads, including fibers waiting through a fiber
+     * scheduler, are on stacks that no longer run in a forked child. */
+    mutex->fork_gen = fork_gen;
+    ccan_list_head_init(&mutex->waitq);
+}
+
 static rb_mutex_t *
 mutex_ptr(VALUE obj)
 {
     rb_mutex_t *mutex;
 
     TypedData_Get_Struct(obj, rb_mutex_t, &mutex_data_type, mutex);
+    mutex_fork_check(mutex);
 
     return mutex;
 }
@@ -147,6 +163,7 @@ mutex_alloc(VALUE klass)
     obj = TypedData_Make_Struct(klass, rb_mutex_t, &mutex_data_type, mutex);
 
     ccan_list_head_init(&mutex->waitq);
+    mutex->fork_gen = GET_VM()->fork_gen;
     return obj;
 }
 
@@ -501,6 +518,9 @@ static void
 mutex_wakeup_one(rb_mutex_t *mutex)
 {
     struct sync_waiter *cur = 0, *next;
+
+    /* reached without mutex_ptr() when a thread exits holding mutexes */
+    mutex_fork_check(mutex);
 
     ccan_list_for_each_safe(&mutex->waitq, cur, next, node) {
         ccan_list_del_init(&cur->node);
