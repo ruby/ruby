@@ -1163,6 +1163,18 @@ if defined? Zlib
         assert_raise(Zlib::InProgressError) { zd.params(1, Zlib::DEFAULT_STRATEGY) }
         assert_raise(Zlib::InProgressError) { zd.set_dictionary("foo") }
         assert_raise(Zlib::InProgressError) { zd.dup }
+        assert_raise(Zlib::InProgressError) { zd.flush(Zlib::NO_FLUSH) }
+        break
+      end
+      zd.finish
+    end
+
+    def test_deflate_empty_string_in_progress
+      zd = Zlib::Deflate.new
+      s = Random.new(0).bytes(100_000)
+      # #<< takes no mutex, so a nested #deflate reaches the in-progress check
+      zd.<<(s) do
+        assert_raise(Zlib::InProgressError) { zd.deflate("") }
         break
       end
       zd.finish
@@ -1180,6 +1192,42 @@ if defined? Zlib
         assert_raise(Zlib::InProgressError) { zi.sync("foo") }
         assert_raise(Zlib::InProgressError) { zi.sync_point? }
         assert_raise(Zlib::InProgressError) { zi.set_dictionary("foo") }
+        break
+      end
+      zi.close
+    end
+
+    def test_inflate_finished_stream_in_progress
+      zi = Zlib::Inflate.new
+      zi << Zlib.deflate(Random.new(0).bytes(100_000))
+      # with no room left in the buffer, finish yields the pending output while
+      # the stream is in progress
+      zi.avail_out = 0
+      zi.finish do
+        assert_raise(Zlib::InProgressError) { zi << "foo" }
+        assert_raise(Zlib::InProgressError) { zi.inflate("foo") }
+        break
+      end
+      zi.close
+    end
+
+    def test_inflate_with_buffer_in_progress
+      zi = Zlib::Inflate.new
+      s = Zlib.deflate(Random.new(0).bytes(100_000))
+      # #<< takes no mutex, so a nested #inflate reaches the in-progress check
+      zi.<<(s) do
+        assert_raise(Zlib::InProgressError) { zi.inflate("", buffer: +"") }
+        break
+      end
+      zi.close
+    end
+
+    def test_inflate_without_buffer_after_buffer_in_progress
+      zi = Zlib::Inflate.new
+      s = Zlib.deflate(Random.new(0).bytes(100_000))
+      zi.inflate(s[0, 10], buffer: +"")
+      zi.<<(s[10..]) do
+        assert_raise(Zlib::InProgressError) { zi.inflate("") }
         break
       end
       zi.close

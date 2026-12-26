@@ -1991,6 +1991,7 @@ do_deflate(struct zstream *z, VALUE src, int flush)
 	return;
     }
     StringValue(src);
+    zstream_check_not_in_progress(z);
     if (flush != Z_NO_FLUSH || RSTRING_LEN(src) > 0) { /* prevent BUF_ERROR */
 	zstream_run(z, (Bytef*)RSTRING_PTR(src), RSTRING_LEN(src), flush);
     }
@@ -2089,6 +2090,7 @@ rb_deflate_flush(int argc, VALUE *argv, VALUE obj)
 
     rb_scan_args(argc, argv, "01", &v_flush);
     flush = FIXNUMARG(v_flush, Z_SYNC_FLUSH);
+    zstream_check_not_in_progress(z);
     if (flush != Z_NO_FLUSH) {  /* prevent Z_BUF_ERROR */
 	zstream_run(z, (Bytef*)"", 0, flush);
     }
@@ -2375,6 +2377,7 @@ rb_inflate_inflate_body(VALUE _arguments)
     if (!NIL_P(src)) {
         StringValue(src);
     }
+    zstream_check_not_in_progress(z);
     if (buffer != Qnil) {
         if (src == buffer) {
             rb_raise(rb_eArgError, "cannot inflate into the input string");
@@ -2517,6 +2520,7 @@ rb_inflate_addstr(VALUE obj, VALUE src)
     if (ZSTREAM_IS_FINISHED(z)) {
 	if (!NIL_P(src)) {
 	    StringValue(src);
+	    zstream_check_not_in_progress(z);
 	    zstream_append_buffer2(z, src);
 	}
     }
