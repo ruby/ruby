@@ -13,6 +13,49 @@ Note: We're only listing outstanding class updates.
 
 ## Stdlib updates
 
+### The following bundled gems are added.
+
+* minitest 6.1.0
+* power_assert 3.1.1
+* rake 13.4.2
+* test-unit 3.8.0
+* rexml 3.5.3
+* rss 0.3.4
+* net-imap 0.7.0
+* net-smtp 0.5.2
+* matrix 0.4.3
+* prime 0.1.4
+* rbs 4.4.0
+* typeprof 0.33.3
+* debug 1.13.3
+* racc 1.8.1
+* mutex_m 0.3.0
+* getoptlong 0.2.1
+* base64 0.3.0
+* bigdecimal 4.1.4
+* observer 0.1.2
+* abbrev 0.1.2
+* resolv-replace 0.2.0
+* rinda 0.2.1
+* drb 2.3.2
+* nkf 0.3.0
+* syslog 0.4.0
+* csv 3.4.0
+* repl_type_completor 0.1.18
+* ostruct 0.6.3
+* pstore 0.3.0
+* benchmark 0.5.0
+* logger 1.7.0
+* rdoc 8.2.0
+* prism 2.3.0
+* win32ole 1.9.3
+* irb 1.19.0
+* reline 0.8.0
+* readline 0.0.4
+* fiddle 1.1.9
+* tsort 0.2.0
+* win32-registry 0.1.2
+
 ### The following default gems are added.
 
 * RubyGems 4.1.4
@@ -69,6 +112,7 @@ releases.
 
 ### The following bundled gems are promoted from default gems.
 
+
 ### The following bundled gems are removed.
 
 They are still available on rubygems.org and can be installed with
@@ -78,6 +122,7 @@ They are still available on rubygems.org and can be installed with
 
 
 ### The following bundled gems are updated.
+
 
 ### RubyGems and Bundler
 
@@ -123,4 +168,3 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
 ### YJIT
 
 ## Miscellaneous changes
-
