@@ -13,6 +13,54 @@ Note: We're only listing outstanding class updates.
 
 ## Stdlib updates
 
+### The following default gems are added.
+
+* RubyGems 4.1.4
+* bundler 4.1.4
+* date 3.7.1
+* delegate 0.7.0
+* did_you_mean 2.0.0
+* digest 3.3.1
+* english 0.8.1
+* erb 6.1.0
+* error_highlight 0.7.4
+* etc 1.5.1
+* fcntl 1.3.0
+* fileutils 1.8.2
+* find 0.2.0
+* forwardable 1.4.0
+* io-console 0.9.6
+* io-nonblock 0.3.2
+* io-wait 999.999.999
+* ipaddr 1.3.2
+* json 3.3.2
+* net-http 0.11.1
+* net-protocol 0.4.0
+* open-uri 0.5.0
+* open3 0.3.1
+* openssl 4.1.0
+* optparse 0.8.1
+* pp 0.6.4
+* prettyprint 0.2.1
+* psych 5.5.4
+* resolv 0.8.3
+* ruby2_keywords 0.0.5
+* securerandom 0.4.1
+* shellwords 0.3.0
+* singleton 0.3.0
+* stringio 3.2.3
+* strscan 3.2.1
+* syntax_suggest 3.1.0
+* tempfile 0.3.2
+* time 0.5.0
+* timeout 0.6.1
+* tmpdir 0.3.2
+* un 0.4.0
+* uri 1.1.4
+* weakref 0.1.4
+* yaml 0.4.0
+* zlib 3.3.3
+
 We only list stdlib changes that are notable feature changes.
 
 Other changes are listed in the following sections. We also listed release
@@ -27,6 +75,7 @@ They are still available on rubygems.org and can be installed with
 `gem install`.  [[Feature #21835]]
 
 ### The following default gems are updated.
+
 
 ### The following bundled gems are updated.
 
