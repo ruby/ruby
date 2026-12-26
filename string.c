@@ -188,6 +188,22 @@ VALUE rb_cSymbol;
     } \
 } while (0)
 
+/* The contents of a locked string may be written to directly by whoever locked it,
+ * so they must be copied rather than being shared with another string. This doesn't
+ * apply if it was frozen while it was locked. */
+static inline bool
+str_contents_locked_p(VALUE str)
+{
+    return FL_TEST_RAW(str, STR_TMPLOCK | FL_FREEZE) == STR_TMPLOCK;
+}
+
+/* Whether the shared root of str can also be used by another string. */
+static inline bool
+str_shared_root_usable_p(VALUE str)
+{
+    return STR_SHARED_P(str) && !str_contents_locked_p(str);
+}
+
 #define STR_HEAP_PTR(str)  (RSTRING(str)->as.heap.ptr)
 #define STR_HEAP_SIZE(str) ((size_t)RSTRING(str)->as.heap.aux.capa + TERM_LEN(str))
 /* TODO: include the terminator size in capa. */
@@ -1634,7 +1650,7 @@ str_replace_shared_without_enc(VALUE str2, VALUE str)
     }
     else {
         VALUE root;
-        if (STR_SHARED_P(str)) {
+        if (str_shared_root_usable_p(str)) {
             root = RSTRING(str)->as.heap.aux.shared;
             RSTRING_GETMEM(str, ptr, len);
         }
@@ -1962,6 +1978,9 @@ str_new_frozen_buffer(VALUE klass, VALUE orig, int copy_encoding)
         str = str_enc_new(klass, RSTRING_PTR(orig), len, enc);
         RUBY_ASSERT(STR_EMBED_P(str));
     }
+    else if (str_contents_locked_p(orig)) {
+        str = str_enc_new(klass, RSTRING_PTR(orig), len, enc);
+    }
     else {
         if (FL_TEST_RAW(orig, STR_SHARED)) {
             VALUE shared = RSTRING(orig)->as.heap.aux.shared;
@@ -2183,7 +2202,7 @@ str_replace(VALUE str, VALUE str2)
     rb_len_t len;
 
     len = RSTRING_LEN(str2);
-    if (STR_SHARED_P(str2)) {
+    if (str_shared_root_usable_p(str2)) {
         VALUE shared = RSTRING(str2)->as.heap.aux.shared;
         RUBY_ASSERT(OBJ_FROZEN(shared));
         STR_SET_NOEMBED(str);
@@ -2256,7 +2275,7 @@ str_duplicate_setup_heap(VALUE klass, VALUE str, VALUE dup)
 {
     VALUE flags = FL_TEST_RAW(str, flag_mask);
     VALUE root = str;
-    if (FL_TEST_RAW(str, STR_SHARED)) {
+    if (str_shared_root_usable_p(str)) {
         root = RSTRING(str)->as.heap.aux.shared;
     }
     else if (UNLIKELY(!OBJ_FROZEN_RAW(str))) {
@@ -3497,7 +3516,7 @@ str_subseq(VALUE str, rb_len_t beg, rb_len_t len)
     RUBY_ASSERT(beg+len <= RSTRING_LEN(str));
 
     const int termlen = TERM_LEN(str);
-    if (!SHARABLE_SUBSTRING_P(str, beg, len)) {
+    if (!SHARABLE_SUBSTRING_P(str, beg, len) || str_contents_locked_p(str)) {
         str2 = rb_enc_str_new(RSTRING_PTR(str) + beg, len, rb_str_enc_get(str));
         if (ENC_CODERANGE(str) == ENC_CODERANGE_7BIT) {
             ENC_CODERANGE_SET(str2, ENC_CODERANGE_7BIT);
