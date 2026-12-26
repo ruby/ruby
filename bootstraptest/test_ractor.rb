@@ -822,6 +822,31 @@ assert_equal 'true', %q{
   ractor_local_globals == h #=> true
 }
 
+# The flags of Warning[] and Warning[]= are Ractor local
+assert_equal '[true, true, false]', %q{
+  Warning[:deprecated] = true
+  Warning[:performance] = false
+  r = Ractor.new do
+    derived = Warning[:deprecated] # derived from created ractor
+    Warning[:deprecated] = false
+    Warning[:performance] = true
+    derived
+  end
+  [r.value, Warning[:deprecated], Warning[:performance]]
+}
+
+# The flags of Warning[] and Warning[]= are derived by a nested Ractor, and shared by Threads in a Ractor
+assert_equal '[false, false, true]', %q{
+  Warning[:deprecated] = true
+  r = Ractor.new do
+    Warning[:deprecated] = false
+    nested = Ractor.new { Warning[:deprecated] }.value
+    in_thread = Thread.new { Warning[:deprecated] }.value
+    [nested, in_thread]
+  end
+  r.value << Warning[:deprecated]
+}
+
 # selfs are different objects
 assert_equal 'false', %q{
   r = Ractor.new do

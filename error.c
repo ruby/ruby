@@ -46,6 +46,7 @@
 #include "internal/vm.h"
 #include "ruby_assert.h"
 #include "vm_core.h"
+#include "ractor_core.h"
 #include "yjit.h"
 #include "zjit.h"
 
@@ -155,10 +156,6 @@ rb_syntax_error_append(VALUE exc, VALUE file, int line, int column,
     return exc;
 }
 
-static unsigned int warning_disabled_categories = (
-    (1U << RB_WARN_CATEGORY_DEPRECATED) |
-    ~RB_WARN_CATEGORY_DEFAULT_BITS);
-
 static unsigned int
 rb_warning_category_mask(VALUE category)
 {
@@ -191,14 +188,15 @@ rb_warning_category_to_name(rb_warning_category_t category)
 void
 rb_warning_category_update(unsigned int mask, unsigned int bits)
 {
-    warning_disabled_categories &= ~mask;
-    warning_disabled_categories |= mask & ~bits;
+    rb_ractor_t *cr = GET_RACTOR();
+    cr->warning_disabled_categories &= ~mask;
+    cr->warning_disabled_categories |= mask & ~bits;
 }
 
 bool
 rb_warning_category_enabled_p(rb_warning_category_t category)
 {
-    return !(warning_disabled_categories & (1U << category));
+    return !(GET_RACTOR()->warning_disabled_categories & (1U << category));
 }
 
 /*
@@ -235,18 +233,22 @@ rb_warning_s_aref(VALUE mod, VALUE category)
  *
  * Sets the warning flags for +category+.
  * See Warning.[] for the categories.
+ *
+ * The flags are local to each Ractor. A new Ractor starts with the flags
+ * of the Ractor that created it.
  */
 
 static VALUE
 rb_warning_s_aset(VALUE mod, VALUE category, VALUE flag)
 {
     unsigned int mask = rb_warning_category_mask(category);
-    unsigned int disabled = warning_disabled_categories;
+    rb_ractor_t *cr = GET_RACTOR();
+    unsigned int disabled = cr->warning_disabled_categories;
     if (!RTEST(flag))
         disabled |= mask;
     else
         disabled &= ~mask;
-    warning_disabled_categories = disabled;
+    cr->warning_disabled_categories = disabled;
     return flag;
 }
 

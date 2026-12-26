@@ -176,6 +176,7 @@ struct rb_ractor_struct {
     VALUE r_stderr;
     VALUE verbose;
     VALUE debug;
+    unsigned int warning_disabled_categories;
 
     bool malloc_gc_disabled;
     bool main_ractor;

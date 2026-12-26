@@ -819,6 +819,9 @@ static rb_ractor_t _main_ractor = {
     .pub.self = Qnil,
     .next_ec_serial = 1,
     .main_ractor = true,
+    .warning_disabled_categories = (
+        (1U << RB_WARN_CATEGORY_DEPRECATED) |
+        ~RB_WARN_CATEGORY_DEFAULT_BITS),
 };
 
 static void shareable_p_init(void);
@@ -968,6 +971,7 @@ ractor_create(rb_execution_context_t *ec, VALUE self, VALUE loc, VALUE name, VAL
     rb_ractor_t *cr = rb_ec_ractor_ptr(ec);
     r->verbose = cr->verbose;
     r->debug = cr->debug;
+    r->warning_disabled_categories = cr->warning_disabled_categories;
 
     /* Every Ractor has an objspace, and it must exist before its thread runs: the
      * first allocation goes there through rb_gc_get_objspace. */
