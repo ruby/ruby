@@ -27,11 +27,11 @@ extern int madvise(caddr_t, size_t, int);
 #endif
 
 /* zeroed_out (optional) reports whether the range now reads as all zero.  That needs an
- * advice which discards the pages outright -- only Linux's MADV_DONTNEED, and only on a
+ * advice which discards the pages outright -- Linux's MADV_DONTNEED, but only on a
  * private anonymous mapping, which the caller must know: a private file mapping reverts
- * to the file's contents instead.  MADV_FREE may or may not drop the old contents, and
- * MADV_FREE_REUSABLE, the BSD MADV_DONTNEED and MEM_RESET keep them, so those all report
- * false, as does a failed call. */
+ * to the file's contents instead.  Windows' MEM_DECOMMIT also discards them.  MADV_FREE
+ * may or may not drop the old contents, and MADV_FREE_REUSABLE, the BSD MADV_DONTNEED
+ * and MEM_RESET keep them, so those all report false, as does a failed call. */
 
 // Reduces RSS lazily if possible, otherwise does it immediately. Keeps the mapping.
 static inline void
@@ -97,20 +97,28 @@ rb_vm_map_reusable_immediate(void *addr, size_t len, int advice, bool *zeroed_ou
     if (!advice) advice = POSIX_MADV_DONTNEED;
     posix_madvise(addr, len, advice);
 #elif defined(_WIN32)
-    // Does not reduce working set immediately. We would need 2 system calls to do this.
-    VirtualAlloc(addr, len, MEM_RESET, PAGE_READWRITE);
+    /* MEM_RESET does not reduce the working set, so decommit instead.  The pages stay
+     * reserved, but must go through rb_vm_map_reuse before the next touch. */
+    bool ok = VirtualFree(addr, len, MEM_DECOMMIT) != 0;
+    if (zeroed_out) *zeroed_out = ok;
 #endif
 }
 
-/* Re-acquire pages previously given back. Only needed for certain platforms. */
-static inline void
+/* Re-acquire pages previously given back. Only needed for certain platforms.
+ * Returns false if they could not be re-acquired. */
+static inline bool
 rb_vm_map_reuse(void *addr, size_t len)
 {
 #if defined(MADV_FREE_REUSE)
     /* Darwin: mandatory handshake with MADV_FREE_REUSABLE.  Retry on EAGAIN. */
     while (madvise(addr, len, MADV_FREE_REUSE) == -1 && errno == EAGAIN);
+#elif defined(_WIN32)
+    /* Windows: commit again what rb_vm_map_reusable_immediate decommitted.  Fails when
+     * the commit limit is reached. */
+    if (!VirtualAlloc(addr, len, MEM_COMMIT, PAGE_READWRITE)) return false;
 #endif
-    /* Linux/Windows/wasi: no-op (fault re-materializes zero-filled pages). */
+    /* Linux/wasi: no-op (fault re-materializes zero-filled pages). */
+    return true;
 }
 
 #endif /* INTERNAL_VM_MAP_H */

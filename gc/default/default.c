@@ -954,9 +954,16 @@ tdata_deferred_free_count_load(void)
 static void objspace_absorb(rb_objspace_t *dst, rb_objspace_t *src);
 
 
+/* The page pool maps its arenas with mmap, or with VirtualAlloc on Windows. */
+#if defined(HAVE_MMAP) || defined(_WIN32)
+# define PAGE_POOL_CAN_MAP_ARENAS 1
+#else
+# define PAGE_POOL_CAN_MAP_ARENAS 0
+#endif
+
 static struct heap_page_body *page_pool_acquire(struct arena_descriptor **arena_out, bool *zeroed_out);
 static void page_pool_release(struct heap_page_body *body, struct arena_descriptor *arena);
-#ifdef HAVE_MMAP
+#if PAGE_POOL_CAN_MAP_ARENAS
 struct heap_page;
 static void page_pool_release_locked(struct heap_page_body *body, struct arena_descriptor *arena);
 static void page_pool_reclaim_batch_locked(rb_global_objspace_t *g, struct heap_page *pages);
@@ -1095,7 +1102,12 @@ enum {
 /* Must define either HEAP_PAGE_ALLOC_USE_MMAP or
  * INIT_HEAP_PAGE_ALLOC_USE_MMAP. */
 
-#ifndef HAVE_MMAP
+#if defined(_WIN32)
+/* The arenas come from VirtualAlloc, which aligns them to the allocation granularity
+ * (64KiB). */
+static const bool HEAP_PAGE_ALLOC_USE_MMAP = (HEAP_PAGE_ALIGN <= 0x10000);
+
+#elif !defined(HAVE_MMAP)
 /* We can't use mmap of course, if it is not available. */
 static const bool HEAP_PAGE_ALLOC_USE_MMAP = false;
 
@@ -2469,13 +2481,13 @@ heap_pages_free_batch(rb_objspace_t *objspace, struct heap_page *pages, bool rec
     for (struct heap_page *page = pages; page != NULL; page = page->free_next) {
         global_page_index_remove_locked(page);
         if (HEAP_PAGE_ALLOC_USE_MMAP) {
-#ifdef HAVE_MMAP
+#if PAGE_POOL_CAN_MAP_ARENAS
             page_pool_release_locked(page->body, page->arena);
 #endif
         }
     }
     if (HEAP_PAGE_ALLOC_USE_MMAP && reclaim) {
-#ifdef HAVE_MMAP
+#if PAGE_POOL_CAN_MAP_ARENAS
         page_pool_reclaim_batch_locked(g, pages);
 #endif
     }
@@ -2642,7 +2654,11 @@ STATIC_ASSERT(page_pool_bodies_fit_mask, PAGE_POOL_ARENA_BODIES <= 32);
 static bool
 page_pool_advise_supported(void)
 {
-#ifdef HAVE_MMAP
+#if defined(_WIN32)
+    SYSTEM_INFO si;
+    GetSystemInfo(&si);
+    return si.dwPageSize > 0 && HEAP_PAGE_SIZE % si.dwPageSize == 0;
+#elif defined(HAVE_MMAP)
     long os_page_size = sysconf(_SC_PAGE_SIZE);
     return os_page_size > 0 && HEAP_PAGE_SIZE % (size_t)os_page_size == 0;
 #else
@@ -2650,7 +2666,7 @@ page_pool_advise_supported(void)
 #endif
 }
 
-#ifdef HAVE_MMAP
+#if PAGE_POOL_CAN_MAP_ARENAS
 static int
 page_pool_body_index(const struct arena_descriptor *arena, const struct heap_page_body *body)
 {
@@ -2669,11 +2685,29 @@ page_pool_body_at(const struct arena_descriptor *arena, int i)
 }
 #endif
 
-#ifdef HAVE_MMAP
-/* mmap a new arena to carve from.  Called with the pool lock held, at which point the
- * previous arena is always fully carved. */
-static bool
-page_pool_add_arena(rb_global_objspace_t *g)
+#if defined(_WIN32)
+/* VirtualAlloc already aligns the arena (see HEAP_PAGE_ALLOC_USE_MMAP), so there is
+ * nothing to trim, which VirtualFree could not do anyway.  The whole arena is committed
+ * at once: only the arena being carved holds commit charge that no page uses yet. */
+static char *
+page_pool_map_arena_memory(void)
+{
+    char *ptr = VirtualAlloc(NULL, PAGE_POOL_ARENA_SIZE, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    GC_ASSERT((uintptr_t)ptr % HEAP_PAGE_ALIGN == 0);
+    return ptr;
+}
+
+static void
+page_pool_unmap_arena_memory(char *start, size_t size)
+{
+    if (!VirtualFree(start, 0, MEM_RELEASE)) {
+        rb_bug("page_pool_unmap_arena_memory: VirtualFree failed");
+    }
+}
+#elif defined(HAVE_MMAP)
+/* Map PAGE_POOL_ARENA_SIZE bytes aligned to HEAP_PAGE_ALIGN, or return NULL. */
+static char *
+page_pool_map_arena_memory(void)
 {
     GC_ASSERT(HEAP_PAGE_ALIGN % sysconf(_SC_PAGE_SIZE) == 0);
 
@@ -2681,7 +2715,7 @@ page_pool_add_arena(rb_global_objspace_t *g)
     char *ptr = mmap(NULL, mmap_size,
                      PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (ptr == MAP_FAILED) {
-        return false;
+        return NULL;
     }
 
     // If we are building `default.c` as part of the ruby executable, we
@@ -2704,7 +2738,7 @@ page_pool_add_arena(rb_global_objspace_t *g)
     GC_ASSERT(start_out_of_range_size % sysconf(_SC_PAGE_SIZE) == 0);
     if (start_out_of_range_size > 0) {
         if (munmap(ptr, start_out_of_range_size)) {
-            rb_bug("page_pool_add_arena: munmap failed for start");
+            rb_bug("page_pool_map_arena_memory: munmap failed for start");
         }
     }
 
@@ -2712,15 +2746,36 @@ page_pool_add_arena(rb_global_objspace_t *g)
     GC_ASSERT(end_out_of_range_size % sysconf(_SC_PAGE_SIZE) == 0);
     if (end_out_of_range_size > 0) {
         if (munmap(aligned + PAGE_POOL_ARENA_SIZE, end_out_of_range_size)) {
-            rb_bug("page_pool_add_arena: munmap failed for end");
+            rb_bug("page_pool_map_arena_memory: munmap failed for end");
         }
+    }
+
+    return aligned;
+}
+
+static void
+page_pool_unmap_arena_memory(char *start, size_t size)
+{
+    if (munmap(start, size)) {
+        rb_bug("page_pool_unmap_arena_memory: munmap failed");
+    }
+}
+#endif
+
+#if PAGE_POOL_CAN_MAP_ARENAS
+/* Map a new arena to carve from.  Called with the pool lock held, at which point the
+ * previous arena is always fully carved. */
+static bool
+page_pool_add_arena(rb_global_objspace_t *g)
+{
+    char *aligned = page_pool_map_arena_memory();
+    if (aligned == NULL) {
+        return false;
     }
 
     struct arena_descriptor *arena = calloc1(sizeof(struct arena_descriptor));
     if (arena == NULL) {
-        if (munmap(aligned, PAGE_POOL_ARENA_SIZE)) {
-            rb_bug("page_pool_add_arena: munmap failed for arena");
-        }
+        page_pool_unmap_arena_memory(aligned, PAGE_POOL_ARENA_SIZE);
         return false;
     }
     arena->start = aligned;
@@ -2736,6 +2791,74 @@ page_pool_add_arena(rb_global_objspace_t *g)
 
     return true;
 }
+
+/* Take a free body (it may have been advised), or carve one, mapping a new arena if
+ * needed.  With warm_only, take only a body the OS still backs and map no new arena. */
+static struct heap_page_body *
+page_pool_take_locked(rb_global_objspace_t *g, bool warm_only,
+                      struct arena_descriptor **arena_out, bool *zeroed_out, bool *need_reuse_out)
+{
+    struct arena_descriptor *a;
+
+    ASSERT_PAGE_POOL_LOCKED(g);
+    *need_reuse_out = false;
+
+    ccan_list_for_each(&g->page_pool.arenas, a, node) {
+        /* Prefer a body the OS still backs: that skips both the MADV_FREE_REUSE
+         * handshake and the refault. */
+        uint32_t warm = a->free_mask & ~a->advised_mask;
+        if ((warm_only ? warm : a->free_mask) == 0) continue;
+
+        int i = ntz_int32(warm ? warm : a->free_mask);
+        uint32_t bit = (uint32_t)1 << i;
+
+        *arena_out = a;
+        *zeroed_out = (a->zeroed_mask & bit) != 0;
+        if (a->free_mask == PAGE_POOL_ALL_BODIES) {
+            page_pool_decr_full_count(g);
+        }
+        a->free_mask &= ~bit;
+        a->zeroed_mask &= ~bit;
+        page_pool_decr_free_count(g, 1);
+        if (a->advised_mask & bit) {
+            *need_reuse_out = true;
+            a->advised_mask &= ~bit;
+            page_pool_decr_advised_count(g, 1);
+        }
+        return page_pool_body_at(a, i);
+    }
+    if (g->page_pool.arena_cursor != g->page_pool.arena_end ||
+        (!warm_only && page_pool_add_arena(g))) {
+        GC_ASSERT(g->page_pool.arena_cursor + HEAP_PAGE_SIZE <= g->page_pool.arena_end);
+        struct heap_page_body *body = (struct heap_page_body *)g->page_pool.arena_cursor;
+        g->page_pool.arena_cursor += HEAP_PAGE_SIZE;
+        *arena_out = g->page_pool.arena_current;
+        /* Never handed out since the arena was mapped. */
+        *zeroed_out = true;
+        return body;
+    }
+    return NULL;
+}
+
+/* Undo page_pool_take_locked taking an advised body whose pages could not be
+ * re-acquired.  The arena cannot have been unmapped meanwhile, as this body kept it from
+ * being fully free. */
+static void
+page_pool_return_advised_locked(rb_global_objspace_t *g, struct heap_page_body *body, struct arena_descriptor *arena, bool zeroed)
+{
+    uint32_t bit = (uint32_t)1 << page_pool_body_index(arena, body);
+
+    ASSERT_PAGE_POOL_LOCKED(g);
+    GC_ASSERT(!(arena->free_mask & bit));
+    arena->free_mask |= bit;
+    arena->advised_mask |= bit;
+    if (zeroed) arena->zeroed_mask |= bit;
+    g->page_pool.free_count++;
+    g->page_pool.advised_count++;
+    if (arena->free_mask == PAGE_POOL_ALL_BODIES) {
+        g->page_pool.full_count++;
+    }
+}
 #endif
 
 /* Acquire a free page from the page pool. It can give back a warm or "cold" page that will cause
@@ -2747,55 +2870,22 @@ page_pool_acquire(struct arena_descriptor **arena_out, bool *zeroed_out)
     *zeroed_out = false;
 
     if (HEAP_PAGE_ALLOC_USE_MMAP) {
-#ifdef HAVE_MMAP
-        bool need_reuse = false;
+#if PAGE_POOL_CAN_MAP_ARENAS
+        bool need_reuse;
         rb_global_objspace_t *g = global_objspace;
 
-        struct arena_descriptor *a;
-
         rb_native_mutex_lock(&g->page_pool.lock);
-        // reuse a free body (it may have been madvised)
-        ccan_list_for_each(&g->page_pool.arenas, a, node) {
-            if (a->free_mask == 0) continue;
-
-            /* Prefer a body the OS still backs: that skips both the MADV_FREE_REUSE
-             * handshake and the refault. */
-            uint32_t warm = a->free_mask & ~a->advised_mask;
-            int i = ntz_int32(warm ? warm : a->free_mask);
-            uint32_t bit = (uint32_t)1 << i;
-
-            body = page_pool_body_at(a, i);
-            *arena_out = a;
-            *zeroed_out = (a->zeroed_mask & bit) != 0;
-            if (a->free_mask == PAGE_POOL_ALL_BODIES) {
-                page_pool_decr_full_count(g);
-            }
-            a->free_mask &= ~bit;
-            a->zeroed_mask &= ~bit;
-            page_pool_decr_free_count(g, 1);
-            need_reuse = (a->advised_mask & bit) != 0;
-            if (need_reuse) {
-                a->advised_mask &= ~bit;
-                page_pool_decr_advised_count(g, 1);
-            }
-            break;
-        }
-        if (body == NULL &&
-            (g->page_pool.arena_cursor != g->page_pool.arena_end ||
-             page_pool_add_arena(g))) {
-            GC_ASSERT(g->page_pool.arena_cursor + HEAP_PAGE_SIZE <= g->page_pool.arena_end);
-            body = (struct heap_page_body *)g->page_pool.arena_cursor;
-            g->page_pool.arena_cursor += HEAP_PAGE_SIZE;
-            *arena_out = g->page_pool.arena_current;
-            /* Never handed out since the arena was mapped. */
-            *zeroed_out = true;
-        }
+        body = page_pool_take_locked(g, false, arena_out, zeroed_out, &need_reuse);
         rb_native_mutex_unlock(&g->page_pool.lock);
 
+        if (body != NULL && need_reuse && !rb_vm_map_reuse(body, HEAP_PAGE_SIZE)) {
+            /* Fall back to a body which needs no new commit charge. */
+            rb_native_mutex_lock(&g->page_pool.lock);
+            page_pool_return_advised_locked(g, body, *arena_out, *zeroed_out);
+            body = page_pool_take_locked(g, true, arena_out, zeroed_out, &need_reuse);
+            rb_native_mutex_unlock(&g->page_pool.lock);
+        }
         if (body != NULL) {
-            if (need_reuse) {
-                rb_vm_map_reuse(body, HEAP_PAGE_SIZE);
-            }
             asan_unpoison_memory_region(body, HEAP_PAGE_SIZE, false);
         }
 #endif
@@ -2808,7 +2898,7 @@ page_pool_acquire(struct arena_descriptor **arena_out, bool *zeroed_out)
     return body;
 }
 
-#ifdef HAVE_MMAP
+#if PAGE_POOL_CAN_MAP_ARENAS
 static void
 page_pool_release_locked(struct heap_page_body *body, struct arena_descriptor *arena)
 {
@@ -2833,7 +2923,7 @@ static void
 page_pool_release(struct heap_page_body *body, struct arena_descriptor *arena)
 {
     if (HEAP_PAGE_ALLOC_USE_MMAP) {
-#ifdef HAVE_MMAP
+#if PAGE_POOL_CAN_MAP_ARENAS
         rb_global_objspace_t *g = global_objspace;
 
         rb_native_mutex_lock(&g->page_pool.lock);
@@ -2846,7 +2936,7 @@ page_pool_release(struct heap_page_body *body, struct arena_descriptor *arena)
     }
 }
 
-#ifdef HAVE_MMAP
+#if PAGE_POOL_CAN_MAP_ARENAS
 /* A fully free arena is unmapped unless the rest of the free pool is < half an arena:
  * then it is kept as a retention buffer, to avoid thrash.  A kept arena's bodies stay
  * in free_count, so at most one fully free arena is ever kept. */
@@ -2861,9 +2951,7 @@ static void
 page_pool_unmap_arena(rb_global_objspace_t *g, struct arena_descriptor *a)
 {
     ccan_list_del(&a->node);
-    if (munmap(a->start, a->size)) {
-        rb_bug("page_pool_unmap_arena: munmap failed");
-    }
+    page_pool_unmap_arena_memory(a->start, a->size);
     page_pool_decr_free_count(g, PAGE_POOL_ARENA_BODIES);
     page_pool_decr_advised_count(g, (int)rb_popcount32(a->advised_mask));
     page_pool_decr_full_count(g);
@@ -2967,7 +3055,7 @@ static void
 page_pool_reclaim_major(rb_global_objspace_t *g)
 {
     if (!HEAP_PAGE_ALLOC_USE_MMAP) return;
-#ifdef HAVE_MMAP
+#if PAGE_POOL_CAN_MAP_ARENAS
     rb_native_mutex_lock(&g->page_pool.lock);
 
     bool needed = page_pool_reclaim_major_needed_p(g);
