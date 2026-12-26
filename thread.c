@@ -2627,7 +2627,7 @@ handle_interrupt_arg_check_i(VALUE key, VALUE val, VALUE args)
  * Masked asynchronous interrupts are delayed until they are enabled.
  * This method is similar to sigprocmask(3).
  *
- * === NOTE
+ * <t>NOTE</b>
  *
  * Asynchronous interrupts are difficult to use.
  *
@@ -2635,7 +2635,7 @@ handle_interrupt_arg_check_i(VALUE key, VALUE val, VALUE args)
  *
  * Or use them with deep understanding about this method.
  *
- * === Usage
+ * <b>Usage</b>
  *
  * In this example, we can guard from Thread#raise exceptions.
  *
@@ -2663,7 +2663,7 @@ handle_interrupt_arg_check_i(VALUE key, VALUE val, VALUE args)
  * resource allocation code. Then, the ensure block is where we can safely
  * deallocate your resources.
  *
- * ==== Stack control settings
+ * <b>Stack control settings</b>
  *
  * It's possible to stack multiple levels of ::handle_interrupt blocks in order
  * to control more than one ExceptionClass and TimingSymbol at a time.
@@ -2674,7 +2674,7 @@ handle_interrupt_arg_check_i(VALUE key, VALUE val, VALUE args)
  *     }
  *   }
  *
- * ==== Inheritance with ExceptionClass
+ * <b>Inheritance with ExceptionClass</b>
  *
  * All exceptions inherited from the ExceptionClass parameter will be considered.
  *
@@ -2799,7 +2799,7 @@ rb_thread_pending_interrupt_p(int argc, VALUE *argv, VALUE target_thread)
  *
  * If +error+ is given, then check only for +error+ type deferred events.
  *
- * === Usage
+ * Usage:
  *
  *   th = Thread.new{
  *     Thread.handle_interrupt(RuntimeError => :on_blocking){
