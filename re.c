@@ -4520,16 +4520,11 @@ rb_reg_initialize(VALUE obj, const char *s, rb_len_t len, rb_encoding *enc,
 }
 
 static void
-reg_set_source(VALUE reg, VALUE str, rb_encoding *enc)
+reg_set_source(VALUE reg, VALUE str)
 {
-    rb_encoding *regenc = rb_enc_get(reg);
-
-    if (regenc != enc) {
-        VALUE dup = rb_str_dup(str);
-        str = rb_enc_associate(dup, enc = regenc);
-    }
-    str = rb_fstring(str);
-    RB_OBJ_WRITE(reg, &RREGEXP(reg)->src, str);
+    VALUE src = rb_enc_interned_str(RSTRING_PTR(str), RSTRING_LEN(str), rb_enc_get(reg));
+    RB_GC_GUARD(str);
+    RB_OBJ_WRITE(reg, &RREGEXP(reg)->src, src);
 }
 
 static int
@@ -4537,7 +4532,7 @@ rb_reg_initialize_str(VALUE obj, VALUE str, int options, onig_errmsg_buffer err,
         const char *sourcefile, int sourceline)
 {
     int ret;
-    rb_encoding *str_enc = rb_enc_get(str), *enc = str_enc;
+    rb_encoding *enc = rb_enc_get(str);
     if (options & ARG_ENCODING_NONE) {
         rb_encoding *ascii8bit = rb_ascii8bit_encoding();
         if (enc != ascii8bit) {
@@ -4550,7 +4545,7 @@ rb_reg_initialize_str(VALUE obj, VALUE str, int options, onig_errmsg_buffer err,
     }
     ret = rb_reg_initialize(obj, RSTRING_PTR(str), RSTRING_LEN(str), enc,
                             options, err, sourcefile, sourceline);
-    if (ret == 0) reg_set_source(obj, str, str_enc);
+    if (ret == 0) reg_set_source(obj, str);
     return ret;
 }
 
@@ -4586,20 +4581,6 @@ rb_reg_init_str(VALUE re, VALUE s, int options)
     if (rb_reg_initialize_str(re, s, options, err, NULL, 0) != 0) {
         rb_reg_raise_str(s, options, err);
     }
-
-    return re;
-}
-
-static VALUE
-rb_reg_init_str_enc(VALUE re, VALUE s, rb_encoding *enc, int options)
-{
-    onig_errmsg_buffer err = "";
-
-    if (rb_reg_initialize(re, RSTRING_PTR(s), RSTRING_LEN(s),
-                          enc, options, err, NULL, 0) != 0) {
-        rb_reg_raise_str(s, options, err);
-    }
-    reg_set_source(re, s, enc);
 
     return re;
 }
@@ -5239,12 +5220,10 @@ reg_copy(VALUE copy, VALUE orig)
 struct reg_init_args {
     VALUE str;
     VALUE timeout;
-    rb_encoding *enc;
     int flags;
 };
 
 static VALUE reg_extract_args(int argc, VALUE *argv, struct reg_init_args *args);
-static VALUE reg_init_args(VALUE self, VALUE str, rb_encoding *enc, int flags);
 
 /*
  *  call-seq:
@@ -5310,7 +5289,7 @@ rb_reg_initialize_m(int argc, VALUE *argv, VALUE self)
     VALUE re = reg_extract_args(argc, argv, &args);
 
     if (NIL_P(re)) {
-        reg_init_args(self, args.str, args.enc, args.flags);
+        rb_reg_init_str(self, args.str, args.flags);
     }
     else {
         reg_copy(self, re);
@@ -5328,7 +5307,6 @@ static VALUE
 reg_extract_args(int argc, VALUE *argv, struct reg_init_args *args)
 {
     int flags = 0;
-    rb_encoding *enc = 0;
     VALUE str, src, opts = Qundef, kwargs;
     VALUE re = Qnil;
 
@@ -5364,19 +5342,8 @@ reg_extract_args(int argc, VALUE *argv, struct reg_init_args *args)
         str = StringValue(src);
     }
     args->str = str;
-    args->enc = enc;
     args->flags = flags;
     return re;
-}
-
-static VALUE
-reg_init_args(VALUE self, VALUE str, rb_encoding *enc, int flags)
-{
-    if (enc && rb_enc_get(str) != enc)
-        rb_reg_init_str_enc(self, str, enc, flags);
-    else
-        rb_reg_init_str(self, str, flags);
-    return self;
 }
 
 VALUE
@@ -5733,7 +5700,7 @@ rb_reg_s_linear_time_p(int argc, VALUE *argv, VALUE self)
     VALUE re = reg_extract_args(argc, argv, &args);
 
     if (NIL_P(re)) {
-        re = reg_init_args(rb_reg_alloc(), args.str, args.enc, args.flags);
+        re = rb_reg_new_str(args.str, args.flags);
     }
 
     return RBOOL(onig_check_linear_time(RREGEXP_PTR(re)));
