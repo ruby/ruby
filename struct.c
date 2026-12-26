@@ -1492,37 +1492,46 @@ struct_entry(VALUE s, rb_len_t n)
 }
 
 /*
+ *  :markup: markdown
+ *
  *  call-seq:
- *    values_at(*integers) -> array
- *    values_at(integer_range) -> array
+ *    values_at(*indexes) -> array
+ *    values_at(range) -> array
  *
- *  Returns an array of values from +self+.
+ *  Returns an array of values from 1self1.
  *
- *  With integer arguments +integers+ given,
- *  returns an array containing each value given by one of +integers+:
+ *  With integer arguments `integers` given,
+ *  returns an array containing the value `self[n]` for each integer `n` in `indexes`:
  *
- *    Customer = Struct.new(:name, :address, :zip)
- *    joe = Customer.new("Joe Smith", "123 Maple, Anytown NC", 12345)
- *    joe.values_at(0, 2)    # => ["Joe Smith", 12345]
- *    joe.values_at(2, 0)    # => [12345, "Joe Smith"]
- *    joe.values_at(2, 1, 0) # => [12345, "123 Maple, Anytown NC", "Joe Smith"]
- *    joe.values_at(0, -3)   # => ["Joe Smith", "Joe Smith"]
+ *  ```
+ *  Customer = Struct.new(:name, :address, :zip)
+ *  joe = Customer.new("Joe Smith", "123 Maple, Anytown NC", 12345)
+ *  joe.values_at(0, 2)   # => ["Joe Smith", 12345]
+ *  joe.values_at(2, 0)   # => [12345, "Joe Smith"]
+ *  joe.values_at(3)      # Raises IndexError: offset 3 too large for struct(size:3).
+ *  ```
  *
- *  Raises IndexError if any of +integers+ is out of range;
- *  see Array@Array+Indexes.
+ *  Just as for #[], counts backward from the last member for negative index:
  *
- *  With integer range argument +integer_range+ given,
- *  returns an array containing each value given by the elements of the range;
- *  fills with +nil+ values for range elements larger than the structure:
+ *  ```
+ *  joe.values_at(-2, -1) # => ["123 Maple, Anytown NC", 12345]
+ *  joe.values_at(-4)     # Raises IndexError: offset -4 too small for struct(size:3).
+ *  ```
  *
- *    joe.values_at(0..2)
- *    # => ["Joe Smith", "123 Maple, Anytown NC", 12345]
- *    joe.values_at(-3..-1)
- *    # => ["Joe Smith", "123 Maple, Anytown NC", 12345]
- *    joe.values_at(1..4) # => ["123 Maple, Anytown NC", 12345, nil, nil]
+ *  With integer Range argument `range` given,
+ *  returns an array containing the value for each index covered by the range:
  *
- *  Raises RangeError if any element of the range is negative and out of range;
- *  see Array@Array+Indexes.
+ *  ```
+ *  joe.values_at(0..2)  # => ["Joe Smith", "123 Maple, Anytown NC", 12345]
+ *  joe.values_at(-3..-1)  # => ["Joe Smith", "123 Maple, Anytown NC", 12345]
+ *  joe.values_at(-4) # Raises IndexError: offset -4 too small for struct(size:3).
+ *  ```
+ *
+ *  For positive indexes in the range, fills the array with `nil` values as needed:
+ *
+ *  ```
+ *  joe.values_at(2..4)    # => [12345, nil, nil]
+ *  ```
  *
  */
 
