@@ -1624,7 +1624,7 @@ rb_struct_equal(VALUE s, VALUE s2)
  *  Returns the integer hash value for `self`.
  *
  *  Two objects with the same content will have the same hash value
- *  (and will compare using eql?):
+ *  (and will compare using #eql?):
  *
  *  ```
  *  Point = Struct.new(:x, :y)
