@@ -271,6 +271,38 @@ class TestRegexp < Test::Unit::TestCase
     assert_nothing_raised { Regexp.union(r, /b/) }
   end
 
+  def test_extended_comment_after_group_name_with_special_chars
+    [
+      ['(?x:(?<a(b>.)Z)#\z', ["a(b"], "aZ#", "aZxyz"],
+      ["(?x:(?'a(b'.)Z)#\\z", ["a(b"], "aZ#", "aZxyz"],
+      ['(?x:(?<a[b>.)Z)#\z', ["a[b"], "aZ#", "aZxyz"],
+      ['(?x:(?<a#b>.)Z)#\z', ["a#b"], "aZ#", "aZxyz"],
+      ['(?x:(?<\u3042(>.)Z)#\z', ["\u3042("], "aZ#", "aZxyz"],
+      ['(?x:(?<a(b>.)\k<a(b>Z)#\z', ["a(b"], "aaZ#", "aaZxyz"],
+      ['(?x:(?<a(b>a)\g<a(b>Z)#\z', ["a(b"], "aaZ#", "aaZxyz"],
+      ['(?x:(?<a(b>.)(?(<a(b>)Z|Y))#\z', ["a(b"], "aZ#", "aZxyz"],
+    ].each do |src, names, matching, non_matching|
+      r = Regexp.new(src)
+      assert_equal(names, r.names, src)
+      assert_match(r, matching, src)
+      assert_not_match(r, non_matching, src)
+
+      r2 = Regexp.new(r.to_s)
+      assert_equal(names, r2.names, src)
+      assert_match(r2, matching, src)
+      assert_not_match(r2, non_matching, src)
+      assert_nothing_raised(src) { Regexp.union(r, /x/) }
+    end
+
+    # Backref/subexp call with '(' in name must not trick Regexp#to_s into
+    # treating a trailing '#' outside (?x:...) as an extended-mode comment.
+    r = Regexp.new('(?x:(?<a(b>.)\k<a(b>)#')
+    assert_equal('(?-mix:(?x:(?<a(b>.)\k<a(b>)#)', r.to_s)
+    r2 = Regexp.new(r.to_s)
+    assert_match(r2, 'aa#')
+    assert_not_match(r2, 'aa')
+  end
+
   def test_nonextended_section_of_extended_regexp_bug_19379
     assert_separately([], <<-'RUBY')
       re = /(?-x:#)/x
