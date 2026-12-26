@@ -476,6 +476,12 @@ class TestArithmeticSequence < Test::Unit::TestCase
     assert_equal(Float::INFINITY, (1..).step(-1).size)
   end
 
+  def test_size_with_rational
+    assert_equal(8, (0..7/10r).step(1/10r).size)
+    assert_equal(1, (2/3r...5/3r).step(1).size)
+    assert_equal(6, (2/3r...5/3r).step(1/6r).size)
+  end
+
   def assert_num_equal_type(ary1, ary2, message=nil)
     assert_equal(ary1.length, ary2.length, message)
     ary1.zip(ary2) do |e1, e2|
