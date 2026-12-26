@@ -770,7 +770,6 @@ proc_refined(int argc, VALUE *argv, VALUE self)
  *   proc(&lambda {}).lambda?     #=> true
  *   Proc.new(&lambda {}).lambda? #=> true
  *
- *   lambda(&proc {}).lambda?     #=> false
  *   proc(&proc {}).lambda?       #=> false
  *   Proc.new(&proc {}).lambda?   #=> false
  *
