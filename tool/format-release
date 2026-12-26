@@ -158,6 +158,13 @@ eom
       files_changed, insertions, deletions = stat.scan(/\d+/)
     end
 
+    packages = MswinPackage.published(version)
+    if packages.empty?
+      commit = IO.popen(["git", "-C", rubydir, "rev-parse", "-q", "--verify",
+                         "#{source_ref_or_sha || RubyVersion.tag(version)}^{commit}"], &:read).chomp
+      packages = MswinPackage.staged(version, commit)
+    end
+
     xy = version[/\A\d+\.\d+/]
     #puts "## Download\n\n"
     #tarballs.each do |tarball|
@@ -165,9 +172,6 @@ eom
     #end
     update_branches_yml(version, xy, wwwdir)
     update_downloads_yml(version, xy, wwwdir)
-    commit = IO.popen(["git", "-C", rubydir, "rev-parse", "-q", "--verify",
-                       "#{source_ref_or_sha || RubyVersion.tag(version)}^{commit}"], &:read).chomp
-    packages = MswinPackage.staged(version, commit)
     update_releases_yml(version, xy, tarballs, packages, wwwdir, files_changed, insertions, deletions)
     tarballs
   end
@@ -301,7 +305,6 @@ eom
     filename = "_data/releases.yml"
     orig_data = File.read(File.join(wwwdir, filename))
     packages = MswinPackage.published(ver)
-    return if packages.empty?
 
     data = orig_data.dup
     unless data.sub!(/^- version: #{Regexp.escape(ver)}\n(?:  .*\n)*/) { MswinPackage.update_entry($&, packages) }
