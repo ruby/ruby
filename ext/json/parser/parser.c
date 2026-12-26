@@ -36,6 +36,16 @@ rb_hash_bulk_insert(rb_len_t count, const VALUE *pairs, VALUE hash)
 #define rb_hash_new_capa(n) rb_hash_new()
 #endif
 
+#ifdef HAVE_RB_STR_SCRUB
+#define json_str_scrub(str) rb_str_scrub(str, Qnil)
+#else
+// For TruffleRuby, which declares rb_str_scrub but doesn't implement it.
+static VALUE json_str_scrub(VALUE str)
+{
+    return rb_funcall(str, rb_intern("scrub"), 0);
+}
+#endif
+
 #ifndef HAVE_RB_STR_TO_INTERNED_STR
 static VALUE rb_str_to_interned_str(VALUE str)
 {
@@ -645,16 +655,18 @@ static void cursor_position(JSON_ParserState *state, size_t *line_out, rb_len_t 
 
 #define PARSE_ERROR_FRAGMENT_LEN 32
 
+// Formats a parse error message, filling the format's %s with the source text
+// at the cursor, quoted, or with EOF. The quoted text is always valid UTF-8:
+// each invalid byte sequence is replaced with U+FFFD.
 static VALUE build_parse_error_message(const char *format, JSON_ParserState *state)
 {
-    unsigned char buffer[PARSE_ERROR_FRAGMENT_LEN + 3];
-
     const char *ptr = "EOF";
+    VALUE fragment = Qnil;
     if (state->cursor && state->cursor < state->end) {
-        ptr = state->cursor;
+        const char *cursor = state->cursor;
         size_t len = 0;
         while (len < PARSE_ERROR_FRAGMENT_LEN) {
-            char ch = ptr[len];
+            char ch = cursor[len];
             if (!ch || ch == '\n' || ch == ' ' || ch == '\t' || ch == '\r') {
                 break;
             }
@@ -663,21 +675,27 @@ static VALUE build_parse_error_message(const char *format, JSON_ParserState *sta
 
         if (len) {
             if (len == PARSE_ERROR_FRAGMENT_LEN) {
-                // Only trim when the byte limit splits a multibyte character.
-                while (len && (unsigned char)ptr[len] >= 0x80 && (unsigned char)ptr[len] < 0xC0) {
+                // Don't split a multibyte character at the byte limit; one has
+                // at most 3 continuation bytes.
+                size_t min_len = len - 3;
+                while (len > min_len && (unsigned char)cursor[len] >= 0x80 && (unsigned char)cursor[len] < 0xC0) {
                     len--;
                 }
             }
 
-            buffer[0] = '\'';
-            MEMCPY(buffer + 1, ptr, char, len);
-            buffer[len + 1] = '\'';
-            buffer[len + 2] = '\0';
-            ptr = (const char *)buffer;
+            fragment = rb_utf8_str_new_cstr("'");
+            rb_str_cat(fragment, cursor, len);
+            rb_str_cat_cstr(fragment, "'");
+            if (RB_UNLIKELY(rb_enc_str_coderange(fragment) == ENC_CODERANGE_BROKEN)) {
+                fragment = json_str_scrub(fragment);
+            }
+            ptr = StringValueCStr(fragment);
         }
     }
 
-    return rb_enc_sprintf(enc_utf8, format, ptr);
+    VALUE message = rb_enc_sprintf(enc_utf8, format, ptr);
+    RB_GC_GUARD(fragment);
+    return message;
 }
 
 static VALUE json_path_new(JSON_ParserState *state, VALUE duplicate_key)
