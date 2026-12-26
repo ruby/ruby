@@ -2277,6 +2277,9 @@ f_global_variables(VALUE _)
  *
  *     $_ is now 'hello'
  *     $_ is now ' there'
+ *
+ *  Only the main Ractor can call this method, and assignments in
+ *  non-main Ractors are not traced.
  */
 
 static VALUE
@@ -2293,6 +2296,8 @@ f_trace_var(int c, const VALUE *a, VALUE _)
  *  variable and returns +nil+. If no command is specified,
  *  removes all tracing for that variable and returns an array
  *  containing the commands actually removed.
+ *
+ *  Only the main Ractor can call this method.
  */
 
 static VALUE

@@ -543,12 +543,11 @@ struct rb_global_variable {
     ID id;
     bool box_ready;
     bool box_dynamic;
+    bool ractor_local;
 };
 
 struct rb_global_entry {
     struct rb_global_variable *var;
-    ID id;
-    bool ractor_local;
 };
 
 static void
@@ -620,14 +619,13 @@ global_entry_lookup(ID id, bool create_entry, bool *isolation_error)
             entry = NULL;
         }
 
-        *isolation_error = UNLIKELY(!rb_ractor_main_p()) && (!entry || !entry->ractor_local);
+        *isolation_error = UNLIKELY(!rb_ractor_main_p()) && (!entry || !entry->var->ractor_local);
 
         if (!entry && create_entry && !*isolation_error) {
             struct rb_global_variable *var = ALLOC(struct rb_global_variable);
             entry = ALLOC(struct rb_global_entry);
-            entry->id = id;
             entry->var = var;
-            entry->ractor_local = false;
+            var->ractor_local = false;
             var->id = id;
             var->counter = 1;
             var->data = 0;
@@ -662,7 +660,7 @@ void
 rb_gvar_ractor_local(const char *name)
 {
     struct rb_global_entry *entry = rb_find_global_entry(rb_intern(name));
-    entry->ractor_local = true;
+    entry->var->ractor_local = true;
 }
 
 void
@@ -905,7 +903,11 @@ rb_f_trace_var(int argc, const VALUE *argv)
     struct rb_global_entry *entry;
     struct trace_var *trace;
 
-    if (rb_scan_args(argc, argv, "11", &var, &cmd) == 1) {
+    const int n = rb_scan_args(argc, argv, "11", &var, &cmd);
+    if (!rb_ractor_main_p()) {
+        rb_raise(rb_eRactorIsolationError, "can not trace global variables from non-main Ractors");
+    }
+    if (n == 1) {
         cmd = rb_block_proc();
     }
     if (NIL_P(cmd)) {
@@ -953,6 +955,9 @@ rb_f_untrace_var(int argc, const VALUE *argv)
     struct trace_var *trace;
 
     rb_scan_args(argc, argv, "11", &var, &cmd);
+    if (!rb_ractor_main_p()) {
+        rb_raise(rb_eRactorIsolationError, "can not trace global variables from non-main Ractors");
+    }
     id = rb_check_id(&var);
     if (!id) {
         rb_name_error_str(var, "undefined global variable %"PRIsVALUE"", QUOTE(var));
@@ -1029,16 +1034,6 @@ gvar_trace(struct rb_global_variable *var, VALUE val)
     }
 }
 
-static VALUE
-rb_gvar_set_entry(struct rb_global_entry *entry, VALUE val)
-{
-    struct rb_global_variable *var = entry->var;
-
-    (*var->setter)(val, entry->id, var->data);
-    gvar_trace(var, val);
-    return val;
-}
-
 static inline bool
 gvar_use_box_tbl(const rb_box_t *box, const struct rb_global_entry *entry)
 {
@@ -1050,31 +1045,37 @@ gvar_use_box_tbl(const rb_box_t *box, const struct rb_global_entry *entry)
 VALUE
 rb_gvar_set(ID id, VALUE val)
 {
-    VALUE retval;
-    struct rb_global_entry *entry = NULL;
+    struct rb_global_variable *var = NULL;
+    rb_gvar_setter_t *setter = NULL;
+    VALUE *data = NULL;
     const rb_box_t *box = rb_current_box();
     bool use_box_tbl = false;
     bool isolation_error = false;
 
     RB_VM_LOCKING() {
-        entry = global_entry_lookup(id, true, &isolation_error);
+        const struct rb_global_entry *entry = global_entry_lookup(id, true, &isolation_error);
 
-        if (!isolation_error && gvar_use_box_tbl(box, entry)) {
-            use_box_tbl = true;
-            rb_hash_aset(box->gvar_tbl, rb_id2sym(entry->var->id), val);
-            retval = val;
+        if (!isolation_error) {
+            // alias in the main Ractor can replace entry->var and free var after unlock
+            var = entry->var;
+            setter = var->setter;
+            data = var->data;
+
+            if (gvar_use_box_tbl(box, entry)) {
+                use_box_tbl = true;
+                rb_hash_aset(box->gvar_tbl, rb_id2sym(var->id), val);
+            }
         }
     }
 
     if (isolation_error) global_entry_isolation_error(id);
 
-    if (use_box_tbl) {
-        gvar_trace(entry->var, val);
+    if (!use_box_tbl) {
+        (*setter)(val, id, data);
     }
-    else {
-        retval = rb_gvar_set_entry(entry, val);
-    }
-    return retval;
+    // trace procs belong to the main Ractor, and var can be freed in non-main Ractors
+    if (rb_ractor_main_p()) gvar_trace(var, val);
+    return val;
 }
 
 VALUE
@@ -1090,15 +1091,18 @@ rb_gvar_get(ID id)
     const rb_box_t *box = rb_current_box();
     bool use_box_tbl = false;
     bool isolation_error = false;
-    struct rb_global_entry *entry = NULL;
-    struct rb_global_variable *var = NULL;
+    rb_gvar_getter_t *getter = NULL;
+    VALUE *data = NULL;
 
     RB_VM_LOCKING() {
         // TODO: use lock-free rb_id_table when it's available for use (doesn't yet exist)
-        entry = global_entry_lookup(id, true, &isolation_error);
+        const struct rb_global_entry *entry = global_entry_lookup(id, true, &isolation_error);
 
         if (!isolation_error) {
-            var = entry->var;
+            // alias in the main Ractor can replace entry->var and free var after unlock
+            const struct rb_global_variable *var = entry->var;
+            getter = var->getter;
+            data = var->data;
 
             if (gvar_use_box_tbl(box, entry)) {
                 use_box_tbl = true;
@@ -1110,10 +1114,10 @@ rb_gvar_get(ID id)
                 else {
                     // An undefined gvar has no value to snapshot, and caching its nil
                     // would make rb_gvar_defined() report it as defined in this box.
-                    bool cache = var->getter != rb_gvar_undef_getter;
+                    bool cache = getter != rb_gvar_undef_getter;
                     RB_VM_UNLOCK();
                     {
-                        retval = (*var->getter)(entry->id, var->data);
+                        retval = (*getter)(id, data);
                         if (rb_obj_respond_to(retval, rb_intern("clone"), 1)) {
                             retval = rb_funcall(retval, rb_intern("clone"), 0);
                         }
@@ -1128,7 +1132,7 @@ rb_gvar_get(ID id)
     if (isolation_error) global_entry_isolation_error(id);
 
     if (!use_box_tbl) {
-        retval = (*var->getter)(entry->id, var->data);
+        retval = (*getter)(id, data);
     }
     return retval;
 }
@@ -1242,7 +1246,6 @@ rb_alias_variable(ID name1, ID name2)
 
         if (!rb_id_table_lookup(gtbl, name1, &data1)) {
             entry1 = ZALLOC(struct rb_global_entry);
-            entry1->id = name1;
             rb_id_table_insert(gtbl, name1, (VALUE)entry1);
         }
         else if ((entry1 = (struct rb_global_entry *)data1)->var != entry2->var) {
