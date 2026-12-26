@@ -305,6 +305,13 @@ class  OpenSSL::TestASN1 < OpenSSL::TestCase
     }
   end
 
+  def test_object_identifier_unknown_name
+    obj = OpenSSL::ASN1::ObjectId.new("unknown-name")
+    assert_nil obj.sn
+    assert_equal([], OpenSSL.errors)
+    assert_nil obj.ln
+  end
+
   def test_object_identifier
     obj = encode_decode_test B(%w{ 06 01 00 }), OpenSSL::ASN1::ObjectId.new("0.0".b)
     assert_equal "0.0", obj.oid
