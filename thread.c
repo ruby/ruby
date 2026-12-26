@@ -5414,6 +5414,9 @@ rb_thread_atfork(void)
     th->join_list = NULL;
     th->scheduler = Qnil;
     rb_fiber_atfork(th);
+#if USE_YJIT || USE_ZJIT
+    rb_iseq_jit_data_pool_atfork();
+#endif
 
     /* We don't want reproduce CVE-2003-0900. */
     rb_reset_random_seed();

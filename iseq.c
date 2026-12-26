@@ -289,6 +289,76 @@ iseq_param_free(struct rb_iseq_constant_body *body)
     ruby_xfree_sized(param, iseq_param_ext_size(iseq_param_ext_keyword(body) != NULL));
 }
 
+#if USE_YJIT || USE_ZJIT
+#define JIT_DATA_POOL_CHUNK_ENTRIES 2047
+
+struct jit_data_pool_chunk {
+    struct jit_data_pool_chunk *next;
+    struct rb_iseq_jit_data entries[JIT_DATA_POOL_CHUNK_ENTRIES];
+};
+
+static rb_nativethread_lock_t jit_data_pool_lock;
+static struct jit_data_pool_chunk *jit_data_pool_chunks;
+static struct rb_iseq_jit_data *jit_data_pool_free_list;
+static struct rb_iseq_jit_data *jit_data_pool_next;
+static struct rb_iseq_jit_data *jit_data_pool_end;
+
+static struct rb_iseq_jit_data *
+jit_data_pool_alloc(void)
+{
+    struct rb_iseq_jit_data *data = NULL;
+    rb_native_mutex_lock(&jit_data_pool_lock);
+    if (jit_data_pool_free_list) {
+        data = jit_data_pool_free_list;
+        jit_data_pool_free_list = data->payload;
+    }
+    else {
+        if (jit_data_pool_next == jit_data_pool_end) {
+            struct jit_data_pool_chunk *chunk = ruby_mimmalloc(sizeof(struct jit_data_pool_chunk));
+            if (chunk) {
+                chunk->next = jit_data_pool_chunks;
+                jit_data_pool_chunks = chunk;
+                jit_data_pool_next = chunk->entries;
+                jit_data_pool_end = chunk->entries + JIT_DATA_POOL_CHUNK_ENTRIES;
+            }
+        }
+        if (jit_data_pool_next != jit_data_pool_end) data = jit_data_pool_next++;
+    }
+    rb_native_mutex_unlock(&jit_data_pool_lock);
+    if (data) memset(data, 0, sizeof(*data));
+    return data;
+}
+
+static void
+jit_data_pool_free(struct rb_iseq_jit_data *data)
+{
+    rb_native_mutex_lock(&jit_data_pool_lock);
+    data->payload = jit_data_pool_free_list;
+    jit_data_pool_free_list = data;
+    rb_native_mutex_unlock(&jit_data_pool_lock);
+}
+
+void
+rb_iseq_jit_data_pool_atfork(void)
+{
+    rb_native_mutex_initialize(&jit_data_pool_lock);
+    jit_data_pool_next = jit_data_pool_end = NULL;
+}
+
+void
+rb_iseq_jit_data_pool_free_all(void)
+{
+    struct jit_data_pool_chunk *chunk = jit_data_pool_chunks;
+    while (chunk) {
+        struct jit_data_pool_chunk *next = chunk->next;
+        ruby_mimfree(chunk);
+        chunk = next;
+    }
+    jit_data_pool_chunks = NULL;
+    jit_data_pool_free_list = jit_data_pool_next = jit_data_pool_end = NULL;
+}
+#endif
+
 void
 rb_iseq_free(const rb_iseq_t *iseq)
 {
@@ -309,7 +379,7 @@ rb_iseq_free(const rb_iseq_t *iseq)
 #endif
 #if USE_YJIT || USE_ZJIT
         struct rb_iseq_jit_data *jit_data = rb_iseq_jit_data(iseq);
-        if (jit_data) ruby_mimfree(jit_data);
+        if (jit_data) jit_data_pool_free(jit_data);
 #endif
         rb_iseq_encoded_free(body, body->iseq_encoded, iseq_body_iseq_size(body), body->has_mark_bits);
         iseq_insn_info_free(body);
@@ -1450,14 +1520,14 @@ rb_iseq_jit_data_alloc(const rb_iseq_t *iseq)
     VALUE iseq_value = (VALUE)iseq;
     /* Must not trigger a GC: ZJIT's function stub calls this with the GC
      * enabled, before its frame is materialized. */
-    struct rb_iseq_jit_data *new_data = ruby_mimcalloc(1, sizeof(struct rb_iseq_jit_data));
+    struct rb_iseq_jit_data *new_data = jit_data_pool_alloc();
     if (!new_data) rb_memerror();
     rb_iseq_t *iseq_mut = (rb_iseq_t *)iseq;
     struct rb_iseq_jit_data *data = RUBY_ATOMIC_PTR_CAS(iseq_mut->aux.exec.jit_data, NULL, new_data);
     RB_GC_GUARD(iseq_value);
     if (data) {
         /* another Ractor published one first */
-        ruby_mimfree(new_data);
+        jit_data_pool_free(new_data);
         return data;
     }
     return new_data;
@@ -5345,6 +5415,9 @@ iseqw_node_id(VALUE self)
 void
 Init_ISeq(void)
 {
+#if USE_YJIT || USE_ZJIT
+    rb_native_mutex_initialize(&jit_data_pool_lock);
+#endif
     /* declare ::RubyVM::InstructionSequence */
     rb_cISeq = rb_define_class_under(rb_cRubyVM, "InstructionSequence", rb_cObject);
     rb_undef_alloc_func(rb_cISeq);
