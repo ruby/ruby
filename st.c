@@ -2493,10 +2493,14 @@ void
 rb_st_compact_table(st_table *tab)
 {
     st_index_t num = tab->num_entries;
-    if (REBUILD_THRESHOLD * num <= get_allocated_entries(tab)) {
-        /* Compaction: */
+    if (tab->entry_power > MINIMAL_POWER2 &&
+        REBUILD_THRESHOLD * num <= get_allocated_entries(tab)) {
+        /* Compaction: get_power2(s) returns the smallest 2^n > s, so
+           request 2 * num - 1 to ensure the table actually shrinks
+           when num == allocated / REBUILD_THRESHOLD. */
         st_table new_tab;
-        st_init_existing_table_with_size(&new_tab, tab->type, 2 * num);
+        st_init_existing_table_with_size(&new_tab, tab->type,
+                                         num ? 2 * num - 1 : 0);
         rebuild_table_with(&new_tab, tab);
         rebuild_move_table(&new_tab, tab);
         rebuild_cleanup(tab);
@@ -3415,10 +3419,14 @@ void
 set_compact_table(set_table *tab)
 {
     st_index_t num = tab->num_entries;
-    if (REBUILD_THRESHOLD * num <= set_get_allocated_entries(tab)) {
-        /* Compaction: */
+    if (tab->entry_power > MINIMAL_POWER2 &&
+        REBUILD_THRESHOLD * num <= set_get_allocated_entries(tab)) {
+        /* Compaction: get_power2(s) returns the smallest 2^n > s, so
+           request 2 * num - 1 to ensure the table actually shrinks
+           when num == allocated / REBUILD_THRESHOLD. */
         set_table new_tab;
-        set_init_existing_table_with_size(&new_tab, tab->type, 2 * num);
+        set_init_existing_table_with_size(&new_tab, tab->type,
+                                          num ? 2 * num - 1 : 0);
         set_rebuild_table_with(&new_tab, tab);
         set_rebuild_move_table(&new_tab, tab);
         set_rebuild_cleanup(tab);
