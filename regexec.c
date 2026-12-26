@@ -4517,6 +4517,22 @@ slow_search(OnigEncoding enc, UChar* target, UChar* target_end,
 
   s = (UChar* )text;
 
+  if (target_end == target + 1 && s < end) {
+    UChar c = *target;
+    if (*s == c) return s;
+    if (ONIGENC_IS_SINGLEBYTE(enc) ||
+        (ONIGENC_IS_MBC_ASCII(target) &&
+         ONIGENC_IS_ALLOWED_REVERSE_MATCH(enc, target, target_end))) {
+      const UChar *limit = (end - s > 16) ? s + 16 : end;
+      for (s++; s < limit; s++) {
+        if (*s == c) return s;
+      }
+      if (s < end)
+        return (UChar* )memchr(s, c, (size_t)(end - s));
+      return (UChar* )NULL;
+    }
+  }
+
   if (enc->max_enc_len == enc->min_enc_len) {
     int n = enc->max_enc_len;
 

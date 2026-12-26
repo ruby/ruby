@@ -3304,4 +3304,48 @@ class TestRegexp < Test::Unit::TestCase
     end
     assert_match(Regexp.new("(?<=(?:a{100}){100})b"), "a" * 10000 + "b")
   end
+
+  def test_exact_single_byte_search_encodings
+    # UTF-8 multibyte and ASCII
+    assert_equal(3, /:/ =~ "\u3042\u3044\u3046:val")
+    assert_nil(/:/ =~ "\u3042\u3044\u3046")
+    assert_nil(/:/ =~ "")
+    assert_equal(3, /:\w+/ =~ "\u3042\u3044\u3046:val")
+
+    # ASCII-8BIT
+    assert_equal(4, /:/n =~ "\x80\x81\x82\x83:val".b)
+    assert_nil(/:/n =~ "\x80\x81\x82\x83".b)
+
+    # Shift_JIS / Windows-31J: ':' (0x3a) is not a trail byte, '\\' (0x5c) is a trail byte of "\u8868" (\x95\x5c)
+    [Encoding::Shift_JIS, Encoding::Windows_31J].each do |enc|
+      sjis_colon = ":".encode(enc)
+      sjis_bs = "\\".encode(enc)
+      s = "\u8868\u8868:end".encode(enc)
+      assert_equal(2, Regexp.new(Regexp.escape(sjis_colon)) =~ s)
+      assert_nil(Regexp.new(Regexp.escape(sjis_bs)) =~ s)
+      assert_equal(2, Regexp.new(Regexp.escape(sjis_bs)) =~ "\u8868\u8868\\".encode(enc))
+    end
+
+    # GB18030: '0' (0x30) is a trail byte of 4-byte chars like "\u0080" (\x81\x30\x81\x30); ':' (0x3a) is not
+    gb_zero = "0".encode(Encoding::GB18030)
+    gb_colon = ":".encode(Encoding::GB18030)
+    gb_str = "\u0080\u0080:end".encode(Encoding::GB18030)
+    assert_equal(2, Regexp.new(Regexp.escape(gb_colon)) =~ gb_str)
+    assert_nil(Regexp.new(Regexp.escape(gb_zero)) =~ gb_str)
+    assert_equal(2, Regexp.new(Regexp.escape(gb_zero)) =~ "\u0080\u00800".encode(Encoding::GB18030))
+
+    # EUC-JP: ':' (0x3a) is not a trail byte
+    euc_colon = ":".encode(Encoding::EUC_JP)
+    assert_equal(2, Regexp.new(Regexp.escape(euc_colon)) =~ "\u3042\u3044:end".encode(Encoding::EUC_JP))
+    assert_nil(Regexp.new(Regexp.escape(euc_colon)) =~ "\u3042\u3044".encode(Encoding::EUC_JP))
+
+    # UTF-16LE/BE & UTF-32LE/BE: must respect character alignment (is_allowed_reverse_match is false)
+    [Encoding::UTF_16LE, Encoding::UTF_16BE, Encoding::UTF_32LE, Encoding::UTF_32BE].each do |enc|
+      re_a = Regexp.new("a".encode(enc))
+      # Contains the complete encoded byte sequence of "a" at a misaligned byte offset
+      s = "\u0000\u6100\u0000".encode(enc)
+      assert_nil(re_a =~ s)
+      assert_equal(3, re_a =~ (s + "a".encode(enc)))
+    end
+  end
 end
