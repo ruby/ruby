@@ -535,6 +535,36 @@ class JSONParserTest < Test::Unit::TestCase
       parse('{"foo":"bar", "baz":"quux"}', symbolize_names: true))
   end
 
+  def test_symbolize_names_invalid_utf8_key
+    assert_raise(ParserError) { parse(%({"a\xff": 1}), symbolize_names: true) }
+    assert_raise(ParserError) { parse(%({"\\n\xff": 1}), symbolize_names: true) }
+    assert_raise(ParserError) { parse(%([{"a\xff": 1}]), symbolize_names: true) }
+    assert_raise(ParserError) { parse(%({"\\\xff": 1}), symbolize_names: true, allow_invalid_escape: true) }
+    assert_raise(ParserError) { JSON::Coder.new(symbolize_names: true).load(%({"a\xff": 1})) }
+
+    # The parser caches up to 63 keys found inside arrays; the invalid key comes after the cache is full.
+    keys = (1..70).map { |i| %({"k#{i}": 1}) }.join(",")
+    assert_raise(ParserError) { parse(%([#{keys}, {"a\xff": 1}]), symbolize_names: true) }
+
+    if RUBY_ENGINE != "jruby" # https://github.com/ruby/json/issues/138
+      assert_equal({ "a\xff" => 1 }, parse(%({"a\xff": 1})))
+    end
+  end
+
+  def test_symbolize_names_invalid_utf8_key_position
+    omit "JRuby errors don't contain positions" if RUBY_ENGINE == "jruby"
+
+    {
+      %({"a\xff": 1}) => [2, "$"],
+      %({"ok": {"a\xff": 1}}) => [9, "$.ok"],
+      %([1, {"\\n\xff": 1}]) => [6, "$[1]"],
+    }.each do |json, (column, path)|
+      error = assert_raise(ParserError) { parse(json, symbolize_names: true) }
+      assert_equal [1, column, path], [error.line, error.column, error.json_path], json.inspect
+      assert error.message.start_with?("invalid UTF-8 in object key: "), error.message.inspect
+    end
+  end
+
   def test_freeze
     assert_predicate parse('{}', freeze: true), :frozen?
     assert_predicate parse('[]', freeze: true), :frozen?
