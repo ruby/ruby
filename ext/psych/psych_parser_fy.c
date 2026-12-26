@@ -1,3 +1,5 @@
+#include "psych_parser.h"
+
 #ifdef PSYCH_USE_LIBFYAML
 
 /*
@@ -12,7 +14,6 @@
 #include <string.h>
 #include <sys/types.h>
 #include <libfyaml.h>
-#include "psych_parser.h"
 
 struct psych_parser {
     struct fy_parser *fyp;
