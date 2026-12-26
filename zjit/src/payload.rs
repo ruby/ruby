@@ -17,6 +17,8 @@ pub struct IseqPayload {
     /// Whether a previous compilation of this ISEQ was invalidated due to
     /// singleton class creation (violation of [`crate::hir::Invariant::NoSingletonClass`]).
     pub was_invalidated_for_singleton_class_creation: bool,
+    /// Whether a Symbol block arg exited for refinements; next version leaves such sends dynamic.
+    pub exited_for_block_arg_refinements: bool,
     /// Remaining recompile exits before invalidating the current [`IseqVersion`].
     /// See [`crate::codegen::exit_recompile`].
     pub num_exits_until_invalidate: NumExits,
@@ -30,6 +32,7 @@ impl IseqPayload {
             profile: IseqProfile::new(),
             versions: vec![],
             was_invalidated_for_singleton_class_creation: false,
+            exited_for_block_arg_refinements: false,
             num_exits_until_invalidate: get_option!(num_exits_until_invalidate),
             may_write_block_code: None,
         }
