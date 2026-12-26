@@ -1012,7 +1012,6 @@ class_copy_prepended_chain(VALUE clone, VALUE orig)
     VALUE origin_stack = rb_ary_hidden_new(2);
     VALUE origin[2];
     VALUE clone_p = 0;
-    rb_len_t origin_len;
     int add_subclass;
     VALUE clone_origin;
 
@@ -1035,12 +1034,14 @@ class_copy_prepended_chain(VALUE clone, VALUE orig)
             origin[1] = RCLASS_ORIGIN(p);
             rb_ary_cat(origin_stack, origin, 2);
         }
-        else if ((origin_len = RARRAY_LEN(origin_stack)) > 1 &&
-                 RARRAY_AREF(origin_stack, origin_len - 1) == p) {
-            RCLASS_WRITE_ORIGIN(RARRAY_AREF(origin_stack, (origin_len -= 2)), clone_p);
-            RICLASS_WRITE_ORIGIN_SHARED_MTBL(clone_p);
-            rb_ary_resize(origin_stack, origin_len);
-            add_subclass = FALSE;
+        else {
+            for (long i = 0; i < RARRAY_LEN(origins); i += 2) {
+                if (RARRAY_AREF(origins, i + 1) != p) continue;
+                RCLASS_WRITE_ORIGIN(RARRAY_AREF(origins, i), clone_p);
+                RICLASS_WRITE_ORIGIN_SHARED_MTBL(clone_p);
+                add_subclass = FALSE;
+                break;
+            }
         }
         if (add_subclass) {
             rb_module_add_to_subclasses_list(METACLASS_OF(p), clone_p);
