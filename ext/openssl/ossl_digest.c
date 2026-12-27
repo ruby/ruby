@@ -252,7 +252,8 @@ ossl_digest_reset(VALUE self)
  * digest is to be computed from several subsequent sources, then each may
  * be passed individually to the Digest instance.
  *
- * === Example
+ * Example:
+ *
  *   digest = OpenSSL::Digest.new('SHA256')
  *   digest.update('First input')
  *   digest << 'Second input' # equivalent to digest.update('Second input')
@@ -347,7 +348,8 @@ ossl_digest_squeeze(VALUE self, VALUE length)
  * Returns the short name of this Digest algorithm which may differ slightly
  * from the original name provided.
  *
- * === Example
+ * Example:
+ *
  *   digest = OpenSSL::Digest.new('SHA512')
  *   puts digest.name # => SHA512
  *
@@ -369,7 +371,8 @@ ossl_digest_name(VALUE self)
  * Returns the output size of the digest, i.e. the length in bytes of the
  * final message digest result.
  *
- * === Example
+ * Example:
+ *
  *   digest = OpenSSL::Digest.new('SHA1')
  *   puts digest.digest_length # => 20
  *
@@ -393,7 +396,8 @@ ossl_digest_size(VALUE self)
  * digested into a sequence of fix-sized blocks that are processed
  * consecutively.
  *
- * === Example
+ * Example:
+ *
  *   digest = OpenSSL::Digest.new('SHA1')
  *   puts digest.block_length # => 64
  */
@@ -463,13 +467,13 @@ Init_ossl_digest(void)
      * algorithms. Should security be your highest concern, then you should
      * probably rely on SHA224, SHA256, SHA384 or SHA512.
      *
-     * === Hashing a file
+     * == Hashing a file
      *
      *   data = File.binread('document')
      *   sha256 = OpenSSL::Digest.new('SHA256')
      *   digest = sha256.digest(data)
      *
-     * === Hashing several pieces of data at once
+     * == Hashing several pieces of data at once
      *
      *   data1 = File.binread('file1')
      *   data2 = File.binread('file2')
@@ -480,7 +484,7 @@ Init_ossl_digest(void)
      *   sha256 << data3
      *   digest = sha256.digest
      *
-     * === Reuse a Digest instance
+     * == Reuse a Digest instance
      *
      *   data1 = File.binread('file1')
      *   sha256 = OpenSSL::Digest.new('SHA256')

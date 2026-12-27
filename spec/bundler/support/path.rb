@@ -321,29 +321,6 @@ module Spec
       File.basename(rake_path).delete_prefix("rake-").delete_suffix(".gem")
     end
 
-    def sinatra_dependency_paths
-      deps = %w[
-        mustermann
-        rack
-        rack-protection
-        rack-session
-        tilt
-        sinatra
-        base64
-        logger
-        compact_index
-      ]
-      path = if deps.all? {|dep| !Dir[scoped_base_system_gem_path.join("gems/#{dep}-*")].empty? }
-        scoped_base_system_gem_path
-      elsif ruby_core? && deps.all? {|dep| !Dir[source_root.join(".bundle/gems/#{dep}-*")].empty? }
-        source_root.join(".bundle")
-      else
-        scoped_base_system_gem_path
-      end
-
-      Dir[path.join("gems/{#{deps.join(",")}}-*/lib")].map(&:to_s)
-    end
-
     private
 
     def find_base_path(name)

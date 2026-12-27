@@ -171,6 +171,23 @@ module Psych
       assert_raise(Psych::SyntaxError) { Psych.safe_load("--- `") }
     end
 
+    class Marshalable
+      attr_reader :data
+
+      def marshal_load data
+        @data = data
+      end
+    end
+
+    def test_marshalable_tag_is_refused
+      yaml = "--- !ruby/marshalable:#{Marshalable}\n1: true\n"
+
+      assert_raise(Psych::DisallowedClass) { Psych.safe_load(yaml) }
+      assert_raise(Psych::DisallowedMarshalable) { Psych.safe_load(yaml, permitted_classes: [Marshalable]) }
+      assert_raise(Psych::DisallowedMarshalable) { Psych.load(yaml, permitted_classes: [Marshalable]) }
+      assert_equal [1, true], Psych.unsafe_load(yaml).data
+    end
+
     def test_no_ivars_on_hash
       yaml = "--- !ruby/hash-with-ivars\nelements: {a: 1}\nivars: {\"@x\": 1}\n"
       assert_raise(Psych::DisallowedInstanceVariables) { Psych.safe_load(yaml) }

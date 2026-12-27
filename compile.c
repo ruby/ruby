@@ -3148,8 +3148,29 @@ iseq_set_exception_table(rb_iseq_t *iseq)
             int sp = 0;
             if (start < 0 || end < 0) {
                 if (type != CATCH_TYPE_ENSURE) continue;
-                if (start < 0) start = 0;
-                if (end < 0) end = 0;
+                if (start < 0) {
+                    /*
+                     * Dead-code elimination can remove a split ensure range's
+                     * start boundary together with the unreachable chunk that
+                     * created it.  Do not widen the range to PC 0: reuse the
+                     * earliest placed start of a sibling range belonging to
+                     * the same ensure handler instead.  If there is none, the
+                     * protected body is unreachable and the entry is dropped.
+                     */
+                    int alt = -1;
+                    unsigned int j;
+                    for (j = 0; j < tlen; j++) {
+                        const VALUE *q = RARRAY_CONST_PTR(tptr[j]);
+                        int pos;
+                        if ((q[0] & 0xffff) != CATCH_TYPE_ENSURE) continue;
+                        if (q[3] != ptr[3] || q[4] != ptr[4]) continue;
+                        pos = label_get_position((LABEL *)(q[1] & ~1));
+                        if (pos >= 0 && (alt < 0 || pos < alt)) alt = pos;
+                    }
+                    if (alt < 0 || alt >= end) continue;
+                    start = alt;
+                }
+                if (end < 0) continue;
             }
             if (ptr[4]) {
                 LABEL *cont_label = (LABEL *)(ptr[4] & ~1);
@@ -10409,6 +10430,31 @@ compile_op_log(rb_iseq_t *iseq, LINK_ANCHOR *const ret, const NODE *const node, 
     return COMPILE_OK;
 }
 
+/* The keyword parameter names of an implicit super as a keyword list,
+ * each name once: repeated underscore-prefixed names share a local, and
+ * the keyword hash previously built for them had each key once. */
+static struct rb_callinfo_kwarg *
+zsuper_keywords(const ID *keyword_table, int kw_num)
+{
+    VALUE keywords_v;
+    VALUE *keywords = ALLOCV_N(VALUE, keywords_v, kw_num);
+    int len = 0;
+    for (int i = 0; i < kw_num; i++) {
+        VALUE sym = ID2SYM(keyword_table[i]);
+        int j;
+        for (j = 0; j < len && keywords[j] != sym; j++);
+        if (j == len) keywords[len++] = sym;
+    }
+
+    struct rb_callinfo_kwarg *kw_arg =
+        rb_xmalloc_mul_add(len, sizeof(VALUE), sizeof(struct rb_callinfo_kwarg));
+    kw_arg->references = 0;
+    kw_arg->keyword_len = len;
+    MEMCPY(kw_arg->keywords, keywords, VALUE, len);
+    ALLOCV_END(keywords_v);
+    return kw_arg;
+}
+
 static int
 compile_super(rb_iseq_t *iseq, LINK_ANCHOR *const ret, const NODE *const node, int popped, const enum node_type type)
 {
@@ -10501,7 +10547,18 @@ compile_super(rb_iseq_t *iseq, LINK_ANCHOR *const ret, const NODE *const node, i
             }
         }
 
-        if (flags.has_kw) { /* TODO: support keywords */
+        if (flags.has_kw && !flags.has_kwrest && !flags.has_rest && iseq_param_kw_num(local_body) > 0) {
+            /* Pass the keyword locals as literal keywords, as super(k:)
+             * does, so no keyword hash is allocated. */
+            int local_size = local_body->local_table_size;
+            keywords = zsuper_keywords(iseq_param_keyword_table(local_body), iseq_param_kw_num(local_body));
+            for (i = 0; i < keywords->keyword_len; ++i) {
+                ID id = SYM2ID(keywords->keywords[i]);
+                int idx = local_size - get_local_var_idx(liseq, id);
+                ADD_GETLOCAL(args, node, idx, lvar_level);
+            }
+        }
+        else if (flags.has_kw) {
             int local_size = local_body->local_table_size;
             argc++;
 

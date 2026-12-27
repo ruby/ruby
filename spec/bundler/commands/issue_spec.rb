@@ -9,6 +9,7 @@ RSpec.describe "bundle issue" do
 
     bundle "issue"
     expect(out).to include "Did you find an issue with Bundler?"
+    expect(out).to include "https://guides.rubygems.org/troubleshooting/"
     expect(out).to include "## Environment"
     expect(out).to include "## Gemfile"
     expect(out).to include "## Bundle Doctor"

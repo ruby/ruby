@@ -76,6 +76,33 @@ module Ruby::Prism
       end
     end
 
+    def test_source_file_key_encoding
+      [
+        ["\u00e9".b.force_encoding("ISO-8859-1"), '"é"', "UTF-8", false],
+        ["\u00e9", '"\u00e9"', "US-ASCII", true],
+        ["file.rb".b, '"file.rb"', "UTF-8", true],
+        ["AB".b.force_encoding("UTF-16LE"), '"AB"', "UTF-8", false],
+        ["\xFF".b, '"\xFF"', "US-ASCII", true]
+      ].each do |filepath, literal, encoding, duplicate|
+        ["", "0=>0, 1=>1, 2=>2, 3=>3, 4=>4, "].each do |prefix|
+          [["__FILE__", literal], [literal, "__FILE__"]].each do |first, second|
+            source = "# encoding: #{encoding}\n{#{prefix}#{first} => 1, #{second} => 2}"
+            result = Ruby::Prism.parse(source, filepath: filepath)
+            assert_empty result.errors
+            assert_equal duplicate, result.warnings.any? { |warning| warning.type == :duplicated_hash_key }, source
+          end
+        end
+      end
+    end
+
+    def test_ascii_only_string_keys_across_encodings
+      ['"A"', '?\u0041', "__FILE__"].permutation do |keys|
+        source = "# encoding: US-ASCII\n{" + keys.map { |key| "#{key} => 0" }.join(", ") + "}"
+        result = Ruby::Prism.parse(source, filepath: "A")
+        assert_equal 2, result.warnings.count { |warning| warning.type == :duplicated_hash_key }, source
+      end
+    end
+
     private
 
     class NullWarning

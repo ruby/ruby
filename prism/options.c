@@ -76,6 +76,12 @@ pm_options_filepath_set(pm_options_t *options, const char *filepath, size_t leng
     pm_string_init(&options->filepath, (const uint8_t *) filepath, length);
 }
 
+void
+pm_options_filepath_encoding_set(pm_options_t *options, const char *name, size_t length, bool ascii_compatible) {
+    pm_string_init(&options->filepath_encoding, (const uint8_t *) name, length);
+    options->filepath_encoding_ascii_compatible = ascii_compatible;
+}
+
 /**
  * Set the encoding option on the given options struct.
  */
@@ -157,6 +163,11 @@ pm_options_version_parse(const char *version, size_t length, pm_options_version_
             return true;
         }
 
+        if (pm_memequal(version, "4.2", 3)) {
+            *result = PM_OPTIONS_VERSION_CRUBY_4_2;
+            return true;
+        }
+
         return false;
     }
 
@@ -178,6 +189,11 @@ pm_options_version_parse(const char *version, size_t length, pm_options_version_
 
         if (pm_memequal(version, "4.1.", 4)) {
             *result = PM_OPTIONS_VERSION_CRUBY_4_1;
+            return true;
+        }
+
+        if (pm_memequal(version, "4.2.", 4)) {
+            *result = PM_OPTIONS_VERSION_CRUBY_4_2;
             return true;
         }
     }
@@ -433,6 +449,14 @@ pm_options_read(pm_options_t *options, const char *data) {
     if (filepath_length > 0) {
         pm_string_init(&options->filepath, (const uint8_t *) data, filepath_length);
         data += filepath_length;
+    }
+
+    if (*data++) {
+        uint32_t length = pm_options_read_u32(data);
+        data += 4;
+        const char *name = data;
+        data += length;
+        pm_options_filepath_encoding_set(options, name, length, *data++ != 0);
     }
 
     options->line = pm_options_read_s32(data);

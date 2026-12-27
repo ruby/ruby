@@ -61,7 +61,7 @@ ossl_hmac_alloc(VALUE klass)
  * To process data with it, use the instance method #update with your
  * data as an argument.
  *
- * === Example
+ * Example:
  *
  *      key = 'key'
  *      instance = OpenSSL::HMAC.new(key, 'SHA1')
@@ -69,7 +69,7 @@ ossl_hmac_alloc(VALUE klass)
  *      instance.class
  *      #=> OpenSSL::HMAC
  *
- * === A note about comparisons
+ * A note about comparisons:
  *
  * Two instances can be securely compared with #== in constant time:
  *
@@ -141,7 +141,7 @@ ossl_hmac_copy(VALUE self, VALUE other)
  * Returns _hmac_ updated with the message to be authenticated.
  * Can be called repeatedly with chunks of the message.
  *
- * === Example
+ * Example:
  *
  *      first_chunk = 'The quick brown fox jumps '
  *      second_chunk = 'over the lazy dog'
@@ -171,7 +171,8 @@ ossl_hmac_update(VALUE self, VALUE data)
  *
  * Returns the authentication code an instance represents as a binary string.
  *
- * === Example
+ * Example:
+ *
  *  instance = OpenSSL::HMAC.new('key', 'SHA1')
  *  #=> f42bb0eeb018ebbd4597ae7213711ec60760843f
  *  instance.digest
@@ -225,7 +226,7 @@ ossl_hmac_hexdigest(VALUE self)
  * Returns _hmac_ as it was when it was first initialized, with all processed
  * data cleared from it.
  *
- * === Example
+ * Example:
  *
  *      data = "The quick brown fox jumps over the lazy dog"
  *      instance = OpenSSL::HMAC.new('key', 'SHA1')
@@ -267,14 +268,14 @@ Init_ossl_hmac(void)
      *
      * OpenSSL::HMAC has a similar interface to OpenSSL::Digest.
      *
-     * === HMAC-SHA256 using one-shot interface
+     * == HMAC-SHA256 using one-shot interface
      *
      *   key = "key"
      *   data = "message-to-be-authenticated"
      *   mac = OpenSSL::HMAC.hexdigest("SHA256", key, data)
      *   #=> "cddb0db23f469c8bf072b21fd837149bd6ace9ab771cceef14c9e517cc93282e"
      *
-     * === HMAC-SHA256 using incremental interface
+     * == HMAC-SHA256 using incremental interface
      *
      *   data1 = File.binread("file1")
      *   data2 = File.binread("file2")

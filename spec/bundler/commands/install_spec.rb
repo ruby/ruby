@@ -756,7 +756,7 @@ RSpec.describe "bundle install with gem sources" do
     end
 
     it "fails gracefully when downloading an invalid specification from the full index" do
-      build_repo2(build_compact_index: false) do
+      build_repo2 do
         build_gem "ajp-rails", "0.0.0", gemspec: false, skip_validation: true do |s|
           invalid_deps = [["ruby-ajp", ">= 0.2.0"], ["rails", ">= 0.14"]]
           s.
@@ -1507,6 +1507,53 @@ RSpec.describe "bundle install with gem sources" do
         source "https://gem.repo4"
         gem "mygem", "1.0"
       G
+    end
+
+    it "works without a UTF-8 locale", rubygems: ">= 4.2.0.dev" do
+      ENV["LC_ALL"] = "C"
+
+      bundle "config set --local path #{app_path}/vendor/bundle", dir: app_path
+
+      install_gemfile app_path.join("Gemfile"), <<~G, dir: app_path
+        source "https://gem.repo4"
+        gem "mygem", "1.0"
+      G
+      expect(app_path.join("vendor/bundle", Bundler.ruby_scope, "gems/mygem-1.0")).to be_directory
+
+      bundle "exec ruby -e 'puts Gem.loaded_specs[%q(mygem)].version'", dir: app_path
+      expect(out).to eq("1.0")
+    end
+
+    it "works with a relative path without a UTF-8 locale", rubygems: ">= 4.2.0.dev" do
+      ENV["LC_ALL"] = "C"
+
+      bundle "config set --local path vendor/♥", dir: app_path
+
+      install_gemfile app_path.join("Gemfile"), <<~G, dir: app_path
+        source "https://gem.repo4"
+        gem "mygem", "1.0"
+      G
+      expect(app_path.join("vendor/♥", Bundler.ruby_scope, "gems/mygem-1.0")).to be_directory
+    end
+
+    it "keeps the installed gems when clean is set without a UTF-8 locale", rubygems: ">= 4.2.0.dev" do
+      ENV["LC_ALL"] = "C"
+
+      build_git "foo", "1.0"
+
+      bundle "config set --local path #{app_path}/vendor/bundle", dir: app_path
+      bundle "config set --local clean true", dir: app_path
+
+      install_gemfile app_path.join("Gemfile"), <<~G, dir: app_path
+        source "https://gem.repo4"
+        gem "mygem", "1.0"
+        gem "foo", :git => "#{lib_path("foo-1.0")}"
+      G
+      bundle "clean", dir: app_path
+
+      bundle_path = app_path.join("vendor/bundle", Bundler.ruby_scope)
+      expect(bundle_path.join("gems/mygem-1.0")).to be_directory
+      expect(bundle_path.join("bundler/gems").children.size).to eq(1)
     end
   end
 

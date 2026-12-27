@@ -102,6 +102,79 @@ class TestFiberMutex < Test::Unit::TestCase
     assert_equal true, ran
   end
 
+  def test_mutex_unlock_wakeup_passed_on_after_fiber_raise
+    bug22719 = '[Bug #22719]'
+    mutex = Thread::Mutex.new
+    result = []
+
+    thread = Thread.new do
+      Fiber.set_scheduler Scheduler.new
+
+      f1 = nil
+      Fiber.schedule do
+        mutex.lock
+        sleep 0.1
+        # f1 is woken but raised before it runs
+        mutex.unlock
+        f1.raise "bye"
+      end
+      f1 = Fiber.schedule do
+        mutex.lock
+      rescue => e
+        result << e.message
+      end
+      Fiber.schedule do
+        mutex.synchronize { result << :f2 }
+      end
+    end
+
+    assert_equal(thread, thread.join(5), bug22719)
+    assert_equal(["bye", :f2], result)
+  ensure
+    thread&.kill&.join
+  end
+
+  def test_mutex_wakeup_passed_on_after_fiber_kill_errinfo
+    bug22719 = '[Bug #22719]'
+    scheduler_class = Class.new(Scheduler) do
+      attr_reader :seen
+      def initialize(*)
+        super
+        @seen = []
+      end
+      def unblock(blocker, fiber)
+        @seen << $!
+        super
+      end
+    end
+    mutex = Thread::Mutex.new
+    result = []
+    scheduler = nil
+
+    thread = Thread.new do
+      Fiber.set_scheduler(scheduler = scheduler_class.new)
+
+      f1 = nil
+      Fiber.schedule do
+        mutex.lock
+        sleep 0.1
+        mutex.unlock
+        # f1 passes the wakeup on to f2 while it is being killed
+        scheduler.seen.clear
+        f1.kill
+      end
+      f1 = Fiber.schedule { mutex.lock }
+      Fiber.schedule { mutex.synchronize { result << :f2 } }
+    end
+
+    assert_equal(thread, thread.join(5), bug22719)
+    assert_equal([:f2], result)
+    assert(scheduler.seen.all? { |e| e.nil? || Exception === e },
+           "#{bug22719}: $! in unblock must be nil or an exception: #{scheduler.seen.inspect}")
+  ensure
+    thread&.kill&.join
+  end
+
   def test_condition_variable
     mutex = Thread::Mutex.new
     condition = Thread::ConditionVariable.new

@@ -399,8 +399,9 @@ class TestAlias < Test::Unit::TestCase
   def test_alias_object_method_in_module_and_refine
     assert_separately([], "#{<<~"begin;"}\n#{<<~'end;'}")
     begin;
-      Warning[:deprecated] = false
-      m = Module.new { alias_method :my_id, :__id__; alias_method :my_id2, :__id__ }
+      m = EnvUtil.suppress_warning do
+        Module.new { alias_method :my_id, :__id__; alias_method :my_id2, :__id__ }
+      end
       c = Class.new { include m }
       Class.new(c)
       o = c.new

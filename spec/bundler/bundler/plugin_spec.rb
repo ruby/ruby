@@ -36,8 +36,8 @@ RSpec.describe Bundler::Plugin do
     context "when no plugins are installed" do
       before { allow(index).to receive(:installed_plugins) { [] } }
       it "outputs no plugins installed" do
-        expect(Bundler.ui).to receive(:info).with("No plugins installed")
-        subject.list
+        ui = record_ui { subject.list }
+        expect(ui.calls(:info)).to eq([["No plugins installed"]])
       end
     end
 
@@ -49,8 +49,8 @@ RSpec.describe Bundler::Plugin do
       end
       it "list plugins followed by commands" do
         expected_output = "plug1\n-----\n  c11\n  c12\n\nplug2\n-----\n  c21\n  c22\n\n"
-        expect(Bundler.ui).to receive(:info).with(expected_output)
-        subject.list
+        ui = record_ui { subject.list }
+        expect(ui.calls(:info)).to eq([[expected_output]])
       end
     end
   end
@@ -365,10 +365,9 @@ RSpec.describe Bundler::Plugin do
           "bundler plugin uninstall foo-plugin && bundler plugin install foo-plugin\n\n" \
           "Continuing without installing plugin foo-plugin.\n"
 
-        expect(Bundler.ui).to receive(:warn).with(msg)
+        ui = record_ui { Plugin.hook(Bundler::Plugin::Events::EVENT1) }
 
-        Plugin.hook(Bundler::Plugin::Events::EVENT1)
-
+        expect(ui.calls(:warn)).to eq([[msg]])
         expect(subject.loaded?("foo-plugin")).to be_falsey
       end
     end

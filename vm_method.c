@@ -25,6 +25,8 @@ static inline rb_method_entry_t *lookup_method_table(VALUE klass, ID id);
 #define ruby_running (GET_VM()->running)
 /* int ruby_running = 0; */
 
+static void rb_vm_ccs_invalidate_and_free(struct rb_class_cc_entries *ccs);
+
 static enum rb_id_table_iterator_result
 mark_cc_entry_i(VALUE ccs_ptr, void *data)
 {
@@ -33,14 +35,25 @@ mark_cc_entry_i(VALUE ccs_ptr, void *data)
     VM_ASSERT(vm_ccs_p(ccs));
 
     if (METHOD_ENTRY_INVALIDATED(ccs->cme)) {
-        /* Never prune from a GC, only mark.  A cc table walk (dup and friends) can trigger a
-         * GC from an allocation midway, so an xfree+DELETE while marking would derail the
-         * walking iterator into freed ccs.  The mutator cleans up, under the VM lock. */
-        rb_gc_mark_movable((VALUE)ccs->cme);
-        for (int i = 0; i < ccs->len; i++) {
-            rb_gc_mark_movable((VALUE)ccs->entries[i].cc);
+        if (rb_multi_ractor_p()) {
+            /* With multiple Ractors, never prune from a GC, only mark. A cc table walk (dup and
+            * friends) can trigger a GC from an allocation midway, so an xfree+DELETE while marking
+            * would derail the walking iterator into freed ccs. The mutator cleans up, under the
+            * VM lock. */
+            rb_gc_mark_movable((VALUE)ccs->cme);
+            for (int i = 0; i < ccs->len; i++) {
+                rb_gc_mark_movable((VALUE)ccs->entries[i].cc);
+            }
+            return ID_TABLE_CONTINUE;
         }
-        return ID_TABLE_CONTINUE;
+        else {
+            /* Entries are only removed when the same method is looked up again, which may
+             * never happen, so prune them here to not keep removed methods alive. This is
+             * safe because no other Ractor can be using the table, and no cc table walk
+             * allocates (rb_vm_cc_table_dup is only used with multiple Ractors). */
+            rb_vm_ccs_invalidate_and_free(ccs);
+            return ID_TABLE_DELETE;
+        }
     }
     else {
         rb_gc_mark_movable((VALUE)ccs->cme);
@@ -794,6 +807,17 @@ rb_vm_ci_lookup(ID mid, unsigned int flag, unsigned int argc, const struct rb_ca
     return ci;
 }
 
+static int
+ci_free_i(st_data_t *key, st_data_t *value, st_data_t data, int existing)
+{
+    // The table compares by equality, we only want to delete the entry
+    // if it point to this exact instance (identity).
+    if (existing && *key == data) {
+        return ST_DELETE;
+    }
+    return ST_STOP;
+}
+
 void
 rb_vm_ci_free(const struct rb_callinfo *ci)
 {
@@ -801,8 +825,7 @@ rb_vm_ci_free(const struct rb_callinfo *ci)
 
     rb_vm_t *vm = GET_VM();
 
-    st_data_t key = (st_data_t)ci;
-    st_delete(&vm->ci_table, &key, NULL);
+    st_update(&vm->ci_table, (st_data_t)ci, ci_free_i, (st_data_t)ci);
 }
 
 struct cc_refinement_entries {
@@ -3320,7 +3343,7 @@ rb_mod_public(int argc, VALUE *argv, VALUE module)
  *  Accepts no arguments, a splat of method names (symbols or strings) or an
  *  array of method names. Returns the arguments that it received.
  *
- *  == Important difference between protected in other languages
+ *  <b>Important difference between protected in other languages</b>
  *
  *  Protected methods in Ruby are different from other languages such as Java,
  *  where methods are marked as protected to give access to subclasses. In Ruby,
@@ -3334,12 +3357,12 @@ rb_mod_public(int argc, VALUE *argv, VALUE module)
  *  to expose a method for comparison between objects of the same class without
  *  making the method public to objects of other classes.
  *
- *  == Performance considerations
+ *  <b>Performance considerations</b>
  *
  *  Protected methods are slower than others because they can't use inline
  *  cache.
  *
- *  == Example
+ *  <b>Example</b>
  *
  *    class Account
  *      # Mark balance as protected, so that we can compare between accounts

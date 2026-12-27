@@ -28,6 +28,7 @@ class TestNum2int < Test::Unit::TestCase
 
   INTPTR_MAX = l["INTPTR_MAX"]
   INTPTR_MIN = l["INTPTR_MIN"]
+  UINTPTR_MAX = l["UINTPTR_MAX"]
 
   def fix2big(n)
     10000000000000000000000000000.coerce(n)[0]
@@ -261,6 +262,19 @@ class TestNum2int < Test::Unit::TestCase
     assert_fix2i_success(:ulong, 0)
     assert_fix2i_success(:ulong, FIXNUM_MAX)
     assert_fix2i_success(:ulong, -1, ULONG_MAX)
+  end
+
+  def test_fix2intptr
+    assert_fix2i_success(:intptr, 0)
+    assert_fix2i_success(:intptr, FIXNUM_MAX)
+    assert_fix2i_success(:intptr, FIXNUM_MIN)
+    assert_fix2i_success(:intptr, FIXNUM_MIN+1)
+  end
+
+  def test_fix2uintptr
+    assert_fix2i_success(:uintptr, 0)
+    assert_fix2i_success(:uintptr, FIXNUM_MAX)
+    assert_fix2i_success(:uintptr, -1, UINTPTR_MAX)
   end
 
   def test_len2fix

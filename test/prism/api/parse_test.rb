@@ -374,6 +374,10 @@ module Ruby::Prism
       assert Ruby::Prism.parse_success?("1 + 1", version: "4.1")
       assert Ruby::Prism.parse_success?("1 + 1", version: "4.1.0")
 
+      assert Ruby::Prism.parse_success?("1 + 1", version: "4.2")
+      assert Ruby::Prism.parse_success?("1 + 1", version: "4.2.0")
+      assert Ruby::Prism.parse_success?("1 + 1", version: "4.2.10")
+
       assert Ruby::Prism.parse_success?("1 + 1", version: "latest")
 
       # Test edge case

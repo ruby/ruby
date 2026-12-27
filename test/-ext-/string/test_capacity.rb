@@ -5,6 +5,8 @@ require 'rbconfig/sizeof'
 require 'objspace'
 
 class Test_StringCapacity < Test::Unit::TestCase
+  UNICODE_ENCODINGS = %w[UTF-8 UTF-16BE UTF-16LE UTF-32BE UTF-32LE].freeze
+
   def test_capacity_embedded
     assert_equal pool_slot_size(0) - embed_header_size - 1, capa('foo')
     assert_equal max_embed_len, capa('1' * max_embed_len)
@@ -153,6 +155,37 @@ class Test_StringCapacity < Test::Unit::TestCase
     # Going back to a 1-byte terminator hands its 3 extra bytes to the capacity.
     s.force_encoding("BINARY")
     assert_equal(10_000, capa(s))
+  end
+
+  def test_concat_codepoint_preserves_reserved_capacity
+    UNICODE_ENCODINGS.each do |enc|
+      s = String.new(capacity: 4096, encoding: enc)
+      capacity = capa(s)
+      assert_operator(capacity, :>=, 4096, enc)
+
+      s << 65
+      assert_equal(capacity, capa(s), enc)
+      assert_equal("A".encode(enc), s)
+      assert_nil(Bug::String.cstr_term_char(s), enc)
+
+      s.concat(0x1f601)
+      assert_equal(capacity, capa(s), enc)
+      assert_equal("A\u{1f601}".encode(enc), s)
+      assert_nil(Bug::String.cstr_term_char(s), enc)
+    end
+  end
+
+  def test_concat_codepoint_leaves_spare_capacity_when_growing
+    UNICODE_ENCODINGS.each do |enc|
+      s = Bug::String.cstr_noembed("A".encode(enc) * 10_000)
+      refute(Bug::String.cstr_embedded?(s), enc)
+      assert_equal(s.bytesize, capa(s), enc)
+
+      s << 65
+      assert_operator(capa(s), :>, s.bytesize, enc)
+      assert_equal("A".encode(enc) * 10_001, s)
+      assert_nil(Bug::String.cstr_term_char(s), enc)
+    end
   end
 
   private

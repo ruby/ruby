@@ -599,8 +599,11 @@ ssl_info_cb(const SSL *ssl, int where, int val)
 static VALUE
 ssl_npn_encode_protocol_i(RB_BLOCK_CALL_FUNC_ARGLIST(cur, encoded))
 {
-    int len = RSTRING_LENINT(cur);
+    int len;
     char len_byte;
+
+    StringValue(cur);
+    len = RSTRING_LENINT(cur);
     if (len < 1 || len > 255)
         ossl_raise(eSSLError, "Advertised protocol must have length 1..255");
     /* Encode the length byte */

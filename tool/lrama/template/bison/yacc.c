@@ -61,20 +61,34 @@
 /* Pure parsers.  */
 #define YYPURE 1
 
+<%- shifted_state_only = output.error_reporting && output.error_reporting.shifted_state_only? -%>
+<%- journal = output.error_reporting && !shifted_state_only -%>
+<%- if output.error_reporting -%>
+#define YYSYNTAX_DIAGNOSTIC_ENABLED 1
+
+<%- end -%>
 /* Push parsers.  */
 #define YYPUSH 0
 
 /* Pull parsers.  */
 #define YYPULL 1
-
-
-<%# b4_user_pre_prologue -%>
-<%- if output.aux.prologue -%>
-/* First part of user prologue.  */
-#line <%= output.aux.prologue_first_lineno %> "<%= output.grammar_file_path %>"
-<%= output.aux.prologue %>
-#line [@oline@] [@ofile@]
+<%- prefix = output.api_prefix -%>
+<%- upper = prefix.upcase -%>
+<%- if prefix != "yy" -%>
+<%- %w[parse lex error debug nerrs lval char lloc].each do |name| -%>
+#define yy<%= name %> <%= prefix %><%= name %>
 <%- end -%>
+<%- end -%>
+<%- if upper != "YY" -%>
+<%- %w[STYPE LTYPE EMPTY EOF error UNDEF].each do |name| -%>
+#define YY<%= name %> <%= upper %><%= name %>
+<%- end -%>
+<%- end -%>
+
+
+<%= output.percent_code("top") -%>
+<%# b4_user_pre_prologue -%>
+<%= output.prologue -%>
 
 <%# b4_cast_define -%>
 # ifndef YY_CAST
@@ -119,6 +133,7 @@ typedef enum yysymbol_kind_t yysymbol_kind_t;
 
 
 <%# b4_user_post_prologue -%>
+<%= output.prologue(after_union: true) -%>
 <%# b4_c99_int_type_define -%>
 #ifdef short
 # undef short
@@ -266,6 +281,21 @@ typedef int yy_state_fast_t;
 # endif
 #endif
 
+/* Tell the compiler that EXPR is rarely true, so that the code for it is
+   kept out of the hot path.  */
+#ifndef YY_UNLIKELY
+# if defined __GNUC__ || defined __clang__
+#  define YY_UNLIKELY(Expr) __builtin_expect (!!(Expr), 0)
+# elif defined __has_builtin
+#  if __has_builtin (__builtin_expect)
+#   define YY_UNLIKELY(Expr) __builtin_expect (!!(Expr), 0)
+#  endif
+# endif
+#endif
+#ifndef YY_UNLIKELY
+# define YY_UNLIKELY(Expr) (Expr)
+#endif
+
 /* Suppress unused-variable warnings by "using" E.  */
 #if ! defined lint || defined __GNUC__
 # define YY_USE(E) ((void) (E))
@@ -382,8 +412,8 @@ void free (void *); /* INFRINGES ON USER NAME SPACE */
 
 #if (! defined yyoverflow \
      && (! defined __cplusplus \
-         || (defined YYLTYPE_IS_TRIVIAL && YYLTYPE_IS_TRIVIAL \
-             && defined YYSTYPE_IS_TRIVIAL && YYSTYPE_IS_TRIVIAL)))
+         || (defined <%= upper %>LTYPE_IS_TRIVIAL && <%= upper %>LTYPE_IS_TRIVIAL \
+             && defined <%= upper %>STYPE_IS_TRIVIAL && <%= upper %>STYPE_IS_TRIVIAL)))
 
 /* A type that is properly aligned for any stack member.  */
 union yyalloc
@@ -423,6 +453,9 @@ union yyalloc
 
 #endif
 
+<%- if output.error_recovery -%>
+# define YYCOPY_NEEDED 1
+<%- end -%>
 #if defined YYCOPY_NEEDED && YYCOPY_NEEDED
 /* Copy COUNT objects from SRC to DST.  The source and destination do
    not overlap.  */
@@ -461,6 +494,13 @@ union yyalloc
 #define YYMAXUTOK   <%= output.yymaxutok %>
 
 
+<%- if output.api_token_raw? -%>
+/* api.token.raw: Token numbers match symbol numbers.  */
+#define YYTRANSLATE(YYX)                                \
+  (0 <= (YYX) && (YYX) < YYNTOKENS                       \
+   ? YY_CAST (yysymbol_kind_t, (YYX))                    \
+   : YYSYMBOL_YYUNDEF)
+<%- else -%>
 /* YYTRANSLATE(TOKEN-NUM) -- Symbol number corresponding to TOKEN-NUM
    as returned by yylex, with out-of-bounds checking.  */
 #define YYTRANSLATE(YYX)                                \
@@ -474,6 +514,7 @@ static const <%= output.int_type_for(output.context.yytranslate) %> yytranslate[
 {
 <%= output.yytranslate %>
 };
+<%- end -%>
 
 <%- if output.error_recovery -%>
 /* YYTRANSLATE_INVERTED[SYMBOL-NUM] -- Token number corresponding to SYMBOL-NUM */
@@ -482,7 +523,7 @@ static const <%= output.int_type_for(output.context.yytranslate_inverted) %> yyt
 <%= output.yytranslate_inverted %>
 };
 <%- end -%>
-#if YYDEBUG
+#if <%= upper %>DEBUG
 /* YYRLINE[YYN] -- Source line where rule number YYN was defined.  */
 static const <%= output.int_type_for(output.context.yyrline) %> yyrline[] =
 {
@@ -538,18 +579,6 @@ static const <%= output.int_type_for(output.context.yydefact) %> yydefact[] =
 <%= output.int_array_to_string(output.context.yydefact) %>
 };
 
-/* YYPGOTO[NTERM-NUM].  */
-static const <%= output.int_type_for(output.context.yypgoto) %> yypgoto[] =
-{
-<%= output.int_array_to_string(output.context.yypgoto) %>
-};
-
-/* YYDEFGOTO[NTERM-NUM].  */
-static const <%= output.int_type_for(output.context.yydefgoto) %> yydefgoto[] =
-{
-<%= output.int_array_to_string(output.context.yydefgoto) %>
-};
-
 /* YYTABLE[YYPACT[STATE-NUM]] -- What to do in state STATE-NUM.  If
    positive, shift that token.  If negative, reduce the rule whose
    number is the opposite.  If YYTABLE_NINF, syntax error.  */
@@ -570,11 +599,13 @@ static const <%= output.int_type_for(output.context.yystos) %> yystos[] =
 <%= output.int_array_to_string(output.context.yystos) %>
 };
 
+#if <%= upper %>DEBUG
 /* YYR1[RULE-NUM] -- Symbol kind of the left-hand side of rule RULE-NUM.  */
 static const <%= output.int_type_for(output.context.yyr1) %> yyr1[] =
 {
 <%= output.int_array_to_string(output.context.yyr1) %>
 };
+#endif
 
 /* YYR2[RULE-NUM] -- Number of symbols on the right-hand side of rule RULE-NUM.  */
 static const <%= output.int_type_for(output.context.yyr2) %> yyr2[] =
@@ -582,6 +613,66 @@ static const <%= output.int_type_for(output.context.yyr2) %> yyr2[] =
 <%= output.int_array_to_string(output.context.yyr2) %>
 };
 
+/* The state to go to after a reduction is looked up by the rule, not by
+   its left-hand side symbol, which would need to be looked up first.
+   YYRBASE and YYRGOTO are what Bison calls YYPGOTO and YYDEFGOTO, repeated
+   for each rule of a symbol.  */
+
+/* YYRBASE[RULE-NUM] -- Index in YYTABLE of the portion for the gotos on
+   the left-hand side symbol of rule RULE-NUM.  */
+static const <%= output.int_type_for(output.context.yyrbase) %> yyrbase[] =
+{
+<%= output.int_array_to_string(output.context.yyrbase) %>
+};
+
+/* YYRGOTO[RULE-NUM] -- Default goto on the left-hand side symbol of rule
+   RULE-NUM, taken when YYTABLE does not specify something else.  */
+static const <%= output.int_type_for(output.context.yyrgoto) %> yyrgoto[] =
+{
+<%= output.int_array_to_string(output.context.yyrgoto) %>
+};
+
+/* YYDLEN[STATE-NUM] -- YYR2 of the default reduction rule of state
+   STATE-NUM.  A default reduction reads this, YYDBASE and YYDGOTO along
+   with YYDEFACT, so that it does not wait for the rule number to know
+   what to pop and where to go.  */
+static const <%= output.int_type_for(output.context.yydlen) %> yydlen[] =
+{
+<%= output.int_array_to_string(output.context.yydlen) %>
+};
+
+/* YYDBASE[STATE-NUM] -- YYRBASE of the default reduction rule of state
+   STATE-NUM.  */
+static const <%= output.int_type_for(output.context.yydbase) %> yydbase[] =
+{
+<%= output.int_array_to_string(output.context.yydbase) %>
+};
+
+/* YYDGOTO[STATE-NUM] -- YYRGOTO of the default reduction rule of state
+   STATE-NUM.  */
+static const <%= output.int_type_for(output.context.yydgoto) %> yydgoto[] =
+{
+<%= output.int_array_to_string(output.context.yydgoto) %>
+};
+<%- if output.eliminate_unit_rules? -%>
+
+/* YYUNIT[RULE-NUM] -- Whether RULE-NUM is a unit rule without semantic action.  */
+static const <%= output.int_type_for(output.context.yyunit) %> yyunit[] =
+{
+<%= output.int_array_to_string(output.context.yyunit) %>
+};
+<%- end -%>
+
+<%- save_depths = output.error_reporting_save_depths -%>
+<%- snapshot_aliases = save_depths && output.grammar.snapshot_aliases? -%>
+<%- if save_depths -%>
+/* A midrule or inherited reference can modify frames below the reduced RHS.  */
+static const <%= output.int_type_for(save_depths) %> yysyntaxdiag_depth[] =
+{
+<%= output.int_array_to_string(save_depths) %>
+};
+
+<%- end -%>
 
 enum { YYENOMEM = -2 };
 
@@ -646,7 +737,7 @@ enum { YYENOMEM = -2 };
 
 
 /* Enable debugging if requested.  */
-#if YYDEBUG
+#if <%= upper %>DEBUG
 
 # ifndef YYFPRINTF
 #  include <stdio.h> /* INFRINGES ON USER NAME SPACE */
@@ -655,7 +746,7 @@ enum { YYENOMEM = -2 };
 
 # define YYDPRINTF(Args)                        \
 do {                                            \
-  if (yydebug)                                  \
+  if (YY_UNLIKELY (yydebug))                    \
     YYFPRINTF Args;                             \
 } while (0)
 
@@ -673,7 +764,7 @@ do {                                            \
       undocumented and private YY_LOCATION_PRINT macros.  */
 #   define YYLOCATION_PRINT(File, Loc<%= output.user_args %>)  YY_LOCATION_PRINT(File, *(Loc)<%= output.user_args %>)
 
-#  elif defined YYLTYPE_IS_TRIVIAL && YYLTYPE_IS_TRIVIAL
+#  elif defined <%= upper %>LTYPE_IS_TRIVIAL && <%= upper %>LTYPE_IS_TRIVIAL
 
 /* Print *YYLOCP on YYO.  Private, do not rely on its existence. */
 
@@ -703,7 +794,7 @@ yy_location_print_ (FILE *yyo, YYLTYPE const * const yylocp)
   return res;
 }
 
-#   define YYLOCATION_PRINT  yy_location_print_
+#   define YYLOCATION_PRINT(File, Loc<%= output.user_args %>)  yy_location_print_ (File, Loc)
 
     /* Temporary convenience wrapper in case some people defined the
        undocumented and private YY_LOCATION_PRINT macros.  */
@@ -722,7 +813,7 @@ yy_location_print_ (FILE *yyo, YYLTYPE const * const yylocp)
 
 # define YY_SYMBOL_PRINT(Title, Kind, Value, Location<%= output.user_args %>) \
 do {                                                                      \
-  if (yydebug)                                                            \
+  if (YY_UNLIKELY (yydebug))                                              \
     {                                                                     \
       YYFPRINTF (stderr, "%s ", Title);                                   \
       yy_symbol_print (stderr,                                            \
@@ -793,7 +884,7 @@ yy_stack_print (yy_state_t *yybottom, yy_state_t *yytop<%= output.user_formals %
 
 # define YY_STACK_PRINT(Bottom, Top<%= output.user_args %>)     \
 do {                                                            \
-  if (yydebug)                                                  \
+  if (YY_UNLIKELY (yydebug))                                    \
     yy_stack_print ((Bottom), (Top)<%= output.user_args %>);    \
 } while (0)
 
@@ -825,21 +916,21 @@ yy_reduce_print (yy_state_t *yyssp, YYSTYPE *yyvsp, YYLTYPE *yylsp,
 
 # define YY_REDUCE_PRINT(Rule<%= output.user_args %>) \
 do {                                    \
-  if (yydebug)                          \
+  if (YY_UNLIKELY (yydebug))            \
     yy_reduce_print (yyssp, yyvsp, yylsp, Rule<%= output.user_args %>); \
 } while (0)
 
 /* Nonzero means print parse trace.  It is left uninitialized so that
    multiple parsers can coexist.  */
-#ifndef yydebug
+#ifndef <%= prefix %>debug
 int yydebug;
 #endif
-#else /* !YYDEBUG */
+#else /* !<%= upper %>DEBUG */
 # define YYDPRINTF(Args) ((void) 0)
 # define YY_SYMBOL_PRINT(Title, Kind, Value, Location<%= output.user_args %>)
 # define YY_STACK_PRINT(Bottom, Top<%= output.user_args %>)
 # define YY_REDUCE_PRINT(Rule<%= output.user_args %>)
-#endif /* !YYDEBUG */
+#endif /* !<%= upper %>DEBUG */
 
 
 /* YYINITDEPTH -- initial size of the parser's stacks.  */
@@ -859,13 +950,46 @@ int yydebug;
 #endif
 
 
+<%- if journal -%>
+<%= output.render_partial("bison/_syntax_diagnostic_journal.c") %>
+<%- end -%>
 /* Context of a parse error.  */
 typedef struct
 {
   yy_state_t *yyssp;
   yysymbol_kind_t yytoken;
   YYLTYPE *yylloc;
+<%- if shifted_state_only -%>
+  yy_state_t last_shift;
+<%- elsif journal -%>
+  const yysyntaxdiag_journal *journal;
+  const yy_state_t *states;
+  const YYSTYPE *values;
+  const YYLTYPE *locations;
+<%- end -%>
+<%- if snapshot_aliases -%>
+  const yysyntaxdiag_journal *aliases;
+<%- end -%>
 } yypcontext_t;
+<%- if output.parse_error_custom? -%>
+
+YY_ATTRIBUTE_UNUSED
+static yysymbol_kind_t
+yypcontext_token (const yypcontext_t *yyctx)
+{
+  return yyctx->yytoken;
+}
+
+YY_ATTRIBUTE_UNUSED
+static YYLTYPE *
+yypcontext_location (const yypcontext_t *yyctx)
+{
+  return yyctx->yylloc;
+}
+
+static int
+yyreport_syntax_error (const yypcontext_t *yyctx<%= output.user_formals %>);
+<%- end -%>
 
 /* Put in YYARG at most YYARGN of the expected tokens given the
    current YYCTX, and return the number of tokens stored in YYARG.  If
@@ -1130,6 +1254,82 @@ yysyntax_error (YYPTRDIFF_T *yymsg_alloc, char **yymsg,
   return 0;
 }
 
+<%- if output.parse_error_custom? -%>
+/* Report the standard verbose diagnostic from a custom reporter.  */
+YY_ATTRIBUTE_UNUSED
+static int
+yyreport_syntax_error_verbose (const yypcontext_t *yyctx<%= output.user_formals %>)
+{
+  char yymsgbuf[128];
+  char *yymsg = yymsgbuf;
+  YYPTRDIFF_T yymsg_alloc = sizeof yymsgbuf;
+  int yystatus = yysyntax_error (&yymsg_alloc, &yymsg, yyctx<%= output.user_args %>);
+  if (yystatus == -1)
+    {
+      yymsg = YY_CAST (char *, YYSTACK_ALLOC (YY_CAST (YYSIZE_T, yymsg_alloc)));
+      if (!yymsg)
+        return YYENOMEM;
+      yystatus = yysyntax_error (&yymsg_alloc, &yymsg, yyctx<%= output.user_args %>);
+    }
+  if (yystatus == 0)
+    yyerror (yyctx->yylloc<%= output.user_args %>, yymsg);
+  if (yymsg != yymsgbuf)
+    YYSTACK_FREE (yymsg);
+  return yystatus;
+}
+
+<%- end -%>
+<%- if journal -%>
+static YYPTRDIFF_T YY_ATTRIBUTE_UNUSED
+yysyntaxdiag_top (const yypcontext_t *ctx)
+{
+  return ctx->journal->top;
+}
+
+static yy_state_t YY_ATTRIBUTE_UNUSED
+yysyntaxdiag_state (const yypcontext_t *ctx, YYPTRDIFF_T i)
+{
+  const yysyntaxdiag_journal *j = ctx->journal;
+  return i < j->low ? ctx->states[i] : j->frames[j->top - i].state;
+}
+
+<%- if output.error_reporting.needs_values? || output.error_reporting.needs_locations? -%>
+static const yysyntaxdiag_frame *
+yysyntaxdiag_saved_frame (const yypcontext_t *ctx, YYPTRDIFF_T i)
+{
+  const yysyntaxdiag_journal *j = ctx->journal;
+<%- if snapshot_aliases -%>
+  if (ctx->aliases->low <= i && i <= ctx->aliases->top)
+    j = ctx->aliases;
+<%- end -%>
+  return i < j->low ? YY_NULLPTR : &j->frames[j->top - i];
+}
+
+<%- end -%>
+<%- if output.error_reporting.needs_values? -%>
+YY_ATTRIBUTE_UNUSED
+static const YYSTYPE *
+yysyntaxdiag_value (const yypcontext_t *ctx, YYPTRDIFF_T i)
+{
+  const yysyntaxdiag_frame *frame = yysyntaxdiag_saved_frame (ctx, i);
+  return frame ? &frame->value : &ctx->values[i];
+}
+
+<%- end -%>
+<%- if output.error_reporting.needs_locations? -%>
+YY_ATTRIBUTE_UNUSED
+static const YYLTYPE *
+yysyntaxdiag_location (const yypcontext_t *ctx, YYPTRDIFF_T i)
+{
+  const yysyntaxdiag_frame *frame = yysyntaxdiag_saved_frame (ctx, i);
+  return frame ? &frame->location : &ctx->locations[i];
+}
+
+<%- end -%>
+<%- end -%>
+<%- if output.error_reporting -%>
+<%= output.error_reporting.render(output) %>
+<%- end -%>
 <%# b4_yydestruct_define %>
 /*-----------------------------------------------.
 | Release the memory associated to this symbol.  |
@@ -1290,7 +1490,7 @@ yy_free_repairs(yy_repairs *reps<%= output.user_formals %>)
 }
 
 static int
-yy_process_repairs(yy_repairs *reps, yysymbol_kind_t token)
+yy_process_repairs(yy_repairs *reps, yysymbol_kind_t token<%= output.user_formals %>)
 {
   int yyn;
   int yystate = *reps->state;
@@ -1300,7 +1500,25 @@ yy_process_repairs(yy_repairs *reps, yysymbol_kind_t token)
   goto yyrecover_backup;
 
 yyrecover_newstate:
-  // TODO: check reps->stack_length
+  if (reps->state - reps->states + 1 == reps->stack_length)
+    {
+      YYPTRDIFF_T used = reps->stack_length;
+      if (used >= YYMAXDEPTH)
+        return 0;
+
+      YYPTRDIFF_T size = used > YYMAXDEPTH / 2 ? YYMAXDEPTH : 2 * used;
+      if (size > YYSIZE_MAXIMUM / YYSIZEOF (yy_state_t))
+        return 0;
+      yy_state_t *states = (yy_state_t *) YYMALLOC (size * sizeof (yy_state_t));
+      if (!states)
+        return 0;
+
+      YYCOPY (states, reps->states, used);
+      YYFREE (reps->states);
+      reps->states = states;
+      reps->state = states + used - 1;
+      reps->stack_length = size;
+    }
   reps->state += 1;
   *reps->state = (yy_state_t) yystate;
 
@@ -1346,11 +1564,10 @@ yyrecover_reduce:
   yylen = 0;
 
   {
-    const int yylhs = yyr1[yyn] - YYNTOKENS;
-    const int yyi = yypgoto[yylhs] + *reps->state;
+    const int yyi = yyrbase[yyn] + *reps->state;
     yystate = (0 <= yyi && yyi <= YYLAST && yycheck[yyi] == *reps->state
                ? yytable[yyi]
-               : yydefgoto[yylhs]);
+               : yyrgoto[yyn]);
   }
 
   goto yyrecover_newstate;
@@ -1380,22 +1597,25 @@ yyrecover(yy_state_t *yyss, yy_state_t *yyssp, int yychar<%= output.user_formals
   head->repair_length = 0;
   head->prev_repair = 0;
 
-  stack_length = (stack_length * 2 > 100) ? (stack_length * 2) : 100;
   count++;
 
   while (current)
     {
       int yystate = *current->state;
       int yyn = yypact[yystate];
-      /* See also: yypcontext_expected_tokens */
+      stack_length = current->stack_length;
+      if (current->state - current->states + 1 == stack_length && stack_length < YYMAXDEPTH)
+        ++stack_length;
       if (!yypact_value_is_default (yyn))
         {
-          int yyxbegin = yyn < 0 ? -yyn : 0;
-          int yychecklim = YYLAST - yyn + 1;
-          int yyxend = yychecklim < YYNTOKENS ? yychecklim : YYNTOKENS;
           int yyx;
-          for (yyx = yyxbegin; yyx < yyxend; ++yyx)
+          for (yyx = 0; yyx < YYNTOKENS; ++yyx)
             {
+              int yyindex = yyn + yyx;
+              if ((yyindex < 0 || YYLAST < yyindex)
+                  && (yyx != yytoken || !yydefact[yystate]))
+                continue;
+
               if (yyx != YYSYMBOL_YYerror)
                 {
                   if (current->repair_length + 1 > YYMAXREPAIR(<%= output.parse_param_name %>))
@@ -1414,9 +1634,9 @@ yyrecover(yy_state_t *yyss, yy_state_t *yyssp, int yychar<%= output.user_formals
                   reps->repair.term = (yysymbol_kind_t) yyx;
 
                   /* Process PDA assuming next token is yyx */
-                  if (! yy_process_repairs (reps, (yysymbol_kind_t)yyx))
+                  if (! yy_process_repairs (reps, (yysymbol_kind_t)yyx<%= output.user_args %>))
                     {
-                      YYFREE (reps);
+                      yy_free_repairs (reps<%= output.user_args %>);
                       continue;
                     }
 
@@ -1479,13 +1699,17 @@ int yychar;
 static const YYSTYPE yyval_default = {};
 (void) yyval_default;
 #else
+<%- if save_depths && output.error_reporting.needs_values? -%>
+static const YYSTYPE yyval_default;
+<%- else -%>
 YY_INITIAL_VALUE (static const YYSTYPE yyval_default;)
+<%- end -%>
 #endif
 YYSTYPE yylval YY_INITIAL_VALUE (= yyval_default);
 
 /* Location data for the lookahead symbol.  */
 static const YYLTYPE yyloc_default
-# if defined YYLTYPE_IS_TRIVIAL && YYLTYPE_IS_TRIVIAL
+# if defined <%= upper %>LTYPE_IS_TRIVIAL && <%= upper %>LTYPE_IS_TRIVIAL
   = { 1, 1, 1, 1 }
 # endif
 ;
@@ -1531,8 +1755,23 @@ YYLTYPE yylloc = yyloc_default;
   YYSTYPE yyval;
   YYLTYPE yyloc;
 
+<%- if shifted_state_only -%>
+  yy_state_t yylastshift = 0;
+<%- elsif journal -%>
+  yysyntaxdiag_journal yyjournal = {0, 1, 0, YY_NULLPTR};
+<%- end -%>
+<%- if snapshot_aliases -%>
+  /* Live frames whose addresses actions could retain across shifts.  */
+  YYPTRDIFF_T yyexposed_low = 0, yyexposed_high = -1;
+  yysyntaxdiag_journal yyaliases = {-1, 0, 0, YY_NULLPTR};
+  int yyshifted = 0;
+<%- end -%>
   /* The locations where the error started and ended.  */
   YYLTYPE yyerror_range[3];
+#ifdef YY_BEFORE_SHIFT
+  int yyis_recovery_token = 0;
+  YY_USE (yyis_recovery_token);
+#endif
 <%- if output.error_recovery -%>
   yy_repair_terms *rep_terms = 0;
   yy_term term_backup;
@@ -1540,16 +1779,21 @@ YYLTYPE yylloc = yyloc_default;
   int yychar_backup;
 <%- end -%>
 
+<%- unless output.parse_error_custom? -%>
   /* Buffer for error messages, and its allocated size.  */
   char yymsgbuf[128];
   char *yymsg = yymsgbuf;
   YYPTRDIFF_T yymsg_alloc = sizeof yymsgbuf;
 
+<%- end -%>
 #define YYPOPSTACK(N)   (yyvsp -= (N), yyssp -= (N), yylsp -= (N))
 
   /* The number of symbols on the RHS of the reduced rule.
      Keep to zero when no symbol should be popped.  */
   int yylen = 0;
+  /* YYRBASE and YYRGOTO of the reduced rule.  */
+  int yygotobase = 0;
+  int yygotodefault = 0;
 
   YYDPRINTF ((stderr, "Starting parse\n"));
 
@@ -1560,6 +1804,9 @@ YYLTYPE yylloc = yyloc_default;
 <%= output.user_initial_action("/* User initialization code.  */") %>
 #line [@oline@] [@ofile@]
 
+<%- if save_depths && output.error_reporting.needs_values? -%>
+  yyvsp[0] = yyval_default;
+<%- end -%>
   yylsp[0] = yylloc;
   goto yysetstate;
 
@@ -1582,6 +1829,19 @@ yysetstate:
   YY_IGNORE_USELESS_CAST_BEGIN
   *yyssp = YY_CAST (yy_state_t, yystate);
   YY_IGNORE_USELESS_CAST_END
+<%- if snapshot_aliases -%>
+  if (yyexposed_high >= yyssp - yyss)
+    yyexposed_high = yyssp - yyss - 1;
+  if (yyshifted)
+    {
+      yyshifted = 0;
+      yyaliases.top = yyexposed_high;
+      yyaliases.low = yyaliases.top + 1;
+      if (yyexposed_low <= yyexposed_high
+          && yysyntaxdiag_save (&yyaliases, yyexposed_low, yyss, yyvs, yyls) == YYENOMEM)
+        YYNOMEM;
+    }
+<%- end -%>
   YY_STACK_PRINT (yyss, yyssp<%= output.user_args %>);
 
   if (yyss + yystacksize - 1 <= yyssp)
@@ -1686,6 +1946,9 @@ yybackup:
               yytoken = term.kind;
               yylval = term.value;
               yylloc = term.location;
+#ifdef YY_BEFORE_SHIFT
+              yyis_recovery_token = 1;
+#endif
               yychar = yytranslate_inverted[yytoken];
               YY_SYMBOL_PRINT ("Next error recovery token is", yytoken, &yylval, &yylloc<%= output.user_args %>);
               rep_terms_index++;
@@ -1696,6 +1959,9 @@ yybackup:
               yytoken = term_backup.kind;
               yylval = term_backup.value;
               yylloc = term_backup.location;
+#ifdef YY_BEFORE_SHIFT
+              yyis_recovery_token = 0;
+#endif
               yychar = yychar_backup;
               YY_SYMBOL_PRINT ("Next token is", yytoken, &yylval, &yylloc<%= output.user_args %>);
 
@@ -1710,22 +1976,25 @@ yybackup:
   if (yychar == YYEMPTY)
     {
       YYDPRINTF ((stderr, "Reading a token\n"));
+#ifdef YY_BEFORE_SHIFT
+      yyis_recovery_token = 0;
+#endif
       yychar = yylex <%= output.yylex_formals %>;
     }
 
-  if (yychar <= <%= output.eof_symbol.id.s_value %>)
+  if (yychar <= <%= output.eof_symbol.name %>)
     {
-      yychar = <%= output.eof_symbol.id.s_value %>;
+      yychar = <%= output.eof_symbol.name %>;
       yytoken = <%= output.eof_symbol.enum_name %>;
       YYDPRINTF ((stderr, "Now at end of input.\n"));
     }
-  else if (yychar == <%= output.error_symbol.id.s_value %>)
+  else if (yychar == <%= output.error_symbol.name %>)
     {
       /* The scanner already issued an error message, process directly
          to error recovery.  But do not keep the error token as
          lookahead, it is too special and may lead us to an endless
          loop in error recovery. */
-      yychar = <%= output.undef_symbol.id.s_value %>;
+      yychar = <%= output.undef_symbol.name %>;
       yytoken = <%= output.error_symbol.enum_name %>;
       yyerror_range[1] = yylloc;
       goto yyerrlab1;
@@ -1747,6 +2016,9 @@ yybackup:
       if (yytable_value_is_error (yyn))
         goto yyerrlab;
       yyn = -yyn;
+      yylen = yyr2[yyn];
+      yygotobase = yyrbase[yyn];
+      yygotodefault = yyrgoto[yyn];
       goto yyreduce;
     }
 
@@ -1762,8 +2034,21 @@ yybackup:
   *++yyvsp = yylval;
   YY_IGNORE_MAYBE_UNINITIALIZED_END
   *++yylsp = yylloc;
+  /* Let parser-specific bookkeeping distinguish recovery tokens. */
+#ifdef YY_BEFORE_SHIFT
+  YY_BEFORE_SHIFT (<%= output.parse_param_name %>, yyis_recovery_token);
+#endif
 <%= output.after_shift_function("/* %after-shift code. */") %>
 
+<%- if shifted_state_only -%>
+  yylastshift = YY_CAST (yy_state_t, yystate);
+<%- elsif journal -%>
+  yyjournal.top = yyssp - yyss + 1;
+  yyjournal.low = yyjournal.top + 1;
+<%- end -%>
+<%- if snapshot_aliases -%>
+  yyshifted = 1;
+<%- end -%>
   /* Discard the shifted token.  */
   yychar = YYEMPTY;
   goto yynewstate;
@@ -1776,16 +2061,65 @@ yydefault:
   yyn = yydefact[yystate];
   if (yyn == 0)
     goto yyerrlab;
+  yylen = yydlen[yystate];
+  yygotobase = yydbase[yystate];
+  yygotodefault = yydgoto[yystate];
   goto yyreduce;
 
 
-/*-----------------------------.
-| yyreduce -- do a reduction.  |
-`-----------------------------*/
+/*------------------------------------------------------------------.
+| yyreduce -- do a reduction by rule YYN.  YYLEN is the number of   |
+| symbols on its right-hand side, YYGOTOBASE and YYGOTODEFAULT are  |
+| YYRBASE and YYRGOTO of the rule.                                  |
+`------------------------------------------------------------------*/
 yyreduce:
-  /* yyn is the number of a rule to reduce with.  */
-  yylen = yyr2[yyn];
+<%- if output.eliminate_unit_rules? -%>
+  /* A unit rule without semantic action only replaces the state on the top.  */
+  if (yyunit[yyn])
+    {
+      const int yyi = yygotobase + yyssp[-1];
+      yystate = (0 <= yyi && yyi <= YYLAST && yycheck[yyi] == yyssp[-1]
+                 ? yytable[yyi]
+                 : yygotodefault);
+      /* Nothing is popped.  */
+      yylen = 0;
+      yyerror_range[1] = *yylsp;
+#if <%= upper %>DEBUG
+      if (YY_UNLIKELY (yydebug))
+        {
+          yy_reduce_print (yyssp, yyvsp, yylsp, yyn<%= output.user_args %>);
+          goto yysetstate;
+        }
+#endif
+      YY_IGNORE_USELESS_CAST_BEGIN
+      *yyssp = YY_CAST (yy_state_t, yystate);
+      YY_IGNORE_USELESS_CAST_END
+      if (yystate == YYFINAL)
+        YYACCEPT;
+      goto yybackup;
+    }
 
+<%- end -%>
+<%- if journal -%>
+  {
+    YYPTRDIFF_T yybase = yyssp - yyss - <%= save_depths ? "yysyntaxdiag_depth[yyn]" : "yylen" %> + 1;
+<%- if snapshot_aliases -%>
+    if (yysyntaxdiag_depth[yyn] > yylen)
+      {
+        if (yyexposed_high < yyexposed_low || yybase < yyexposed_low)
+          yyexposed_low = yybase;
+        yyexposed_high = yyssp - yyss - yylen;
+      }
+<%- end -%>
+    if (yybase < yyjournal.low
+        && yysyntaxdiag_save (&yyjournal, yybase, yyss, yyvs, yyls) == YYENOMEM)
+      {
+        yylen = 0;
+        YYNOMEM;
+      }
+  }
+
+<%- end -%>
   /* If YYLEN is nonzero, implement the default value of the action:
      '$$ = $1'.
 
@@ -1831,11 +2165,10 @@ yyreduce:
      that goes to, based on the state we popped back to and the rule
      number reduced by.  */
   {
-    const int yylhs = yyr1[yyn] - YYNTOKENS;
-    const int yyi = yypgoto[yylhs] + *yyssp;
+    const int yyi = yygotobase + *yyssp;
     yystate = (0 <= yyi && yyi <= YYLAST && yycheck[yyi] == *yyssp
                ? yytable[yyi]
-               : yydefgoto[yylhs]);
+               : yygotodefault);
   }
 
   goto yynewstate;
@@ -1854,7 +2187,13 @@ yyerrlab:
       ++yynerrs;
       {
         yypcontext_t yyctx
-          = {yyssp, yytoken, &yylloc};
+          = {yyssp, yytoken, &yylloc<%= ", yylastshift" if shifted_state_only %><%= ", &yyjournal, yyss, yyvs, yyls" if journal %><%= ", &yyaliases" if snapshot_aliases %>};
+<%- if output.parse_error_custom? -%>
+        int yystatus = yyreport_syntax_error (&yyctx<%= output.user_args %>);
+        /* Bison custom reporters return 2 on memory exhaustion.  */
+        if (yystatus == YYENOMEM || yystatus == 2)
+          YYNOMEM;
+<%- else -%>
         char const *yymsgp = YY_("syntax error");
         int yysyntax_error_status;
         yysyntax_error_status = yysyntax_error (&yymsg_alloc, &yymsg, &yyctx<%= output.user_args %>);
@@ -1882,6 +2221,7 @@ yyerrlab:
         yyerror (<%= output.yyerror_args %>, yymsgp);
         if (yysyntax_error_status == YYENOMEM)
           YYNOMEM;
+<%- end -%>
       }
     }
 
@@ -1891,10 +2231,10 @@ yyerrlab:
       /* If just tried and failed to reuse lookahead token after an
          error, discard it.  */
 
-      if (yychar <= <%= output.eof_symbol.id.s_value %>)
+      if (yychar <= <%= output.eof_symbol.name %>)
         {
           /* Return failure if at end of input.  */
-          if (yychar == <%= output.eof_symbol.id.s_value %>)
+          if (yychar == <%= output.eof_symbol.name %>)
             YYABORT;
         }
       else
@@ -1996,11 +2336,21 @@ yyerrlab1:
   ++yylsp;
   YYLLOC_DEFAULT (*yylsp, yyerror_range, 2);
 
+<%- if journal -%>
+  yyjournal.top = yyssp - yyss + 1;
+  yyjournal.low = yyjournal.top + 1;
+<%- end -%>
+<%- if snapshot_aliases -%>
+  yyshifted = 1;
+<%- end -%>
   /* Shift the error token.  */
   YY_SYMBOL_PRINT ("Shifting", YY_ACCESSING_SYMBOL (yyn), yyvsp, yylsp<%= output.user_args %>);
 <%= output.after_shift_error_token_function("/* %after-shift-error-token code. */") %>
 
   yystate = yyn;
+<%- if shifted_state_only -%>
+  yylastshift = YY_CAST (yy_state_t, yystate);
+<%- end -%>
   goto yynewstate;
 
 
@@ -2033,6 +2383,12 @@ yyexhaustedlab:
 | yyreturnlab -- parsing is finished, clean up and return.  |
 `----------------------------------------------------------*/
 yyreturnlab:
+<%- if journal -%>
+  yysyntaxdiag_free (&yyjournal);
+<%- end -%>
+<%- if snapshot_aliases -%>
+  yysyntaxdiag_free (&yyaliases);
+<%- end -%>
   if (yychar != YYEMPTY)
     {
       /* Make sure we have latest lookahead translation.  See comments at
@@ -2055,14 +2411,16 @@ yyreturnlab:
   if (yyss != yyssa)
     YYSTACK_FREE (yyss);
 #endif
+<%- unless output.parse_error_custom? -%>
   if (yymsg != yymsgbuf)
     YYSTACK_FREE (yymsg);
+<%- end -%>
   return yyresult;
 }
 
 <%# b4_percent_code_get([[epilogue]]) -%>
 <%- if output.aux.epilogue -%>
-#line <%= output.aux.epilogue_first_lineno - 1 %> "<%= output.grammar_file_path %>"
+#line <%= output.aux.epilogue_first_lineno - 1 %> <%= output.quoted_grammar_file_path %>
 <%= output.aux.epilogue -%>
 <%- end -%>
 

@@ -18,6 +18,7 @@ require_relative 'psych/nodes'
 require_relative 'psych/streaming'
 require_relative 'psych/visitors'
 require_relative 'psych/handler'
+require_relative 'psych/emitter'
 require_relative 'psych/tree_builder'
 require_relative 'psych/parser'
 require_relative 'psych/omap'
@@ -122,6 +123,34 @@ require_relative 'psych/class_loader'
 #   File.open('database.yml', 'w') do |file|
 #     file.write(Psych.dump(['a', 'b']))
 #   end
+#
+# ==== Custom classes
+#
+# To choose which fields appear in the YAML mapping, define +encode_with+
+# and write the entries to its Psych::Coder. When loading the object, Psych
+# allocates a new instance without calling +initialize+. If the object
+# defines +init_with+, Psych calls it with a coder that contains the mapping.
+# Otherwise, it sets an instance variable for each key in the mapping.
+#
+#   class Point
+#     attr_reader :x, :y
+#
+#     def initialize(x, y)
+#       @x, @y = x, y
+#     end
+#
+#     def encode_with(coder)
+#       coder['coordinates'] = [x, y]
+#     end
+#
+#     def init_with(coder)
+#       @x, @y = coder['coordinates']
+#     end
+#   end
+#
+#   yaml = Psych.dump(Point.new(3, 4))
+#   point = Psych.safe_load(yaml, permitted_classes: [Point])
+#   [point.x, point.y] # => [3, 4]
 #
 # == Mid-level API
 #
@@ -299,6 +328,10 @@ module Psych
   # Instance variables are not restored on String or Hash objects unless
   # String or Hash is listed in +permitted_classes+; otherwise a
   # Psych::DisallowedInstanceVariables exception is raised.
+  #
+  # The <tt>!ruby/marshalable</tt> tag is never loaded, even for a permitted
+  # class; a Psych::DisallowedMarshalable exception is raised instead.  Use
+  # Psych.unsafe_load to load such objects from trusted input.
   #
   # Permitting a class lets the YAML set arbitrary instance variables on
   # instances of that class.  Each new instance variable name creates a
