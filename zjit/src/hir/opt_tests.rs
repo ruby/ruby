@@ -32635,4 +32635,472 @@ mod hir_opt_tests {
           Return v30
         ");
     }
+
+    #[test]
+    fn test_array_pattern_checktype_and_deconstruct() {
+        eval(r#"
+            def test(o)
+              case o
+              in [Integer => a, String => b]
+                [a, b]
+              else
+                :other
+              end
+            end
+            test([1, "two"])
+        "#);
+        assert_contains_opcode("test", YARVINSN_checktype);
+        assert_snapshot!(hir_string("test"), @"
+        fn test@<compiled>:3:
+        bb1():
+          EntryPoint interpreter
+          v1:BasicObject = LoadSelf
+          v2:CPtr = LoadSP
+          v3:BasicObject = LoadField v2, :o@0x1000
+          Jump bb3(v1, v3)
+        bb2():
+          EntryPoint JIT(0)
+          v8:BasicObject = LoadArg :self@0
+          v9:BasicObject = LoadArg :o@1
+          Jump bb3(v8, v9)
+        bb3(v13:BasicObject, v14:BasicObject):
+          v287:NilClass = Const Value(nil)
+          v286:NilClass = Const Value(nil)
+          PatchPoint NoSingletonClass(Array@0x1008)
+          PatchPoint MethodRedefined(Array@0x1008, respond_to?@0x1010, cme:0x1018)
+          PatchPoint MethodRedefined(Array@0x1008, deconstruct@0x1040, cme:0x1048)
+          PatchPoint NoEPEscape(test)
+          PatchPoint MethodRedefined(Array@0x1008, length@0x1070, cme:0x1078)
+          PatchPoint MethodRedefined(Integer@0x10a0, ==@0x10a8, cme:0x10b0)
+          v25:NilClass = Const Value(nil)
+          v47:StaticSymbol[:deconstruct] = Const Value(VALUE(0x10d8))
+          v248:ArrayExact = GuardType v14, ArrayExact recompile
+          v289:NilClass = Const Value(nil)
+          v288:NilClass = Const Value(nil)
+          v264:CInt64 = ArrayLength v248
+          v265:Fixnum = BoxFixnum v264
+          v104:Fixnum[2] = Const Value(2)
+          v269:BoolExact = FixnumEq v265, v104
+          CondBranchTest v269, bb17(), bb11(v288, v248, v248)
+        bb17():
+          v116:Fixnum[0] = Const Value(0)
+          PatchPoint NoSingletonClass(Array@0x1008)
+          PatchPoint MethodRedefined(Array@0x1008, []@0x10e0, cme:0x10e8)
+          PatchPoint NoEPEscape(test)
+          PatchPoint StableConstantNames(0x1110, Integer)
+          v296:CInt64[0] = Const CInt64(0)
+          v275:CInt64 = ArrayLength v248
+          v277:BasicObject = ArrayArefChecked v248, v296, v275
+          v125:ClassSubclass[Integer@0x10a0] = Const Value(VALUE(0x10a0))
+          v129:BasicObject = CheckMatch v277, v125, CASE
+          PatchPoint NoEPEscape(test)
+          CondBranchTest v129, bb18(), bb6()
+        bb18():
+          v181:Fixnum[1] = Const Value(1)
+          PatchPoint NoSingletonClass(Array@0x1008)
+          PatchPoint MethodRedefined(Array@0x1008, []@0x10e0, cme:0x10e8)
+          PatchPoint NoEPEscape(test)
+          PatchPoint StableConstantNames(0x1118, String)
+          v297:CInt64[1] = Const CInt64(1)
+          v283:CInt64 = ArrayLength v248
+          v285:BasicObject = ArrayArefChecked v248, v297, v283
+          v190:ClassSubclass[String@0x1120] = Const Value(VALUE(0x1120))
+          v194:BasicObject = CheckMatch v285, v190, CASE
+          PatchPoint NoEPEscape(test)
+          CondBranchTest v194, bb19(), bb8()
+        bb19():
+          v239:ArrayExact = NewArray v277, v285
+          CheckInterrupts
+          Return v239
+        bb8():
+          Jump bb11(v277, v248, v248)
+        bb6():
+          Jump bb11(v288, v248, v248)
+        bb11(v73:BasicObject, v75:ArrayExact, v77:ArrayExact):
+          v290:NilClass = Const Value(nil)
+          v84:StaticSymbol[:other] = Const Value(VALUE(0x1128))
+          CheckInterrupts
+          Return v84
+        ");
+    }
+
+    #[test]
+    fn test_hash_pattern_checktype() {
+        eval(r#"
+            def test(o)
+              case o
+              in {name: String => name}
+                name
+              else
+                :other
+              end
+            end
+            test({name: "ok"})
+        "#);
+        assert_contains_opcode("test", YARVINSN_checktype);
+        assert_snapshot!(hir_string("test"), @"
+        fn test@<compiled>:3:
+        bb1():
+          EntryPoint interpreter
+          v1:BasicObject = LoadSelf
+          v2:CPtr = LoadSP
+          v3:BasicObject = LoadField v2, :o@0x1000
+          Jump bb3(v1, v3)
+        bb2():
+          EntryPoint JIT(0)
+          v7:BasicObject = LoadArg :self@0
+          v8:BasicObject = LoadArg :o@1
+          Jump bb3(v7, v8)
+        bb3(v11:BasicObject, v12:BasicObject):
+          v179:NilClass = Const Value(nil)
+          PatchPoint NoSingletonClass(Hash@0x1008)
+          PatchPoint MethodRedefined(Hash@0x1008, respond_to?@0x1010, cme:0x1018)
+          PatchPoint MethodRedefined(Hash@0x1008, deconstruct_keys@0x1040, cme:0x1048)
+          PatchPoint NoEPEscape(test)
+          v17:NilClass = Const Value(nil)
+          v22:StaticSymbol[:deconstruct_keys] = Const Value(VALUE(0x1070))
+          v156:HashExact = GuardType v12, HashExact recompile
+          v32:ArrayExact[VALUE(0x1078)] = Const Value(VALUE(0x1078))
+          v33:ArrayExact = ArrayDup v32
+          PatchPoint NoSingletonClass(Hash@0x1008)
+          PatchPoint MethodRedefined(Hash@0x1008, deconstruct_keys@0x1040, cme:0x1048)
+          v165:BasicObject = CCallWithFrame v156, :Hash#deconstruct_keys@0x1080, v33
+          PatchPoint NoEPEscape(test)
+          v40:ClassSubclass[Hash@0x1008] = Const Value(VALUE(0x1008))
+          v41:BoolExact = IsA v165, v40
+          CondBranchTest v41, bb10(), bb6()
+        bb10():
+          v48:StaticSymbol[:name] = Const Value(VALUE(0x1088))
+          PatchPoint NoSingletonClass(Hash@0x1008)
+          PatchPoint MethodRedefined(Hash@0x1008, key?@0x1090, cme:0x1098)
+          v169:HashExact = GuardType v165, HashExact recompile
+          v170:BasicObject = CCallWithFrame v169, :Hash#key?@0x10c0, v48
+          PatchPoint NoEPEscape(test)
+          CondBranchTest v170, bb11(), bb7(v169)
+        bb11():
+          v59:StaticSymbol[:name] = Const Value(VALUE(0x1088))
+          PatchPoint NoSingletonClass(Hash@0x1008)
+          PatchPoint MethodRedefined(Hash@0x1008, []@0x10c1, cme:0x10c8)
+          v175:BasicObject = HashAref v169, v59
+          PatchPoint NoEPEscape(test)
+          PatchPoint StableConstantNames(0x10f0, String)
+          v68:ClassSubclass[String@0x10f8] = Const Value(VALUE(0x10f8))
+          v72:BasicObject = CheckMatch v175, v68, CASE
+          PatchPoint NoEPEscape(test)
+          CondBranchTest v72, bb12(), bb4()
+        bb12():
+          CheckInterrupts
+          Return v175
+        bb4():
+          Jump bb7(v169)
+        bb6():
+          v107:ClassSubclass[VMFrozenCore] = Const Value(VALUE(0x1100))
+          v109:ClassSubclass[TypeError@0x1108] = Const Value(VALUE(0x1108))
+          v111:StringExact[VALUE(0x1110)] = Const Value(VALUE(0x1110))
+          PatchPoint MethodRedefined(#<Class:RubyVM::FrozenCore>@0x1118, core#raise@0x1120, cme:0x1128)
+          v178:BasicObject = CCallVariadic v107, :RubyVM::FrozenCore.core#raise@0x1150, v109, v111
+          PatchPoint NoEPEscape(test)
+          Jump bb7(v165)
+        bb7(v87:BasicObject):
+          v180:NilClass = Const Value(nil)
+          v94:StaticSymbol[:other] = Const Value(VALUE(0x1158))
+          CheckInterrupts
+          Return v94
+        ");
+    }
+
+    #[test]
+    fn test_checktype_array_deconstruct_unknown_result() {
+        eval(r#"
+            class Deconstructable
+              def initialize(result)
+                @result = result
+              end
+
+              def deconstruct = @result
+            end
+
+            def test(o)
+              case o
+              in [Integer]
+                1
+              else
+                2
+              end
+            end
+            test(Deconstructable.new([1]))
+        "#);
+        assert_contains_opcode("test", YARVINSN_checktype);
+        assert_snapshot!(hir_string("test"), @"
+        fn test@<compiled>:11:
+        bb1():
+          EntryPoint interpreter
+          v1:BasicObject = LoadSelf
+          v2:CPtr = LoadSP
+          v3:BasicObject = LoadField v2, :o@0x1000
+          Jump bb3(v1, v3)
+        bb2():
+          EntryPoint JIT(0)
+          v6:BasicObject = LoadArg :self@0
+          v7:BasicObject = LoadArg :o@1
+          Jump bb3(v6, v7)
+        bb3(v9:BasicObject, v10:BasicObject):
+          PatchPoint NoSingletonClass(Deconstructable@0x1008)
+          PatchPoint MethodRedefined(Deconstructable@0x1008, respond_to?@0x1010, cme:0x1018)
+          PatchPoint MethodRedefined(Deconstructable@0x1008, deconstruct@0x1040, cme:0x1048)
+          PatchPoint NoEPEscape(test)
+          v19:NilClass = Const Value(nil)
+          v39:StaticSymbol[:deconstruct] = Const Value(VALUE(0x1070))
+          v161:ObjectSubclass[class_exact:Deconstructable] = GuardType v10, ObjectSubclass[class_exact:Deconstructable] recompile
+          v165:TrueClass = Const Value(true)
+          PushInlineFrame :deconstruct, v161 (0x1078), num_args=0
+          v197:CShape = LoadField v161, :shape_id@0x1098
+          v198:CShape[0x1099] = GuardBitEquals v197, CShape(0x1099) recompile
+          v199:BasicObject = LoadField v161, :@result@0x109a
+          PopInlineFrame
+          v56:ClassSubclass[Array@0x109b] = Const Value(VALUE(0x109b))
+          v57:BoolExact = IsA v199, v56
+          CondBranchTest v57, bb12(), bb6()
+        bb12():
+          PatchPoint NoSingletonClass(Array@0x109b)
+          PatchPoint MethodRedefined(Array@0x109b, length@0x109c, cme:0x10a0)
+          PatchPoint NoEPEscape(test)
+          PatchPoint MethodRedefined(Integer@0x10c8, ==@0x10d0, cme:0x10d8)
+          v176:ArrayExact = GuardType v199, ArrayExact recompile
+          v177:CInt64 = ArrayLength v176
+          v178:Fixnum = BoxFixnum v177
+          v92:Fixnum[1] = Const Value(1)
+          v182:BoolExact = FixnumEq v178, v92
+          CondBranchTest v182, bb13(), bb7(v176)
+        bb13():
+          v104:Fixnum[0] = Const Value(0)
+          PatchPoint NoSingletonClass(Array@0x109b)
+          PatchPoint MethodRedefined(Array@0x109b, []@0x1100, cme:0x1108)
+          PatchPoint NoEPEscape(test)
+          PatchPoint StableConstantNames(0x1130, Integer)
+          v210:CInt64[0] = Const CInt64(0)
+          v188:CInt64 = ArrayLength v176
+          v190:BasicObject = ArrayArefChecked v176, v210, v188
+          v112:ClassSubclass[Integer@0x10c8] = Const Value(VALUE(0x10c8))
+          v116:BasicObject = CheckMatch v190, v112, CASE
+          PatchPoint NoEPEscape(test)
+          CondBranchTest v116, bb14(), bb7(v176)
+        bb14():
+          v152:Fixnum[1] = Const Value(1)
+          CheckInterrupts
+          Return v152
+        bb6():
+          v133:ClassSubclass[VMFrozenCore] = Const Value(VALUE(0x1138))
+          v135:ClassSubclass[TypeError@0x1140] = Const Value(VALUE(0x1140))
+          v137:StringExact[VALUE(0x1148)] = Const Value(VALUE(0x1148))
+          PatchPoint MethodRedefined(#<Class:RubyVM::FrozenCore>@0x1150, core#raise@0x1158, cme:0x1160)
+          v172:BasicObject = CCallVariadic v133, :RubyVM::FrozenCore.core#raise@0x1188, v135, v137
+          PatchPoint NoEPEscape(test)
+          Jump bb7(v199)
+        bb7(v67:BasicObject):
+          v74:Fixnum[2] = Const Value(2)
+          CheckInterrupts
+          Return v74
+        ");
+    }
+
+    #[test]
+    fn test_checktype_deconstruct_non_array_error() {
+        eval(r#"
+            class BadDeconstruct
+              def deconstruct = "not an array"
+            end
+
+            def test(o)
+              case o
+              in [Integer]
+                1
+              else
+                2
+              end
+            end
+            begin
+              test(BadDeconstruct.new)
+            rescue TypeError
+            end
+        "#);
+        assert_contains_opcode("test", YARVINSN_checktype);
+        assert_snapshot!(hir_string("test"), @"
+        fn test@<compiled>:7:
+        bb1():
+          EntryPoint interpreter
+          v1:BasicObject = LoadSelf
+          v2:CPtr = LoadSP
+          v3:BasicObject = LoadField v2, :o@0x1000
+          Jump bb3(v1, v3)
+        bb2():
+          EntryPoint JIT(0)
+          v6:BasicObject = LoadArg :self@0
+          v7:BasicObject = LoadArg :o@1
+          Jump bb3(v6, v7)
+        bb3(v9:BasicObject, v10:BasicObject):
+          PatchPoint NoSingletonClass(BadDeconstruct@0x1008)
+          PatchPoint MethodRedefined(BadDeconstruct@0x1008, respond_to?@0x1010, cme:0x1018)
+          PatchPoint MethodRedefined(BadDeconstruct@0x1008, deconstruct@0x1040, cme:0x1048)
+          PatchPoint NoEPEscape(test)
+          v19:NilClass = Const Value(nil)
+          v39:StaticSymbol[:deconstruct] = Const Value(VALUE(0x1070))
+          v160:ObjectSubclass[class_exact:BadDeconstruct] = GuardType v10, ObjectSubclass[class_exact:BadDeconstruct] recompile
+          v164:TrueClass = Const Value(true)
+          PushInlineFrame :deconstruct, v160 (0x1078), num_args=0
+          v178:StringExact[VALUE(0x1098)] = Const Value(VALUE(0x1098))
+          v179:StringExact = StringCopy v178
+          PatchPoint NoEPEscape(test)
+          PatchPoint MethodRedefined(#<Class:RubyVM::FrozenCore>@0x10a0, core#raise@0x10a8, cme:0x10b0)
+          PopInlineFrame
+          v132:ClassSubclass[VMFrozenCore] = Const Value(VALUE(0x10d8))
+          v134:ClassSubclass[TypeError@0x10e0] = Const Value(VALUE(0x10e0))
+          v136:StringExact[VALUE(0x10e8)] = Const Value(VALUE(0x10e8))
+          v172:BasicObject = CCallVariadic v132, :RubyVM::FrozenCore.core#raise@0x10f0, v134, v136
+          PatchPoint NoEPEscape(test)
+          v74:Fixnum[2] = Const Value(2)
+          CheckInterrupts
+          Return v74
+        ");
+    }
+
+    #[test]
+    fn test_array_deconstruct_inline() {
+        eval(r#"
+            def test = [1, 2].deconstruct
+        "#);
+        assert_snapshot!(hir_string("test"), @"
+        fn test@<compiled>:2:
+        bb1():
+          EntryPoint interpreter
+          v1:BasicObject = LoadSelf
+          Jump bb3(v1)
+        bb2():
+          EntryPoint JIT(0)
+          v4:BasicObject = LoadArg :self@0
+          Jump bb3(v4)
+        bb3(v6:BasicObject):
+          v10:ArrayExact[VALUE(0x1000)] = Const Value(VALUE(0x1000))
+          v11:ArrayExact = ArrayDup v10
+          PatchPoint NoSingletonClass(Array@0x1008)
+          PatchPoint MethodRedefined(Array@0x1008, deconstruct@0x1010, cme:0x1018)
+          CheckInterrupts
+          Return v11
+        ");
+    }
+
+    #[test]
+    fn test_array_deconstruct_override_and_subclass() {
+        eval(r#"
+            class ArrayWithCustomDeconstruct < Array
+              def deconstruct = [:custom]
+            end
+
+            class PlainArray < Array
+            end
+
+            def test_array(o) = o.deconstruct
+            def test_override(o) = o.deconstruct
+            def test_subclass(o) = o.deconstruct
+
+            test_array([1, 2])
+            test_override(ArrayWithCustomDeconstruct.new([3, 4]))
+            test_subclass(PlainArray.new([5, 6]))
+        "#);
+        assert_snapshot!(hir_strings!("test_array", "test_override", "test_subclass"), @"
+        fn test_array@<compiled>:9:
+        bb1():
+          EntryPoint interpreter
+          v1:BasicObject = LoadSelf
+          v2:CPtr = LoadSP
+          v3:BasicObject = LoadField v2, :o@0x1000
+          Jump bb3(v1, v3)
+        bb2():
+          EntryPoint JIT(0)
+          v6:BasicObject = LoadArg :self@0
+          v7:BasicObject = LoadArg :o@1
+          Jump bb3(v6, v7)
+        bb3(v9:BasicObject, v10:BasicObject):
+          PatchPoint NoSingletonClass(Array@0x1008)
+          PatchPoint MethodRedefined(Array@0x1008, deconstruct@0x1010, cme:0x1018)
+          PatchPoint NoEPEscape(test_array)
+          v26:ArrayExact = GuardType v10, ArrayExact recompile
+          CheckInterrupts
+          Return v26
+        
+        fn test_override@<compiled>:10:
+        bb1():
+          EntryPoint interpreter
+          v1:BasicObject = LoadSelf
+          v2:CPtr = LoadSP
+          v3:BasicObject = LoadField v2, :o@0x1000
+          Jump bb3(v1, v3)
+        bb2():
+          EntryPoint JIT(0)
+          v6:BasicObject = LoadArg :self@0
+          v7:BasicObject = LoadArg :o@1
+          Jump bb3(v6, v7)
+        bb3(v9:BasicObject, v10:BasicObject):
+          PatchPoint NoSingletonClass(ArrayWithCustomDeconstruct@0x1008)
+          PatchPoint MethodRedefined(ArrayWithCustomDeconstruct@0x1008, deconstruct@0x1010, cme:0x1018)
+          v25:ArraySubclass[class_exact:ArrayWithCustomDeconstruct] = GuardType v10, ArraySubclass[class_exact:ArrayWithCustomDeconstruct] recompile
+          PushInlineFrame :deconstruct, v25 (0x1040), num_args=0
+          v32:ArrayExact[VALUE(0x1060)] = Const Value(VALUE(0x1060))
+          v33:ArrayExact = ArrayDup v32
+          PatchPoint NoEPEscape(test_override)
+          PopInlineFrame
+          CheckInterrupts
+          Return v33
+        
+        fn test_subclass@<compiled>:11:
+        bb1():
+          EntryPoint interpreter
+          v1:BasicObject = LoadSelf
+          v2:CPtr = LoadSP
+          v3:BasicObject = LoadField v2, :o@0x1000
+          Jump bb3(v1, v3)
+        bb2():
+          EntryPoint JIT(0)
+          v6:BasicObject = LoadArg :self@0
+          v7:BasicObject = LoadArg :o@1
+          Jump bb3(v6, v7)
+        bb3(v9:BasicObject, v10:BasicObject):
+          PatchPoint NoSingletonClass(PlainArray@0x1008)
+          PatchPoint MethodRedefined(PlainArray@0x1008, deconstruct@0x1010, cme:0x1018)
+          PatchPoint NoEPEscape(test_subclass)
+          v26:ArraySubclass[class_exact:PlainArray] = GuardType v10, ArraySubclass[class_exact:PlainArray] recompile
+          CheckInterrupts
+          Return v26
+        ");
+    }
+
+    #[test]
+    fn test_array_deconstruct_singleton_override() {
+        eval(r#"
+            $overridden_array = [1, 2]
+            def $overridden_array.deconstruct = :singleton
+
+            def test(o) = o.deconstruct
+            test($overridden_array)
+        "#);
+        assert_snapshot!(hir_string("test"), @"
+        fn test@<compiled>:5:
+        bb1():
+          EntryPoint interpreter
+          v1:BasicObject = LoadSelf
+          v2:CPtr = LoadSP
+          v3:BasicObject = LoadField v2, :o@0x1000
+          Jump bb3(v1, v3)
+        bb2():
+          EntryPoint JIT(0)
+          v6:BasicObject = LoadArg :self@0
+          v7:BasicObject = LoadArg :o@1
+          Jump bb3(v6, v7)
+        bb3(v9:BasicObject, v10:BasicObject):
+          v15:BasicObject = Send v10, :deconstruct # SendFallbackReason: Send: megamorphic call site
+          PatchPoint NoEPEscape(test)
+          CheckInterrupts
+          Return v15
+        ");
+    }
 }
