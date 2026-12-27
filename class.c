@@ -3016,9 +3016,6 @@ singleton_class_of(const VALUE obj, bool ensure_eigenclass, VALUE extend_with)
     return klass;
 }
 
-#if RUBY_VERSION_SINCE(4, 2)
-RBIMPL_TODO("make rb_freeze_singleton_class internal; remove from fl_type.h")
-#endif
 void
 rb_freeze_singleton_class(VALUE attached_object)
 {

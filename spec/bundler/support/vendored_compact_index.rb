@@ -7,8 +7,7 @@
 #
 # The vendored copy under spec/support/vendor/compact_index/ is rubygems.org's
 # `lib/compact_index/`, renamed to the VendoredCompactIndex namespace so it can
-# never collide with the V1-only CompactIndex constants that
-# rubygems-generate_index loads for Gem::Indexer. Refresh it with
-# `rake vendor:compact_index`.
+# never collide with the CompactIndex constants of the compact_index gem.
+# Refresh it with `rake vendor:compact_index`.
 #
 require_relative "vendor/compact_index/lib/compact_index" unless defined?(VendoredCompactIndex)

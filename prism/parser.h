@@ -144,6 +144,14 @@ PRISM_EXPORTED_FUNCTION bool pm_parser_encoding_us_ascii(const pm_parser_t *pars
 PRISM_EXPORTED_FUNCTION const pm_string_t * pm_parser_filepath(const pm_parser_t *parser) PRISM_NONNULL(1);
 
 /**
+ * Return the name of the filepath encoding, defaulting to the source encoding.
+ *
+ * @param parser The parser whose filepath encoding to get.
+ * @returns A view of the canonical encoding name.
+ */
+PRISM_EXPORTED_FUNCTION pm_string_t pm_parser_filepath_encoding_name(const pm_parser_t *parser) PRISM_NONNULL(1);
+
+/**
  * Find a constant in the parser's constant pool. Returns the id of the
  * constant, or 0 if the constant is not found.
  *

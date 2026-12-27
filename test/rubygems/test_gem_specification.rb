@@ -2527,27 +2527,27 @@ dependencies: []
     ruby_code = @a2.to_ruby
 
     expected = <<-SPEC
-# -*- encoding: utf-8 -*-
+# frozen_string_literal: true
 # stub: a 2 ruby lib\0other
 
 Gem::Specification.new do |s|
-  s.name = "a".freeze
-  s.version = "2".freeze
+  s.name = "a"
+  s.version = "2"
 
-  s.required_rubygems_version = Gem::Requirement.new(\"> 0\".freeze) if s.respond_to? :required_rubygems_version=
-  s.require_paths = ["lib".freeze, "other".freeze]
-  s.authors = ["A User".freeze]
+  s.required_rubygems_version = Gem::Requirement.new(\"> 0\") if s.respond_to? :required_rubygems_version=
+  s.require_paths = ["lib", "other"]
+  s.authors = ["A User"]
   s.date = "#{@a2.date.strftime("%Y-%m-%d")}"
-  s.description = "This is a test description".freeze
-  s.email = "example@example.com".freeze
-  s.files = ["lib/code.rb".freeze]
-  s.homepage = "http://example.com".freeze
-  s.rubygems_version = "#{Gem::VERSION}".freeze
-  s.summary = "this is a summary".freeze
+  s.description = "This is a test description"
+  s.email = "example@example.com"
+  s.files = ["lib/code.rb"]
+  s.homepage = "http://example.com"
+  s.rubygems_version = "#{Gem::VERSION}"
+  s.summary = "this is a summary"
 
   s.specification_version = #{Gem::Specification::CURRENT_SPECIFICATION_VERSION}
 
-  s.add_runtime_dependency(\"b\".freeze, [\"= 1\".freeze])
+  s.add_runtime_dependency(\"b\", [\"= 1\"])
 end
     SPEC
 
@@ -2592,23 +2592,23 @@ end
     ruby_code = @a2.to_ruby
 
     expected = <<-SPEC
-# -*- encoding: utf-8 -*-
+# frozen_string_literal: true
 # stub: a 2 ruby lib
 
 Gem::Specification.new do |s|
-  s.name = "a".freeze
-  s.version = "2".freeze
+  s.name = "a"
+  s.version = "2"
 
-  s.required_rubygems_version = Gem::Requirement.new(">= 0".freeze) if s.respond_to? :required_rubygems_version=
-  s.require_paths = ["lib".freeze]
-  s.authors = ["A User".freeze]
+  s.required_rubygems_version = Gem::Requirement.new(">= 0") if s.respond_to? :required_rubygems_version=
+  s.require_paths = ["lib"]
+  s.authors = ["A User"]
   s.date = "#{@a2.date.strftime("%Y-%m-%d")}"
-  s.description = "This is a test description".freeze
-  s.email = "example@example.com".freeze
-  s.files = ["lib/code.rb".freeze]
-  s.homepage = "http://example.com".freeze
-  s.rubygems_version = "#{Gem::VERSION}".freeze
-  s.summary = "this is a summary".freeze
+  s.description = "This is a test description"
+  s.email = "example@example.com"
+  s.files = ["lib/code.rb"]
+  s.homepage = "http://example.com"
+  s.rubygems_version = "#{Gem::VERSION}"
+  s.summary = "this is a summary"
 end
     SPEC
 
@@ -2625,28 +2625,28 @@ end
     ruby_code = @a2.to_ruby_for_cache
 
     expected = <<-SPEC
-# -*- encoding: utf-8 -*-
+# frozen_string_literal: true
 # stub: a 2 ruby lib
 
 Gem::Specification.new do |s|
-  s.name = "a".freeze
-  s.version = "2".freeze
+  s.name = "a"
+  s.version = "2"
 
-  s.required_rubygems_version = Gem::Requirement.new(\"> 0\".freeze) if s.respond_to? :required_rubygems_version=
-  s.require_paths = ["lib".freeze]
-  s.authors = ["A User".freeze]
+  s.required_rubygems_version = Gem::Requirement.new(\"> 0\") if s.respond_to? :required_rubygems_version=
+  s.require_paths = ["lib"]
+  s.authors = ["A User"]
   s.date = "#{@a2.date.strftime("%Y-%m-%d")}"
-  s.description = "This is a test description".freeze
-  s.email = "example@example.com".freeze
-  s.homepage = "http://example.com".freeze
-  s.rubygems_version = "#{Gem::VERSION}".freeze
-  s.summary = "this is a summary".freeze
+  s.description = "This is a test description"
+  s.email = "example@example.com"
+  s.homepage = "http://example.com"
+  s.rubygems_version = "#{Gem::VERSION}"
+  s.summary = "this is a summary"
 
-  s.installed_by_version = "#{Gem::VERSION}".freeze
+  s.installed_by_version = "#{Gem::VERSION}"
 
   s.specification_version = #{Gem::Specification::CURRENT_SPECIFICATION_VERSION}
 
-  s.add_runtime_dependency("b".freeze, ["= 1".freeze])
+  s.add_runtime_dependency("b", ["= 1"])
 end
     SPEC
 
@@ -2666,42 +2666,42 @@ end
     ruby_code = @c1.to_ruby
 
     local = Gem::Platform.local
-    expected_platform = "[#{local.cpu.inspect}.freeze, #{local.os.inspect}.freeze, #{local.version.inspect}.freeze]"
+    expected_platform = "[#{local.cpu.inspect}, #{local.os.inspect}, #{local.version.inspect}]"
     stub_require_paths =
       @c1.instance_variable_get(:@require_paths).join "\u0000"
     extensions = @c1.extensions.join "\u0000"
 
     expected = <<-SPEC
-# -*- encoding: utf-8 -*-
+# frozen_string_literal: true
 # stub: a 1 #{Gem.win_platform? ? "x86-mswin32-60" : "x86-darwin-8"} #{stub_require_paths}
 # stub: #{extensions}
 
 Gem::Specification.new do |s|
-  s.name = "a".freeze
-  s.version = "1".freeze
+  s.name = "a"
+  s.version = "1"
   s.platform = Gem::Platform.new(#{expected_platform})
 
-  s.required_rubygems_version = Gem::Requirement.new(\">= 0\".freeze) if s.respond_to? :required_rubygems_version=
-  s.require_paths = ["lib".freeze]
-  s.authors = ["A User".freeze]
+  s.required_rubygems_version = Gem::Requirement.new(\">= 0\") if s.respond_to? :required_rubygems_version=
+  s.require_paths = ["lib"]
+  s.authors = ["A User"]
   s.date = "#{@c1.date.strftime("%Y-%m-%d")}"
-  s.description = "This is a test description".freeze
-  s.email = "example@example.com".freeze
-  s.executables = ["exec".freeze]
-  s.extensions = ["ext/a/extconf.rb".freeze]
-  s.files = ["bin/exec".freeze, "ext/a/extconf.rb".freeze, "lib/code.rb".freeze, "test/suite.rb".freeze]
-  s.homepage = "http://example.com".freeze
-  s.licenses = ["MIT".freeze]
-  s.requirements = ["A working computer".freeze]
-  s.rubygems_version = "#{Gem::VERSION}".freeze
-  s.summary = "this is a summary".freeze
-  s.test_files = ["test/suite.rb".freeze]
+  s.description = "This is a test description"
+  s.email = "example@example.com"
+  s.executables = ["exec"]
+  s.extensions = ["ext/a/extconf.rb"]
+  s.files = ["bin/exec", "ext/a/extconf.rb", "lib/code.rb", "test/suite.rb"]
+  s.homepage = "http://example.com"
+  s.licenses = ["MIT"]
+  s.requirements = ["A working computer"]
+  s.rubygems_version = "#{Gem::VERSION}"
+  s.summary = "this is a summary"
+  s.test_files = ["test/suite.rb"]
 
   s.specification_version = 4
 
-  s.add_runtime_dependency(\"rake\".freeze, [\"> 0.4\".freeze])
-  s.add_runtime_dependency(\"jabber4r\".freeze, [\"> 0.0.0\".freeze])
-  s.add_runtime_dependency(\"pqa\".freeze, [\"> 0.4\".freeze, \"<= 0.6\".freeze])
+  s.add_runtime_dependency(\"rake\", [\"> 0.4\"])
+  s.add_runtime_dependency(\"jabber4r\", [\"> 0.0.0\"])
+  s.add_runtime_dependency(\"pqa\", [\"> 0.4\", \"<= 0.6\"])
 end
     SPEC
 
@@ -2717,7 +2717,7 @@ end
       s.add_dependency "b", ["~> 1.0", ">= 1.0.0"]
     end
 
-    assert_includes spec.to_ruby, '"~> 1.0".freeze, ">= 1.0.0".freeze'
+    assert_includes spec.to_ruby, '"~> 1.0", ">= 1.0.0"'
   end
 
   def test_to_ruby_dependency_name
@@ -4406,24 +4406,24 @@ Did you mean 'Ruby'?
     end
 
     valid_ruby_spec = <<-EOF
-# -*- encoding: utf-8 -*-
+# frozen_string_literal: true
 # stub: m 1 ruby lib
 
 Gem::Specification.new do |s|
-  s.name = "m".freeze
-  s.version = "1".freeze
+  s.name = "m"
+  s.version = "1"
 
-  s.required_rubygems_version = Gem::Requirement.new(">= 0".freeze) if s.respond_to? :required_rubygems_version=
+  s.required_rubygems_version = Gem::Requirement.new(">= 0") if s.respond_to? :required_rubygems_version=
   s.metadata = { "one" => "two", "two" => "three" } if s.respond_to? :metadata=
-  s.require_paths = ["lib".freeze]
-  s.authors = ["A User".freeze]
+  s.require_paths = ["lib"]
+  s.authors = ["A User"]
   s.date = "#{@m1.date.strftime("%Y-%m-%d")}"
-  s.description = "This is a test description".freeze
-  s.email = "example@example.com".freeze
-  s.files = ["lib/code.rb".freeze]
-  s.homepage = "http://example.com".freeze
-  s.rubygems_version = "#{Gem::VERSION}".freeze
-  s.summary = "this is a summary".freeze
+  s.description = "This is a test description"
+  s.email = "example@example.com"
+  s.files = ["lib/code.rb"]
+  s.homepage = "http://example.com"
+  s.rubygems_version = "#{Gem::VERSION}"
+  s.summary = "this is a summary"
 end
     EOF
 

@@ -75,21 +75,48 @@ module Bundler
 
     def self.output_without_groups_message(command)
       return if Bundler.settings[:without].empty?
-      Bundler.ui.confirm without_groups_message(command)
+      groups = Bundler.settings[:without] - Bundler.definition.requested_groups
+      return if groups.empty?
+      Bundler.ui.confirm without_groups_message(command, groups)
     end
 
-    def self.without_groups_message(command)
+    def self.without_groups_message(command, groups)
       command_in_past_tense = command == :install ? "installed" : "updated"
-      groups = Bundler.settings[:without]
-      "Gems in the #{verbalize_groups(groups)} were not #{command_in_past_tense}."
+      exceptions = gems_installed_despite_exclusion(groups)
+      message = "Gems in the #{verbalize_groups(groups)} were not #{command_in_past_tense}"
+      return "#{message}." if exceptions.empty?
+
+      reasons = exceptions.group_by {|_, included_groups| included_groups }.map do |included_groups, gems|
+        pronoun = gems.size == 1 ? "it is" : "they are"
+        "#{verbalize_list(gems.map(&:first))} because #{pronoun} also part of the non-excluded #{verbalize_groups(included_groups)}"
+      end
+      "#{message}, except for #{[reasons[0...-1].join(", "), reasons[-1]].reject(&:empty?).join(", and ")}."
+    end
+
+    # Gems that belong to one of the excluded groups, but are still installed
+    # because they also belong to a group that is not excluded. Without this,
+    # the "Gems in the group ... were not installed" message is not accurate.
+    # The groups and dependencies are selected the same way the installer does.
+    def self.gems_installed_despite_exclusion(groups)
+      definition = Bundler.definition
+      requested_groups = definition.requested_groups
+      definition.current_dependencies.group_by(&:name).filter_map do |name, dependencies|
+        gem_groups = dependencies.flat_map(&:groups).uniq
+        included_groups = gem_groups & requested_groups
+        next if included_groups.empty? || !gem_groups.intersect?(groups)
+
+        [name, included_groups]
+      end
     end
 
     def self.verbalize_groups(groups)
-      groups.map! {|g| "'#{g}'" }
-      group_list = [groups[0...-1].join(", "), groups[-1..-1]].
+      "#{groups.size == 1 ? "group" : "groups"} #{verbalize_list(groups)}"
+    end
+
+    def self.verbalize_list(items)
+      quoted_items = items.map {|item| "'#{item}'" }
+      [quoted_items[0...-1].join(", "), quoted_items[-1..-1]].
         reject {|s| s.to_s.empty? }.join(" and ")
-      group_str = groups.size == 1 ? "group" : "groups"
-      "#{group_str} #{group_list}"
     end
 
     def self.select_spec(name, regex_match = nil)

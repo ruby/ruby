@@ -532,6 +532,10 @@ EOM
           raise Gem::Package::InvalidWindowsFileNameError.new(full_name, gem_name)
         end
 
+        # Without a UTF-8 locale, a non-ASCII destination_dir is BINARY, which
+        # cannot be joined with a non-ASCII UTF-8 name.
+        full_name = full_name.b unless Encoding.compatible?(full_name, destination_dir)
+
         destination = install_location full_name, destination_dir
 
         if entry.symlink?

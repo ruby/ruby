@@ -20,6 +20,10 @@ RSpec.describe "post bundle message" do
   let(:bundle_updated_message)     { "Bundle updated!" }
   let(:installed_gems_stats)       { "4 Gemfile dependencies, 4 gems now installed." }
 
+  def without_groups_line
+    out.lines(chomp: true).find {|line| line.start_with?("Gems in the ") }
+  end
+
   describe "when installing to system gems" do
     before do
       bundle_config "path.system true"
@@ -35,23 +39,121 @@ RSpec.describe "post bundle message" do
       bundle_config "without emo"
       bundle :install
       expect(out).to include(bundle_show_system_message)
-      expect(out).to include("Gems in the group 'emo' were not installed")
+      expect(without_groups_line).to eq("Gems in the group 'emo' were not installed, except for 'activesupport' because it is also part of the non-excluded group 'test'.")
       expect(out).to include(bundle_complete_message)
       expect(out).to include(installed_gems_stats)
 
       bundle_config "without emo test"
       bundle :install
       expect(out).to include(bundle_show_system_message)
-      expect(out).to include("Gems in the groups 'emo' and 'test' were not installed")
+      expect(without_groups_line).to eq("Gems in the groups 'emo' and 'test' were not installed.")
       expect(out).to include(bundle_complete_message)
       expect(out).to include("4 Gemfile dependencies, 2 gems now installed.")
 
       bundle_config "without emo obama test"
       bundle :install
       expect(out).to include(bundle_show_system_message)
-      expect(out).to include("Gems in the groups 'emo', 'obama' and 'test' were not installed")
+      expect(without_groups_line).to eq("Gems in the groups 'emo', 'obama' and 'test' were not installed.")
       expect(out).to include(bundle_complete_message)
       expect(out).to include("4 Gemfile dependencies, 1 gem now installed.")
+    end
+
+    describe "when gems in excluded groups are also part of non-excluded groups" do
+      before do
+        gemfile <<-G
+          source "https://gem.repo1"
+          gem "myrack"
+          gem "activesupport", "2.3.5", :group => [:emo, :obama, :test]
+          gem "myrack-obama", :group => [:obama, :test]
+        G
+      end
+
+      it "lists the gems installed anyway and the non-excluded groups they belong to" do
+        bundle_config "without emo"
+        bundle :install
+        expect(without_groups_line).to eq("Gems in the group 'emo' were not installed, except for 'activesupport' because it is also part of the non-excluded groups 'obama' and 'test'.")
+      end
+
+      it "lists several gems when several of them are installed anyway" do
+        bundle_config "without emo obama"
+        bundle :install
+        expect(without_groups_line).to eq("Gems in the groups 'emo' and 'obama' were not installed, except for 'activesupport' and 'myrack-obama' because they are also part of the non-excluded group 'test'.")
+      end
+
+      it "names the non-excluded groups of each gem installed anyway" do
+        gemfile <<-G
+          source "https://gem.repo1"
+          gem "myrack"
+          gem "activesupport", "2.3.5", :group => [:emo, :test]
+          gem "myrack-obama", :group => [:emo, :obama]
+        G
+        bundle_config "without emo"
+        bundle :install
+        expect(without_groups_line).to eq("Gems in the group 'emo' were not installed, except for 'activesupport' because it is also part of the non-excluded group 'test', and 'myrack-obama' because it is also part of the non-excluded group 'obama'.")
+      end
+
+      it "lists a gem declared separately in an excluded and a non-excluded group" do
+        gemfile <<-G
+          source "https://gem.repo1"
+          gem "myrack"
+          group :emo do
+            gem "activesupport", "2.3.5"
+          end
+          group :test do
+            gem "activesupport", "2.3.5"
+          end
+        G
+        bundle_config "without emo"
+        bundle :install
+        expect(without_groups_line).to eq("Gems in the group 'emo' were not installed, except for 'activesupport' because it is also part of the non-excluded group 'test'.")
+      end
+
+      it "does not list gems whose other groups are not selected" do
+        gemfile <<-G
+          source "https://gem.repo1"
+          gem "myrack"
+          gem "activesupport", "2.3.5", :group => [:emo, :debugging]
+          gem "myrack-obama", :group => [:emo, :test]
+          group :debugging, :optional => true do
+            gem "thin"
+          end
+        G
+        bundle_config "without emo"
+        bundle :install
+        expect(without_groups_line).to eq("Gems in the group 'emo' were not installed, except for 'myrack-obama' because it is also part of the non-excluded group 'test'.")
+        expect(the_bundle).not_to include_gems "activesupport 2.3.5"
+
+        bundle_config "only default"
+        bundle :install
+        expect(without_groups_line).to eq("Gems in the group 'emo' were not installed.")
+        expect(the_bundle).not_to include_gems "myrack-obama 1.0"
+      end
+
+      it "does not list gems skipped by install_if, env or platforms" do
+        gemfile <<-G
+          source "https://gem.repo1"
+          gem "myrack"
+          gem "activesupport", "2.3.5", :group => [:emo, :test], :install_if => false
+          gem "rspec", :group => [:emo, :test], :platforms => :#{not_local_tag}
+          env "BUNDLER_SPEC_UNSET_VARIABLE" do
+            gem "myrack-obama", :group => [:emo, :test]
+          end
+        G
+        bundle_config "without emo"
+        bundle :install
+        expect(without_groups_line).to eq("Gems in the group 'emo' were not installed.")
+      end
+
+      it "does not mention groups selected again by with" do
+        bundle_config "without emo"
+        bundle_config "with emo"
+        bundle :install
+        expect(without_groups_line).to be_nil
+
+        bundle_config "without emo obama"
+        bundle :install
+        expect(without_groups_line).to eq("Gems in the group 'obama' were not installed, except for 'activesupport' because it is also part of the non-excluded groups 'emo' and 'test', and 'myrack-obama' because it is also part of the non-excluded group 'test'.")
+      end
     end
 
     describe "for second bundle install run" do
@@ -79,21 +181,21 @@ RSpec.describe "post bundle message" do
       bundle_config "without emo"
       bundle :install
       expect(out).to include(bundle_show_path_message)
-      expect(out).to include("Gems in the group 'emo' were not installed")
+      expect(without_groups_line).to eq("Gems in the group 'emo' were not installed, except for 'activesupport' because it is also part of the non-excluded group 'test'.")
       expect(out).to include(bundle_complete_message)
 
       bundle_config "path vendor"
       bundle_config "without emo test"
       bundle :install
       expect(out).to include(bundle_show_path_message)
-      expect(out).to include("Gems in the groups 'emo' and 'test' were not installed")
+      expect(without_groups_line).to eq("Gems in the groups 'emo' and 'test' were not installed.")
       expect(out).to include(bundle_complete_message)
 
       bundle_config "path vendor"
       bundle_config "without emo obama test"
       bundle :install
       expect(out).to include(bundle_show_path_message)
-      expect(out).to include("Gems in the groups 'emo', 'obama' and 'test' were not installed")
+      expect(without_groups_line).to eq("Gems in the groups 'emo', 'obama' and 'test' were not installed.")
       expect(out).to include(bundle_complete_message)
     end
   end
@@ -164,19 +266,19 @@ RSpec.describe "post bundle message" do
       bundle_config "without emo"
       bundle :install
       bundle :update, all: true
-      expect(out).to include("Gems in the group 'emo' were not updated")
+      expect(without_groups_line).to eq("Gems in the group 'emo' were not updated, except for 'activesupport' because it is also part of the non-excluded group 'test'.")
       expect(out).to include(bundle_updated_message)
 
       bundle_config "without emo test"
       bundle :install
       bundle :update, all: true
-      expect(out).to include("Gems in the groups 'emo' and 'test' were not updated")
+      expect(without_groups_line).to eq("Gems in the groups 'emo' and 'test' were not updated.")
       expect(out).to include(bundle_updated_message)
 
       bundle_config "without emo obama test"
       bundle :install
       bundle :update, all: true
-      expect(out).to include("Gems in the groups 'emo', 'obama' and 'test' were not updated")
+      expect(without_groups_line).to eq("Gems in the groups 'emo', 'obama' and 'test' were not updated.")
       expect(out).to include(bundle_updated_message)
     end
   end

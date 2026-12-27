@@ -233,6 +233,10 @@ module Bundler
     end
 
     def printable_value(value, key)
+      # A config file edited by hand can hold a YAML array or boolean here,
+      # which the conversion does not expect.
+      return value if (is_array(key) || is_num(key)) && !value.is_a?(String)
+
       converted = converted_value(value, key)
       return converted unless converted.is_a?(String)
 
@@ -245,6 +249,9 @@ module Bundler
         "[REDACTED]"
       elsif is_userinfo(converted)
         redacted_userinfo(converted)
+      elsif is_host(key)
+        # Without a colon, the whole value is the token.
+        "[REDACTED]"
       else
         converted
       end
@@ -562,6 +569,13 @@ module Bundler
       key == "gem.push_key"
     end
 
+    # Broader than #credential_store_key?, because this one only decides what to
+    # hide. A host name without a dot looks the same as an unknown setting.
+    def is_host(key)
+      key = self.class.key_to_s(key)
+      CREDENTIAL_URL_KEY.match?(key) || key.include?(".")
+    end
+
     def is_userinfo(value)
       value.include?(":")
     end
@@ -707,7 +721,13 @@ module Bundler
 
     def to_array(value)
       return [] unless value
-      value.tr(" ", ":").split(":").map(&:to_sym)
+      value.tr(" ", ":").split(":").map do |name|
+        # These are group names, compared with the UTF-8 ones in the Gemfile.
+        # Without a UTF-8 locale, ENV and the config give BINARY. A name that
+        # is not valid UTF-8 matches no group, but must not raise here.
+        name = name.dup.force_encoding(Encoding::UTF_8).scrub if name.encoding == Encoding::BINARY
+        name.to_sym
+      end
     end
 
     def array_to_s(array)
@@ -755,8 +775,10 @@ module Bundler
         FileUtils.mkdir_p(p)
       end
 
+      # Dump first, so that a failure does not leave the file truncated.
+      content = SharedHelpers.dump_yaml(hash)
       SharedHelpers.filesystem_access(file) do |p|
-        p.open("w") {|f| f.write(serializer_class.dump(hash)) }
+        p.open("w") {|f| f.write(content) }
       end
     end
 
@@ -776,10 +798,14 @@ module Bundler
       end
     end
 
-    URL_USERINFO = %r{\A[a-z][a-z0-9+.-]*://\K[^/?#]+(?=@)}i
+    # Credentials may hold an unescaped `/`, `?`, `#` or `@`, so match up to the
+    # last `@`. One that follows a `/` is taken as a path such as `/@scope/`,
+    # unless the text after the first colon cannot be a port.
+    URL_USERINFO = %r{\A[a-z][a-z0-9+.-]*://\K(?:.*[^/]|(?!\[)[^/?#:]*:(?!\d+[/?#]).*)(?=@)}im
 
     def redacted_userinfo(userinfo)
-      username, pass = userinfo.split(":", 2)
+      # Split bytewise, because the value may not be valid UTF-8.
+      username, pass = userinfo.b.split(":", 2)
 
       # Without a password, the username is the token.
       return "[REDACTED]" if pass.nil? || pass.empty?
@@ -790,7 +816,7 @@ module Bundler
         pass = "[REDACTED]"
       end
 
-      [username, pass].join(":")
+      [username, pass].join(":").force_encoding(userinfo.encoding)
     end
 
     def global_config_file
@@ -814,7 +840,7 @@ module Bundler
       SharedHelpers.filesystem_access(config_file, :read) do |file|
         valid_file = file.exist? && !file.size.zero?
         return {} unless valid_file
-        (serializer_class.load(file.read) || {}).inject({}) do |config, (k, v)|
+        SharedHelpers.load_yaml(SharedHelpers.read_in_env_encoding(file)).inject({}) do |config, (k, v)|
           k = k.dup
           k << "/" if /https?:/i.match?(k) && !k.end_with?("/", "__#{FALLBACK_TIMEOUT_URI_OPTION.upcase}")
           k.gsub!(".", "__")
@@ -835,12 +861,6 @@ module Bundler
           config
         end
       end
-    end
-
-    def serializer_class
-      # See lib/rubygems/yaml_serializer/core.rb.
-      require_relative "../rubygems/yaml_serializer/core"
-      Gem::YAMLSerializer
     end
 
     FALLBACK_TIMEOUT_URI_OPTION = "fallback_timeout"

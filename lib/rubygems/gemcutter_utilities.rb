@@ -54,7 +54,7 @@ module Gem::GemcutterUtilities
     elsif Gem.configuration.api_keys.key?(host)
       # A plugin can add a key under a spelling that loading the file rewrites.
       Gem.configuration.api_keys[host]
-    elsif Gem.configuration.api_keys.key?(credentials_key = Gem::ConfigFile.normalize_credentials_key(host))
+    elsif credentials_key = credentials_key_for(host)
       Gem.configuration.api_keys[credentials_key]
     else
       key = Gem.configuration.rubygems_api_key
@@ -66,6 +66,12 @@ module Gem::GemcutterUtilities
         alert_error "The credential store could not be read, so no API key for #{host} could be found. " \
                     "Make the store readable and run the command again."
         terminate_interaction ERROR_CODE
+      end
+
+      if key && @host_from_metadata && !Gem.configuration.credential_store_read_failed_for?(host)
+        alert_warning "The gem's metadata sets the push host to #{host}, but there is no API key for that host. " \
+                      "Pass `--host #{host}` to use your default API key there."
+        return
       end
 
       key
@@ -288,14 +294,24 @@ module Gem::GemcutterUtilities
 
   private
 
-  def verify_allowed_push_host(host, allowed_push_host)
-    allowed_host_uri = Gem::URI.parse(allowed_push_host)
-    host_uri         = Gem::URI.parse(host)
+  # The name in the loaded credentials that refers to the same host as +host+.
+  def credentials_key_for(host)
+    name = Gem::ConfigFile.normalize_credentials_key(host)
+    Gem.configuration.api_keys.each_key.find {|key| Gem::ConfigFile.normalize_credentials_key(key) == name }
+  end
 
-    unless (host_uri.scheme == allowed_host_uri.scheme) && (host_uri.host&.downcase == allowed_host_uri.host&.downcase) && (host_uri.port == allowed_host_uri.port)
+  def verify_allowed_push_host(host, allowed_push_host)
+    unless same_host?(host, allowed_push_host)
       alert_error "#{host.inspect} is not allowed by the gemspec, which only allows #{allowed_push_host.inspect}"
       terminate_interaction(ERROR_CODE)
     end
+  end
+
+  def same_host?(host, other)
+    host_uri  = Gem::URI.parse(host)
+    other_uri = Gem::URI.parse(other)
+
+    (host_uri.scheme == other_uri.scheme) && (host_uri.host&.downcase == other_uri.host&.downcase) && (host_uri.port == other_uri.port)
   end
 
   def request_with_otp(method, uri, &block)

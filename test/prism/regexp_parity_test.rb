@@ -13,6 +13,12 @@ module Ruby::Prism
   # prism does: it lexes it, checks its encoding modifier, preprocesses its
   # escapes, resolves its encoding, and then parses and compiles its pattern.
   class RegexpParityTest < TestCase
+    # These literals have non-ASCII bytes only inside a comment. When valid,
+    # their encoding is fixed to the source encoding.
+    NON_ASCII_COMMENT_CASES = [
+      "/a(?#ą)b/", "/a # ą\nb/x", "/(?x)a # ą\n/", "/a(?#\xFF)b/", "/a # \xFF\nb/x"
+    ].freeze
+
     # Regular expressions whose escapes and characters depend on the encoding of
     # the source, so they are compared in every encoding that is tested.
     ENCODING_CASES = [
@@ -27,7 +33,7 @@ module Ruby::Prism
       "/\\p{Alpha}/", "/a\\p{Alpha}/", "/\\P{Alpha}/", "/\\p{Alpha}/n",
       "/\\p{Hiragana}/", "/\\p{L}/", "/\\101/", "/\\0/", "/(a)\\1/", "/\\ą/", "/\\ą(/",
       "/\\351/", "/\\343\\201\\202/",
-      "/(?<ą>a)/", "/a(?#ą)b/", "/a # ą\nb/x", "/(?x)a # ą\n/", "/a(?#ą)b/u", "/a(?#ą)b/e",
+      "/(?<ą>a)/", *NON_ASCII_COMMENT_CASES, "/a(?#ą)b/u", "/a(?#ą)b/e",
 
       # Escaped bytes that form characters, or fail to.
       "/\\xE9/", "/\\xE9\\x41/", "/\\xE9A/", "/\\xE9\\d/", "/\\xE9\\n/", "/\\xE9\\101/", "/\\xE9\\u0041/",
@@ -39,7 +45,7 @@ module Ruby::Prism
       "/(?<a\\xFF>x)/", "/(?#\\xFF/", "/(?#\\xFF)/", "/[\\xFF]/", "/a # \\xFF\nb/x",
 
       # Characters that are invalid in the encoding of the source.
-      "/a\xFFb/", "/\\\xFF/", "/a\xED\xA0\x80b/", "/a\xED\xB0\x80b/", "/a(?#\xFF)b/", "/a # \xFF\nb/x", "/(?<a\xFF>b)/", "/[\xFF]/",
+      "/a\xFFb/", "/\\\xFF/", "/a\xED\xA0\x80b/", "/a\xED\xB0\x80b/", "/(?<a\xFF>b)/", "/[\xFF]/",
       "/\xFF[a/", "/)\xFFa/", "/(\xFFa/", "/(?#\xFF)[a/", "/[a\xFF\xFF/", "/[a\xFF/", "/)\xFF/",
       "/a\xFF\#{1}b/", "/\#{1}a\xED\xA0\x80b/", "/[\xFF\#{1}]/",
 
@@ -209,10 +215,17 @@ module Ruby::Prism
         mismatches = encodings.filter_map do |encoding|
           source = "# encoding: #{encoding.name}\n#{regexp}".b
           expected = parsey_result(source)
+
+          # Before ruby/ruby@de8acb2c99, parse.y could report US-ASCII for
+          # a non-ASCII comment in a regexp with no encoding modifier.
+          if expected.encoding == Encoding::US_ASCII && NON_ASCII_COMMENT_CASES.include?(regexp)
+            expected.encoding = encoding
+          end
+
           actual = prism_result(source)
           next if actual.matches?(expected)
 
-          "  #{encoding.name}:\n    parse.y: #{expected}\n    prism:   #{actual}"
+          "  #{encoding.name}:\n    expected: #{expected}\n    prism:    #{actual}"
         end
 
         if KNOWN_FAILURES.include?(regexp)
@@ -222,7 +235,7 @@ module Ruby::Prism
         end
       end
 
-      assert_empty unexpected_failures, "Regular expressions that do not match CRuby:\n#{unexpected_failures.join("\n")}"
+      assert_empty unexpected_failures, "Regular expressions with unexpected results:\n#{unexpected_failures.join("\n")}"
 
       # A known failure may fail in only some encodings, so it is only known to
       # match CRuby once it is compared in every encoding.

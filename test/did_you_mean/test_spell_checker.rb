@@ -69,6 +69,23 @@ class SpellCheckerTest < Test::Unit::TestCase
     assert_empty DidYouMean::SpellChecker.new(dictionary: ['input']).correct(:input)
   end
 
+  def test_input_limit_counts_characters
+    word = "é" * 128
+    assert_spell word, input: "é" * 127 + "a", dictionary: [word]
+    assert_spell [], input: word + "a", dictionary: [word]
+  end
+
+  def test_long_inputs_skip_dictionary_traversal
+    dictionary = Enumerator.new { raise "unexpected dictionary traversal" }
+    assert_spell [], input: ("a" * 129).to_sym, dictionary: dictionary
+  end
+
+  def test_custom_limit_applies_to_input_and_dictionary_entries
+    checker = DidYouMean::SpellChecker.new(dictionary: %w[name names], max_input_length: 4)
+    assert_equal ["name"], checker.correct("NAME")
+    assert_empty checker.correct("named")
+  end
+
   private
 
   def assert_spell(expected, input: , dictionary: )

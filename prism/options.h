@@ -155,6 +155,18 @@ PRISM_EXPORTED_FUNCTION const pm_string_t * pm_options_filepath(const pm_options
 PRISM_EXPORTED_FUNCTION void pm_options_filepath_set(pm_options_t *options, const char *filepath, size_t length) PRISM_NONNULL(1);
 
 /**
+ * Set the encoding of the filepath. The caller owns the canonical encoding
+ * name and must keep it alive while the parser is in use.
+ * When omitted, the filepath uses the source encoding.
+ *
+ * @param options The options to configure.
+ * @param name The canonical name of the filepath encoding.
+ * @param length The length of the encoding name in bytes.
+ * @param ascii_compatible Whether the encoding is ASCII-compatible.
+ */
+PRISM_EXPORTED_FUNCTION void pm_options_filepath_encoding_set(pm_options_t *options, const char *name, size_t length, bool ascii_compatible) PRISM_NONNULL(1, 2);
+
+/**
  * Set the line option on the given options struct.
  *
  * @param options The options struct to set the line on.

@@ -18,8 +18,6 @@ class RubygemsVersionManager
 
     assert_system_features_not_loaded!
 
-    switch_local_copy_if_needed
-
     reexec_if_needed
   end
 
@@ -45,6 +43,36 @@ class RubygemsVersionManager
     end
   end
 
+  def source_is_path?
+    File.directory?(expanded_source)
+  end
+
+  # Extracts the RubyGems of the target tag from this repository and returns its
+  # lib dir. The Bundler next to it is left out, since it would shadow the one
+  # under test.
+  def export_target_tag
+    sha = git("rev-parse --verify #{target_tag}^{commit}", source_root).strip
+    export_path = File.join(source_root, "tmp", "rubygems-#{sha}")
+
+    unless File.directory?(export_path)
+      require "fileutils"
+      work_path = "#{export_path}.#{Process.pid}"
+      FileUtils.mkdir_p(work_path)
+      git("archive --format=tar --output=#{work_path}.tar #{sha} lib", source_root)
+      sh("tar -xf #{File.basename(work_path)}.tar -C #{File.basename(work_path)}", dir: File.dirname(work_path))
+      FileUtils.rm_rf(["#{work_path}.tar", "#{work_path}/lib/bundler", "#{work_path}/lib/bundler.rb"])
+      begin
+        File.rename(work_path, export_path)
+      rescue SystemCallError
+        # Another process may have exported the same tag in the meantime.
+        FileUtils.rm_rf(work_path)
+        raise unless File.directory?(export_path)
+      end
+    end
+
+    File.join(export_path, "lib")
+  end
+
   private
 
   def use_system?
@@ -58,54 +86,18 @@ class RubygemsVersionManager
 
     cmd = [RbConfig.ruby, $0, *ARGV].compact
 
-    ENV["RUBYOPT"] = opt_add("-I#{File.join(local_copy_path, "lib")}", opt_remove("--disable-gems", ENV["RUBYOPT"]))
+    ENV["RUBYOPT"] = opt_add("-I#{File.join(expanded_source, "lib")}", opt_remove("--disable-gems", ENV["RUBYOPT"]))
 
     exec(ENV, *cmd)
   end
 
-  def switch_local_copy_if_needed
-    return unless local_copy_switch_needed?
-
-    git("checkout #{target_tag}", local_copy_path)
-
-    ENV["RGV"] = local_copy_path
-  end
-
   def rubygems_unrequire_needed?
     require "rubygems"
-    !$LOADED_FEATURES.include?(File.join(local_copy_path, "lib/rubygems.rb"))
-  end
-
-  def local_copy_switch_needed?
-    !source_is_path? && target_tag != local_copy_tag
+    !$LOADED_FEATURES.include?(File.join(expanded_source, "lib/rubygems.rb"))
   end
 
   def target_tag
     @target_tag ||= resolve_target_tag
-  end
-
-  def local_copy_tag
-    git("rev-parse --abbrev-ref HEAD", local_copy_path)
-  end
-
-  def local_copy_path
-    @local_copy_path ||= resolve_local_copy_path
-  end
-
-  def resolve_local_copy_path
-    return expanded_source if source_is_path?
-
-    rubygems_path = File.join(source_root, "tmp/rubygems")
-
-    unless File.directory?(rubygems_path)
-      git("clone .. #{rubygems_path}", source_root)
-    end
-
-    rubygems_path
-  end
-
-  def source_is_path?
-    File.directory?(expanded_source)
   end
 
   def expanded_source

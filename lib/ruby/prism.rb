@@ -86,9 +86,10 @@ module Ruby::Prism
   end
 
   # Given a Method, UnboundMethod, Proc, or Thread::Backtrace::Location,
-  # returns the Ruby::Prism node representing it. On CRuby, this uses node_id for
-  # an exact match. On other implementations, it falls back to best-effort
-  # matching by source location line number.
+  # returns the Ruby::Prism node representing it. On CRuby, this uses node IDs when
+  # the VM and gem have matching AST versions. Otherwise it uses the source
+  # range when available and returns nil if it cannot locate the node.
+  # Other implementations can also match by source line number.
   #
   #: (Method | UnboundMethod | Proc | Thread::Backtrace::Location callable) -> Node?
   def self.find(callable)

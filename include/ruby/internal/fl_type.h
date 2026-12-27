@@ -355,16 +355,6 @@ ruby_fl_type {
 
 RBIMPL_SYMBOL_EXPORT_BEGIN()
 
-RBIMPL_ATTR_DEPRECATED_EXT(("only for internal use"))
-/**
- * This is an  implementation detail of #RB_OBJ_FREEZE().  People  don't use it
- * directly.
- *
- * @param[out]  klass  A singleton class.
- * @post        `klass` gets frozen.
- */
-void rb_freeze_singleton_class(VALUE klass);
-
 RBIMPL_SYMBOL_EXPORT_END()
 
 RBIMPL_ATTR_PURE_UNLESS_DEBUG()

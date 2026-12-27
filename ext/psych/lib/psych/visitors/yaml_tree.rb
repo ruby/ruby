@@ -322,8 +322,8 @@ module Psych
         ivars = is_primitive ? [] : str.instance_variables
 
         if ivars.empty?
-          unless is_primitive
-            tag = "!ruby/string:#{o.class}"
+          unless is_primitive || tag == '!binary'
+            tag = "!ruby/string:#{str.class}"
             plain = false
             quote = false
           end
@@ -332,7 +332,7 @@ module Psych
           maptag = '!ruby/string'.dup
           maptag << ":#{o.class}" unless o.class == ::String
 
-          register o, @emitter.start_mapping(nil, maptag, false, Nodes::Mapping::BLOCK)
+          register str, @emitter.start_mapping(nil, maptag, false, Nodes::Mapping::BLOCK)
           @emitter.scalar 'str', nil, nil, true, false, Nodes::Scalar::ANY
           @emitter.scalar o, nil, tag, plain, quote, style
 

@@ -245,7 +245,8 @@ RSpec.describe Bundler::Env do
       report = described_class.report
       expect(report).not_to include("Tools")
       ["rbenv", "RVM", "chruby"].each do |tool|
-        expect(report).not_to include(tool)
+        # Anchored because the reported paths can include a tool's name
+        expect(report).not_to match(/^\s*#{tool}\b/)
       end
     end
   end

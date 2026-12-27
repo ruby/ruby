@@ -13,7 +13,7 @@ RSpec.describe "bundle executable" do
     expect(exitstatus).to_not be_zero
   end
 
-  it "looks for a binary and executes it if it's named bundler-<task>" do
+  it "looks for a binary and executes it if it's named bundler-<task>", :subprocess do
     skip "Could not find command testtasks, probably because not a windows friendly executable" if Gem.win_platform?
 
     File.open(tmp("bundler-testtasks"), "w", 0o755) do |f|
@@ -37,60 +37,54 @@ RSpec.describe "bundle executable" do
   end
 
   describe "aliases" do
+    around {|example| with_fake_man { example.run } }
+
     it "aliases e to exec" do
       bundle "e --help"
 
-      expect(out_with_macos_man_workaround).to include("bundle-exec")
+      expect(out).to include("bundle-exec.1")
     end
 
     it "aliases ex to exec" do
       bundle "ex --help"
 
-      expect(out_with_macos_man_workaround).to include("bundle-exec")
+      expect(out).to include("bundle-exec.1")
     end
 
     it "aliases exe to exec" do
       bundle "exe --help"
 
-      expect(out_with_macos_man_workaround).to include("bundle-exec")
+      expect(out).to include("bundle-exec.1")
     end
 
     it "aliases c to check" do
       bundle "c --help"
 
-      expect(out_with_macos_man_workaround).to include("bundle-check")
+      expect(out).to include("bundle-check.1")
     end
 
     it "aliases i to install" do
       bundle "i --help"
 
-      expect(out_with_macos_man_workaround).to include("bundle-install")
+      expect(out).to include("bundle-install.1")
     end
 
     it "aliases ls to list" do
       bundle "ls --help"
 
-      expect(out_with_macos_man_workaround).to include("bundle-list")
+      expect(out).to include("bundle-list.1")
     end
 
     it "aliases package to cache" do
       bundle "package --help"
 
-      expect(out_with_macos_man_workaround).to include("bundle-cache")
+      expect(out).to include("bundle-cache.1")
     end
 
     it "aliases pack to cache" do
       bundle "pack --help"
 
-      expect(out_with_macos_man_workaround).to include("bundle-cache")
-    end
-
-    private
-
-    # Some `man` (e.g., on macOS) always highlights the output even to
-    # non-tty.
-    def out_with_macos_man_workaround
-      out.gsub(/.[\b]/, "")
+      expect(out).to include("bundle-cache.1")
     end
   end
 
