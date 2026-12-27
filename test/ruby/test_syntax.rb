@@ -2623,6 +2623,40 @@ eom
     assert_syntax_error('def foo(...) super(1, ...) {}; end', /both block arg and actual block/)
   end
 
+  def test_argument_forwarding_more_than_once
+    parent = Class.new do
+      def rest(*args) = args << :changed
+      def keyrest(**kw) = kw.tap { kw[:count] = kw.fetch(:count, 0) + 1 }
+      def last(*args) = args.last.tap { |h| h[:count] = h.fetch(:count, 0) + 1 }
+      def both(*args, **kw) = [args << :changed, kw.merge!(changed: kw.size)]
+    end
+    obj = Class.new(parent) do
+      def rest(...) = super(...)
+      def rest_twice(...) = [rest(...), rest(...)]
+      def rest_loop(...) = 2.times.map { rest(...) }
+      def rest_nested(...) = rest_twice(...) + rest_twice(...)
+      def rest_leading(...) = [rest(0, ...), rest(0, ...)]
+      def keyrest_twice(...) = [keyrest(...), keyrest(...)]
+      def last_twice(...) = [last(...), last(...)]
+      def both(...) = [super, super(...)]
+    end.new
+    array = [1]
+    hash = {a: 1}
+
+    # The caller creates an array or hash for these calls, and the callees change theirs
+    5.times do
+      assert_equal([[1, 2, :changed]] * 2, obj.rest_twice(*array, 2))
+      assert_equal([[1, 2, :changed]] * 2, obj.rest_loop(*array, 2))
+      assert_equal([[1, 2, :changed]] * 4, obj.rest_nested(*array, 2))
+      assert_equal([[0, 1, 2, :changed]] * 2, obj.rest_leading(*array, 2))
+      assert_equal([{a: 1, b: 2, count: 1}] * 2, obj.keyrest_twice(**hash, b: 2))
+      assert_equal([{a: 1, b: 2, count: 1}] * 2, obj.last_twice(**hash, b: 2))
+      assert_equal([[[1, 2, :changed], {a: 1, b: 2, changed: 2}]] * 2, obj.both(*array, 2, **hash, b: 2))
+    end
+    assert_equal([1], array)
+    assert_equal({a: 1}, hash)
+  end
+
   def test_argument_forwarding_with_super_memory_leak
     assert_no_memory_leak([], "#{<<-'begin;'}", "#{<<-'end;'}", rss: true, samples: 2..100)
       code = proc do

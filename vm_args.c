@@ -1235,6 +1235,10 @@ vm_caller_setup_fwd_args(const rb_execution_context_t *ec, rb_control_frame_t *r
 
     vm_adjust_stack_forwarding(ec, GET_CFP(), caller_argc, splat);
 
+    // The caller may have made the splatted array or hash just for its call, but `...` can be
+    // passed on again, so the callee must not change it.
+    caller_flag &= ~(VM_CALL_ARGS_SPLAT_MUT | VM_CALL_KW_SPLAT_MUT);
+
     *adjusted_ci = VM_CI_ON_STACK(
             site_mid,
             ((caller_flag & ~(VM_CALL_ARGS_SIMPLE | VM_CALL_FCALL | VM_CALL_SUPER | VM_CALL_TAILCALL)) |
