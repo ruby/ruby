@@ -505,6 +505,20 @@ module Spec
       ENV["PATH"] = "#{tmp("broken_path")}:#{ENV["PATH"]}"
     end
 
+    # Makes GitProxy see this version of git. It keeps the version, so the commands
+    # after this still run the real git.
+    def simulate_git_version(version)
+      fake_git = tmp("fake_git")
+      fake_git.mkpath
+      if Gem.win_platform?
+        fake_git.join("git.bat").write("@echo git version #{version}\n")
+      else
+        fake_git.join("git").write("#!/bin/sh\necho 'git version #{version}'\n")
+        fake_git.join("git").chmod(0o755)
+      end
+      with_path_added(fake_git) { Bundler::Source::Git::GitProxy.full_version }
+    end
+
     def with_fake_man
       FileUtils.mkdir_p(tmp("fake_man"))
       create_file(tmp("fake_man/man"), <<~SCRIPT)

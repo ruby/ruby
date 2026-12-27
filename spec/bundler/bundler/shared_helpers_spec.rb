@@ -231,6 +231,20 @@ RSpec.describe Bundler::SharedHelpers do
       end
     end
 
+    # RUBYOPT after a copy of Bundler in +lib_dir+ sets the bundle environment.
+    def rubyopt_set_from(lib_dir, rubyopt = nil, times: 1)
+      lib_dir.mkpath
+      FileUtils.cp_r([source_lib_dir.join("bundler.rb"), source_lib_dir.join("bundler")], lib_dir)
+      ruby <<~RUBY
+        $LOAD_PATH.unshift #{lib_dir.to_s.dump}
+        require "bundler"
+        ENV["RUBYOPT"] = #{rubyopt.inspect}
+        #{times}.times { Bundler::SharedHelpers.set_bundle_environment }
+        puts ENV["RUBYOPT"]
+      RUBY
+      out
+    end
+
     shared_examples_for "ENV['BUNDLER_SETUP'] gets set correctly" do
       it "ensures bundler/setup is set in ENV['BUNDLER_SETUP']" do
         subject.set_bundle_environment
@@ -371,52 +385,36 @@ RSpec.describe Bundler::SharedHelpers do
     end
 
     context "when bundler install path contains special characters" do
-      let(:install_path) { "/opt/ruby3.3.0-preview2/lib/ruby/3.3.0+0" }
-
-      before do
-        ENV["RUBYOPT"] = "-r#{install_path}/bundler/setup"
-        # Only fake the resolution of bundler/setup itself. A blanket stub
-        # breaks unrelated RubyGems path lookups triggered lazily inside the
-        # example, see #set_rubyopt.
-        allow(File).to receive(:expand_path).and_call_original
-        allow(File).to receive(:expand_path).with("setup", anything).and_return("#{install_path}/bundler/setup")
-        allow(Gem).to  receive(:bin_path).and_return("#{install_path}/bundler/setup")
-      end
+      let(:install_path) { tmp("ruby3.3.0-preview2/lib/ruby/3.3.0+0") }
 
       it "ensures -rbundler/setup is not duplicated" do
-        subject.set_bundle_environment
-        expect(ENV["RUBYOPT"].split(" ").grep(%r{-r.*/bundler/setup}).length).to eq(1)
+        rubyopt = rubyopt_set_from(install_path, "-r#{install_path}/bundler/setup")
+        expect(rubyopt.split(" ").grep(%r{-r.*/bundler/setup}).length).to eq(1)
       end
 
-      it_behaves_like "ENV['RUBYOPT'] gets set correctly"
+      it "ensures -rbundler/setup is at the beginning of ENV['RUBYOPT']" do
+        rubyopt = rubyopt_set_from(install_path, "-W0")
+        expect(rubyopt.split(" ")).to eq(["-r#{install_path}/bundler/setup", "-W0"])
+      end
     end
 
     context "when bundler install path contains whitespace" do
-      let(:install_path) { "/opt/ruby with space/lib" }
-
-      before do
-        allow(File).to receive(:expand_path).and_call_original
-        allow(File).to receive(:expand_path).with("setup", anything).and_return("#{install_path}/bundler/setup")
-        allow(Gem).to receive(:bin_path).and_return("#{install_path}/bundler/setup")
-      end
+      let(:install_path) { tmp("ruby with space/lib") }
 
       # RUBYOPT is split on whitespace with no quoting mechanism, so an
       # absolute -r path containing spaces would make every child ruby fail
       # to boot with "invalid switch in RUBYOPT".
       it "requires bundler/setup by feature name instead of absolute path" do
-        subject.set_bundle_environment
-        expect(ENV["RUBYOPT"].split(" ").first).to eq("-rbundler/setup")
+        expect(rubyopt_set_from(install_path).split(" ").first).to eq("-rbundler/setup")
       end
 
       it "does not inject the space-containing path into RUBYOPT" do
-        subject.set_bundle_environment
-        expect(ENV["RUBYOPT"]).not_to include(install_path)
+        expect(rubyopt_set_from(install_path)).not_to include(install_path.to_s)
       end
 
       it "is idempotent" do
-        subject.set_bundle_environment
-        subject.set_bundle_environment
-        expect(ENV["RUBYOPT"].split(" ").grep(%r{\A-r.*bundler/setup\z}).length).to eq(1)
+        rubyopt = rubyopt_set_from(install_path, times: 2)
+        expect(rubyopt.split(" ").grep(%r{\A-r.*bundler/setup\z}).length).to eq(1)
       end
     end
 

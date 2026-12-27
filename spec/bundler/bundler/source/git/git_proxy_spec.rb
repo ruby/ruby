@@ -35,20 +35,6 @@ RSpec.describe Bundler::Source::Git::GitProxy do
     end
   end
 
-  # Makes GitProxy see this version of git. It keeps the version, so the commands
-  # after this still run the real git.
-  def simulate_git_version(version)
-    fake_git = tmp("fake_git")
-    fake_git.mkpath
-    if Gem.win_platform?
-      fake_git.join("git.bat").write("@echo git version #{version}\n")
-    else
-      fake_git.join("git").write("#!/bin/sh\necho 'git version #{version}'\n")
-      fake_git.join("git").chmod(0o755)
-    end
-    with_path_added(fake_git) { described_class.full_version }
-  end
-
   # Serves +repository+ as static files, which git calls the dumb HTTP transport.
   def serve_dumb_http(repository)
     git "update-server-info", repository
