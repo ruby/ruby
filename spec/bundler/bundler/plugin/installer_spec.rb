@@ -4,43 +4,6 @@ RSpec.describe Bundler::Plugin::Installer do
   subject(:installer) { Bundler::Plugin::Installer.new }
 
   describe "cli install" do
-    it "uses Gem.sources when non of the source is provided" do
-      sources = Gem::SourceList.from(["https://gem.repo1"])
-      allow(Gem).to receive(:sources) { sources }
-
-      allow(installer).to receive(:install_rubygems).
-        with("new-plugin", [">= 0"], sources).once
-
-      installer.install("new-plugin", {})
-    end
-
-    describe "with mocked installers" do
-      let(:spec) { Gem::Specification.new("new-plugin", "1.0") }
-      it "returns the installed spec after installing git plugins" do
-        allow(installer).to receive(:install_git).
-          and_return("new-plugin" => spec)
-
-        expect(installer.install(["new-plugin"], git: "https://some.ran/dom")).
-          to eq("new-plugin" => spec)
-      end
-
-      it "returns the installed spec after installing local git plugins" do
-        allow(installer).to receive(:install_git).
-          and_return("new-plugin" => spec)
-
-        expect(installer.install(["new-plugin"], git: "/phony/path/repo")).
-          to eq("new-plugin" => spec)
-      end
-
-      it "returns the installed spec after installing rubygems plugins" do
-        allow(installer).to receive(:install_rubygems).
-          and_return("new-plugin" => spec)
-
-        expect(installer.install(["new-plugin"], source: "https://some.ran/dom")).
-          to eq("new-plugin" => spec)
-      end
-    end
-
     describe "with actual installers" do
       before do
         build_repo2 do
@@ -54,6 +17,14 @@ RSpec.describe Bundler::Plugin::Installer do
 
       after do
         Bundler.ui = @previous_ui
+      end
+
+      it "uses Gem.sources when non of the source is provided" do
+        Gem.sources = [file_uri_for(gem_repo2)]
+
+        expect(installer.install(["re-plugin"], {})["re-plugin"].full_name).to eq("re-plugin-1.0")
+      ensure
+        Gem.sources = nil
       end
 
       context "git plugins" do

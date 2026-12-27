@@ -28,11 +28,12 @@ RSpec.describe Bundler::Plugin::Index do
 
     it "is not registered when the index cannot be saved" do
       path = lib_path("unsaved-plugin")
-      allow(index).to receive(:save_index).and_raise(Bundler::PermissionError.new(index.index_file))
+      FileUtils.rm index.index_file
+      FileUtils.mkdir index.index_file
 
       expect do
         index.register_plugin("unsaved-plugin", path.to_s, [path.join("lib").to_s], ["unsaved"], ["unsaved"], ["after-bar"])
-      end.to raise_error(Bundler::PermissionError)
+      end.to raise_error(Bundler::BundlerError)
 
       expect(index.installed?("unsaved-plugin")).to be_nil
       expect(index.command_plugin("unsaved")).to be_nil
@@ -41,11 +42,9 @@ RSpec.describe Bundler::Plugin::Index do
     end
 
     it "keeps the index file when the new index cannot be dumped" do
-      allow(Bundler::SharedHelpers).to receive(:dump_yaml).and_raise(Encoding::CompatibilityError)
-
-      path = lib_path("unsaved-plugin")
+      path = lib_path("unsaved-plugin-\u00e9")
       expect do
-        index.register_plugin("unsaved-plugin", path.to_s, [path.join("lib").to_s], [], [], [])
+        index.register_plugin("unsaved-plugin", path.to_s, [path.join("lib").to_s], ["\xE9".b], [], [])
       end.to raise_error(Encoding::CompatibilityError)
       expect(index.index_file.read).to include(plugin_name)
     end
@@ -147,19 +146,16 @@ RSpec.describe Bundler::Plugin::Index do
     end
 
     context "that are not registered" do
-      let(:file) { double("index-file") }
-
       before do
         index.hook_plugins("not-there")
-        allow(File).to receive(:open).and_yield(file)
       end
 
       it "should not save it with next registered hook" do
-        expect(file).to receive(:puts) do |content|
-          expect(content).not_to include("not-there")
-        end
-
         index.register_plugin("aplugin", lib_path("aplugin").to_s, lib_path("aplugin").join("lib").to_s, [], [], [])
+
+        content = index.index_file.read
+        expect(content).to include("aplugin")
+        expect(content).not_to include("not-there")
       end
     end
   end

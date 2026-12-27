@@ -4,11 +4,13 @@ RSpec.describe Bundler::Plugin::API::Source do
   let(:uri) { "uri://to/test" }
   let(:type) { "spec_type" }
 
-  subject(:source) do
+  let(:source_class) do
     klass = Class.new
     klass.send :include, Bundler::Plugin::API::Source
-    klass.new("uri" => uri, "type" => type)
+    klass
   end
+
+  subject(:source) { source_class.new("uri" => uri, "type" => type) }
 
   describe "attributes" do
     it "allows access to uri" do
@@ -21,30 +23,30 @@ RSpec.describe Bundler::Plugin::API::Source do
   end
 
   context "post_install" do
-    let(:installer) { double(:installer) }
-
-    before do
-      allow(Bundler::Source::Path::Installer).to receive(:new) { installer }
-    end
-
     it "calls Path::Installer's post_install" do
-      expect(installer).to receive(:post_install).once
+      build_lib "foo", path: lib_path("foo") do |s|
+        s.executables = "foo"
+      end
 
-      source.post_install(Gem::Specification.new("foo", "1.0"))
+      spec = Bundler.load_gemspec_uncached(lib_path("foo/foo.gemspec"))
+      spec.full_gem_path = lib_path("foo").to_s
+
+      source.post_install(spec)
+
+      expect(system_gem_path("bin/foo")).to exist
     end
   end
 
   context "install_path" do
     let(:uri) { "uri://to/a/repository-name" }
     let(:hash) { Digest(:SHA1).hexdigest(uri) }
-    let(:install_path) { Pathname.new "/bundler/install/path" }
 
     before do
-      allow(Bundler).to receive(:install_path) { install_path }
+      ENV["BUNDLE_GEMFILE"] = bundled_app_gemfile.to_s
     end
 
     it "returns basename with uri_hash" do
-      expected = Pathname.new "#{install_path}/repository-name-#{hash[0..11]}"
+      expected = default_bundle_path("bundler/gems/repository-name-#{hash[0..11]}")
       expect(source.install_path).to eq(expected)
     end
   end
@@ -63,7 +65,7 @@ RSpec.describe Bundler::Plugin::API::Source do
 
     context "with additional options to lock" do
       before do
-        allow(source).to receive(:options_to_lock) { { "first" => "option" } }
+        source_class.define_method(:options_to_lock) { { "first" => "option" } }
       end
 
       it "includes them" do
