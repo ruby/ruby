@@ -822,6 +822,16 @@ class TestDir < Test::Unit::TestCase
     assert_include([filename, "\u00C2\u00AAa123".encode('ISO-8859-1')], matches.first, bug14456)
   end
 
+  def test_glob_invalid_byte_sequence_fd_leak
+    fds = "/proc/self/fd"
+    omit "#{fds} is not available" unless File.directory?(fds)
+    File.write(File.join(@root, "\xFF"), "")
+
+    count = Dir.children(fds).size
+    assert_raise(ArgumentError) { Dir.glob("[a-z]*", base: @root, sort: false) }
+    assert_operator(Dir.children(fds).size, :<=, count)
+  end
+
   def assert_entries(entries, children_only = false)
     entries.sort!
     expected = ("a".."z").to_a
