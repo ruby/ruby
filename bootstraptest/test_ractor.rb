@@ -2445,7 +2445,7 @@ assert_equal 'true', %q{
       return Ractor._require(feature) unless Ractor.main?
       super
     end
-    Object.prepend self
+    Ractor.prepend self
     set_temporary_name 'Ractor#require'
   end
 

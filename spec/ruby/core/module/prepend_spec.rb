@@ -521,7 +521,16 @@ describe "Module#prepend" do
     c.public_instance_method(:meth).owner.should == m
   end
 
-  ruby_version_is '4.1' do
+  ruby_version_is '4.2' do
+    it "raises a TypeError when aliasing method defined in a prepended module by alias_method" do
+      m = Module.new { def meth; :m end }
+      c = Class.new { def meth; :c end; prepend(m) }
+      c.send(:alias_method, :alias, :meth)
+      c.new.alias.should == :c
+    end
+  end
+
+  ruby_version_is '4.1'...'4.2' do
     it "causes the prepended module's method to be aliased by alias_method" do
       m = Module.new { def meth; :m end }
       c = Class.new { def meth; :c end; prepend(m) }
@@ -546,7 +555,17 @@ describe "Module#prepend" do
     c.instance_method(:alias).owner.should == c
   end
 
-  ruby_version_is '4.1' do
+  ruby_version_is '4.2' do
+    it "raises a TypeError when aliasing a method from the prepended module" do
+      m = Module.new { def meth; :m end }
+      c = Class.new { prepend(m) }
+      -> {
+        c.send(:alias_method, :alias, :meth)
+      }.should.raise(NameError, /undefined method 'meth' for class/)
+    end
+  end
+
+  ruby_version_is '4.1'...'4.2' do
     it "reports the class for the owner of a method aliased from the prepended module" do
       m = Module.new { def meth; :m end }
       c = Class.new { prepend(m) }

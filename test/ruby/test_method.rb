@@ -1539,18 +1539,13 @@ class TestMethod < Test::Unit::TestCase
       end
       prepend m
     end
-    assert_deprecated_warning(/aliasing .*#m1 defined in a prepended module .* is deprecated/) do
-      c1.class_eval { alias m2 m1 }
-    end
+    c1.class_eval { alias m2 m1 }
 
     o1 = c1.new
-    assert_equal([:P_m2, :P_m1, :C1_m1, :C0_m1], o1.m2)
+    assert_equal([:P_m2, :C1_m1, :C0_m1], o1.m2)
 
     m = o1.method(:m2)
-    assert_equal([:P_m2, :P_m1, :C1_m1, :C0_m1], m.call)
-
-    m = m.super_method
-    assert_equal([:P_m1, :C1_m1, :C0_m1], m.call)
+    assert_equal([:P_m2, :C1_m1, :C0_m1], m.call)
 
     m = m.super_method
     assert_equal([:C1_m1, :C0_m1], m.call)
