@@ -65,8 +65,6 @@ module URI
     end
 
     #
-    # == Description
-    #
     # Creates a new URI::FTP object from components, with syntax checking.
     #
     # The components accepted are +userinfo+, +host+, +port+, +path+, and
@@ -118,8 +116,6 @@ module URI
       return super(tmp)
     end
 
-    #
-    # == Description
     #
     # Creates a new URI::FTP object from generic URL components with no
     # syntax checking.
@@ -183,19 +179,19 @@ module URI
     protected :set_typecode
 
     #
-    # == Args
+    # Args:
     #
     # +v+::
     #    String
     #
-    # == Description
+    # Description:
     #
     # Public setter for the typecode +v+
     # (with validation).
     #
     # See also URI::FTP.check_typecode.
     #
-    # == Usage
+    # Usage:
     #
     #   require 'uri'
     #
