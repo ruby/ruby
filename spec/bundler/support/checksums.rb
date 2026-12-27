@@ -16,10 +16,18 @@ module Spec
         @checksums = @checksums.dup
       end
 
+      # `repo` is the directory of a gem repository, or an index in memory that
+      # Spec::Locking#lock_definition takes.
       def checksum(repo, name, version, platform = Gem::Platform::RUBY, folder = "gems")
         @bundler_registered = true if name == "bundler"
 
         name_tuple = Gem::NameTuple.new(name, version, platform)
+
+        if repo.is_a?(Bundler::Index)
+          digest = Locking.checksum_digest_for(repo, name_tuple.full_name)
+          return register(name_tuple, Bundler::Checksum.from_api(digest, "memory (via ChecksumsBuilder#checksum)"))
+        end
+
         gem_file = File.join(repo, folder, "#{name_tuple.full_name}.gem")
         File.open(gem_file, "rb") do |f|
           register(name_tuple, Bundler::Checksum.from_gem(f, "#{gem_file} (via ChecksumsBuilder#checksum)"))

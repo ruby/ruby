@@ -35,6 +35,7 @@ require_relative "support/filters"
 require_relative "support/helpers"
 require_relative "support/in_process"
 require_relative "support/indexes"
+require_relative "support/locking"
 require_relative "support/matchers"
 require_relative "support/permissions"
 require_relative "support/platforms"
@@ -84,6 +85,7 @@ RSpec.configure do |config|
   config.include Spec::Helpers
   config.include Spec::InProcess
   config.include Spec::Indexes
+  config.include Spec::Locking
   config.include Spec::Matchers
   config.include Spec::Path
   config.include Spec::Platforms

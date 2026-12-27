@@ -431,6 +431,10 @@ module Spec
         @spec.required_ruby_version = *reqs
       end
 
+      def required_rubygems_version=(*reqs)
+        @spec.required_rubygems_version = *reqs
+      end
+
       alias_method :dep, :runtime
     end
 
