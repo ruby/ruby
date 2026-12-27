@@ -52,6 +52,9 @@ module Bundler
 
       save_plugins specs.slice(*names)
     rescue PluginError
+      # A --path plugin is used in place, so there is no installed copy to remove.
+      raise if options[:path]
+
       specs_to_delete = specs.select {|k, _v| names.include?(k) && !index.commands.values.include?(k) }
       specs_to_delete.each_value do |spec|
         path = File.expand_path(spec.full_gem_path)
