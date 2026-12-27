@@ -34,7 +34,8 @@ typedef struct {
 
 #define rb_w32_reparse_buffer_size(n) \
     (sizeof(rb_w32_reparse_buffer_t) + \
-     sizeof(WCHAR)*((n)-MINIMUM_REPARSE_BUFFER_PATH_LEN))
+     ((n) > MINIMUM_REPARSE_BUFFER_PATH_LEN ? \
+      sizeof(WCHAR)*((n)-MINIMUM_REPARSE_BUFFER_PATH_LEN) : 0))
 
 int rb_w32_read_reparse_point(const WCHAR *path, rb_w32_reparse_buffer_t *rp,
                               size_t bufsize, WCHAR **result, DWORD *len);

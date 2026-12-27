@@ -5512,7 +5512,8 @@ rb_w32_read_reparse_point(const WCHAR *path, rb_w32_reparse_buffer_t *rp,
             name = ((char *)rp->SymbolicLinkReparseBuffer.PathBuffer +
                     rp->SymbolicLinkReparseBuffer.PrintNameOffset);
             ret = rp->SymbolicLinkReparseBuffer.PrintNameLength;
-            *len = ret / sizeof(WCHAR);
+            *len = (DWORD)((rp->SymbolicLinkReparseBuffer.PrintNameOffset + ret +
+                            sizeof(WCHAR) - 1) / sizeof(WCHAR));
         }
         else if (rp->ReparseTag == IO_REPARSE_TAG_MOUNT_POINT) {
             static const WCHAR prefix[] = L"\\??\\";
@@ -5521,7 +5522,8 @@ rb_w32_read_reparse_point(const WCHAR *path, rb_w32_reparse_buffer_t *rp,
             name = ((char *)rp->MountPointReparseBuffer.PathBuffer +
                     rp->MountPointReparseBuffer.SubstituteNameOffset);
             ret = rp->MountPointReparseBuffer.SubstituteNameLength;
-            *len = ret / sizeof(WCHAR);
+            *len = (DWORD)((rp->MountPointReparseBuffer.SubstituteNameOffset + ret +
+                            sizeof(WCHAR) - 1) / sizeof(WCHAR));
             if (ret < volume_prefix_len * sizeof(WCHAR) ||
                 memcmp(name, prefix, volume_prefix_len * sizeof(WCHAR)) != 0)
                 return -1;
