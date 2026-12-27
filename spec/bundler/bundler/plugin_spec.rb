@@ -3,14 +3,7 @@
 RSpec.describe Bundler::Plugin do
   Plugin = Bundler::Plugin
 
-  let(:installer) { double(:installer) }
-  let(:index) { double(:index) }
-  let(:spec) { plugin_spec("new-plugin") }
-  let(:spec2) { plugin_spec("another-plugin") }
-
-  def plugin_spec(name)
-    Gem::Specification.new(name, "1.0") {|s| s.full_gem_path = lib_path(name).to_s }
-  end
+  let(:index) { Plugin.index }
 
   before do
     build_lib "new-plugin", path: lib_path("new-plugin") do |s|
@@ -20,15 +13,14 @@ RSpec.describe Bundler::Plugin do
     build_lib "another-plugin", path: lib_path("another-plugin") do |s|
       s.write "plugins.rb"
     end
+  end
 
-    allow(Plugin::Installer).to receive(:new) { installer }
-    allow(Plugin).to receive(:index) { index }
-    allow(index).to receive(:register_plugin)
+  def register(name, load_paths: [], commands: [], sources: [], hooks: [])
+    index.register_plugin(name, lib_path(name).to_s, load_paths, commands, sources, hooks)
   end
 
   describe "list command" do
     context "when no plugins are installed" do
-      before { allow(index).to receive(:installed_plugins) { [] } }
       it "outputs no plugins installed" do
         ui = record_ui { subject.list }
         expect(ui.calls(:info)).to eq([["No plugins installed"]])
@@ -37,9 +29,8 @@ RSpec.describe Bundler::Plugin do
 
     context "with installed plugins" do
       before do
-        allow(index).to receive(:installed_plugins) { %w[plug1 plug2] }
-        allow(index).to receive(:plugin_commands).with("plug1") { %w[c11 c12] }
-        allow(index).to receive(:plugin_commands).with("plug2") { %w[c21 c22] }
+        register "plug1", commands: %w[c11 c12]
+        register "plug2", commands: %w[c21 c22]
       end
       it "list plugins followed by commands" do
         expected_output = "plug1\n-----\n  c11\n  c12\n\nplug2\n-----\n  c21\n  c22\n\n"
@@ -50,125 +41,131 @@ RSpec.describe Bundler::Plugin do
   end
 
   describe "install command" do
-    let(:opts) { { "version" => "~> 1.0", "source" => "foo" } }
-
-    before do
-      allow(installer).to receive(:install).with(["new-plugin"], opts) do
-        { "new-plugin" => spec }
-      end
-    end
-
     it "passes the name and options to installer" do
-      allow(index).to receive(:up_to_date?).
-        with(spec)
-      allow(installer).to receive(:install).with(["new-plugin"], opts) do
-        { "new-plugin" => spec }
-      end.once
+      build_repo2 do
+        build_plugin "new-plugin", %w[1.0 1.1 2.0]
+        build_plugin "another-plugin"
+      end
 
-      subject.install ["new-plugin"], opts
+      subject.install ["new-plugin"], version: "~> 1.0", source: file_uri_for(gem_repo2)
+
+      expect(index.installed_plugins).to eq(["new-plugin"])
+      expect(index.plugin_path("new-plugin")).to eq(global_plugin_gem("new-plugin-1.1"))
     end
 
     it "validates the installed plugin" do
-      allow(index).to receive(:up_to_date?).
-        with(spec)
-      allow(subject).
-        to receive(:validate_plugin!).with(lib_path("new-plugin")).once
+      FileUtils.rm lib_path("new-plugin/plugins.rb")
 
-      subject.install ["new-plugin"], opts
+      expect { subject.install ["new-plugin"], path: lib_path("new-plugin").to_s }.
+        to raise_error(Plugin::PluginInstallError, /plugins\.rb was not found in the plugin/)
+      expect(index.installed_plugins).to be_empty
     end
 
     it "registers the plugin with index" do
-      allow(index).to receive(:up_to_date?).
-        with(spec)
-      allow(index).to receive(:register_plugin).
-        with("new-plugin", lib_path("new-plugin").to_s, [lib_path("new-plugin").join("lib").to_s], []).once
-      subject.install ["new-plugin"], opts
+      subject.install ["new-plugin"], path: lib_path("new-plugin").to_s
+
+      expect(index.plugin_path("new-plugin")).to eq(lib_path("new-plugin"))
+      expect(index.load_paths("new-plugin")).to eq([lib_path("new-plugin").join("lib").to_s])
+      expect(index.plugin_commands("new-plugin")).to be_empty
     end
 
     context "multiple plugins" do
-      it do
-        allow(installer).to receive(:install).
-          with(["new-plugin", "another-plugin"], opts) do
-          {
-            "new-plugin" => spec,
-            "another-plugin" => spec2,
-          }
-        end.once
+      it "registers each of them" do
+        subject.install ["new-plugin", "another-plugin"], path: lib_path.to_s
 
-        allow(subject).to receive(:validate_plugin!).twice
-        allow(index).to receive(:up_to_date?).twice
-        allow(index).to receive(:register_plugin).twice
-        subject.install ["new-plugin", "another-plugin"], opts
+        expect(index.plugin_path("new-plugin")).to eq(lib_path("new-plugin"))
+        expect(index.plugin_path("another-plugin")).to eq(lib_path("another-plugin"))
       end
     end
   end
 
   describe "evaluate gemfile for plugins" do
-    let(:definition) { Bundler::Definition.new(nil, [], Bundler::SourceList.new, {}) }
-    let(:builder) { double("builder") }
-    let(:gemfile) { bundled_app_gemfile }
-
     before do
-      allow(Bundler).to receive(:configure)
-      allow(Plugin::DSL).to receive(:new) { builder }
-      allow(builder).to receive(:eval_gemfile).with(gemfile)
-      allow(builder).to receive(:check_primary_source_safety)
-      allow(builder).to receive(:to_definition) { definition }
-      allow(builder).to receive(:inferred_plugins) { [] }
+      ENV["BUNDLE_GEMFILE"] = bundled_app_gemfile.to_s
     end
 
     it "doesn't calls installer without any plugins" do
-      allow(builder).to receive(:dependencies) { [] }
-      allow(installer).to receive(:install_definition).never
+      gemfile <<-G
+        source "#{file_uri_for(gem_repo1)}"
+        gem "myrack"
+      G
+      # The installer needs a definition, which cannot be built from this lockfile.
+      lockfile "<<<<<<< HEAD"
 
-      subject.gemfile_install(gemfile)
+      subject.gemfile_install(bundled_app_gemfile, bundled_app_lock)
+
+      expect(index.installed_plugins).to be_empty
     end
 
     context "with dependencies" do
-      let(:plugin_specs) do
-        {
-          "new-plugin" => spec,
-          "another-plugin" => spec2,
-        }
-      end
-
       before do
-        allow(index).to receive(:up_to_date?) { nil }
-        allow(builder).to receive(:dependencies) { [Bundler::Dependency.new("new-plugin", ">=0", "plugin" => true), Bundler::Dependency.new("another-plugin", ">=0", "plugin" => true)] }
-        allow(installer).to receive(:install_definition) { plugin_specs }
+        gemfile <<-G
+          source "#{file_uri_for(gem_repo1)}"
+          plugin "new-plugin", path: "#{lib_path("new-plugin")}"
+          plugin "another-plugin", path: "#{lib_path("another-plugin")}"
+        G
       end
 
-      it "should validate and register the plugins" do
-        expect(subject).to receive(:validate_plugin!).twice
-        expect(subject).to receive(:register_plugin).twice
+      it "should validate the plugins" do
+        FileUtils.rm lib_path("another-plugin/plugins.rb")
 
-        subject.gemfile_install(gemfile)
+        expect { subject.gemfile_install(bundled_app_gemfile) }.
+          to raise_error(Plugin::PluginInstallError, /`another-plugin`.*plugins\.rb was not found in the plugin/)
       end
 
-      it "should pass the optional plugins to #register_plugin" do
-        allow(builder).to receive(:inferred_plugins) { ["another-plugin"] }
+      it "should register the plugins" do
+        subject.gemfile_install(bundled_app_gemfile)
 
-        expect(subject).to receive(:register_plugin).
-          with("new-plugin", spec, false).once
+        expect(index.plugin_path("new-plugin")).to eq(lib_path("new-plugin"))
+        expect(index.plugin_path("another-plugin")).to eq(lib_path("another-plugin"))
+      end
+    end
 
-        expect(subject).to receive(:register_plugin).
-          with("another-plugin", spec2, true).once
+    context "with a plugin that handles a source of another one" do
+      before do
+        build_repo2 do
+          build_plugin "bundler-source-news" do |s|
+            s.write "plugins.rb", 'Class.new(Bundler::Plugin::API) { source "news" }'
+          end
+        end
 
-        subject.gemfile_install(gemfile)
+        register "new-plugin", sources: ["news"]
+      end
+
+      it "skips and removes the plugin when it is inferred from a source" do
+        gemfile <<-G
+          source "#{file_uri_for(gem_repo2)}"
+          source("https://example.com", type: "news") {}
+        G
+
+        subject.gemfile_install(bundled_app_gemfile)
+
+        expect(index.installed_plugins).to eq(["new-plugin"])
+        expect(default_bundle_path("gems", "bundler-source-news-1.0")).not_to exist
+      end
+
+      it "fails when the plugin is declared explicitly" do
+        gemfile <<-G
+          source "#{file_uri_for(gem_repo2)}"
+          plugin "bundler-source-news"
+          source("https://example.com", type: "news") {}
+        G
+
+        expect { subject.gemfile_install(bundled_app_gemfile) }.
+          to raise_error(Plugin::PluginInstallError, /SourceConflict/)
+        expect(index.installed_plugins).to eq(["new-plugin"])
       end
     end
   end
 
   describe "#command?" do
     it "returns true value for commands in index" do
-      allow(index).
-        to receive(:command_plugin).with("newcommand") { "my-plugin" }
+      register "my-plugin", commands: ["newcommand"]
       result = subject.command? "newcommand"
       expect(result).to be_truthy
     end
 
     it "returns false value for commands not in index" do
-      allow(index).to receive(:command_plugin).with("newcommand") { nil }
       result = subject.command? "newcommand"
       expect(result).to be_falsy
     end
@@ -176,7 +173,6 @@ RSpec.describe Bundler::Plugin do
 
   describe "#exec_command" do
     it "raises UndefinedCommandError when command is not found" do
-      allow(index).to receive(:command_plugin).with("newcommand") { nil }
       expect { subject.exec_command("newcommand", []) }.
         to raise_error(Plugin::UndefinedCommandError)
     end
@@ -184,57 +180,53 @@ RSpec.describe Bundler::Plugin do
 
   describe "#source_plugin" do
     it "returns the plugin for sources in index" do
-      allow(index).
-        to receive(:source_plugin).with("foo-source") { "my-plugin" }
+      register "my-plugin", sources: ["foo-source"]
       expect(subject.source_plugin("foo-source")).to eq "my-plugin"
     end
 
     it "returns nil value for source not in index" do
-      allow(index).to receive(:source_plugin).with("foo-source") { nil }
       expect(subject.source_plugin("foo-source")).to be_nil
     end
   end
 
   describe "#source" do
     it "raises UnknownSourceError when source is not found" do
-      allow(index).to receive(:source_plugin).with("bar") { nil }
       expect { subject.source("bar") }.
         to raise_error(Plugin::UnknownSourceError)
     end
 
     it "loads the plugin, if not loaded" do
-      allow(index).to receive(:source_plugin).with("foo-bar") { "plugin_name" }
+      lib_path("new-plugin/plugins.rb").write('Class.new(Bundler::Plugin::API) { source "foo-bar" }')
+      register "new-plugin", sources: ["foo-bar"]
 
-      expect(subject).to receive(:load_plugin).with("plugin_name")
-      subject.source("foo-bar")
+      expect(subject.source("foo-bar").superclass).to eq(Bundler::Plugin::API)
+      expect(subject.loaded?("new-plugin")).to be(true)
     end
 
     it "returns the class registered with #add_source" do
-      allow(index).to receive(:source_plugin).with("foo") { "plugin_name" }
-      stub_const "NewClass", Class.new
+      register "plugin_name", sources: ["foo"]
+      new_class = Class.new
 
-      subject.add_source("foo", NewClass)
-      expect(subject.source("foo")).to be(NewClass)
+      subject.add_source("foo", new_class)
+      expect(subject.source("foo")).to be(new_class)
     end
   end
 
   describe "#from_lock" do
     it "returns instance of registered class initialized with locked opts" do
       opts = { "type" => "l_source", "remote" => "xyz", "other" => "random" }
-      allow(index).to receive(:source_plugin).with("l_source") { "plugin_name" }
+      register "plugin_name", sources: ["l_source"]
 
-      stub_const "SClass", Class.new
-      s_instance = Object.new
-      subject.add_source("l_source", SClass)
+      source_class = Struct.new(:opts)
+      subject.add_source("l_source", source_class)
 
-      expect(SClass).to receive(:new).
-        with(hash_including("type" => "l_source", "uri" => "xyz", "other" => "random")) { s_instance }
-      expect(subject.from_lock(opts)).to be(s_instance)
+      source = subject.from_lock(opts)
+      expect(source).to be_a(source_class)
+      expect(source.opts).to include("type" => "l_source", "uri" => "xyz", "other" => "random")
     end
 
     it "returns an UnloadedSource when the plugin handling the source is not installed" do
       opts = { "type" => "missing_source", "remote" => "https://example.com/private" }
-      allow(index).to receive(:source_plugin).with("missing_source") { nil }
 
       source = subject.from_lock(opts)
       expect(source).to be_a(Plugin::UnloadedSource)
@@ -272,8 +264,7 @@ RSpec.describe Bundler::Plugin do
 
   describe "#hook" do
     before do
-      path = lib_path("foo-plugin")
-      build_lib "foo-plugin", path: path do |s|
+      build_lib "foo-plugin", path: lib_path("foo-plugin") do |s|
         s.write "plugins.rb", code
       end
 
@@ -282,12 +273,7 @@ RSpec.describe Bundler::Plugin do
       Bundler::Plugin::Events.send(:define, :EVENT1, "event-1")
       Bundler::Plugin::Events.send(:define, :EVENT2, "event-2")
 
-      allow(index).to receive(:hook_plugins).with(Bundler::Plugin::Events::EVENT1).
-        and_return(["foo-plugin", "", nil])
-      allow(index).to receive(:hook_plugins).with(Bundler::Plugin::Events::EVENT2).
-        and_return(["foo-plugin"])
-      allow(index).to receive(:plugin_path).with("foo-plugin").and_return(path)
-      allow(index).to receive(:load_paths).with("foo-plugin").and_return([])
+      register "foo-plugin", hooks: [Bundler::Plugin::Events::EVENT1, Bundler::Plugin::Events::EVENT2]
     end
 
     after do
@@ -308,6 +294,16 @@ RSpec.describe Bundler::Plugin do
     end
 
     it "executes the hook" do
+      expect do
+        Plugin.hook(Bundler::Plugin::Events::EVENT1)
+      end.to output("hook for event 1\n").to_stdout
+    end
+
+    it "ignores blank plugin names in the index" do
+      index.index_file.write(index.index_file.read.sub("event-1:\n", "event-1:\n    - \"\"\n    -\n"))
+      Bundler::Plugin.reset!
+      expect(Plugin.index.hook_plugins(Bundler::Plugin::Events::EVENT1)).to eq(["", nil, "foo-plugin"])
+
       expect do
         Plugin.hook(Bundler::Plugin::Events::EVENT1)
       end.to output("hook for event 1\n").to_stdout
@@ -342,8 +338,7 @@ RSpec.describe Bundler::Plugin do
 
     context "the plugin load_path is invalid" do
       before do
-        allow(index).to receive(:load_paths).with("foo-plugin").
-          and_return(["invalid-file-name1", "invalid-file-name2"])
+        register "foo-plugin", load_paths: ["invalid-file-name1", "invalid-file-name2"]
       end
 
       it "outputs a useful warning" do
