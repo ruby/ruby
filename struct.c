@@ -1498,7 +1498,7 @@ struct_entry(VALUE s, rb_len_t n)
  *    values_at(*indexes) -> array
  *    values_at(range) -> array
  *
- *  Returns an array of values from 1self1.
+ *  Returns an array of values from `self`.
  *
  *  With integer arguments `integers` given,
  *  returns an array containing the value `self[n]` for each integer `n` in `indexes`:
