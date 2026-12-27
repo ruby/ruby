@@ -795,6 +795,31 @@ class TestAllocation < Test::Unit::TestCase
       RUBY
     end
 
+    def test_argument_forwarding_to_collecting_parameters
+      check_allocations(<<~RUBY)
+        def self.splat(*a#{block}); end
+        def self.keyword_splat(**kw#{block}); end
+        def self.optional(a = nil#{block}); end
+        def self.forward_splat(...); splat(...) end
+        def self.forward_keyword_splat(...); keyword_splat(...) end
+        def self.forward_optional(...); optional(...) end
+
+        check_allocations(1, 0, "forward_splat(*array1#{block})")
+        check_allocations(1, 0, "forward_splat(1, *empty_array#{block})")
+        check_allocations(0, 1, "forward_keyword_splat(**hash1#{block})")
+        check_allocations(0, 1, "forward_keyword_splat(a: 2#{block})")
+        check_allocations(0, 1, "forward_optional(**hash1#{block})")
+
+        # The array or hash allocated by the caller stays in the frame of the
+        # forwarding method, which can forward it again, so the callee copies it
+        check_allocations(2, 0, "forward_splat(*array1, 1#{block})")
+        check_allocations(2, 0, "forward_splat(*array1, *empty_array#{block})")
+        check_allocations(0, 2, "forward_keyword_splat(**hash1, **empty_hash#{block})")
+        check_allocations(0, 2, "forward_keyword_splat(**empty_hash, a: 2#{block})")
+        check_allocations(0, 2, "forward_optional(**hash1, **empty_hash#{block})")
+      RUBY
+    end
+
     def test_ruby2_keywords
       check_allocations(<<~RUBY)
         def self.r2k(*a#{block}); end
@@ -967,6 +992,7 @@ class TestAllocation < Test::Unit::TestCase
     # Generic argument forwarding not supported in proc definitions
     undef_method :test_argument_forwarding
     undef_method :test_nested_argument_forwarding
+    undef_method :test_argument_forwarding_to_collecting_parameters
 
     # Proc anonymous arguments cannot be used directly
     undef_method :test_nested_anonymous_splat_and_anonymous_keyword_splat_parameters
