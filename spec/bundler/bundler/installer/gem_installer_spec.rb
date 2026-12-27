@@ -3,10 +3,12 @@
 require "bundler/installer/gem_installer"
 
 RSpec.describe Bundler::GemInstaller do
-  let(:definition) { instance_double("Definition", locked_gems: nil) }
-  let(:installer) { instance_double("Installer", definition: definition) }
+  let(:definition) { Bundler::Definition.new(nil, [], Bundler::SourceList.new, {}) }
+  let(:installer) { Bundler::Installer.new(bundled_app, definition) }
   let(:spec_source) { instance_double("SpecSource") }
-  let(:spec) { instance_double("Specification", name: "dummy", version: "0.0.1", loaded_from: "dummy", source: spec_source) }
+  let(:spec) do
+    Gem::Specification.new("dummy", "0.0.1") {|s| s.source = spec_source }
+  end
   let(:base_options) { { force: false, local: false, previous_spec: nil } }
 
   subject { described_class.new(spec, installer) }

@@ -1,11 +1,6 @@
 # frozen_string_literal: true
 
 RSpec.describe Bundler::Dsl do
-  before do
-    @rubygems = double("rubygems")
-    allow(Bundler::Source::Rubygems).to receive(:new) { @rubygems }
-  end
-
   describe "#git_source" do
     it "registers custom hosts" do
       subject.git_source(:example) {|repo_name| "git@git.example.com:#{repo_name}.git" }
@@ -353,8 +348,6 @@ RSpec.describe Bundler::Dsl do
   describe "#with_source" do
     context "if there was a rubygem source already defined" do
       it "restores it after it's done" do
-        other_source = double("other-source")
-        allow(Bundler::Source::Rubygems).to receive(:new).and_return(other_source)
         ENV["BUNDLE_GEMFILE"] = bundled_app_gemfile.to_s
 
         subject.source("https://other-source.org") do
@@ -362,17 +355,12 @@ RSpec.describe Bundler::Dsl do
           subject.gem("foo")
         end
 
-        expect(subject.dependencies.last.source).to eq(other_source)
+        expect(subject.dependencies.last.source.remotes).to eq([Gem::URI("https://other-source.org/")])
       end
     end
   end
 
   describe "#source with cooldown" do
-    before do
-      allow(@rubygems).to receive(:add_remote)
-      allow(@rubygems).to receive(:remote_cooldowns).and_return({})
-    end
-
     it "accepts a non-negative integer" do
       expect do
         subject.source("https://rubygems.org", cooldown: 7)

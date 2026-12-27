@@ -129,12 +129,7 @@ RSpec.describe Bundler::SpecSet do
     let(:lazy_spec) do
       lazy = Bundler::LazySpecification.new("needs_old_ruby", Gem::Version.new("1.0"), Gem::Platform::RUBY)
       lazy.required_ruby_version = Gem::Requirement.new("< #{Gem.ruby_version}")
-      source = double("source")
-      source_specs = double("source_specs")
-      allow(source).to receive(:specs).and_return(source_specs)
-      allow(source_specs).to receive(:search).
-        with(["needs_old_ruby", Gem::Version.new("1.0")]).and_return([platform_variant])
-      lazy.source = source
+      lazy.source = Struct.new(:specs).new(Bundler::Index.build {|i| i << platform_variant })
       lazy
     end
 
@@ -156,8 +151,7 @@ RSpec.describe Bundler::SpecSet do
       second_variant = build_spec("needs_old_ruby", "1.0", second_platform).first.tap do |s|
         s.required_ruby_version = Gem::Requirement.new("< #{Gem.ruby_version}")
       end
-      allow(lazy_spec.source.specs).to receive(:search).
-        with(["needs_old_ruby", Gem::Version.new("1.0")]).and_return([platform_variant, second_variant])
+      lazy_spec.source.specs << second_variant
 
       set = described_class.new([lazy_spec])
       expect(set.send(:complete_platform, platform)).to be(true)

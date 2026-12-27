@@ -5,8 +5,12 @@ RSpec.describe Bundler::Plugin do
 
   let(:installer) { double(:installer) }
   let(:index) { double(:index) }
-  let(:spec) { double(:spec) }
-  let(:spec2) { double(:spec2) }
+  let(:spec) { plugin_spec("new-plugin") }
+  let(:spec2) { plugin_spec("another-plugin") }
+
+  def plugin_spec(name)
+    Gem::Specification.new(name, "1.0") {|s| s.full_gem_path = lib_path(name).to_s }
+  end
 
   before do
     build_lib "new-plugin", path: lib_path("new-plugin") do |s|
@@ -16,16 +20,6 @@ RSpec.describe Bundler::Plugin do
     build_lib "another-plugin", path: lib_path("another-plugin") do |s|
       s.write "plugins.rb"
     end
-
-    allow(spec).to receive(:full_gem_path).
-      and_return(lib_path("new-plugin").to_s)
-    allow(spec).to receive(:load_paths).
-      and_return([lib_path("new-plugin").join("lib").to_s])
-
-    allow(spec2).to receive(:full_gem_path).
-      and_return(lib_path("another-plugin").to_s)
-    allow(spec2).to receive(:load_paths).
-      and_return([lib_path("another-plugin").join("lib").to_s])
 
     allow(Plugin::Installer).to receive(:new) { installer }
     allow(Plugin).to receive(:index) { index }
@@ -110,7 +104,7 @@ RSpec.describe Bundler::Plugin do
   end
 
   describe "evaluate gemfile for plugins" do
-    let(:definition) { double("definition") }
+    let(:definition) { Bundler::Definition.new(nil, [], Bundler::SourceList.new, {}) }
     let(:builder) { double("builder") }
     let(:gemfile) { bundled_app_gemfile }
 
@@ -230,7 +224,7 @@ RSpec.describe Bundler::Plugin do
       allow(index).to receive(:source_plugin).with("l_source") { "plugin_name" }
 
       stub_const "SClass", Class.new
-      s_instance = double(:s_instance)
+      s_instance = Object.new
       subject.add_source("l_source", SClass)
 
       expect(SClass).to receive(:new).

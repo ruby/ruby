@@ -6,7 +6,7 @@ require "bundler/cli/exec"
 RSpec.describe Bundler::CLI::Exec do
   subject(:command) { described_class.new(options, ["script"]) }
 
-  let(:options) { double("options", keep_file_descriptors?: false) }
+  let(:options) { Struct.new(:keep_file_descriptors?).new(false) }
 
   before do
     allow(Bundler.current_ruby).to receive(:jruby?).and_return(false)

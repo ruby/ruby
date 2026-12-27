@@ -353,6 +353,8 @@ RSpec.describe Bundler::Definition do
     let(:sources) { Bundler::SourceList.new }
     subject { Bundler::Definition.new(nil, [], sources, []) }
 
+    let(:scoped_source) { Struct.new(:to_s, :dependency_api_available?) }
+
     before do
       allow(sources).to receive(:non_global_rubygems_sources).and_return(non_global_rubygems_sources)
     end
@@ -360,8 +362,8 @@ RSpec.describe Bundler::Definition do
     context "when all the scoped sources implement a dependency API" do
       let(:non_global_rubygems_sources) do
         [
-          double("non-global-source-0", "dependency_api_available?":true, to_s:"a"),
-          double("non-global-source-1", "dependency_api_available?":true, to_s:"b"),
+          scoped_source.new("a", true),
+          scoped_source.new("b", true),
         ]
       end
 
@@ -375,9 +377,9 @@ RSpec.describe Bundler::Definition do
     context "when some scoped sources do not implement a dependency API" do
       let(:non_global_rubygems_sources) do
         [
-          double("non-global-source-0", "dependency_api_available?":true, to_s:"a"),
-          double("non-global-source-1", "dependency_api_available?":false, to_s:"b"),
-          double("non-global-source-2", "dependency_api_available?":false, to_s:"c"),
+          scoped_source.new("a", true),
+          scoped_source.new("b", false),
+          scoped_source.new("c", false),
         ]
       end
 

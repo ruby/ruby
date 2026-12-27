@@ -287,8 +287,8 @@ RSpec.describe Bundler::ParallelInstaller do
     it "falls back to a generic header when no Gemfile can be located" do
       parallel_installer = Bundler::ParallelInstaller.new(nil, [], 1, false, false)
 
-      spec = double("spec", name: "mygem", version: Gem::Version.new("1.0"))
-      spec_set = double("spec_set", what_required: [spec])
+      spec = Gem::Specification.new("mygem", "1.0")
+      spec_set = Bundler::SpecSet.new([spec])
       parallel_installer.instance_variable_set(:@spec_set, spec_set)
 
       tree = parallel_installer.send(:require_tree_for_spec, spec)

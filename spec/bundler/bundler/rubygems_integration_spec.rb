@@ -5,8 +5,9 @@ RSpec.describe Bundler::RubygemsIntegration do
     let(:bundled) { Gem::Specification.new("in-bundle", "2.0") }
     let(:default_spec) { Gem::Specification.new("not-in-bundle", "1.0") }
     let(:bundled_default_spec) { Gem::Specification.new("in-bundle", "1.0") }
-    let(:bundled_stub) { double("stub", name: "in-bundle", to_spec: bundled_default_spec) }
-    let(:default_stub) { double("stub", name: "not-in-bundle", to_spec: default_spec) }
+    let(:stub) { Struct.new(:name, :to_spec) }
+    let(:bundled_stub) { stub.new("in-bundle", bundled_default_spec) }
+    let(:default_stub) { stub.new("not-in-bundle", default_spec) }
 
     before do
       allow(Bundler.rubygems).to receive(:default_stubs).and_return([bundled_stub, default_stub])

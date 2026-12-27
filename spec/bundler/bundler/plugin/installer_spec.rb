@@ -5,7 +5,7 @@ RSpec.describe Bundler::Plugin::Installer do
 
   describe "cli install" do
     it "uses Gem.sources when non of the source is provided" do
-      sources = double(:sources)
+      sources = Gem::SourceList.from(["https://gem.repo1"])
       allow(Gem).to receive(:sources) { sources }
 
       allow(installer).to receive(:install_rubygems).
@@ -15,7 +15,7 @@ RSpec.describe Bundler::Plugin::Installer do
     end
 
     describe "with mocked installers" do
-      let(:spec) { double(:spec) }
+      let(:spec) { Gem::Specification.new("new-plugin", "1.0") }
       it "returns the installed spec after installing git plugins" do
         allow(installer).to receive(:install_git).
           and_return("new-plugin" => spec)
