@@ -759,6 +759,27 @@ rb_reg_trailing_comment_start(const UChar *ptr, rb_len_t len, rb_encoding *enc, 
             if (class_depth) class_start = 0;
         }
         else if (c == '\\') {
+            if (!class_depth && p < end) {
+                const char *q = p;
+                int nc = NEXT(q);
+                if ((nc == 'k' || nc == 'g') && q < end) {
+                    int delim = NEXT(q);
+                    if (delim == '<' || delim == '\'') {
+                        int close = (delim == '<') ? '>' : '\'';
+                        while (q < end) {
+                            const char *prev = q;
+                            int gn = NEXT(q);
+                            if (gn == ')') {
+                                q = prev;
+                                break;
+                            }
+                            if (gn == close) break;
+                        }
+                        p = q;
+                        continue;
+                    }
+                }
+            }
             while (p < end) {
                 c = NEXT(p);
                 if (c == 'c' ||
@@ -825,6 +846,28 @@ rb_reg_trailing_comment_start(const UChar *ptr, rb_len_t len, rb_encoding *enc, 
                 else if (c == '\'') {
                     while (q < end && NEXT(q) != '\'');
                     p = q;
+                }
+                else if (c == '(' && q < end) {
+                    const char *r = q;
+                    int delim = NEXT(r);
+                    if (delim == '<' || delim == '\'') {
+                        int close = (delim == '<') ? '>' : '\'';
+                        while (r < end) {
+                            const char *prev = r;
+                            int gn = NEXT(r);
+                            if (gn == ')') {
+                                r = prev;
+                                break;
+                            }
+                            if (gn == close) break;
+                        }
+                        if (r < end) {
+                            const char *s = r;
+                            if (NEXT(s) == ')') r = s;
+                        }
+                        p = r;
+                        option_allowed = false;
+                    }
                 }
                 if (option_allowed) {
                     do {
@@ -4055,6 +4098,7 @@ unescape_nonascii0(const char **pp, const char *end, rb_encoding *enc,
     unsigned char c;
     char smallbuf[2];
     int in_char_class = 0;
+    unsigned char group_name_end = 0;
     int parens = 1; /* ignored unless recurse is true */
     int extended_mode = options & ONIG_OPTION_EXTEND;
 
@@ -4080,7 +4124,22 @@ begin_scan:
             continue;
         }
 
-        switch (c = *p++) {
+        c = *p++;
+        if (group_name_end && c != '\\') {
+            if (c == group_name_end) {
+                group_name_end = 0;
+                rb_str_buf_cat(buf, (char *)&c, 1);
+                continue;
+            }
+            if (c != ')') {
+                rb_str_buf_cat(buf, (char *)&c, 1);
+                continue;
+            }
+            /* Onigmo terminates a group name at ')' as well. */
+            group_name_end = 0;
+        }
+
+        switch (c) {
           case '\\':
             if (p == end) {
                 errcpy(err, "too short escape sequence");
@@ -4095,6 +4154,10 @@ begin_scan:
                 --p;
                 ++chlen;
                 goto multibyte;
+            }
+            if (group_name_end && (*p == group_name_end || *p == ')')) {
+                rb_str_buf_cat(buf, "\\", 1);
+                break;
             }
             switch (c = *p++) {
               case '1': case '2': case '3':
@@ -4157,6 +4220,18 @@ begin_scan:
               case 'P':
                 if (!*encp) {
                     *has_property = 1;
+                }
+                goto escape_asis;
+
+              case 'k':
+              case 'g':
+                if (!in_char_class && !group_name_end &&
+                    p < end && (*p == '<' || *p == '\'')) {
+                    char tmp[3] = {'\\', (char)c, *p};
+                    group_name_end = (*p == '<') ? '>' : '\'';
+                    p++;
+                    rb_str_buf_cat(buf, tmp, 3);
+                    break;
                 }
                 goto escape_asis;
 
@@ -4239,6 +4314,39 @@ escape_asis:
                     else {
                         rb_str_buf_cat(buf, "(?#)", 4);
                     }
+                    break;
+                }
+                else if (*(p+1) == '<' &&
+                         !(p + 2 < end && (*(p+2) == '=' || *(p+2) == '!'))) {
+                    /* named capture group (?<name>...) */
+                    if (recurse) {
+                        parens++;
+                    }
+                    rb_str_buf_cat(buf, "(?<", 3);
+                    p += 2;
+                    group_name_end = '>';
+                    break;
+                }
+                else if (*(p+1) == '\'') {
+                    /* named capture group (?'name'...) */
+                    if (recurse) {
+                        parens++;
+                    }
+                    rb_str_buf_cat(buf, "(?'", 3);
+                    p += 2;
+                    group_name_end = '\'';
+                    break;
+                }
+                else if (*(p+1) == '(' && p + 2 < end &&
+                         (*(p+2) == '<' || *(p+2) == '\'')) {
+                    /* named conditional group (?(<name>)...) / (?('name')...) */
+                    char tmp[4] = {'(', '?', '(', *(p+2)};
+                    if (recurse) {
+                        parens += 2;
+                    }
+                    group_name_end = (*(p+2) == '<') ? '>' : '\'';
+                    rb_str_buf_cat(buf, tmp, 4);
+                    p += 3;
                     break;
                 }
                 else {
