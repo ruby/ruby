@@ -386,11 +386,6 @@ RSpec.describe Bundler::GemHelper do
         git("config user.email \"you@example.com\"", app_path)
         git("config user.name \"name\"", app_path)
         git("config push.gpgsign simple", app_path)
-
-        credentials = double("credentials", "file?" => true)
-        allow(Bundler.user_home).to receive(:join).
-          with(".gem/credentials").and_return(credentials)
-        allow(Bundler.user_home).to receive(:join).and_call_original
       end
 
       describe "success messaging" do
