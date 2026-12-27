@@ -62,7 +62,7 @@ RSpec.describe "Bundler::Fetcher local SSL server", if: Gem::HAVE_OPENSSL do
 
   def fetch_path(uri)
     uri = Gem::URI(uri)
-    remote = double("remote", uri: uri, original_uri: nil)
+    remote = Bundler::Source::Rubygems::Remote.new(uri)
     fetcher = Bundler::Fetcher.new(remote)
 
     connection = fetcher.send(:connection)

@@ -1,8 +1,9 @@
 # frozen_string_literal: true
 
 RSpec.describe Bundler::Fetcher::Base do
-  let(:downloader)  { double(:downloader) }
-  let(:remote)      { double(:remote) }
+  let(:downloader)  { Bundler::Fetcher::Downloader.new(nil, 5) }
+  let(:remote)      { Bundler::Source::Rubygems::Remote.new(remote_uri) }
+  let(:remote_uri)  { Gem::URI("http://rubygems.org/") }
   let(:display_uri) { "http://sample_uri.com" }
   let(:gem_remote_fetcher) { nil }
 
@@ -27,39 +28,30 @@ RSpec.describe Bundler::Fetcher::Base do
   end
 
   describe "#remote_uri" do
-    let(:remote_uri_obj) { double(:remote_uri_obj) }
-
-    before { allow(remote).to receive(:uri).and_return(remote_uri_obj) }
-
     it "should return the remote's uri" do
-      expect(subject.remote_uri).to eq(remote_uri_obj)
+      expect(subject.remote_uri).to eq(remote_uri)
     end
   end
 
   describe "#fetch_uri" do
-    let(:remote_uri_obj) { Gem::URI("http://rubygems.org") }
-
-    before { allow(subject).to receive(:remote_uri).and_return(remote_uri_obj) }
-
     context "when the remote uri's host is rubygems.org" do
       it "should create a copy of the remote uri with index.rubygems.org as the host" do
         fetched_uri = subject.fetch_uri
         expect(fetched_uri.host).to eq("index.rubygems.org")
-        expect(fetched_uri).to_not be(remote_uri_obj)
+        expect(fetched_uri).to_not be(remote.uri)
       end
     end
 
     context "when the remote uri's host is not rubygems.org" do
-      let(:remote_uri_obj) { Gem::URI("http://otherhost.org") }
+      let(:remote_uri) { Gem::URI("http://otherhost.org/") }
 
       it "should return the remote uri" do
-        expect(subject.fetch_uri).to eq(Gem::URI("http://otherhost.org"))
+        expect(subject.fetch_uri).to eq(Gem::URI("http://otherhost.org/"))
       end
     end
 
     it "memoizes the fetched uri" do
-      expect(remote_uri_obj).to receive(:host).once
-      2.times { subject.fetch_uri }
+      expect(subject.fetch_uri).to be(subject.fetch_uri)
     end
   end
 

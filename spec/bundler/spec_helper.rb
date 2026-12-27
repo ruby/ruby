@@ -31,6 +31,7 @@ require "rspec/support/differ"
 require_relative "support/builders"
 require_relative "support/checksums"
 require_relative "support/content_addressable"
+require_relative "support/fake_server"
 require_relative "support/filters"
 require_relative "support/helpers"
 require_relative "support/in_process"
@@ -82,6 +83,7 @@ RSpec.configure do |config|
   config.include Spec::Builders
   config.include Spec::Checksums
   config.include Spec::ContentAddressable
+  config.include Spec::FakeServer
   config.include Spec::Helpers
   config.include Spec::InProcess
   config.include Spec::Indexes
@@ -200,6 +202,7 @@ RSpec.configure do |config|
       end
     end
   ensure
+    stop_fake_server
     reset!
   end
 

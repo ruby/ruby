@@ -4,7 +4,7 @@ require "bundler/fetcher"
 
 RSpec.describe Bundler::Fetcher do
   let(:uri) { Gem::URI("https://example.com") }
-  let(:remote) { double("remote", uri: uri, original_uri: nil) }
+  let(:remote) { Bundler::Source::Rubygems::Remote.new(uri) }
 
   subject(:fetcher) { Bundler::Fetcher.new(remote) }
 
@@ -46,12 +46,9 @@ RSpec.describe Bundler::Fetcher do
     end
 
     context "when a rubygems source mirror is set" do
-      let(:orig_uri) { Gem::URI("http://zombo.com") }
-      let(:remote_with_mirror) do
-        double("remote", uri: uri, original_uri: orig_uri, anonymized_uri: uri)
-      end
+      let(:remote) { Bundler::Source::Rubygems::Remote.new(Gem::URI("http://zombo.com")) }
 
-      let(:fetcher) { Bundler::Fetcher.new(remote_with_mirror) }
+      before { Bundler.settings.temporary("mirror.http://zombo.com" => uri.to_s) }
 
       it "sets the 'X-Gemfile-Source' header containing the original source" do
         expect(
@@ -96,12 +93,6 @@ RSpec.describe Bundler::Fetcher do
     end
 
     context "when there is no rubygems source mirror set" do
-      let(:remote_no_mirror) do
-        double("remote", uri: uri, original_uri: nil, anonymized_uri: uri)
-      end
-
-      let(:fetcher) { Bundler::Fetcher.new(remote_no_mirror) }
-
       it "does not set the 'X-Gemfile-Source' header" do
         expect(fetcher.send(:connection).override_headers["X-Gemfile-Source"]).to be_nil
       end
@@ -226,18 +217,17 @@ RSpec.describe Bundler::Fetcher do
     let(:name) { "name" }
     let(:version) { "1.3.17" }
     let(:platform) { "platform" }
-    let(:downloader) { double("downloader") }
-    let(:body) { double(Gem::Net::HTTP::Get, body: downloaded_data) }
+    let(:gemspec_path) { "/quick/Marshal.4.8/name-1.3.17-platform.gemspec.rz" }
 
     context "when attempting to load a Gem::Specification" do
       let(:spec) { Gem::Specification.new(name, version) }
       let(:downloaded_data) { Zlib::Deflate.deflate(Marshal.dump(spec)) }
 
       it "returns the spec" do
-        expect(Bundler::Fetcher::Downloader).to receive(:new).and_return(downloader)
-        expect(downloader).to receive(:fetch).once.and_return(body)
+        requests = fake_server(gemspec_path => downloaded_data)
         result = fetcher.fetch_spec([name, version, platform])
         expect(result).to eq(spec)
+        expect(requests.size).to eq(1)
       end
     end
 
@@ -246,25 +236,19 @@ RSpec.describe Bundler::Fetcher do
       let(:downloaded_data) { Zlib::Deflate.deflate(Marshal.dump(spec)) }
 
       it "retries the download and returns the spec" do
-        expect(Bundler::Fetcher::Downloader).to receive(:new).and_return(downloader)
-        expect(downloader).to receive(:fetch).twice do
-          @attempts = (@attempts || 0) + 1
-          raise Bundler::HTTPError, "transient network failure" if @attempts == 1
-          body
-        end
+        requests = fake_server(gemspec_path => [500, downloaded_data])
 
         result = fetcher.fetch_spec([name, version, platform])
         expect(result).to eq(spec)
+        expect(requests.size).to eq(2)
       end
 
       it "does not retry an error that bypasses retries" do
-        expect(Bundler::Fetcher::Downloader).to receive(:new).and_return(downloader)
-        expect(downloader).to receive(:fetch).once.and_raise(
-          Bundler::Fetcher::AuthenticationRequiredError.new("http://example.org")
-        )
+        requests = fake_server(gemspec_path => 401)
 
         expect { fetcher.fetch_spec([name, version, platform]) }.
           to raise_error(Bundler::Fetcher::AuthenticationRequiredError)
+        expect(requests.size).to eq(1)
       end
     end
 
@@ -272,75 +256,64 @@ RSpec.describe Bundler::Fetcher do
       let(:downloaded_data) { Zlib::Deflate.deflate(Marshal.dump(3)) }
 
       it "raises a HTTPError error" do
-        expect(Bundler::Fetcher::Downloader).to receive(:new).and_return(downloader)
-        expect(downloader).to receive(:fetch).once.and_return(body)
+        requests = fake_server(gemspec_path => downloaded_data)
         expect { fetcher.fetch_spec([name, version, platform]) }.to raise_error(Bundler::HTTPError, /Gemspec .* contained invalid data/i)
+        expect(requests.size).to eq(1)
       end
     end
   end
 
-  describe "#specs_with_retry" do
-    let(:downloader)  { double(:downloader) }
-    let(:remote)      { double(:remote, cache_slug: "slug", uri: uri, original_uri: nil, anonymized_uri: uri) }
-    let(:compact_index) { double(Bundler::Fetcher::CompactIndex, available?: true, api_fetcher?: true) }
-    let(:dependency)    { double(Bundler::Fetcher::Dependency, available?: true, api_fetcher?: true) }
-    let(:index)         { double(Bundler::Fetcher::Index, available?: true, api_fetcher?: false) }
-
-    before do
-      allow(Bundler::Fetcher::CompactIndex).to receive(:new).and_return(compact_index)
-      allow(Bundler::Fetcher::Dependency).to receive(:new).and_return(dependency)
-      allow(Bundler::Fetcher::Index).to receive(:new).and_return(index)
+  context "with a gem server" do
+    let(:info) { "---\n1.2.3 |\n" }
+    let(:compact_index) do
+      {
+        "/versions" => "created_at: 2026-01-01T00:00:00Z\n---\nname 1.2.3 #{Digest::MD5.hexdigest(info)}\n",
+        "/info/name" => info,
+      }
+    end
+    let(:dependency_api) { { "/api/v1/dependencies" => Marshal.dump([]) } }
+    let(:full_index) do
+      {
+        "/specs.4.8.gz" => Gem::Util.gzip(Marshal.dump([["name", Gem::Version.new("1.2.3"), "ruby"]])),
+        "/prerelease_specs.4.8.gz" => Gem::Util.gzip(Marshal.dump([])),
+      }
     end
 
-    it "picks the first fetcher that works" do
-      expect(compact_index).to receive(:specs).with("name").and_return([["name", "1.2.3", "ruby"]])
-      expect(dependency).not_to receive(:specs)
-      expect(index).not_to receive(:specs)
-      fetcher.specs_with_retry("name", double(Bundler::Source::Rubygems))
-    end
+    describe "#specs_with_retry" do
+      it "picks the first fetcher that works" do
+        requests = fake_server(compact_index.merge(dependency_api, full_index))
 
-    context "when APIs are not available" do
-      before do
-        allow(compact_index).to receive(:available?).and_return(false)
-        allow(dependency).to receive(:available?).and_return(false)
+        specs = fetcher.specs_with_retry(["name"], Bundler::Source::Rubygems.new)
+
+        expect(specs.map(&:full_name)).to eq(["name-1.2.3"])
+        expect(requests.map(&:path_info)).to eq(["/versions", "/info/name"])
       end
 
-      it "uses the index" do
-        expect(compact_index).not_to receive(:specs)
-        expect(dependency).not_to receive(:specs)
-        expect(index).to receive(:specs).with("name").and_return([["name", "1.2.3", "ruby"]])
+      context "when APIs are not available" do
+        it "uses the index" do
+          requests = fake_server(full_index)
 
-        fetcher.specs_with_retry("name", double(Bundler::Source::Rubygems))
-      end
-    end
-  end
+          specs = fetcher.specs_with_retry(["name"], Bundler::Source::Rubygems.new)
 
-  describe "#api_fetcher?" do
-    let(:downloader)  { double(:downloader) }
-    let(:remote)      { double(:remote, cache_slug: "slug", uri: uri, original_uri: nil, anonymized_uri: uri) }
-    let(:compact_index) { double(Bundler::Fetcher::CompactIndex, available?: false, api_fetcher?: true) }
-    let(:dependency)    { double(Bundler::Fetcher::Dependency, available?: false, api_fetcher?: true) }
-    let(:index)         { double(Bundler::Fetcher::Index, available?: true, api_fetcher?: false) }
-
-    before do
-      allow(Bundler::Fetcher::CompactIndex).to receive(:new).and_return(compact_index)
-      allow(Bundler::Fetcher::Dependency).to receive(:new).and_return(dependency)
-      allow(Bundler::Fetcher::Index).to receive(:new).and_return(index)
-    end
-
-    context "when an api fetcher is available" do
-      before do
-        allow(compact_index).to receive(:available?).and_return(true)
-      end
-
-      it "is truthy" do
-        expect(fetcher).to be_api_fetcher
+          expect(specs.map(&:full_name)).to eq(["name-1.2.3"])
+          expect(requests.map(&:path_info)).to eq(["/versions", "/api/v1/dependencies", "/specs.4.8.gz", "/prerelease_specs.4.8.gz"])
+        end
       end
     end
 
-    context "when only the index fetcher is available" do
-      it "is falsey" do
-        expect(fetcher).not_to be_api_fetcher
+    describe "#api_fetcher?" do
+      context "when an api fetcher is available" do
+        it "is truthy" do
+          fake_server(compact_index.merge(full_index))
+          expect(fetcher).to be_api_fetcher
+        end
+      end
+
+      context "when only the index fetcher is available" do
+        it "is falsey" do
+          fake_server(full_index)
+          expect(fetcher).not_to be_api_fetcher
+        end
       end
     end
   end
