@@ -183,14 +183,14 @@ ruby_strtoul(const char *str, char **endptr, int base)
     }
 }
 
-typedef int (cmpfunc_t)(const void*, const void*, void*);
-
 #if !defined HAVE_GNU_QSORT_R
 #include <sys/types.h>
 #include <stdint.h>
 #ifdef HAVE_UNISTD_H
 #include <unistd.h>
 #endif
+
+typedef int (cmpfunc_t)(const void*, const void*, void*);
 
 #if defined HAVE_QSORT_S && defined RUBY_MSVCRT_VERSION
 /* In contrast to its name, Visual Studio qsort_s is incompatible with
@@ -238,14 +238,6 @@ ruby_qsort(void* base, const size_t nel, const size_t size, cmpfunc_t *cmp, void
 }
 # define HAVE_GNU_QSORT_R 1
 #else
-void
-ruby_qsort(void* base, const size_t nel, const size_t size, cmpfunc_t *cmp, void *d)
-{
-    rb_qsort_in_place(base, nel, size, cmp, d);
-}
-#endif
-#endif /* !HAVE_GNU_QSORT_R */
-
 /* mm.c */
 
 #define mmtype long
@@ -362,7 +354,7 @@ typedef struct { char *LL, *RR; } stack_node; /* Stack structure for L,l,R,r */
                        ((*cmp)((b),(c),d)>0 ? (b) : ((*cmp)((a),(c),d)<0 ? (a) : (c))))
 
 void
-rb_qsort_in_place(void* base, const size_t nel, const size_t size, cmpfunc_t *cmp, void *d)
+ruby_qsort(void* base, const size_t nel, const size_t size, cmpfunc_t *cmp, void *d)
 {
   register char *l, *r, *m;          	/* l,r:left,right group   m:median point */
   register int t, eq_l, eq_r;       	/* eq_l: all items in left group are equal to S */
@@ -512,6 +504,8 @@ rb_qsort_in_place(void* base, const size_t nel, const size_t size, cmpfunc_t *cm
     else goto nxt;                         /* need not to sort both sides */
   }
 }
+#endif
+#endif /* !HAVE_GNU_QSORT_R */
 
 char *
 ruby_strdup(const char *str)

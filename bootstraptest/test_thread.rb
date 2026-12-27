@@ -542,7 +542,9 @@ assert_equal 'ok', %q{
     reader.kill
     burned < 0.3 ? 'ok' : "burned %.2fs of CPU while idle" % burned
   end.value
-}
+} if (Process.clock_gettime(Process::CLOCK_PROCESS_CPUTIME_ID) rescue nil)
+# Skip this test on platforms where the CLOCK_PROCESS_CPUTIME_ID is
+# defined in the system header but fails with EINVAL (e.g. Solaris 10).
 
 # Every waiter on the fd is woken, not just the one that registered it.
 assert_equal 'ok', %q{

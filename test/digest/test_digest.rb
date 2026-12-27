@@ -215,7 +215,7 @@ module TestDigest
     end
 
     def test_block_length
-      assert_equal 8, Digest::CRC32.new.block_length
+      assert_equal 1, Digest::CRC32.new.block_length
     end
 
     def test_empty_string

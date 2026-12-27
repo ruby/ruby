@@ -531,7 +531,7 @@ module Bundler
           # Remember the remote that supplied the date too: when a source has
           # several remotes with different per-URI cooldown settings we must
           # restore the same one during backfill so `effective_cooldown` agrees.
-          snapshot[[spec.name, spec.version]] = [spec.created_at, spec.remote]
+          snapshot[spec.full_name] = [spec.created_at, spec.remote]
         end
         snapshot
       end
@@ -540,7 +540,7 @@ module Bundler
         index.each do |spec|
           next unless spec.respond_to?(:created_at=)
           next if spec.created_at
-          remote_created_at, remote = snapshot[[spec.name, spec.version]]
+          remote_created_at, remote = snapshot[spec.full_name]
           next unless remote_created_at
           spec.created_at = remote_created_at
           spec.remote ||= remote if remote && spec.respond_to?(:remote=)

@@ -803,11 +803,8 @@ rb_thread_wakeup_timer_thread(int sig)
             volatile rb_execution_context_t *main_th_ec = ACCESS_ONCE(rb_execution_context_t *, main_th->ec);
 
             if (main_th_ec) {
+                // the timer thread calls the ubf: only interrupt_lock keeps its arg valid
                 RUBY_VM_SET_TRAP_INTERRUPT(main_th_ec);
-
-                if (vm->ubf_async_safe && main_th->unblock.func) {
-                    (main_th->unblock.func)(main_th->unblock.arg);
-                }
             }
         }
     }
@@ -824,12 +821,7 @@ timer_thread_polling(rb_vm_t *vm)
     DWORD ret = WaitForSingleObject(timer_th.wakeup_event, msec);
 
     switch (ret) {
-      case WAIT_TIMEOUT:
-        ractor_sched_lock(vm, NULL);
-        {
-            timer_thread_check_timeslice(vm);
-        }
-        ractor_sched_unlock(vm, NULL);
+      case WAIT_TIMEOUT: // timer_thread_set_timeout does the periodic checks
         break;
 
       case WAIT_OBJECT_0:
@@ -954,22 +946,21 @@ timer_thread_check_timeout(rb_vm_t *vm)
  * ------------------------------------------------------------------------- */
 
 int
-ruby_stack_overflowed_p(const rb_thread_t *th, const void *addr)
+ruby_stack_overflowed_p(const rb_execution_context_t *ec, const void *addr)
 {
-    return rb_ec_raised_p(th->ec, RAISED_STACKOVERFLOW);
+    return rb_ec_raised_p(ec, RAISED_STACKOVERFLOW);
 }
 
-#if defined(__MINGW32__)
 LONG WINAPI
 rb_w32_stack_overflow_handler(struct _EXCEPTION_POINTERS *exception)
 {
     if (exception->ExceptionRecord->ExceptionCode == EXCEPTION_STACK_OVERFLOW) {
-        rb_ec_raised_set(GET_EC(), RAISED_STACKOVERFLOW);
-        raise(SIGSEGV);
+        rb_execution_context_t *ec = GET_EC();
+        rb_ec_raised_set(ec, RAISED_STACKOVERFLOW);
+        rb_ec_stack_overflow(ec, 0);
     }
     return EXCEPTION_CONTINUE_SEARCH;
 }
-#endif
 
 #ifdef RUBY_ALLOCA_CHKSTK
 void

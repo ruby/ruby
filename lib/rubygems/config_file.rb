@@ -442,7 +442,11 @@ if you believe they were disclosed to a third party.
     return nil unless credential_store
     return nil unless store = active_credential_store
 
-    store.get(self.class.credential_store_account(host))
+    credential_store_accounts(host).each do |account|
+      key = store.get(account)
+      return key if key
+    end
+    nil
   end
 
   ##
@@ -460,7 +464,7 @@ if you believe they were disclosed to a third party.
     return true if store.read_failed?(CREDENTIAL_STORE_DEFAULT_ACCOUNT)
     return false if host.nil? || host.to_s.empty?
 
-    store.read_failed?(self.class.credential_store_account(host))
+    credential_store_accounts(host).any? {|account| store.read_failed?(account) }
   end
 
   ##
@@ -767,7 +771,7 @@ if you believe they were disclosed to a third party.
     host
   end
 
-  # A trailing slash, or the underscore pair standing in for a dot, comes back
+  # Trailing slashes, or the underscore pair standing in for a dot, come back
   # rewritten from #load_file, so a raw host would silently miss.
   def self.normalize_credentials_key(host)
     return host unless host.is_a?(String)
@@ -780,11 +784,11 @@ if you believe they were disclosed to a third party.
       if k.match?(/\A:(.*)\z/)
         k[1..-1].to_sym
       elsif k.to_s.include?("__") || k.end_with?("/")
-        if k.is_a?(Symbol)
-          k.to_s.gsub(/__/,".").delete_suffix("/").to_sym
-        else
-          k.dup.gsub(/__/,".").delete_suffix("/")
-        end
+        name = k.to_s
+        # In a URL the pair is part of the host, and a dot there names another one.
+        name = name.gsub("__", ".") unless name.include?("://")
+        name = name.sub(%r{/+\z}, "")
+        k.is_a?(Symbol) ? name.to_sym : name
       else
         k
       end
@@ -851,9 +855,20 @@ if you believe they were disclosed to a third party.
     load_api_keys
   end
 
-  def delete_stored_key(store, host)
+  # RubyGems 4.1 dropped only one trailing slash, so a key saved for a host
+  # with several of them sits under an account that kept the rest.
+  def credential_store_accounts(host)
     account = self.class.credential_store_account(host)
-    warn_unremoved_credential(account) if store&.available? && !store.delete(account)
+    kept = host.to_s[%r{/(/+)\z}, 1]
+    kept ? [account, account + kept] : [account]
+  end
+
+  def delete_stored_key(store, host)
+    return unless store&.available?
+
+    credential_store_accounts(host).each do |account|
+      warn_unremoved_credential(account) unless store.delete(account)
+    end
   end
 
   def warn_unremoved_credential(account)

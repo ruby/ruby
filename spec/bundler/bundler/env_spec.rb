@@ -139,6 +139,19 @@ RSpec.describe Bundler::Env do
       end
     end
 
+    context "when there's bundler config with credentials in a mirror URL" do
+      before do
+        bundle "config set mirror.https://rubygems.org https://user:pass@localgemserver.test/"
+      end
+
+      let(:output) { described_class.report(print_gemfile: false, print_gemspecs: false) }
+
+      it "prints the config with redacted values" do
+        expect(output).to include("https://user:[REDACTED]@localgemserver.test/")
+        expect(output).to_not include("user:pass")
+      end
+    end
+
     context "when Gemfile contains a gemspec and print_gemspecs is true" do
       let(:gemspec) do
         <<~GEMSPEC
@@ -232,7 +245,8 @@ RSpec.describe Bundler::Env do
       report = described_class.report
       expect(report).not_to include("Tools")
       ["rbenv", "RVM", "chruby"].each do |tool|
-        expect(report).not_to include(tool)
+        # Anchored because the reported paths can include a tool's name
+        expect(report).not_to match(/^\s*#{tool}\b/)
       end
     end
   end

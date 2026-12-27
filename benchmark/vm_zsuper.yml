@@ -3,10 +3,18 @@ prelude: |
     def m a
       1
     end
+
+    def kw(a:, b: 1)
+      1
+    end
   end
 
   class CC < C
     def m a
+      super
+    end
+
+    def kw(a:, b: 1)
       super
     end
   end
@@ -15,4 +23,6 @@ prelude: |
 benchmark:
   vm_zsuper: |
     obj.m 10
+  vm_zsuper_kw: |
+    obj.kw(a: 10)
 loop_count: 6000000

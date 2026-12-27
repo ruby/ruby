@@ -1174,8 +1174,15 @@ class OpenSSL::TestSSL < OpenSSL::SSLTestCase
     assert_equal(true,  OpenSSL::SSL.verify_hostname("www.example.com", "*.example.com"))
     assert_equal(false, OpenSSL::SSL.verify_hostname("www.subdomain.example.com", "*.example.com"))
     assert_equal(false, OpenSSL::SSL.verify_hostname("www.example.com", ".example.com"))
+    assert_equal(false, OpenSSL::SSL.verify_hostname(".example.com", ".example.com"))
+    assert_equal(false, OpenSSL::SSL.verify_hostname("foo..example.com", "*..example.com"))
     assert_equal(false, OpenSSL::SSL.verify_hostname("example.com", "example.com."))
+    assert_equal(false, OpenSSL::SSL.verify_hostname("example.com..", "example.com."))
+    assert_equal(false, OpenSSL::SSL.verify_hostname("example.com..", "example.com"))
     assert_equal(true,  OpenSSL::SSL.verify_hostname("example.com.", "example.com"))
+    assert_equal(false, OpenSSL::SSL.verify_hostname("a..", "*."))
+    assert_equal(false, OpenSSL::SSL.verify_hostname(".", ""))
+    assert_equal(false, OpenSSL::SSL.verify_hostname("", ""))
   end
 
   def test_verify_wildcard
@@ -2079,6 +2086,14 @@ class OpenSSL::TestSSL < OpenSSL::SSLTestCase
       assert_raise_with_message(OpenSSL::SSL::SSLError, /alert number 120/) {
         server_connect(port, ctx) { }
       }
+    end
+  end
+
+  def test_alpn_protocols_must_be_strings
+    [[1 << 100], [[1, 2]], [:h2]].each do |protocols|
+      ctx = OpenSSL::SSL::SSLContext.new
+      ctx.alpn_protocols = protocols
+      assert_raise(TypeError) { ctx.setup }
     end
   end
 

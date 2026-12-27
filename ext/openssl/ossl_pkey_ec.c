@@ -506,7 +506,8 @@ ossl_ec_key_to_der(VALUE self)
  *
  * See also the OpenSSL documentation for EC_KEY_generate_key()
  *
- * === Example
+ * Example:
+ *
  *   ec = OpenSSL::PKey::EC.new("prime256v1")
  *   p ec.private_key # => nil
  *   ec.generate_key!
@@ -1522,7 +1523,8 @@ void Init_ossl_ec(void)
      * OpenSSL::PKey::EC provides access to Elliptic Curve Digital Signature
      * Algorithm (ECDSA) and Elliptic Curve Diffie-Hellman (ECDH).
      *
-     * === Key exchange
+     * == Key exchange
+     *
      *   ec1 = OpenSSL::PKey::EC.generate("prime256v1")
      *   ec2 = OpenSSL::PKey::EC.generate("prime256v1")
      *   # ec1 and ec2 have own private key respectively

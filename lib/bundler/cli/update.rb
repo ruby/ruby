@@ -58,6 +58,9 @@ module Bundler
         }
       end
 
+      # Before installing plugins, so that the flag covers them too
+      Bundler::CLI::Common.configure_cooldown(options)
+
       Plugin.gemfile_install(Bundler.default_gemfile, Bundler.default_lockfile, unlock.dup) if Bundler.settings[:plugins]
 
       Bundler::CLI::Common.ensure_all_gems_in_lockfile!(explicit_gems) if explicit_gems
@@ -74,7 +77,6 @@ module Bundler
       opts["force"] = options[:redownload] if options[:redownload]
 
       Bundler.settings.set_command_option_if_given :jobs, opts["jobs"]
-      Bundler::CLI::Common.configure_cooldown(options)
 
       Bundler.definition.validate_runtime!
 

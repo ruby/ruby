@@ -25,18 +25,32 @@ module Lrama
     # @rbs (bitmap int) -> Array[Integer]
     def self.to_array(int)
       a = [] #: Array[Integer]
-      i = 0
-
-      len = int.bit_length
-      while i < len do
-        if int[i] == 1
-          a << i
-        end
-
-        i += 1
+      while int > 0
+        bit = int & -int
+        a << bit.bit_length - 1
+        int ^= bit
       end
 
       a
+    end
+
+    # @rbs (bitmap int) { (Integer) -> void } -> void
+    def self.each(int)
+      while int > 0
+        bit = int & -int
+        yield bit.bit_length - 1
+        int ^= bit
+      end
+    end
+
+    # @rbs (bitmap int) { (Integer) -> bool } -> bool
+    def self.any?(int)
+      while int > 0
+        bit = int & -int
+        return true if yield(bit.bit_length - 1)
+        int ^= bit
+      end
+      false
     end
 
     # @rbs (bitmap int, Integer size) -> Array[bool]

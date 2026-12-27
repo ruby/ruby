@@ -58,6 +58,10 @@ module Ruby::Prism
     class StringField < Field
     end
 
+    # A filepath field holds a String in the filepath encoding.
+    class FilepathField < StringField
+    end
+
     # A location field represents the location of some part of the node in the
     # source code. For example, the location of a keyword or an operator. It
     # resolves to a Ruby::Prism::Location in Ruby.
@@ -120,6 +124,8 @@ module Ruby::Prism
             "OptionalConstantField.new(:#{field.name})"
           when Ruby::Prism::Template::ConstantListField
             "ConstantListField.new(:#{field.name})"
+          when Ruby::Prism::Template::FilepathField
+            "FilepathField.new(:#{field.name})"
           when Ruby::Prism::Template::StringField
             "StringField.new(:#{field.name})"
           when Ruby::Prism::Template::LocationField

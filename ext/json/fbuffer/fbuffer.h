@@ -109,10 +109,18 @@ static void fbuffer_do_inc_capa(FBuffer *fb, size_t requested)
         }
     }
 
+    if (RB_UNLIKELY(requested > SIZE_MAX - fb->len)) {
+        rb_raise(rb_eArgError, "Buffer overflow, the resulting document is too large to be generated");
+    }
+
     size_t new_capa = fb->capa ? fb->capa : fb->initial_length;
     size_t needed_capa = requested + fb->len;
 
     while (new_capa < needed_capa) {
+        if (RB_UNLIKELY(new_capa > SIZE_MAX / 2)) {
+            new_capa = needed_capa;
+            break;
+        }
         new_capa *= 2;
     }
 

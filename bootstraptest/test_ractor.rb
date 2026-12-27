@@ -763,6 +763,8 @@ assert_equal 'true', %q{
   $DEBUG = true
   $VERBOSE = true
 
+  alias $DEBUG_ALIAS $DEBUG
+
   def ractor_local_globals
     /a(b)(c)d/ =~ 'abcd' # for $~
     `echo foo` unless  /solaris/ =~ RUBY_PLATFORM
@@ -808,6 +810,9 @@ assert_equal 'true', %q{
      '$stdin'  => $stdin.inspect,
      '$stdout' => $stdout.inspect,
      '$stderr' => $stderr.inspect,
+
+     # alias
+     '$DEBUG_ALIAS' => $DEBUG_ALIAS,
     }
   end
 

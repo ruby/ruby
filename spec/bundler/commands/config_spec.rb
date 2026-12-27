@@ -499,6 +499,29 @@ E
       expect(out).to eq "gems.myserver.com=api_token:x-oauth-basic"
     end
 
+    it "list with a token without a colon" do
+      bundle "config list", env: { "BUNDLE_GEMS__MYSERVER__COM" => "api_token" }
+      expect(out).to eq "Settings are listed in order of priority. The top value will be used.\ngems.myserver.com\nSet via BUNDLE_GEMS__MYSERVER__COM: \"[REDACTED]\""
+
+      bundle "config list", parseable: true, env: { "BUNDLE_GEMS__MYSERVER__COM" => "api_token" }
+      expect(out).to eq "gems.myserver.com=api_token"
+    end
+
+    it "list and get with credentials in a mirror URL" do
+      bundle "config set mirror.https://rubygems.org https://user:password@mirror.example.com/gems"
+
+      bundle "config list"
+      expect(out).to include("\"https://user:[REDACTED]@mirror.example.com/gems\"")
+      expect(out).not_to include("password")
+
+      bundle "config get mirror.https://rubygems.org"
+      expect(out).to include("\"https://user:[REDACTED]@mirror.example.com/gems\"")
+      expect(out).not_to include("password")
+
+      bundle "config list", parseable: true
+      expect(out).to eq "mirror.https://rubygems.org/=https://user:password@mirror.example.com/gems"
+    end
+
     it "get" do
       ENV["BUNDLE_BAR"] = "bar_val"
 
@@ -534,6 +557,60 @@ E
       bundle "config set --global --local foo 5", raise_on_error: false
       expect(last_command).to be_failure
       expect(err).to eq "The options global and local were specified. Please only use one of the switches at a time."
+    end
+
+    it "set does not print the credentials it replaces" do
+      bundle "config set --local gems.myserver.com user:password"
+      bundle "config set --local gems.myserver.com user:new"
+      expect(out).to eq "You are replacing the current local value of gems.myserver.com, which is currently \"user:[REDACTED]\""
+
+      bundle "config set --local mirror.all https://user:password@mirror.example.com"
+      bundle "config set --local mirror.all https://mirror.example.com"
+      expect(out).to eq "You are replacing the current local value of mirror.all, which is currently \"https://user:[REDACTED]@mirror.example.com\""
+
+      bundle "config set --global gems.myserver.com user:global"
+      expect(out).to eq "Your application has set gems.myserver.com to \"user:[REDACTED]\". This will override the global value you are currently setting"
+    end
+
+    it "set reports existing credentials that are not valid UTF-8" do
+      bundle "config set --global gems.myserver.com user:new", env: { "BUNDLE_GEMS__MYSERVER__COM" => "user:p\xE9ss" }
+      expect(out).to eq "You have a bundler environment variable for gems.myserver.com set to \"user:[REDACTED]\". This will take precedence over the global value you are setting"
+      expect(home(".bundle/config").read).to include("user:new")
+    end
+
+    it "set keeps existing non-ASCII values without a UTF-8 locale" do
+      env = { "LC_ALL" => "C" }
+      bundle "config set --local path #{tmp("♥")}", env: env
+      bundle "config set --local bin #{tmp("♥/bin")}", env: env
+      bundle "config set --local jobs 2", env: env
+
+      expect(bundle_config).to eq(
+        "BUNDLE_PATH" => tmp("♥").to_s,
+        "BUNDLE_BIN" => tmp("♥/bin").to_s,
+        "BUNDLE_JOBS" => "2"
+      )
+    end
+
+    it "set replaces existing values stored as a YAML array" do
+      create_file bundled_app(".bundle/config"), <<~YAML
+        ---
+        BUNDLE_WITH: []
+        BUNDLE_WITHOUT:
+          - dev
+          - prod
+      YAML
+
+      bundle "config set --local with test"
+      expect(out).to eq "You are replacing the current local value of with, which is currently []"
+
+      bundle "config set --local without doc"
+      expect(out).to eq "You are replacing the current local value of without, which is currently [\"dev\", \"prod\"]"
+
+      expect(bundled_app(".bundle/config").read).to eq <<~YAML
+        ---
+        BUNDLE_WITH: test
+        BUNDLE_WITHOUT: doc
+      YAML
     end
 
     it "unset" do

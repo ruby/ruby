@@ -20,9 +20,6 @@
 char *ruby_dtoa(double d_, int mode, int ndigits, int *decpt, int *sign, char **rve);
 char *ruby_hdtoa(double d, const char *xdigs, int ndigits, int *decpt, int *sign, char **rve);
 
-void rb_qsort_in_place(void *base, const size_t nel, const size_t size,
-                       int (*cmp)(const void *, const void *, void *), void *d);
-
 RUBY_SYMBOL_EXPORT_BEGIN
 /* util.c (export) */
 RUBY_SYMBOL_EXPORT_END

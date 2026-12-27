@@ -8339,7 +8339,21 @@ pm_compile_forwarding_super_node(rb_iseq_t *iseq, const pm_forwarding_super_node
         }
     }
 
-    if (flags.has_kw) {
+    struct rb_callinfo_kwarg *keywords = NULL;
+
+    if (flags.has_kw && !flags.has_kwrest && !flags.has_rest && iseq_param_kw_num(local_body) > 0) {
+        // Pass the keyword locals as literal keywords, as super(k:) does, so
+        // no keyword hash is allocated.
+        int local_size = local_body->local_table_size;
+        keywords = zsuper_keywords(iseq_param_keyword_table(local_body), iseq_param_kw_num(local_body));
+
+        for (int i = 0; i < keywords->keyword_len; i++) {
+            ID id = SYM2ID(keywords->keywords[i]);
+            int idx = local_size - get_local_var_idx(local_iseq, id);
+            PUSH_GETLOCAL(args, *location, idx, depth);
+        }
+    }
+    else if (flags.has_kw) {
         int local_size = local_body->local_table_size;
         argc++;
 
@@ -8382,7 +8396,7 @@ pm_compile_forwarding_super_node(rb_iseq_t *iseq, const pm_forwarding_super_node
     PUSH_SEQ(ret, args);
 
     {
-        const struct rb_callinfo *callinfo = new_callinfo(iseq, 0, argc, flag, NULL, block != NULL);
+        const struct rb_callinfo *callinfo = new_callinfo(iseq, 0, argc, flag, keywords, block != NULL);
         PUSH_INSN2(ret, *location, invokesuper, callinfo, block);
     }
 
@@ -8965,7 +8979,8 @@ pm_label(const char *prefix, size_t prefix_len, ID name)
     VALUE name_str = rb_id2str(name);
     rb_len_t name_len = RSTRING_LEN(name_str);
     size_t len = prefix_len + 1 + name_len;
-    char *str = alloca(len);
+    VALUE buf;
+    char *str = ALLOCV_N(char, buf, len);
     const char *start = str;
 
     memcpy(str, prefix, prefix_len);
@@ -8973,7 +8988,9 @@ pm_label(const char *prefix, size_t prefix_len, ID name)
     memcpy(str, RSTRING_PTR(name_str), name_len);
     str += name_len;
     *str = '>';
-    return rb_enc_interned_str(start, len, rb_str_enc_get(name_str));
+    VALUE label = rb_enc_interned_str(start, len, rb_str_enc_get(name_str));
+    ALLOCV_END(buf);
+    return label;
 }
 
 static VALUE

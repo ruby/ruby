@@ -1,0 +1,9 @@
+# Nextest only finds configs in the root of the Cargo workspace by itself, which we share with
+# YJIT. Pass this one explicitly from the zjit directory:
+#
+#     cargo +nightly miri nextest run --config-file .config/nextest.toml
+
+# Nextest selects this profile when running under Miri.
+[profile.default-miri]
+# Allowlist, since Miri can't run tests that call into CRuby.
+default-filter = 'test(/^bitset::/)'

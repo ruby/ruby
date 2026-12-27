@@ -1676,6 +1676,65 @@ class TestRactor < Test::Unit::TestCase
     RUBY
   end
 
+  def test_copying_io_inside_hook_payload_raises
+    # A dump hook's payload is not walked by the copy preflight, so an IO in it is
+    # only found while capturing. It must raise, not take the source's fptr.
+    assert_ractor(<<~'RUBY')
+      r, w = IO.pipe
+      err = assert_raise(Ractor::Error) { Ractor.current.send(Set.new([r])) }
+      assert_match(/can not copy a IO object/, err.message)
+      assert_not_predicate r, :closed?
+      w.write "x"
+      w.close
+      assert_equal "x", r.read
+    RUBY
+  end
+
+  def test_copying_uninitialized_io_inside_hook_payload_raises
+    # An IO without an fptr is refused as a copy, not with the move-only message.
+    assert_ractor(<<~'RUBY')
+      err = assert_raise(Ractor::Error) { Ractor.current.send(Set.new([IO.allocate])) }
+      assert_match(/can not copy a IO object/, err.message)
+    RUBY
+  end
+
+  def test_copying_uninitialized_io_with_dump_hook
+    # An IO subclass that dumps itself is copied through its hook, which never
+    # needs the fptr.
+    assert_ractor(<<~'RUBY')
+      class DumpableIO < IO
+        attr_reader :loaded
+        def marshal_dump = 42
+        def marshal_load(v) = @loaded = v
+      end
+      Ractor.current.send(DumpableIO.allocate)
+      copy = Ractor.receive
+      assert_instance_of DumpableIO, copy
+      assert_equal 42, copy.loaded
+    RUBY
+  end
+
+  def test_copying_open_io_with_dump_hook
+    # An open IO subclass that dumps itself is copied through its hook too, and the
+    # source keeps its fptr.
+    assert_ractor(<<~'RUBY')
+      class DumpableIO < IO
+        attr_reader :loaded
+        def marshal_dump = fileno
+        def marshal_load(v) = @loaded = v
+      end
+      r, w = IO.pipe
+      io = DumpableIO.new(r.fileno, autoclose: false)
+      Ractor.current.send(io)
+      copy = Ractor.receive
+      assert_instance_of DumpableIO, copy
+      assert_equal r.fileno, copy.loaded
+      w.write "x"
+      w.close
+      assert_equal "x", io.read
+    RUBY
+  end
+
   def test_sending_object_compacted_during_build
     # A source captured before a dump hook compacts the heap is still found when the
     # message references it again after.
@@ -2387,6 +2446,74 @@ class TestRactor < Test::Unit::TestCase
     RUBY
   end
 
+  # A second thread of a Ractor gets the turn of a computing one while
+  # `disturb` keeps the timer thread busy (without it, this does not end),
+  # and not before `min` seconds: a time slice is 10 ticks, which load on
+  # the machine only makes longer.
+  def assert_timeslice_during(disturb, min)
+    assert_ractor(<<~RUBY, args: [{ "RUBY_THREAD_TIMESLICE" => nil }], timeout: 60)
+      #{disturb}
+      waits = Ractor.new do
+        clock = Process::CLOCK_MONOTONIC
+        3.times.map do
+          asked = Process.clock_gettime(clock)
+          got = nil
+          th = Thread.new { got = Process.clock_gettime(clock) }
+          nil until got
+          th.join
+          got - asked
+        end
+      end.value
+      assert_operator waits.last, :>, #{min}, waits.inspect
+    RUBY
+  end
+
+  def test_timeslice_during_io_events
+    assert_timeslice_during(<<~'RUBY', 0)
+      r, w = IO.pipe
+      Ractor.new(r.fileno) do |fd|
+        io = IO.for_fd(fd, autoclose: false)
+        loop { io.wait_readable; io.readpartial(1) }
+      end
+      Thread.new { loop { w.syswrite("x"); sleep 0.002 } }
+    RUBY
+  end
+
+  def test_timeslice_during_short_sleeps
+    assert_timeslice_during(<<~'RUBY', 0.05)
+      Ractor.new { loop { sleep 0.001 } }
+    RUBY
+  end
+
+  # With one of two shared native threads in a blocking region and the other
+  # computing, a third must be made for a Ractor which becomes runnable
+  # (without it, this does not end).
+  def test_runnable_ractor_gets_a_native_thread_while_another_computes
+    assert_ractor(<<~'RUBY', args: [{ "RUBY_MAX_CPU" => "2" }], timeout: 60)
+      require "tempfile"
+      Tempfile.create("ractor_snt") do |held|
+        held.flock(File::LOCK_EX)
+        receiver = Ractor.new { Ractor.receive }
+        blocker = Ractor.new(held.path) { |path| Ractor.receive; File.open(path) { |f| f.flock(File::LOCK_EX) } }
+        computer = Ractor.new(receiver) do |receiver|
+          Ractor.receive
+          now = -> { Process.clock_gettime(Process::CLOCK_MONOTONIC) }
+          t = now.() + 0.3
+          nil while now.() < t # the others are blocked by now
+          count = Ractor.count
+          receiver << true
+          nil while Ractor.count == count
+          true
+        end
+        blocker << true
+        computer << true
+        assert_equal true, computer.value
+        held.flock(File::LOCK_UN)
+        blocker.value
+      end
+    RUBY
+  end
+
   def test_symbol_proc_is_shareable
     pr = :symbol.to_proc
     assert_make_shareable(pr)
@@ -2470,6 +2597,174 @@ class TestRactor < Test::Unit::TestCase
     pr = h.to_proc
     assert_unshareable(pr, /can not make a shareable Proc from #<Proc:/)
   end
+
+  # Traversing a T_DATA replays its GC marking, which reaches the imemo holding its
+  # fields. That imemo used to fail the lazy shareable check.
+  def test_shareable_p_frozen_data_with_object_id
+    set = Set[1, 2].freeze
+    set.object_id
+    assert Ractor.shareable?(set)
+  end
+
+  def test_shareable_p_frozen_data_with_ivar
+    set = Set[1, 2]
+    set.instance_variable_set(:@x, 1)
+    set.freeze
+    assert Ractor.shareable?(set)
+  end
+
+  # Another Ractor must never see a shareable T_OBJECT gain its object_id: that could
+  # move its fields out of full embedded slots or st_insert into its complex table
+  # under lock-free ivar readers (torn reads, segfaults), and object_id reads the id
+  # of a shareable T_OBJECT without the VM lock. With a single Ractor there is no such
+  # reader, so sharing leaves the object alone and creating the first Ractor adds the ids.
+  # assert_ractor starts a Ractor first, so the single-Ractor tests use assert_separately.
+  def test_object_id_not_created_by_make_shareable_with_single_ractor
+    assert_separately(%w[-robjspace], <<~RUBY)
+      #{SHAREABLE_OBJECT_ID_OBJECTS}
+      counts.each do |n|
+        obj = new_obj.(n)
+        local = layout(obj)
+        Ractor.make_shareable(obj)
+        assert_equal local, layout(obj), "\#{n} ivars"
+      end
+    RUBY
+  end
+
+  def test_object_id_not_created_by_lazy_shareable_check_with_single_ractor
+    assert_separately(%w[-robjspace], <<~RUBY)
+      #{SHAREABLE_OBJECT_ID_OBJECTS}
+      counts.each do |n|
+        obj = new_obj.(n)
+        local = layout(obj)
+        assert Ractor.shareable?(obj.freeze)
+        assert_equal local, layout(obj), "\#{n} ivars"
+      end
+    RUBY
+  end
+
+  def test_object_id_created_for_shareable_objects_by_first_ractor
+    assert_separately(%w[-robjspace], <<~RUBY)
+      #{SHAREABLE_OBJECT_ID_OBJECTS}
+      objs = counts.map { |n| Ractor.make_shareable(new_obj.(n)) }
+      Warning[:experimental] = false
+      Ractor.new {}.join
+      counts.zip(objs) { |n, obj| assert_object_id_created(n, obj) }
+    RUBY
+  end
+
+  # On the back edge of a cycle, make_shareable's lazy shareable check marks the whole
+  # cycle shareable. That used to create the object_id of objects whose ivars were
+  # still being iterated, changing their shape under the iteration.
+  def test_make_shareable_cycle_after_first_ractor
+    assert_ractor(<<~RUBY)
+      Ractor.new {}.join
+      a = Object.new
+      b = Object.new
+      a.instance_variable_set(:@b, b)
+      b.instance_variable_set(:@a, a)
+      Ractor.make_shareable(a)
+      assert Ractor.shareable?(a)
+      assert Ractor.shareable?(b)
+    RUBY
+  end
+
+  def test_object_id_created_by_make_shareable_after_first_ractor
+    assert_ractor(<<~RUBY, require: "objspace")
+      #{SHAREABLE_OBJECT_ID_OBJECTS}
+      Ractor.new {}.join
+      counts.each { |n| assert_object_id_created(n, Ractor.make_shareable(new_obj.(n))) }
+    RUBY
+  end
+
+  def test_object_id_created_by_lazy_shareable_check_after_first_ractor
+    assert_ractor(<<~RUBY, require: "objspace")
+      #{SHAREABLE_OBJECT_ID_OBJECTS}
+      Ractor.new {}.join
+      counts.each do |n|
+        obj = new_obj.(n).freeze
+        assert Ractor.shareable?(obj)
+        assert_object_id_created(n, obj)
+      end
+    RUBY
+  end
+
+  SHAREABLE_OBJECT_ID_OBJECTS = <<~'RUBY'
+    def layout(obj) = ObjectSpace.dump(obj).scan(/"(?:embedded|ivars|complex_shape)":[^,}]*/)
+    def assert_object_id_created(n, obj)
+      shared = layout(obj)
+      assert_include shared, %("ivars":#{n + 1}), "#{n} ivars"
+      obj.object_id
+      assert_equal shared, layout(obj), "object_id changed a shared object with #{n} ivars"
+    end
+    counts = [*1..10, 300]
+    new_obj = ->(n) do
+      klass = Class.new do
+        define_method(:initialize) { n.times { instance_variable_set(:"@i#{it}", it) } }
+      end
+      3.times { klass.new }
+      klass.new
+    end
+  RUBY
+
+  # A reader that makes a dead, unabsorbed Ractor's object shareable creates its
+  # object_id only where that allocates no fields object, which would be born in the
+  # reader's objspace: in a free slot or in the complex table.
+  def test_object_id_created_in_free_slot_when_sharing_zombie_object
+    omit 'per-Ractor objspace semantics of the default GC' unless GC.config[:implementation] == 'default'
+    assert_ractor(<<~RUBY, require: "objspace")
+      #{ZOMBIE_OBJECT_ID_LAYOUTS}
+      roomy = layouts.select { |n, before, after| !before.include?('"complex_shape":true') && after.include?(%("ivars":\#{n + 1})) }
+      refute_empty roomy
+      roomy.each { |n, before, after| assert_equal before.grep(/embedded/), after.grep(/embedded/), "\#{n} ivars" }
+    RUBY
+  end
+
+  def test_object_id_created_in_complex_table_when_sharing_zombie_object
+    assert_ractor(<<~RUBY, require: "objspace")
+      #{ZOMBIE_OBJECT_ID_LAYOUTS}
+      n, before, after = layouts.last
+      assert_include before, '"complex_shape":true'
+      assert_include after, %("ivars":\#{n + 1})
+    RUBY
+  end
+
+  def test_object_id_not_created_when_sharing_full_zombie_object
+    omit 'per-Ractor objspace semantics of the default GC' unless GC.config[:implementation] == 'default'
+    assert_ractor(<<~RUBY, require: "objspace")
+      #{ZOMBIE_OBJECT_ID_LAYOUTS}
+      full = layouts.select { |n, before, after| after.include?(%("ivars":\#{n})) }
+      refute_empty full
+      full.each { |n, before, after| assert_equal before, after, "\#{n} ivars" }
+    RUBY
+  end
+
+  # layouts: [ivar count, layout in the owner before it died, layout once main shared it]
+  ZOMBIE_OBJECT_ID_LAYOUTS = <<~'RUBY'
+    def layout(obj) = ObjectSpace.dump(obj).scan(/"(?:shape_id|embedded|ivars|complex_shape)":[^,}]*/)
+    counts = [*1..10, 300]
+    port = Ractor::Port.new
+    r = Ractor.new(port, counts) do |p, counts|
+      klass = Class.new
+      before = counts.map do |n|
+        holder = Class.new do
+          define_method(:initialize) { n.times { instance_variable_set(:"@i#{it}", it) } }
+        end
+        3.times { holder.new }
+        klass.const_set(:"OBJ#{n}", holder.new.freeze)
+        layout(klass.const_get(:"OBJ#{n}"))
+      end
+      p.send([klass, before])
+      nil
+    end
+    klass, before = port.receive
+    r.join
+    layouts = counts.each_with_index.map do |n, i|
+      obj = klass.const_get(:"OBJ#{n}")
+      assert Ractor.shareable?(obj)
+      [n, before[i], layout(obj)]
+    end
+  RUBY
 
   def test_copy_unshareable_object_error_message
     assert_ractor(<<~'RUBY')
@@ -4210,6 +4505,99 @@ class TestRactor < Test::Unit::TestCase
       lines = e4.detailed_message.lines[1..].map(&:chomp)
       assert_equal 14, lines.size
       assert_equal "  ... 12 levels...", lines[9]
+    RUBY
+  end
+
+  # C code may hold RSTRING_PTR of a frozen string, so making it shareable
+  # must not give it a new buffer.  cstr_noembed and dup share the buffer
+  # whatever the slot sizes are.
+  def test_make_shareable_keeps_buffer_of_shared_string
+    assert_ractor(<<~'RUBY', require: ['objspace', '-test-/string'])
+      s = Bug::String.cstr_noembed("x" * 100).freeze
+      t = +s
+      assert_include ObjectSpace.dump(t), '"shared":true'
+      Ractor.make_shareable(t)
+      assert_include ObjectSpace.dump(t), '"shared":true'
+      assert_predicate s, :frozen?
+      assert Ractor.shareable?(s)
+      assert_equal 100, Ractor.new(t) { it.size }.value
+    RUBY
+  end
+
+  def test_shareable_p_keeps_buffer_of_shared_string
+    assert_ractor(<<~'RUBY', require: ['objspace', '-test-/string'])
+      t = (+Bug::String.cstr_noembed("x" * 100).freeze).freeze
+      assert Ractor.shareable?(t)
+      assert_include ObjectSpace.dump(t), '"shared":true'
+    RUBY
+  end
+
+  # A frozen string with ivars is not used as a shared root: making the root
+  # shareable would make the ivars reachable from other Ractors.
+  def test_make_shareable_shared_string_of_string_with_ivars
+    assert_ractor(<<~'RUBY', require: 'objspace')
+      # 300: embedded but too long for the embedded copy of rb_str_dup (String#+@)
+      [100, 300, 1000].each do |n|
+        s = "x" * n
+        s.instance_variable_set(:@a, [])
+        s.freeze
+        subs = [s[1..], s.dup, s.clone(freeze: false), +s]
+        subs[1..2].each { it.remove_instance_variable(:@a) }
+        subs.each do |t|
+          Ractor.make_shareable(t)
+          assert Ractor.shareable?(t)
+        end
+        GC.start
+        assert_equal false, s.instance_variable_get(:@a).frozen?
+        assert_equal false, Ractor.shareable?(s)
+        expected = ["x" * (n - 1), "x" * n, "x" * n, "x" * n]
+        assert_equal expected, subs
+        assert_equal expected, Ractor.new(subs) { it.map(&:itself) }.value
+      end
+    RUBY
+  end
+
+  # An encoding index >= ENCODING_INLINE_MAX is kept in an Integer ivar,
+  # which does not keep the string from being a shared root.
+  def test_make_shareable_shared_string_with_ivar_encoding_index
+    omit 'mmtk reads the encoding ivar on a GC thread when it moves the string' unless GC.config[:implementation] == 'default'
+    assert_ractor(<<~'RUBY', require: ['objspace', '-test-/string'])
+      enc = 130.times.map { Bug::String.rb_define_dummy_encoding("DUMMY-SHAREABLE-ROOT-#{it}") }.last
+      s = Bug::String.cstr_noembed(("x" * 100).force_encoding(enc)).freeze
+      t = +s
+      Ractor.make_shareable(t)
+      assert_include ObjectSpace.dump(t), '"shared":true'
+      assert_equal enc, t.encoding
+      assert Ractor.shareable?(s)
+
+      # with an unshareable ivar too: the buffer goes to a hidden root
+      [300, 1000].each do |n|
+        s = ("x" * n).force_encoding(enc)
+        s.instance_variable_set(:@a, [])
+        s.freeze
+        subs = [s.byteslice(1..), +s]
+        subs.each { Ractor.make_shareable(it) }
+        GC.start
+        assert_equal [enc, enc], subs.map(&:encoding)
+        assert_equal [n - 1, n], Ractor.new(subs) { it.map(&:bytesize) }.value
+        assert_equal false, Ractor.shareable?(s)
+      end
+    RUBY
+  end
+
+  # RB_OBJ_SET_SHAREABLE without make_shareable's traversal marks the root too.
+  def test_ractor_name_keeps_buffer_of_shared_string
+    assert_ractor(<<~'RUBY', require: ['objspace', '-test-/string'])
+      s = Bug::String.cstr_noembed("x" * 100).freeze
+      t = (+s).freeze
+      r = Ractor.new(name: t) { Ractor.current.name.size }
+      assert_equal 100, r.value
+      assert Ractor.shareable?(r.name)
+      assert_include ObjectSpace.dump(r.name), '"shared":true'
+      # "shareable" is object metadata of the default GC
+      if GC.config[:implementation] == 'default'
+        assert_include ObjectSpace.dump(s), '"shareable":true'
+      end
     RUBY
   end
 

@@ -11,7 +11,7 @@ module Lrama
       #
       #   def initialize: (?ident_or_tags: Array[Lexer::Token::Ident|Lexer::Token::Tag], ?token_code: Lexer::Token::UserCode, ?lineno: Integer) -> void
 
-      # @rbs (Lexer::Token::Tag tag) -> String
+      # @rbs (Lexer::Token::Tag? tag) -> String
       def translated_code(tag)
         Code::PrinterCode.new(type: :printer, token_code: token_code, tag: tag).translated_code
       end

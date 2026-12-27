@@ -206,6 +206,7 @@ module Spec
         "spec/bundler/self_manager_spec.rb",
         "spec/install/gemfile/content_addressable_spec.rb",
         "spec/update/security_policy_spec.rb",
+        "spec/other/in_process_spec.rb",
       ],
     }.freeze
   end

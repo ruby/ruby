@@ -2047,4 +2047,22 @@ class TestGc < Test::Unit::TestCase
       assert_operator worker_marked, :>=, retained
     RUBY
   end
+
+  def test_small_ractor_heap_grows_when_mostly_live
+    omit 'default GC only' unless GC.config[:implementation] == 'default'
+    omit 'stress' if GC.stress
+    assert_ractor(<<~'RUBY')
+      gc_count = Ractor.new do
+        # Fill most of a page, so that few slots are left for the garbage
+        live = Array.new(200) { "a" * 200 }
+        before = GC.count
+        100_000.times { "b" * 200 }
+        live.clear
+        GC.count - before
+      end.value
+
+      # Would be about 2,000 if the heap stayed at one page
+      assert_operator gc_count, :<, 800
+    RUBY
+  end
 end

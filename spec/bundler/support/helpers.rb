@@ -192,10 +192,12 @@ module Spec
 
     def sys_exec(cmd, options = {}, &block)
       env = options[:env] || {}
-      if ENV["RGV"] == "system"
+      rubygems_lib = ENV["BUNDLER_SPEC_RUBYGEMS_LIB"]
+      if ENV["RGV"] == "system" || rubygems_lib
         # Spawned processes must boot system RubyGems untouched, so don't make
         # them switch, and drop the load path override the harness runs with.
-        env["RUBYOPT"] = opt_add(env["RUBYOPT"] || "", opt_remove("-I#{source_lib_dir}", ENV["RUBYOPT"]))
+        env["RUBYOPT"] = opt_remove("-I#{source_lib_dir}", opt_add(env["RUBYOPT"] || "", ENV["RUBYOPT"]))
+        env["RUBYOPT"] = opt_add("-I#{spec_dir}/support/tagged_rubygems", env["RUBYOPT"]) if rubygems_lib
       else
         env["RUBYOPT"] = opt_add(opt_add("-r#{spec_dir}/support/switch_rubygems.rb", env["RUBYOPT"]), ENV["RUBYOPT"])
       end
@@ -616,17 +618,30 @@ module Spec
       end
     end
 
-    def require_rack_test
-      # need to hack, so we can require rack for testing
-      old_gem_home = ENV["GEM_HOME"]
-      ENV["GEM_HOME"] = Spec::Path.scoped_base_system_gem_path.to_s
-      require "rack/test"
-      ENV["GEM_HOME"] = old_gem_home
+    # Proxies are not unset for the whole suite because recording realworld
+    # cassettes and building Rust extensions may need them. The original values
+    # are restored after each example.
+    def unset_proxy_env
+      %w[http_proxy https_proxy no_proxy].each do |name|
+        ENV.delete(name)
+        ENV.delete(name.upcase)
+      end
     end
 
     def exit_status_for_signal(signal_number)
       # For details see: https://en.wikipedia.org/wiki/Exit_status#Shell_and_scripts
       128 + signal_number
+    end
+
+    # Runs the block with a RecordingUI as Bundler.ui and returns that UI.
+    def record_ui(**options)
+      old_ui = Bundler.ui
+      ui = Spec::RecordingUI.new(**options)
+      Bundler.ui = ui
+      yield
+      ui
+    ensure
+      Bundler.ui = old_ui
     end
 
     def empty_repo4

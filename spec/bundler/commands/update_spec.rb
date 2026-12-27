@@ -27,7 +27,7 @@ RSpec.describe "bundle update" do
       expect(the_bundle).to include_gems "myrack 1.2", "myrack-obama 1.0", "activesupport 3.0"
     end
 
-    it "doesn't delete the Gemfile.lock file if something goes wrong" do
+    it "doesn't delete the Gemfile.lock file if something goes wrong", :subprocess do
       gemfile <<-G
         source "https://gem.repo2"
         gem "activesupport"
@@ -82,7 +82,7 @@ RSpec.describe "bundle update" do
       expect(the_bundle).to include_gems "myrack 1.2", "myrack-obama 1.0", "activesupport 3.0"
     end
 
-    it "doesn't delete the Gemfile.lock file if something goes wrong" do
+    it "doesn't delete the Gemfile.lock file if something goes wrong", :subprocess do
       install_gemfile "source 'https://gem.repo1'"
 
       gemfile <<-G

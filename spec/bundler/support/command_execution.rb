@@ -9,6 +9,11 @@ module Spec
       %r{^See https://docs\.ruby-lang\.org/\S+ for known issues, etc\.\n?}
     )
 
+    # Running the suite as root, as containers commonly do, makes every
+    # `bundle install` print this to stderr. It can't be silenced through
+    # settings because that would show up in specs that print them.
+    ROOT_WARNING = /^Don't run Bundler as root\. .+ on this machine\.\n?/
+
     def initialize(command, timeout:)
       @command = command
       @timeout = timeout
@@ -81,6 +86,7 @@ module Spec
     def normalize(string)
       string = string.dup.force_encoding(Encoding::UTF_8).scrub.gsub("\r\n", "\n")
       string = string.gsub(RUBY_BOX_WARNING, "") if ruby_box_enabled?
+      string = string.gsub(ROOT_WARNING, "") if Process.uid.zero?
       string.strip
     end
 

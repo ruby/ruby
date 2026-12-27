@@ -16,7 +16,7 @@ module Lrama
 
         @io << "Grammar rules:" << "\n"
         grammar.rules.each do |rule|
-          @io << rule.display_name_without_action << "\n" if rule.lhs.first_set.any?
+          @io << rule.display_name_without_action << "\n" unless rule.original_rule
         end
       end
     end

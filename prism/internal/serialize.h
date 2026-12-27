@@ -29,6 +29,9 @@ void pm_serialize_comment_list(pm_list_t *list, pm_buffer_t *buffer);
  */
 void pm_serialize_encoding(const pm_encoding_t *encoding, pm_buffer_t *buffer);
 
+/* Serialize a byte length followed by the bytes of a string. */
+void pm_serialize_string(const pm_string_t *string, pm_buffer_t *buffer);
+
 /*
  * Serialize the encoding, metadata, nodes, and constant pool.
  */

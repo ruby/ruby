@@ -84,7 +84,7 @@ jobs:
           bundler: none
         if: >-
           ${{ !endsWith(matrix.os, 'arm')
-          && !endsWith(matrix.os, 'ppc64le') && !endsWith(matrix.os, 's390x') }}
+          && !contains(matrix.os, 'ppc64le') && !endsWith(matrix.os, 's390x') }}
 
       - uses: ./.github/actions/setup/directories
         with:
@@ -153,14 +153,14 @@ jobs:
         run: |
           echo "RUBY_TEST_TIMEOUT_SCALE=10" >> $GITHUB_ENV
           echo "SYNTAX_SUGGEST_TIMEOUT=60" >> $GITHUB_ENV
-        if: ${{ endsWith(matrix.os, 'ppc64le') || endsWith(matrix.os, 's390x') }}
+        if: ${{ contains(matrix.os, 'ppc64le') || endsWith(matrix.os, 's390x') }}
 
       - name: Set up crash dumps
         id: crashdumps
         run: |
           mkdir "${GITHUB_WORKSPACE}/crashdumps"
           echo "${GITHUB_WORKSPACE}/crashdumps/core.%p" | sudo tee /proc/sys/kernel/core_pattern
-        if: ${{ !endsWith(matrix.os, 'ppc64le') && !endsWith(matrix.os, 's390x') }}
+        if: ${{ !contains(matrix.os, 'ppc64le') && !endsWith(matrix.os, 's390x') }}
 
       - name: make ${{ matrix.test_task }}
         run: |
@@ -221,7 +221,7 @@ jobs:
       matrix:
         include:
           - test_task: check
-            os: ubuntu-24.04-ppc64le
+            os: ubuntu-24.04-ppc64le-p10
           - test_task: check
             os: ubuntu-24.04-s390x
       fail-fast: false

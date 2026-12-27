@@ -28,6 +28,13 @@ module Lrama
       @actions.trace(grammar)
     end
 
+    # Whether trace_closure, trace_state or trace_state_list_append prints anything.
+    #
+    # @rbs () -> bool
+    def trace_states?
+      !!(@options[:automaton] || @options[:closure])
+    end
+
     # @rbs (Lrama::State state) -> void
     def trace_closure(state)
       @closure.trace(state)

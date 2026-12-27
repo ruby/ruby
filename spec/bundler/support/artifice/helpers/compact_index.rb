@@ -4,6 +4,7 @@ require_relative "endpoint"
 require_relative "../../vendored_compact_index"
 
 require "digest"
+require "fileutils"
 
 class CompactIndexAPI < Endpoint
   helpers do
@@ -39,11 +40,12 @@ class CompactIndexAPI < Endpoint
     end
 
     def requested_range_for(response_body)
-      ranges = Rack::Utils.get_byte_ranges(env["HTTP_RANGE"], response_body.bytesize)
+      if env["HTTP_RANGE"]
+        # The compact index client only asks for everything from an offset
+        offset = env["HTTP_RANGE"][/\Abytes=(\d+)-\z/, 1] || raise("Unexpected Range header: #{env["HTTP_RANGE"]}")
 
-      if ranges
         status 206
-        body ranges.map! {|range| slice_body(response_body, range) }.join
+        body response_body.byteslice(offset.to_i..) || ""
       else
         status 200
         body response_body
@@ -56,10 +58,6 @@ class CompactIndexAPI < Endpoint
 
     def parse_etags(value)
       value ? value.split(/, ?/).select {|s| s.sub!(/"(.*)"/, '\1') } : []
-    end
-
-    def slice_body(body, range)
-      body.byteslice(range)
     end
 
     def gems(gem_repo = default_gem_repo)

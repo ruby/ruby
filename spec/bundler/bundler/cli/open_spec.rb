@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require "tmpdir"
 require "bundler/cli"
 require "bundler/cli/open"
 

@@ -5,15 +5,26 @@ require_relative "jaro_winkler"
 
 module DidYouMean
   class SpellChecker
-    def initialize(dictionary:)
+    MAX_INPUT_LENGTH = 128
+    private_constant :MAX_INPUT_LENGTH
+
+    attr_reader :max_input_length
+
+    def initialize(dictionary:, max_input_length: MAX_INPUT_LENGTH)
       @dictionary = dictionary
+      @max_input_length = max_input_length
     end
 
     def correct(input)
+      return [] if input.to_s.length > max_input_length
+
       normalized_input = normalize(input)
       threshold = normalized_input.length > 3 ? 0.834 : 0.77
 
-      words = @dictionary.select { |word| JaroWinkler.distance(normalize(word), normalized_input) >= threshold }
+      words = @dictionary.select do |word|
+        str = word.to_s
+        str.length <= max_input_length && JaroWinkler.distance(normalize(str), normalized_input) >= threshold
+      end
       words.reject! { |word| input.to_s == word.to_s }
       words.sort_by! { |word| JaroWinkler.distance(word.to_s, normalized_input) }
       words.reverse!

@@ -113,6 +113,8 @@ class TestGemRequestConnectionPool < Gem::TestCase
   end
 
   def test_net_http_args_ipv6
+    ENV["no_proxy"] = ENV["NO_PROXY"] = nil
+
     pools = Gem::Request::ConnectionPools.new nil, []
 
     net_http_args = pools.send :net_http_args, Gem::URI("http://[::1]"), nil

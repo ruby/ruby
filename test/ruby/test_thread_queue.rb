@@ -365,6 +365,57 @@ class TestThreadQueue < Test::Unit::TestCase
     end
   end
 
+  # A waiter woken by give, then interrupted before it runs, must not
+  # swallow the wakeup: the next waiter takes what it left.
+  # wait returns :taken when it ends normally.
+  def assert_wakeup_passed_on(how, wait, give)
+    bug22719 = '[Bug #22719]'
+    a = Thread.new { wait.call(:a) rescue nil }
+    Thread.pass until a.stop?
+    b = Thread.new { wait.call(:b) }
+    Thread.pass until b.stop?
+
+    # a is woken but cannot run before it is interrupted
+    give.call
+    how == :raise ? a.raise : a.kill
+
+    assert_equal(a, a.join(10))
+    if a.value == :taken
+      b.kill.join
+      omit "the first waiter ran before it was interrupted"
+    end
+
+    assert_equal(b, b.join(10), "#{bug22719} #{how}: the second waiter must not keep sleeping")
+  ensure
+    a&.kill&.join
+    b&.kill&.join
+  end
+
+  def test_queue_pop_wakeup_passed_on_after_interrupt
+    %i[raise kill].each do |how|
+      q = Queue.new
+      assert_wakeup_passed_on(how, ->(_) { q.pop; :taken }, -> { q << 1 })
+      assert_equal(0, q.size)
+    end
+  end
+
+  def test_sized_queue_pop_wakeup_passed_on_after_interrupt
+    %i[raise kill].each do |how|
+      q = SizedQueue.new(1)
+      assert_wakeup_passed_on(how, ->(_) { q.pop; :taken }, -> { q << 1 })
+      assert_equal(0, q.size)
+    end
+  end
+
+  def test_sized_queue_push_wakeup_passed_on_after_interrupt
+    %i[raise kill].each do |how|
+      q = SizedQueue.new(1)
+      q << 0
+      assert_wakeup_passed_on(how, ->(n) { q << n; :taken }, -> { q.pop })
+      assert_equal(:b, q.pop(true))
+    end
+  end
+
   def test_dup
     bug9440 = '[ruby-core:59961] [Bug #9440]'
     q = Thread::Queue.new
