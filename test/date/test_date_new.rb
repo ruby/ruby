@@ -402,6 +402,12 @@ class TestDateNew < Test::Unit::TestCase
     assert_in_delta(t, t2, t - z + 2)
   end
 
+  def test_initialize_frozen
+    d = Date.new(2001, 2, 3).freeze
+    assert_raise(FrozenError) { d.__send__(:initialize, 1990) }
+    assert_equal(Date.new(2001, 2, 3), d)
+  end
+
   def test_memsize
     require 'objspace'
     t = DateTime.now
@@ -409,5 +415,23 @@ class TestDateNew < Test::Unit::TestCase
     t.__send__(:initialize_copy, Date.today)
     assert_instance_of(DateTime, t)
     assert_equal(size, ObjectSpace.memsize_of(t), "not reallocated but memsize changed")
+  end
+
+  def test_initialize_copy_write_barrier
+    omit "no GC.verify_internal_consistency" unless GC.respond_to?(:verify_internal_consistency)
+    assert_separately(%w[-rdate], <<~'RUBY')
+      big = 10**40
+      d = Date.new(2001)
+      dt = DateTime.new(2001)
+      dt2 = DateTime.new(2001)
+      4.times { GC.start }
+      d.__send__(:initialize_copy, Date.new(big))
+      dt.__send__(:initialize_copy, DateTime.new(big))
+      dt2.__send__(:initialize_copy, Date.new(big))
+      GC.verify_internal_consistency
+      assert_equal(big, d.year)
+      assert_equal(big, dt.year)
+      assert_equal(big, dt2.year)
+    RUBY
   end
 end

@@ -1,7 +1,6 @@
 # frozen_string_literal: true
 
 require "find"
-require "stringio"
 require "bundler/cli"
 require "bundler/cli/doctor"
 require "bundler/cli/doctor/diagnose"
@@ -12,15 +11,11 @@ RSpec.describe "bundle doctor" do
       source "https://gem.repo1"
       gem "myrack"
     G
+  end
 
-    @stdout = StringIO.new
-
-    [:error, :warn, :info].each do |method|
-      allow(Bundler.ui).to receive(method).and_wrap_original do |m, message|
-        m.call message
-        @stdout.puts message
-      end
-    end
+  def output_of(doctor)
+    ui = record_ui { expect { doctor.run }.not_to raise_error }
+    ui.messages(:error, :warn, :info).join("\n")
   end
 
   it "succeeds on a sane installation" do
@@ -51,8 +46,8 @@ RSpec.describe "bundle doctor" do
     it "exits with a success message if the installed gem has no C extensions" do
       doctor = Bundler::CLI::Doctor::Diagnose.new({})
       allow(doctor).to receive(:lookup_with_fiddle).and_return(false)
-      expect { doctor.run }.not_to raise_error
-      expect(@stdout.string).to include("No issues")
+      output = output_of(doctor)
+      expect(output).to include("No issues")
     end
 
     it "exits with a success message if the installed gem's C extension dylib breakage is fine" do
@@ -60,8 +55,8 @@ RSpec.describe "bundle doctor" do
       expect(doctor).to receive(:bundles_for_gem).exactly(2).times.and_return ["/path/to/myrack/myrack.bundle"]
       expect(doctor).to receive(:dylibs).exactly(2).times.and_return ["/usr/lib/libSystem.dylib"]
       allow(doctor).to receive(:lookup_with_fiddle).with("/usr/lib/libSystem.dylib").and_return(false)
-      expect { doctor.run }.not_to raise_error
-      expect(@stdout.string).to include("No issues")
+      output = output_of(doctor)
+      expect(output).to include("No issues")
     end
 
     it "parses otool output correctly" do
@@ -75,7 +70,7 @@ RSpec.describe "bundle doctor" do
       expect(doctor).to receive(:bundles_for_gem).exactly(2).times.and_return ["/path/to/myrack/myrack.bundle"]
       expect(doctor).to receive(:dylibs).exactly(2).times.and_return ["/usr/local/opt/icu4c/lib/libicui18n.57.1.dylib"]
       allow(doctor).to receive(:lookup_with_fiddle).with("/usr/local/opt/icu4c/lib/libicui18n.57.1.dylib").and_return(true)
-      expect { doctor.run }.to raise_error(Bundler::ProductionError, <<~E.strip), @stdout.string
+      expect { doctor.run }.to raise_error(Bundler::ProductionError, <<~E.strip)
         The following gems are missing OS dependencies:
          * bundler: /usr/local/opt/icu4c/lib/libicui18n.57.1.dylib
          * myrack: /usr/local/opt/icu4c/lib/libicui18n.57.1.dylib
@@ -95,11 +90,11 @@ RSpec.describe "bundle doctor" do
     it "exits with an error if home contains files that are not readable/writable" do
       doctor = Bundler::CLI::Doctor::Diagnose.new({})
       allow(doctor).to receive(:lookup_with_fiddle).and_return(false)
-      expect { doctor.run }.not_to raise_error
-      expect(@stdout.string).to include(
+      output = output_of(doctor)
+      expect(output).to include(
         "Broken links exist in the Bundler home. Please report them to the offending gem's upstream repo. These files are:\n - #{@broken_symlink}"
       )
-      expect(@stdout.string).not_to include("No issues")
+      expect(output).not_to include("No issues")
     end
   end
 
@@ -122,11 +117,11 @@ RSpec.describe "bundle doctor" do
       allow(@stat).to receive(:uid) { Process.uid }
       allow(File).to receive(:writable?).with(@unwritable_file) { false }
       allow(File).to receive(:readable?).with(@unwritable_file) { false }
-      expect { doctor.run }.not_to raise_error
-      expect(@stdout.string).to include(
+      output = output_of(doctor)
+      expect(output).to include(
         "Files exist in the Bundler home that are not readable by the current user. These files are:\n - #{@unwritable_file}"
       )
-      expect(@stdout.string).not_to include("No issues")
+      expect(output).not_to include("No issues")
     end
 
     it "exits without an error if home contains files that are not writable" do
@@ -135,11 +130,11 @@ RSpec.describe "bundle doctor" do
       allow(@stat).to receive(:uid) { Process.uid }
       allow(File).to receive(:writable?).with(@unwritable_file) { false }
       allow(File).to receive(:readable?).with(@unwritable_file) { true }
-      expect { doctor.run }.not_to raise_error
-      expect(@stdout.string).not_to include(
+      output = output_of(doctor)
+      expect(output).not_to include(
         "Files exist in the Bundler home that are not readable by the current user. These files are:\n - #{@unwritable_file}"
       )
-      expect(@stdout.string).to include("No issues")
+      expect(output).to include("No issues")
     end
 
     context "when home contains files that are not owned by the current process", :permissions do
@@ -152,11 +147,11 @@ RSpec.describe "bundle doctor" do
         allow(doctor).to receive(:lookup_with_fiddle).and_return(false)
         allow(File).to receive(:writable?).with(@unwritable_file) { false }
         allow(File).to receive(:readable?).with(@unwritable_file) { false }
-        expect { doctor.run }.not_to raise_error
-        expect(@stdout.string).to include(
+        output = output_of(doctor)
+        expect(output).to include(
           "Files exist in the Bundler home that are owned by another user, and are not readable. These files are:\n - #{@unwritable_file}"
         )
-        expect(@stdout.string).not_to include("No issues")
+        expect(output).not_to include("No issues")
       end
 
       it "exits with a warning if home contains files that are read/write but not owned by current user" do
@@ -164,11 +159,11 @@ RSpec.describe "bundle doctor" do
         allow(doctor).to receive(:lookup_with_fiddle).and_return(false)
         allow(File).to receive(:writable?).with(@unwritable_file) { true }
         allow(File).to receive(:readable?).with(@unwritable_file) { true }
-        expect { doctor.run }.not_to raise_error
-        expect(@stdout.string).to include(
+        output = output_of(doctor)
+        expect(output).to include(
           "Files exist in the Bundler home that are owned by another user, but are still readable. These files are:\n - #{@unwritable_file}"
         )
-        expect(@stdout.string).not_to include("No issues")
+        expect(output).not_to include("No issues")
       end
     end
   end

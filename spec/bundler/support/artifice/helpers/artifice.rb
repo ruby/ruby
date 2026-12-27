@@ -2,15 +2,15 @@
 
 # This module was initially borrowed from https://github.com/wycats/artifice
 module Artifice
-  # Activate Artifice with a particular Rack endpoint.
+  # Activate Artifice with a particular endpoint.
   #
   # Calling this method will replace the Gem::Net::HTTP system
   # with a replacement that routes all requests to the
-  # Rack endpoint.
+  # endpoint.
   #
-  # @param [#call] endpoint A valid Rack endpoint
+  # @param [#call] endpoint Usually a subclass of Artifice::Server
   def self.activate_with(endpoint)
-    require_relative "rack_request"
+    require_relative "http"
 
     # Preserve the original on first activation only. Without ||=, a second
     # activate_with call saves the already-replaced Artifice::Net::HTTP, so

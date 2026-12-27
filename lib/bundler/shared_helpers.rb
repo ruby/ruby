@@ -127,6 +127,30 @@ module Bundler
       raise GenericSystemCallError.new(e, "There was an error #{[:create, :write].include?(action) ? "creating" : "accessing"} `#{path}`.")
     end
 
+    # Without a UTF-8 locale, Ruby tags non-ASCII strings from ENV, ARGV and
+    # Dir.pwd as BINARY, but leaves what it reads from a file as invalid
+    # US-ASCII. Tag the content like the others, so that a path in it can be
+    # parsed, compared and joined with them.
+    def read_in_env_encoding(path)
+      content = path.read
+      content.force_encoding(Encoding::BINARY) if content.encoding == Encoding::US_ASCII && !content.valid_encoding?
+      content
+    end
+
+    # These use the parser and the emitter directly, because a gemrc makes
+    # RubyGems < 4.1 replace Gem::YAMLSerializer.load and .dump with its own
+    # minimal ones. Those write non-ASCII values as escapes that they do not
+    # decode, and cannot read all of what the emitter writes.
+    def load_yaml(content)
+      require_yaml_serializer
+      Gem::YAMLSerializer::Builder.new.build(Gem::YAMLSerializer::Parser.new(content).parse) || {}
+    end
+
+    def dump_yaml(hash)
+      require_yaml_serializer
+      Gem::YAMLSerializer::Emitter.new.emit(hash)
+    end
+
     def feature_deprecated!(message)
       return unless prints_major_deprecations?
 
@@ -248,6 +272,17 @@ module Bundler
     end
 
     private
+
+    def require_yaml_serializer
+      # See lib/rubygems/yaml_serializer/core.rb, which does nothing when
+      # RubyGems < 4.1 has already defined the module.
+      require_relative "../rubygems/yaml_serializer/core"
+      return if defined?(Gem::YAMLSerializer::Emitter)
+
+      %w[psych_errors nodes parser builder emitter].each do |file|
+        require_relative "../rubygems/yaml_serializer/#{file}"
+      end
+    end
 
     def validate_bundle_path
       path_separator = Bundler.rubygems.path_separator

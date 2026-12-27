@@ -9,6 +9,7 @@ RSpec.describe Bundler::Fetcher do
   subject(:fetcher) { Bundler::Fetcher.new(remote) }
 
   before do
+    unset_proxy_env
     allow(Bundler).to receive(:root) { Pathname.new("root") }
   end
 
@@ -61,7 +62,6 @@ RSpec.describe Bundler::Fetcher do
       it "stops sending the 'X-Gemfile-Source' header once a redirect leaves the origin" do
         require "rubygems/request"
         previous_client = Gem::Request::ConnectionPools.client
-        require_rack_test
         require_relative "../support/artifice/helpers/endpoint"
         require_relative "../support/artifice/helpers/artifice"
 

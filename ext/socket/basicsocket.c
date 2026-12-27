@@ -178,7 +178,8 @@ bsock_close_write(VALUE sock)
  * Sets a socket option. These are protocol and system specific, see your
  * local system documentation for details.
  *
- * === Parameters
+ * **Parameters**
+ *
  * * +level+ is an integer, usually one of the SOL_ constants such as
  *   Socket::SOL_SOCKET, or a protocol level.
  *   A string or symbol of the name, possibly without prefix, is also
@@ -198,7 +199,7 @@ bsock_close_write(VALUE sock)
  *   - String: the string's data and length is passed to the socket.
  * * +socketoption+ is an instance of Socket::Option
  *
- * === Examples
+ * **Examples**
  *
  * Some socket options are integers with boolean values, in this case
  * #setsockopt could be called like this:
@@ -285,7 +286,8 @@ bsock_setsockopt(int argc, VALUE *argv, VALUE sock)
  * local system documentation for details. The option is returned as
  * a Socket::Option object.
  *
- * === Parameters
+ * **Parameters**
+ *
  * * +level+ is an integer, usually one of the SOL_ constants such as
  *   Socket::SOL_SOCKET, or a protocol level.
  *   A string or symbol of the name, possibly without prefix, is also
@@ -295,7 +297,7 @@ bsock_setsockopt(int argc, VALUE *argv, VALUE sock)
  *   A string or symbol of the name, possibly without prefix, is also
  *   accepted.
  *
- * === Examples
+ * **Examples**
  *
  * Some socket options are integers with boolean values, in this case
  * #getsockopt could be called like this:
@@ -370,7 +372,7 @@ bsock_getsockopt(VALUE sock, VALUE lev, VALUE optname)
 
 /*
  * call-seq:
- *   basicsocket.getsockname => sockaddr
+ *   basicsocket.getsockname -> sockaddr
  *
  * Returns the local address of the socket as a sockaddr string.
  *

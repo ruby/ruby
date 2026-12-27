@@ -1,22 +1,25 @@
 # frozen_string_literal: true
 
-require "rack/test"
+require "stringio"
+require_relative "server"
 require_relative "../../vendored_net_http"
 
 module Artifice
   module Net
-    # This is an internal object that can receive Rack requests
-    # to the application using the Rack::Test API
-    class RackRequest
-      include Rack::Test::Methods
-      attr_reader :app
-
-      def initialize(app)
-        @app = app
-      end
-    end
-
     class HTTP < ::Gem::Net::HTTP
+      STATUS_MESSAGES = {
+        200 => "OK",
+        206 => "Partial Content",
+        302 => "Found",
+        304 => "Not Modified",
+        401 => "Unauthorized",
+        403 => "Forbidden",
+        404 => "Not Found",
+        413 => "Content Too Large",
+        429 => "Too Many Requests",
+        500 => "Internal Server Error",
+      }.freeze
+
       class << self
         attr_accessor :endpoint
       end
@@ -31,58 +34,45 @@ module Artifice
       end
 
       # Replace the Gem::Net::HTTP request method with a method
-      # that converts the request into a Rack request and
-      # dispatches it to the Rack endpoint.
+      # that dispatches the request to the endpoint.
       #
       # @param [Net::HTTPRequest] req A Gem::Net::HTTPRequest
       #   object, or one if its subclasses
-      # @param [optional, String, #read] body This should
-      #   be sent as "rack.input". If it's a String, it will
-      #   be converted to a StringIO.
       # @return [Net::HTTPResponse]
       #
       # @yield [Net::HTTPResponse] If a block is provided,
       #   this method will yield the Gem::Net::HTTPResponse to
       #   it after the body is read.
       def request(req, body = nil, &block)
-        rack_request = RackRequest.new(self.class.endpoint)
-
-        req.each_header do |header, value|
-          rack_request.header(header, value)
-        end
+        raise NotImplementedError, "The fake servers only support GET, got #{req.method} #{req.path}" unless req.method == "GET"
 
         scheme = use_ssl? ? "https" : "http"
-        prefix = "#{scheme}://#{addr_port}"
-        body_stream_contents = req.body_stream.read if req.body_stream
+        request = Server::Request.new("#{scheme}://#{addr_port}", address, req.path, req.each_header)
 
-        response = rack_request.request("#{prefix}#{req.path}",
-          { method: req.method, input: body || req.body || body_stream_contents })
-
-        make_net_http_response(response, &block)
+        make_net_http_response(*self.class.endpoint.call(request), &block)
       end
 
       private
 
-      # This method takes a Rack response and creates a Gem::Net::HTTPResponse
-      # Instead of trying to mock HTTPResponse directly, we just convert
-      # the Rack response into a String that looks like a normal HTTP
-      # response and call Gem::Net::HTTPResponse.read_new
+      # This method takes a response from the endpoint and creates a
+      # Gem::Net::HTTPResponse. Instead of trying to mock HTTPResponse
+      # directly, we just convert it into a String that looks like a normal
+      # HTTP response and call Gem::Net::HTTPResponse.read_new
       #
-      # @param [Array(#to_i, Hash, #each)] response a Rack response
+      # @param [Integer] status
+      # @param [Hash] headers
+      # @param [String] body
       # @return [Net::HTTPResponse]
       # @yield [Net::HTTPResponse] If a block is provided, yield the
       #   response to it after the body is read
-      def make_net_http_response(response)
-        status = response.status
-        headers = response.headers
-        body = response.body
-
+      def make_net_http_response(status, headers, body)
         response_string = []
-        response_string << "HTTP/1.1 #{status} #{Rack::Utils::HTTP_STATUS_CODES[status]}"
+        response_string << "HTTP/1.1 #{status} #{STATUS_MESSAGES.fetch(status)}"
 
         headers.each do |header, value|
           response_string << "#{header}: #{value}"
         end
+        response_string << "Content-Length: #{body.bytesize}" unless status == 304
 
         response_string << "" << body
 

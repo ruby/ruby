@@ -79,9 +79,6 @@ RSpec.describe Bundler::Fetcher::Dependency do
       allow(bundler_retry).to receive(:attempts) {|&block| block.call }
       allow(subject).to receive(:log_specs) {}
       allow(subject).to receive(:remote_uri).and_return(remote_uri)
-      allow(Bundler).to receive_message_chain(:ui, :debug?)
-      allow(Bundler).to receive_message_chain(:ui, :info)
-      allow(Bundler).to receive_message_chain(:ui, :debug)
     end
 
     context "when there are given gem names that are not in the full dependency list" do
@@ -116,27 +113,23 @@ RSpec.describe Bundler::Fetcher::Dependency do
 
       context "with debug on" do
         before do
-          allow(Bundler).to receive_message_chain(:ui, :debug?).and_return(true)
           allow(subject).to receive(:dependency_specs).with(["foo"]).and_return([[], []])
         end
 
         it "should log the query list at debug level" do
-          expect(Bundler).to receive_message_chain(:ui, :debug).with("Query List: [\"foo\"]")
-          expect(Bundler).to receive_message_chain(:ui, :debug).with("Query List: []")
-          subject.specs(gem_names, full_dependency_list, last_spec_list)
+          ui = record_ui(debug: true) { subject.specs(gem_names, full_dependency_list, last_spec_list) }
+          expect(ui.calls(:debug)).to eq([["Query List: [\"foo\"]"], ["Query List: []"]])
         end
       end
 
       context "with debug off" do
         before do
-          allow(Bundler).to receive_message_chain(:ui, :debug?).and_return(false)
           allow(subject).to receive(:dependency_specs).with(["foo"]).and_return([[], []])
         end
 
         it "should log at info level" do
-          expect(Bundler).to receive_message_chain(:ui, :info).with(".", false)
-          expect(Bundler).to receive_message_chain(:ui, :info).with(".", false)
-          subject.specs(gem_names, full_dependency_list, last_spec_list)
+          ui = record_ui(debug: false) { subject.specs(gem_names, full_dependency_list, last_spec_list) }
+          expect(ui.calls(:info)).to eq([[".", false], [".", false]])
         end
       end
     end
@@ -147,19 +140,17 @@ RSpec.describe Bundler::Fetcher::Dependency do
       end
 
       context "debug logging is not on" do
-        before { allow(Bundler).to receive_message_chain(:ui, :debug?).and_return(false) }
-
         it "should log a new line to info" do
-          expect(Bundler).to receive_message_chain(:ui, :info).with("")
-          subject.specs(gem_names, full_dependency_list, last_spec_list)
+          ui = record_ui(debug: false) { subject.specs(gem_names, full_dependency_list, last_spec_list) }
+          expect(ui.calls(:info)).to eq([[""]])
         end
       end
     end
 
     shared_examples_for "the error is logged" do
       it "should log the inability to fetch from API at debug level, and mention retrying" do
-        expect(Bundler).to receive_message_chain(:ui, :debug).with("could not fetch from the dependency API, trying the full index")
-        subject.specs(gem_names, full_dependency_list, last_spec_list)
+        ui = record_ui { subject.specs(gem_names, full_dependency_list, last_spec_list) }
+        expect(ui.calls(:debug)).to eq([["could not fetch from the dependency API, trying the full index"]])
       end
     end
 
@@ -196,10 +187,8 @@ RSpec.describe Bundler::Fetcher::Dependency do
     end
 
     it "should log the query list at debug level" do
-      expect(Bundler).to receive_message_chain(:ui, :debug).with(
-        "Query Gemcutter Dependency Endpoint API: foo,bar,bundler,rubocop"
-      )
-      subject.dependency_specs(gem_names)
+      ui = record_ui { subject.dependency_specs(gem_names) }
+      expect(ui.calls(:debug)).to eq([["Query Gemcutter Dependency Endpoint API: foo,bar,bundler,rubocop"]])
     end
 
     it "should return formatted specs and a unique list of dependencies" do

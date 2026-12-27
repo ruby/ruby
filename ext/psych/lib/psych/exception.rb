@@ -20,9 +20,21 @@ module Psych
     end
   end
 
+  class MergeLimitExceeded < Exception
+    def initialize
+      super "Too many entries were copied by merge keys"
+    end
+  end
+
   class DisallowedClass < Exception
     def initialize action, klass_name
       super "Tried to #{action} unspecified class: #{klass_name}"
+    end
+  end
+
+  class DisallowedMarshalable < Exception
+    def initialize klass_name
+      super "Tried to load a marshalable object: #{klass_name}"
     end
   end
 

@@ -37,10 +37,11 @@ RSpec.describe "bundler plugin install" do
   end
 
   it "shows help when --help flag is given" do
-    bundle "plugin install --help"
+    with_fake_man do
+      bundle "plugin install --help"
+    end
 
-    # The help message defined in ../../lib/bundler/man/bundle-plugin.1.ronn will be output.
-    expect(out).to include("You can install, uninstall, and list plugin(s)")
+    expect(out).to include("bundle-plugin.1")
   end
 
   context "plugin is already installed" do
@@ -256,6 +257,60 @@ RSpec.describe "bundler plugin install" do
       plugin_should_be_installed("ga-plugin")
       expect(local_plugin_gem("foo-1.0")).not_to be_directory
     end
+
+    it "installs a second plugin from a non-ASCII path without a UTF-8 locale" do
+      env = { "LC_ALL" => "C" }
+
+      %w[path_plugin other_plugin].each do |name|
+        build_lib name, path: lib_path("♥/#{name}") do |s|
+          s.write "plugins.rb"
+        end
+        bundle "plugin install #{name} --path #{lib_path("♥/#{name}")}", env: env
+      end
+
+      plugin_should_be_installed("path_plugin", "other_plugin")
+    end
+
+    it "keeps a non-ASCII plugin path when a gemrc is loaded without a UTF-8 locale" do
+      create_file home(".gemrc"), "gem: --no-document\n"
+      ENV["GEMRC"] = home(".gemrc").to_s
+      ENV["LC_ALL"] = "C"
+
+      build_lib "path_plugin", path: lib_path("♥/path_plugin") do |s|
+        s.write "plugins.rb"
+      end
+      bundle "plugin install path_plugin --path #{lib_path("♥/path_plugin")}"
+      bundle "plugin install foo --source https://gem.repo2"
+
+      plugin_should_be_installed("path_plugin", "foo")
+    end
+
+    it "does not delete the source directory when the plugin fails to load" do
+      build_lib "path_plugin" do |s|
+        s.write "plugins.rb", "raise 'boom'"
+      end
+      path = lib_path("path_plugin-1.0")
+
+      bundle "plugin install path_plugin --path #{path}", raise_on_error: false
+
+      expect(err).to include("boom")
+      expect(path).to be_a_directory
+      expect(path.join("plugins.rb")).to be_file
+      plugin_should_not_be_installed("path_plugin")
+    end
+
+    it "does not delete a source directory inside the plugin root when the plugin fails to load" do
+      path = home(".bundle", "plugin", "path_plugin")
+      build_lib "path_plugin", path: path do |s|
+        s.write "plugins.rb", "raise 'boom'"
+      end
+
+      bundle "plugin install path_plugin --path #{path}", raise_on_error: false
+
+      expect(err).to include("Failed to install plugin `path_plugin`")
+      expect(path.join("plugins.rb")).to be_file
+      plugin_should_not_be_installed("path_plugin")
+    end
   end
 
   context "Gemfile eval" do
@@ -333,6 +388,27 @@ RSpec.describe "bundler plugin install" do
       bundle "update foo"
 
       plugin_should_be_installed_with_version("foo", "1.1")
+    end
+
+    it "applies --cooldown to plugins installed by bundle update" do
+      now = Time.now.utc
+      build_repo3 do
+        build_plugin "ripe_plugin", "1.0.0" do |s|
+          s.date = now - (30 * 86_400)
+        end
+        build_plugin "ripe_plugin", "2.0.0" do |s|
+          s.date = now - (1 * 86_400)
+        end
+      end
+
+      gemfile <<-G
+        source "https://gem.repo3"
+        plugin "ripe_plugin"
+      G
+
+      bundle "update --all --cooldown 7", artifice: "compact_index_v2"
+
+      plugin_should_be_installed_with_version("ripe_plugin", "1.0.0")
     end
 
     it "overrides the index with the new plugin version" do

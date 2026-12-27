@@ -19,6 +19,24 @@ module Lrama
         @last_column = last_column
       end
 
+      # The same as `new` without keyword arguments. Lexer creates a location for every token.
+      #
+      # @rbs (GrammarFile grammar_file, Integer first_line, Integer first_column, Integer last_line, Integer last_column) -> Location
+      def self.at(grammar_file, first_line, first_column, last_line, last_column)
+        location = allocate
+        location.set(grammar_file, first_line, first_column, last_line, last_column)
+        location
+      end
+
+      # @rbs (GrammarFile grammar_file, Integer first_line, Integer first_column, Integer last_line, Integer last_column) -> void
+      def set(grammar_file, first_line, first_column, last_line, last_column)
+        @grammar_file = grammar_file
+        @first_line = first_line
+        @first_column = first_column
+        @last_line = last_line
+        @last_column = last_column
+      end
+
       # @rbs (Location other) -> bool
       def ==(other)
         self.class == other.class &&

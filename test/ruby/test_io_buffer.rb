@@ -7,14 +7,6 @@ require '-test-/io_buffer'
 require "-test-/memory_view"
 
 class TestIOBuffer < Test::Unit::TestCase
-  experimental = Warning[:experimental]
-  begin
-    Warning[:experimental] = false
-    IO::Buffer.new(0)
-  ensure
-    Warning[:experimental] = experimental
-  end
-
   def assert_negative(value)
     assert(value < 0, "Expected #{value} to be negative!")
   end
@@ -25,6 +17,10 @@ class TestIOBuffer < Test::Unit::TestCase
 
   def test_version
     assert_equal 4, IO::Buffer::VERSION
+  end
+
+  def test_no_experimental_warning
+    assert_in_out_err(["-W:experimental"], "IO::Buffer.new(1); IO::Buffer.for('test')", [], [])
   end
 
   def test_buffer_and_slice_share_view_interface
@@ -623,16 +619,21 @@ class TestIOBuffer < Test::Unit::TestCase
 
   def test_string_mapped_mutable
     string = "Hello World"
-    IO::Buffer.for(string) do |buffer|
+    buffer = nil
+    IO::Buffer.for(string) do |instance|
+      buffer = instance
       refute_predicate buffer, :readonly?
+      assert_predicate buffer, :locked?
 
       buffer.set_value(:U8, 0, "h".ord)
 
-      # Buffer releases it's ownership of the string:
-      buffer.free
+      # The buffer is locked until the block returns:
+      assert_raise(IO::Buffer::LockedError) {buffer.free}
 
       assert_equal "hello World", string
     end
+    assert_predicate buffer, :null?
+    refute_predicate buffer, :locked?
   end
 
   def test_string_mapped_buffer_locked
@@ -661,6 +662,89 @@ class TestIOBuffer < Test::Unit::TestCase
 
     string[0] = "h"
     assert_equal "hello World", string
+  end
+
+  # Lock the target returned by the block, until after IO::Buffer.for has returned.
+  def assert_string_unlocked_after_buffer(string, target = :itself.to_proc)
+    locked = Thread::Queue.new
+    continue = Thread::Queue.new
+    buffer = thread = nil
+
+    assert_raise(IO::Buffer::LockedError) do
+      IO::Buffer.for(string) do |instance|
+        buffer = instance
+        thread = Thread.new do
+          target.call(buffer).locked do
+            locked << true
+            continue.pop
+            # The string is still locked, so it's safe to use the buffer:
+            assert_equal string, buffer.get_string
+          end
+        end
+        locked.pop
+      end
+    end
+
+    assert_raise(RuntimeError) {string << "!"}
+    continue << true
+    thread.join
+
+    string << "!"
+    assert_predicate buffer, :null?
+    refute_predicate buffer, :locked?
+  ensure
+    continue << true
+    thread&.join
+  end
+
+  def test_string_mapped_buffer_locked_after_block
+    assert_string_unlocked_after_buffer(+"Hello World")
+    assert_string_unlocked_after_buffer("Hello World" * 1000)
+  end
+
+  def test_string_mapped_slice_locked_after_block
+    assert_string_unlocked_after_buffer(+"Hello World", ->(buffer) {buffer.slice(0, 5)})
+  end
+
+  def test_string_mapped_buffer_nested_locks_after_block
+    string = +"Hello World"
+    fiber = nil
+
+    assert_raise(IO::Buffer::LockedError) do
+      IO::Buffer.for(string) do |buffer|
+        fiber = Fiber.new do
+          buffer.locked do
+            buffer.locked {Fiber.yield}
+            Fiber.yield
+          end
+        end
+        fiber.resume
+      end
+    end
+
+    fiber.resume
+    assert_raise(RuntimeError) {string << "!"}
+    fiber.resume
+    assert_equal "Hello World!", string << "!"
+  end
+
+  def test_string_mapped_buffer_string_frozen_in_block
+    freeze = Kernel.instance_method(:freeze)
+
+    string = +"Hello World"
+    IO::Buffer.for(string) {freeze.bind_call(string)}
+    assert_predicate string, :frozen?
+
+    string = +"Hello World"
+    fiber = nil
+    assert_raise(IO::Buffer::LockedError) do
+      IO::Buffer.for(string) do |buffer|
+        freeze.bind_call(string)
+        fiber = Fiber.new {buffer.locked {Fiber.yield}}
+        fiber.resume
+      end
+    end
+    assert_nothing_raised {fiber.resume}
   end
 
   def test_string_mapped_buffer_frozen
@@ -1228,15 +1312,25 @@ class TestIOBuffer < Test::Unit::TestCase
 
   def test_transfer_in_block
     hello = %w"Hello World".join(" ")
-    buffer = IO::Buffer.for(hello, &:transfer)
-    assert_equal "Hello World", buffer.get_string
-    buffer.set_string("Ciao!")
-    assert_equal "Ciao! World", hello
-    hello.freeze
-    assert_raise IO::Buffer::AccessError do
-      buffer.set_string("Hola")
+    IO::Buffer.for(hello) do |buffer|
+      # The transferred buffer would outlive the lock on the string:
+      assert_raise(IO::Buffer::LockedError) {buffer.transfer}
+
+      # The buffer is still usable:
+      buffer.set_string("Ciao!")
     end
     assert_equal "Ciao! World", hello
+
+    assert_raise(IO::Buffer::LockedError) do
+      IO::Buffer.string(4, &:transfer)
+    end
+  end
+
+  def test_transfer_in_block_frozen
+    hello = "Hello World".freeze
+    buffer = IO::Buffer.for(hello, &:transfer)
+    assert_equal "Hello World", buffer.get_string
+    assert_predicate buffer, :readonly?
   end
 
   def test_transfer_frozen
@@ -2222,6 +2316,28 @@ class TestIOBuffer < Test::Unit::TestCase
     end
   end
 
+  def test_resize_private_file_mapping_beyond_end_of_file
+    Tempfile.create(%w"buffer .txt") do |file|
+      file.write("Hello World")
+      file.flush
+
+      buffer = IO::Buffer.map(file, nil, 0, IO::Buffer::PRIVATE)
+      begin
+        buffer.set_string("J")
+        size = IO::Buffer::PAGE_SIZE * 3
+        buffer.resize(size)
+        assert_equal size, buffer.size
+        assert_equal "Jello World", buffer.get_string(0, 11)
+        assert_equal "\0" * (size - 11), buffer.get_string(11)
+
+        file.seek(0)
+        assert_equal "Hello World", file.read
+      ensure
+        buffer&.free
+      end
+    end
+  end
+
   def test_empty_views_do_not_overlap_nonempty_masks
     buffer = IO::Buffer.new(8)
     buffer.set_string("abcdefgh")
@@ -2289,6 +2405,25 @@ class TestIOBuffer < Test::Unit::TestCase
     assert_predicate buf, :empty?
   end
 
+  def test_set_string_source_modified_during_copy
+    size = 64 * 1024 * 1024
+    buffer = IO::Buffer.new(size)
+    source = "A" * size
+
+    writer = Thread.new {buffer.set_string(source)}
+    # The buffer is locked while the copy is running without the GVL.
+    Thread.pass until buffer.locked? || !writer.alive?
+    source.replace("") if buffer.locked?
+    replacement = "B" * size
+
+    assert_equal size, writer.value
+    assert_equal size, buffer.get_string.count("A")
+    assert_equal size, replacement.bytesize
+  ensure
+    writer&.join
+    buffer&.free
+  end
+
   def test_set_string_resize_race
     assert_normal_exit("#{<<-"begin;"}\n#{<<-'end;'}")
     begin;
@@ -2317,6 +2452,27 @@ class TestIOBuffer < Test::Unit::TestCase
       writer.join
       resizer.join
     end;
+  end
+
+  def test_set_string_unlocks_after_large_bounds_error
+    buffer = IO::Buffer.new(16)
+
+    assert_raise(ArgumentError) {buffer.set_string("A" * (2 * 1024 * 1024))}
+    refute_predicate buffer, :locked?
+  end
+
+  def test_set_string_unlocks_after_interrupt
+    size = 64 * 1024 * 1024
+    buffer = IO::Buffer.new(size)
+    source = "A" * size
+
+    writer = Thread.new {buffer.set_string(source)}
+    # The buffer is locked while the copy is running without the GVL.
+    Thread.pass until buffer.locked? || !writer.alive?
+    writer.kill
+    writer.join
+
+    refute_predicate buffer, :locked?
   end
 
   # https://bugs.ruby-lang.org/issues/21210

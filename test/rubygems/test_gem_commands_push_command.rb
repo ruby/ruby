@@ -664,6 +664,7 @@ class TestGemCommandsPushCommand < Gem::TestCase
     @spec, @path = util_gem "freebird", "1.0.1" do |spec|
       spec.metadata["allowed_push_host"] = "https://privategemserver.example"
     end
+    Gem.configuration.set_api_key "https://privategemserver.example", "PRIVKEY"
 
     @response = "Successfully registered gem: freebird (1.0.1)"
     @fetcher.data["#{@spec.metadata["allowed_push_host"]}/api/v1/gems"] = HTTPResponseFactory.create(body: @response, code: 200, msg: "OK")
@@ -817,6 +818,7 @@ class TestGemCommandsPushCommand < Gem::TestCase
     @spec, @path = util_gem "freebird", "1.0.1" do |spec|
       spec.metadata["allowed_push_host"] = "https://privategemserver.example"
     end
+    Gem.configuration.set_api_key "https://privategemserver.example", "PRIVKEY"
 
     @response = "Successfully registered gem: freebird (1.0.1)"
     @fetcher.data["#{@spec.metadata["allowed_push_host"]}/api/v1/gems"] = HTTPResponseFactory.create(body: @response, code: 200, msg: "OK")
@@ -1044,6 +1046,64 @@ class TestGemCommandsPushCommand < Gem::TestCase
     assert_match "Signed in with API key:", @ui.output
     assert_match @response, @ui.output
     assert_equal "PRIVKEY", @fetcher.last_request["Authorization"]
+  end
+
+  def test_execute_to_metadata_host_does_not_use_default_api_key
+    ["default_gem_server", "allowed_push_host"].each do |key|
+      host = "https://privategemserver.example/"
+      _, path = util_gem "freebird", "1.0.1" do |spec|
+        spec.metadata[key] = host
+      end
+      Gem.configuration.rubygems_api_key = "DEFAULTKEY"
+
+      @fetcher.data["#{host}/api/v1/api_key"] = HTTPResponseFactory.create(body: "PRIVKEY", code: 200, msg: "OK")
+      @fetcher.data["#{host}/api/v1/gems"] = HTTPResponseFactory.create(body: "Successfully registered gem", code: 200, msg: "OK")
+
+      ui = Gem::MockGemUi.new "user@example.com\npassword\n"
+      cmd = Gem::Commands::PushCommand.new
+      cmd.handle_options [path]
+      use_ui(ui) { cmd.execute }
+
+      assert_match "there is no API key for that host", ui.error
+      assert_match "Username/email:", ui.output
+      assert_equal "PRIVKEY", @fetcher.last_request["Authorization"]
+      assert_equal "DEFAULTKEY", Gem.configuration.rubygems_api_key
+
+      FileUtils.rm Gem.configuration.credentials_path
+      Gem.configuration.load_api_keys
+    end
+  end
+
+  def test_execute_to_metadata_host_uses_default_api_key_for_user_selected_host
+    host = "https://privategemserver.example"
+    _, path = util_gem "freebird", "1.0.1" do |spec|
+      spec.metadata["allowed_push_host"] = host
+    end
+    @fetcher.data["#{host}/api/v1/gems"] = HTTPResponseFactory.create(body: "Successfully registered gem", code: 200, msg: "OK")
+
+    [[nil, ["--host", host]], ["#{host}/", []]].each do |env_host, args|
+      ENV["RUBYGEMS_HOST"] = env_host
+      cmd = Gem::Commands::PushCommand.new
+      cmd.handle_options [*args, path]
+      use_ui(@ui) { cmd.execute }
+
+      assert_equal @api_key, @fetcher.last_request["Authorization"]
+    end
+    assert_empty @ui.error
+  end
+
+  def test_execute_to_metadata_host_uses_default_api_key_for_rubygems_org
+    host = "#{Gem::DEFAULT_HOST}/"
+    _, path = util_gem "freebird", "1.0.1" do |spec|
+      spec.metadata["allowed_push_host"] = host
+    end
+    @fetcher.data["#{host}/api/v1/gems"] = HTTPResponseFactory.create(body: "Successfully registered gem", code: 200, msg: "OK")
+
+    @cmd.handle_options [path]
+    use_ui(@ui) { @cmd.execute }
+
+    assert_equal @api_key, @fetcher.last_request["Authorization"]
+    assert_empty @ui.error
   end
 
   def test_sending_gem_to_push_host_on_another_port

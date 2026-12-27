@@ -4,6 +4,11 @@ require_relative "../test_helper"
 
 module Ruby::Prism
   class ReflectionTest < TestCase
+    def test_filepath_field
+      field = Reflection.fields_for(SourceFileNode).find { |field| field.name == :filepath }
+      assert_instance_of Reflection::FilepathField, field
+    end
+
     def test_fields_for
       fields = Reflection.fields_for(CallNode)
       methods = CallNode.instance_methods(false)

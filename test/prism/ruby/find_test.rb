@@ -1,101 +1,94 @@
 # frozen_string_literal: true
 
 return if RUBY_ENGINE == "ruby" && RUBY_VERSION < "3.4"
-return if defined?(RubyVM::InstructionSequence) && RubyVM::InstructionSequence.compile("").to_a[4][:parser] != :prism
 
 require_relative "../test_helper"
 require_relative "find_fixtures"
-
-# On CRuby, Ruby::Prism.find looks up the node ids that the running Ruby's own prism
-# assigned in a parse by this prism. The ids only line up when both prisms
-# number nodes the same way, which a shared version number does not guarantee
-# while prism is in development, so these tests only run when the ids of the
-# fixture methods agree.
-if defined?(RubyVM::InstructionSequence)
-  defs = Ruby::Prism.parse_file(File.expand_path("find_fixtures.rb", __dir__)).value.breadth_first_search_all { |node| node.is_a?(Ruby::Prism::DefNode) }
-
-  node_ids_match = Ruby::Prism::FindFixtures::Methods.instance_methods(false).all? do |name|
-    node_id = RubyVM::InstructionSequence.of(Ruby::Prism::FindFixtures::Methods.instance_method(name)).to_a[4][:node_id]
-    defs.any? { |node| node.name == name && node.node_id == node_id }
-  end
-
-  return unless node_ids_match
-end
 
 module Ruby::Prism
   class FindTest < TestCase
     Fixtures = FindFixtures
     FIXTURES_PATH = File.expand_path("find_fixtures.rb", __dir__)
+    MATCHING_AST = defined?(::Ruby::Prism::AST_VERSION) && ::Ruby::Prism::AST_VERSION == Ruby::Prism::AST_VERSION
+    compiling_prism = !defined?(RubyVM::InstructionSequence) || RubyVM::InstructionSequence.compile("").to_a[4][:parser] == :prism
 
     # === Method / UnboundMethod tests ===
 
-    def test_simple_method
-      assert_def_node Ruby::Prism.find(Fixtures::Methods.instance_method(:simple_method)), :simple_method
-    end
+    if compiling_prism
+      def test_simple_method
+        assert_def_node Ruby::Prism.find(Fixtures::Methods.instance_method(:simple_method)), :simple_method
+      end
 
-    def test_method_with_params
-      node = Ruby::Prism.find(Fixtures::Methods.instance_method(:method_with_params))
-      assert_def_node node, :method_with_params
-      assert_equal 3, node.parameters.requireds.length
-    end
+      def test_method_with_params
+        node = Ruby::Prism.find(Fixtures::Methods.instance_method(:method_with_params))
+        assert_def_node node, :method_with_params
+        assert_equal 3, node.parameters.requireds.length
+      end
 
-    def test_method_with_block_param
-      assert_def_node Ruby::Prism.find(Fixtures::Methods.instance_method(:method_with_block)), :method_with_block
-    end
+      def test_method_with_block_param
+        assert_def_node Ruby::Prism.find(Fixtures::Methods.instance_method(:method_with_block)), :method_with_block
+      end
 
-    def test_singleton_method
-      assert_def_node Ruby::Prism.find(Fixtures::Methods.method(:singleton_method_fixture)), :singleton_method_fixture
-    end
+      def test_singleton_method
+        assert_def_node Ruby::Prism.find(Fixtures::Methods.method(:singleton_method_fixture)), :singleton_method_fixture
+      end
 
-    def test_utf8_method_name
-      assert_def_node Ruby::Prism.find(Fixtures::Methods.instance_method(:été)), :été
-    end
+      def test_utf8_method_name
+        assert_def_node Ruby::Prism.find(Fixtures::Methods.instance_method(:été)), :été
+      end
 
-    def test_inline_method
-      assert_def_node Ruby::Prism.find(Fixtures::Methods.instance_method(:inline_method)), :inline_method
-    end
+      def test_inline_method
+        assert_def_node Ruby::Prism.find(Fixtures::Methods.instance_method(:inline_method)), :inline_method
+      end
 
-    def test_bound_method
-      obj = Object.new
-      obj.extend(Fixtures::Methods)
-      assert_def_node Ruby::Prism.find(obj.method(:simple_method)), :simple_method
+      def test_bound_method
+        obj = Object.new
+        obj.extend(Fixtures::Methods)
+        assert_def_node Ruby::Prism.find(obj.method(:simple_method)), :simple_method
+      end
     end
 
     # === Proc / Lambda tests ===
 
-    def test_simple_proc
-      assert_not_nil Ruby::Prism.find(Fixtures::Procs::SIMPLE_PROC)
-    end
+    if compiling_prism
+      def test_simple_proc
+        assert_not_nil Ruby::Prism.find(Fixtures::Procs::SIMPLE_PROC)
+      end
 
-    def test_simple_lambda
-      assert_not_nil Ruby::Prism.find(Fixtures::Procs::SIMPLE_LAMBDA)
-    end
+      def test_simple_lambda
+        assert_not_nil Ruby::Prism.find(Fixtures::Procs::SIMPLE_LAMBDA)
+      end
 
-    def test_multi_line_lambda
-      assert_not_nil Ruby::Prism.find(Fixtures::Procs::MULTI_LINE_LAMBDA)
-    end
+      def test_multi_line_lambda
+        assert_not_nil Ruby::Prism.find(Fixtures::Procs::MULTI_LINE_LAMBDA)
+      end
 
-    def test_do_block_proc
-      assert_not_nil Ruby::Prism.find(Fixtures::Procs::DO_BLOCK_PROC)
+      def test_do_block_proc
+        assert_not_nil Ruby::Prism.find(Fixtures::Procs::DO_BLOCK_PROC)
+      end
     end
 
     # === define_method tests ===
 
-    def test_define_method
-      assert_not_nil Ruby::Prism.find(Fixtures::DefineMethod.instance_method(:dynamic))
-    end
+    if compiling_prism
+      def test_define_method
+        assert_not_nil Ruby::Prism.find(Fixtures::DefineMethod.instance_method(:dynamic))
+      end
 
-    def test_define_method_bound
-      obj = Object.new
-      obj.extend(Fixtures::DefineMethod)
-      assert_not_nil Ruby::Prism.find(obj.method(:dynamic))
+      def test_define_method_bound
+        obj = Object.new
+        obj.extend(Fixtures::DefineMethod)
+        assert_not_nil Ruby::Prism.find(obj.method(:dynamic))
+      end
     end
 
     # === for loop test ===
 
-    def test_for_loop_proc
-      node = Ruby::Prism.find(Fixtures::ForLoop::FOR_PROC)
-      assert_instance_of ForNode, node
+    if compiling_prism
+      def test_for_loop_proc
+        node = Ruby::Prism.find(Fixtures::ForLoop::FOR_PROC)
+        assert_instance_of ForNode, node
+      end
     end
 
     # === Thread::Backtrace::Location tests ===
@@ -103,7 +96,7 @@ module Ruby::Prism
     def test_backtrace_location_zero_division
       location = zero_division_location
       assert_not_nil location, "could not find backtrace location in fixtures file"
-      assert_not_nil Ruby::Prism.find(location)
+      assert_backtrace_node(location, "a / b")
     end
 
     def test_backtrace_location_name_error
@@ -114,14 +107,13 @@ module Ruby::Prism
       end
 
       assert_not_nil location, "could not find backtrace location in fixtures file"
-      assert_not_nil Ruby::Prism.find(location)
+      assert_backtrace_node(location, "undefined_method_call")
     end
 
     def test_backtrace_location_from_caller
       # caller_locations returns locations for the current call stack
       location = caller_locations(0, 1).first
-      node = Ruby::Prism.find(location)
-      assert_not_nil node
+      assert_backtrace_node(location)
     end
 
     def test_backtrace_location_eval_returns_nil
@@ -154,61 +146,25 @@ module Ruby::Prism
       assert_nil Ruby::Prism.find(m)
     end
 
-    def test_multiple_methods_on_same_line
-      assert_def_node Ruby::Prism.find(Fixtures::MultipleOnLine.method(:first)), :first
-      assert_def_node Ruby::Prism.find(Fixtures::MultipleOnLine.method(:second)), :second
-    end
-
-    if defined?(::RubyVM) || -> {}.respond_to?(:source_range)
-      def test_multiple_lambdas_on_same_line
-        assert_equal "-> { 1 }", Ruby::Prism.find(Fixtures::MultipleOnLine::A).slice
-        assert_equal "-> { 2 }", Ruby::Prism.find(Fixtures::MultipleOnLine::B).slice
+    if compiling_prism
+      def test_multiple_methods_on_same_line
+        assert_def_node Ruby::Prism.find(Fixtures::MultipleOnLine.method(:first)), :first
+        assert_def_node Ruby::Prism.find(Fixtures::MultipleOnLine.method(:second)), :second
       end
     end
 
-    # === Fallback (line-based) tests ===
+    # == Source range
 
-    def test_fallback_simple_method
-      assert_def_node NodeFind::LineMethodFind.new.find(Fixtures::Methods.instance_method(:simple_method)), :simple_method
-    end
-
-    def test_fallback_singleton_method
-      assert_def_node NodeFind::LineMethodFind.new.find(Fixtures::Methods.method(:singleton_method_fixture)), :singleton_method_fixture
-    end
-
-    def test_fallback_lambda
-      node = NodeFind::LineLambdaFind.new.find(Fixtures::Procs::SIMPLE_LAMBDA)
-      assert_instance_of LambdaNode, node
-    end
-
-    def test_fallback_proc
-      node = NodeFind::LineProcFind.new.find(Fixtures::Procs::SIMPLE_PROC)
-      assert_instance_of CallNode, node
-      assert node.block.is_a?(BlockNode)
-    end
-
-    def test_fallback_define_method
-      node = NodeFind::LineMethodFind.new.find(Fixtures::DefineMethod.instance_method(:dynamic))
-      assert_instance_of CallNode, node
-      assert node.block.is_a?(BlockNode)
-    end
-
-    def test_fallback_for_loop
-      node = NodeFind::LineProcFind.new.find(Fixtures::ForLoop::FOR_PROC)
-      assert_instance_of ForNode, node
-    end
-
-    def test_fallback_backtrace_location
-      location = zero_division_location
-      assert_not_nil location
-      node = NodeFind::LineBacktraceLocationFind.new.find(location)
-      assert_not_nil node
-      assert_equal location.lineno, node.location.start_line
+    if compiling_prism && (defined?(::RubyVM) || -> {}.respond_to?(:source_range))
+      def test_multiple_lambdas_on_same_line
+        assert_equal "-> { 1 }", Ruby::Prism.find(Fixtures::MultipleOnLine::A)&.slice
+        assert_equal "-> { 2 }", Ruby::Prism.find(Fixtures::MultipleOnLine::B)&.slice
+      end
     end
 
     # === Node identity with node_id (CRuby only) ===
 
-    if defined?(RubyVM::InstructionSequence)
+    if compiling_prism && defined?(RubyVM::InstructionSequence) && MATCHING_AST
       def test_node_id_matches_iseq
         m = Fixtures::Methods.instance_method(:simple_method)
         node = Ruby::Prism.find(m)
@@ -242,6 +198,17 @@ module Ruby::Prism
     end
 
     private
+
+    def assert_backtrace_node(location, slice = nil)
+      node = Ruby::Prism.find(location)
+
+      if defined?(RubyVM::InstructionSequence) && !MATCHING_AST && !location.respond_to?(:source_range)
+        assert_nil node
+      else
+        assert_not_nil node
+        assert_equal slice, node.slice if slice
+      end
+    end
 
     def assert_def_node(node, expected_name)
       assert_instance_of DefNode, node

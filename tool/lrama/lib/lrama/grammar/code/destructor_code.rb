@@ -10,9 +10,9 @@ module Lrama
         #       see: https://github.com/soutaro/rbs-inline/pull/149
         #
         # @rbs!
-        #   @tag: Lexer::Token::Tag
+        #   @tag: Lexer::Token::Tag?
 
-        # @rbs (type: ::Symbol, token_code: Lexer::Token::UserCode, tag: Lexer::Token::Tag) -> void
+        # @rbs (type: ::Symbol, token_code: Lexer::Token::UserCode, tag: Lexer::Token::Tag?) -> void
         def initialize(type:, token_code:, tag:)
           super(type: type, token_code: token_code)
           @tag = tag
@@ -31,8 +31,8 @@ module Lrama
         def reference_to_c(ref)
           case
           when ref.type == :dollar && ref.name == "$" # $$
-            member = @tag.member
-            "((*yyvaluep).#{member})"
+            tag = @tag
+            tag ? "((*yyvaluep).#{tag.member})" : "(*yyvaluep)"
           when ref.type == :at && ref.name == "$" # @$
             "(*yylocationp)"
           when ref.type == :index && ref.name == "$" # $:$

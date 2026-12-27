@@ -32,5 +32,12 @@ module Ruby::Prism
         41
       end
     end
+
+    # This class is the entry-point for Ruby 4.2 of `Ruby::Prism::Translation::Parser`.
+    class Parser42 < Parser
+      def version # :nodoc:
+        42
+      end
+    end
   end
 end

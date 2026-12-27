@@ -69,7 +69,8 @@ void rb_zjit_klass_free(VALUE klass);
 void rb_zjit_invalidate_no_ep_escape(const rb_iseq_t *iseq);
 void rb_zjit_constant_state_changed(ID id, VALUE klass);
 void rb_zjit_iseq_cref_bound(const rb_iseq_t *iseq);
-void rb_zjit_iseq_cref_rebound(const rb_iseq_t *iseq);
+void rb_zjit_iseq_method_bound(const rb_iseq_t *iseq, VALUE klass);
+void rb_zjit_iseq_cref_rebound(const rb_iseq_t *iseq, bool had_self_is_heap_object);
 void rb_zjit_iseq_mark(void *payload);
 void rb_zjit_iseq_update_references(void *payload);
 void rb_zjit_mark_all_writable(void);
@@ -133,6 +134,7 @@ static inline void rb_zjit_cme_invalidate(const rb_callable_method_entry_t *cme)
 static inline void rb_zjit_invalidate_no_ep_escape(const rb_iseq_t *iseq) {}
 static inline void rb_zjit_constant_state_changed(ID id, VALUE klass) {}
 static inline void rb_zjit_iseq_cref_bound(const rb_iseq_t *iseq) {}
+static inline void rb_zjit_iseq_method_bound(const rb_iseq_t *iseq, VALUE klass) {}
 static inline void rb_zjit_invalidate_single_ractor(void) {}
 static inline void rb_zjit_tracing_invalidate_all(void) {}
 static inline void rb_zjit_invalidate_newobj_hook(void) {}

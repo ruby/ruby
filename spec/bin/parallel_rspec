@@ -3,5 +3,25 @@
 
 require_relative "../bundler/support/setup"
 
-require "turbo_tests"
+# turbo_tests parses the UTF-8 output of its workers using the default external
+# encoding, and hangs on non-ASCII output if no UTF-8 locale is set.
+Encoding.default_external = Encoding::UTF_8
+
+begin
+  require "turbo_tests"
+rescue LoadError => e
+  raise unless e.path == "turbo_tests"
+  Spec::Rubygems.abort_with_setup_hint("turbo_tests")
+end
+
+TurboTests::Runner.prepend(Module.new do
+  def run
+    status = super
+    return status unless status == 0 && @reporter.instance_variable_get(:@all_examples).empty?
+
+    warn "No examples matched, so nothing was run."
+    1
+  end
+end)
+
 TurboTests::CLI.new(ARGV).run

@@ -46,7 +46,7 @@ RSpec.describe "bundle info" do
       expect(out).to eq(default_bundle_path("gems", "rails-2.3.2").to_s)
     end
 
-    it "prints the path to the running bundler" do
+    it "prints the path to the running bundler", :subprocess do
       bundle "info bundler --path"
       expect(out).to eq(root.to_s)
     end
@@ -56,7 +56,7 @@ RSpec.describe "bundle info" do
       expect(out).to eq("2.3.2")
     end
 
-    it "doesn't claim that bundler is missing, even if using a custom path without bundler there" do
+    it "doesn't claim that bundler is missing, even if using a custom path without bundler there", :subprocess do
       bundle_config "path vendor/bundle"
       bundle "install"
       bundle "info bundler"

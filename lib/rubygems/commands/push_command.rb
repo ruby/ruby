@@ -21,7 +21,7 @@ command.  For further discussion see the help for the yank command.
 
 The push command will use ~/.gem/credentials to authenticate to a server, but you can use the RubyGems environment variable GEM_HOST_API_KEY to set the api key to authenticate. If the :credential_store: gemrc option (or RUBYGEMS_CREDENTIAL_STORE environment variable) is set, the API key is stored in and read from the credential store it selects instead of ~/.gem/credentials.
 
-The API key to send is resolved in this order: the GEM_HOST_API_KEY environment variable, the --key option, the host's own key in the credential store (when :credential_store: is set), the host's own key in ~/.gem/credentials, then the default RubyGems.org key from either place. The first one found is used.
+The API key to send is resolved in this order: the GEM_HOST_API_KEY environment variable, the --key option, the host's own key in the credential store (when :credential_store: is set), the host's own key in ~/.gem/credentials, then the default RubyGems.org key from either place. The first one found is used. The default key is not used when the gem's metadata alone sets a host other than RubyGems.org. Pass --host to use it there.
     EOF
   end
 
@@ -64,6 +64,7 @@ The API key to send is resolved in this order: the GEM_HOST_API_KEY environment 
     end
 
     @host = nil
+    @host_from_metadata = false
   end
 
   def execute
@@ -84,6 +85,10 @@ The API key to send is resolved in this order: the GEM_HOST_API_KEY environment 
     else
       options[:host]
     end
+
+    # options[:host] is the user's own choice, --host or RUBYGEMS_HOST, even
+    # when the metadata names the same host.
+    @host_from_metadata = @host && [options[:host], Gem::DEFAULT_HOST].compact.none? {|host| same_host?(@host, host) }
 
     verify_allowed_push_host(@host, push_host) if push_host
 

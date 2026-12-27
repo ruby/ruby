@@ -5,7 +5,6 @@ describe :io_buffer_not, shared: true do
     IO::Buffer.for(+"12345") do |buffer|
       result = buffer.send(@method)
       result.get_string.should == "\xCE\xCD\xCC\xCB\xCA".b
-      result.free
     end
   end
 end

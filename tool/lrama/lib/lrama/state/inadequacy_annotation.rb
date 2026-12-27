@@ -10,9 +10,10 @@ module Lrama
       attr_accessor :state #: State
       attr_accessor :token #: Grammar::Symbol
       attr_accessor :actions #: Array[action]
-      attr_accessor :contribution_matrix #: Hash[action, Hash[Item, bool]]
+      # Bit positions refer to the containing state's kernels, which may differ from @state's.
+      attr_accessor :contribution_matrix #: Hash[action, Bitmap::bitmap?]
 
-      # @rbs (State state, Grammar::Symbol token, Array[action] actions, Hash[action, Hash[Item, bool]] contribution_matrix) -> void
+      # @rbs (State state, Grammar::Symbol token, Array[action] actions, Hash[action, Bitmap::bitmap?] contribution_matrix) -> void
       def initialize(state, token, actions, contribution_matrix)
         @state = state
         @token = token
@@ -20,29 +21,34 @@ module Lrama
         @contribution_matrix = contribution_matrix
       end
 
-      # @rbs (Item item) -> bool
-      def contributed?(item)
-        @contribution_matrix.any? {|action, contributions| !contributions.nil? && contributions[item] }
+      # @rbs (Integer kernel_index) -> bool
+      def contributed?(kernel_index)
+        @contribution_matrix.any? {|action, contributions| !contributions.nil? && contributions[kernel_index] == 1 }
       end
 
-      # @rbs (Array[Hash[action, Hash[Item, bool]]] another_matrixes) -> void
-      def merge_matrix(another_matrixes)
-        another_matrixes.each do |another_matrix|
-          @contribution_matrix.merge!(another_matrix) {|action, contributions, another_contributions|
-            next contributions if another_contributions.nil?
-            next another_contributions if contributions.nil?
+      # Definition 3.35 (Split-Stable Dominant Contribution)
+      #
+      # @rbs () -> bool
+      def split_stable?
+        always = @actions.select { |action| @contribution_matrix[action].nil? }
+        return @contribution_matrix.each_value.all? { |bits| bits == 0 } if always.empty?
 
-            contributions.merge!(another_contributions) {|_, contributed, another_contributed| contributed || another_contributed }
-          }
+        # A potential reduction can change the winner by displacing the shift, causing
+        # a nonassociative error, or preceding the mandatory reduction in rule order.
+        dominant = resolve_conflict(always)
+        @actions.all? do |action|
+          bits = @contribution_matrix[action]
+          bits.nil? || bits == 0 || resolve_conflict(always + [action]) == dominant
         end
       end
 
       # Definition 3.42 (dominant_contribution)
       #
-      # @rbs (State::lookahead_set lookaheads) -> Array[action]?
-      def dominant_contribution(lookaheads)
+      # @rbs (State::lookahead_set lookaheads, Array[Item] kernels) -> Array[action]?
+      def dominant_contribution(lookaheads, kernels)
         actions = @actions.select {|action|
-          contribution_matrix[action].nil? || contribution_matrix[action].any? {|item, contributed| contributed && lookaheads[item].include?(@token) }
+          contributions = contribution_matrix[action]
+          contributions.nil? || Bitmap.any?(contributions) {|index| lookaheads[kernels[index]][@token.number] == 1 }
         }
         return nil if actions.empty?
 
@@ -51,69 +57,52 @@ module Lrama
 
       # @rbs (Array[action] actions) -> Array[action]
       def resolve_conflict(actions)
-        # @type var shifts: Array[Action::Shift]
+        return actions if actions.length < 2
+
+        shift = actions.find { |action| action.is_a?(Action::Shift) } #: Action::Shift?
         # @type var reduces: Array[Action::Reduce]
-        shifts = actions.select {|action| action.is_a?(Action::Shift)}
-        reduces = actions.select {|action| action.is_a?(Action::Reduce) }
+        reduces = actions.select { |action| action.is_a?(Action::Reduce) }
+        return reduces.min_by(1) { |reduce| reduce.rule.id } unless shift
 
-        shifts.each do |shift|
-          reduces.each do |reduce|
-            sym = shift.next_sym
+        shift_prec = shift.next_sym.precedence
+        return [shift] unless shift_prec
 
-            shift_prec = sym.precedence
-            reduce_prec = reduce.item.rule.precedence
+        # Match the order in which the parser tables resolve reductions against this shift.
+        reduces.sort_by! { |reduce| reduce.rule.id } if reduces.length > 1
+        # If a later rule discards the shift, the earliest unresolved reduction wins.
+        first_unresolved_reduce = nil
+        reduces.each do |reduce|
+          reduce_prec = reduce.rule.precedence
+          unless reduce_prec
+            first_unresolved_reduce ||= reduce
+            next
+          end
 
-            # Can resolve only when both have prec
-            unless shift_prec && reduce_prec
-              next
-            end
+          return [first_unresolved_reduce || reduce] if shift_prec < reduce_prec
+          next if shift_prec > reduce_prec
 
-            case
-            when shift_prec < reduce_prec
-              # Reduce is selected
-              actions.delete(shift)
-              next
-            when shift_prec > reduce_prec
-              # Shift is selected
-              actions.delete(reduce)
-              next
-            end
-
-            # shift_prec == reduce_prec, then check associativity
-            case sym.precedence&.type
-            when :precedence
-              # %precedence only specifies precedence and not specify associativity
-              # then a conflict is unresolved if precedence is same.
-              next
-            when :right
-              # Shift is selected
-              actions.delete(reduce)
-              next
-            when :left
-              # Reduce is selected
-              actions.delete(shift)
-              next
-            when :nonassoc
-              # Can not resolve
-              #
-              # nonassoc creates "run-time" error, precedence creates "compile-time" error.
-              # Then omit both the shift and reduce.
-              #
-              # https://www.gnu.org/software/bison/manual/html_node/Using-Precedence.html
-              actions.delete(shift)
-              actions.delete(reduce)
-            else
-              raise "Unknown precedence type. #{sym}"
-            end
+          case shift_prec.type
+          when :precedence
+            first_unresolved_reduce ||= reduce
+          when :right
+            next
+          when :left
+            return [first_unresolved_reduce || reduce]
+          when :nonassoc
+            # An explicit syntax error overrides every remaining action for this token.
+            # https://www.gnu.org/software/bison/manual/html_node/Using-Precedence.html
+            return []
+          else
+            raise "Unknown precedence type. #{shift_prec.type}"
           end
         end
 
-        actions
+        [shift]
       end
 
       # @rbs () -> String
       def to_s
-        "State: #{@state.id}, Token: #{@token.id.s_value}, Actions: #{actions_to_s}, Contributions: #{contribution_matrix_to_s}"
+        "State: #{@state.id}, Token: #{@token.name}, Actions: #{actions_to_s}, Contributions: #{contribution_matrix_to_s}"
       end
 
       private
@@ -132,7 +121,7 @@ module Lrama
       # @rbs () -> String
       def contribution_matrix_to_s
         '[' + @contribution_matrix.map {|action, contributions|
-          "#{(action.is_a?(Action::Shift) || action.is_a?(Action::Goto)) ? action.class.name : "#{action.class.name}: (#{action.item})"}: " + contributions&.transform_keys(&:to_s).to_s
+          "#{(action.is_a?(Action::Shift) || action.is_a?(Action::Goto)) ? action.class.name : "#{action.class.name}: (#{action.item})"}: #{contributions.nil? ? 'always' : Bitmap.to_array(contributions)}"
         }.join(', ') + ']'
       end
     end
