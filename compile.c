@@ -4046,14 +4046,11 @@ iseq_peephole_optimize(rb_iseq_t *iseq, struct unreachable_unref *unref, LINK_EL
                 INSERT_BEFORE_INSN1(piobj, piobj->insn_info.line_no, piobj->insn_info.node_id, splatarray, Qfalse);
                 INSN_OF(piobj) = BIN(pop);
             }
-            else if (previ == BIN(concatstrings)) {
-                if (OPERAND_AT(prev, 0) == INT2FIX(1)) {
-                    ELEM_REMOVE(prev);
-                }
-                else {
-                    ELEM_REMOVE(&iobj->link);
-                    INSN_OF(prev) = BIN(adjuststack);
-                }
+            else if (previ == BIN(concatstrings) && OPERAND_AT(prev, 0) == INT2FIX(1)) {
+                /* Joining two or more strings can raise
+                 * Encoding::CompatibilityError, so only a single string
+                 * is dropped. [Bug #22799] */
+                ELEM_REMOVE(prev);
             }
         }
     }
@@ -12071,10 +12068,10 @@ iseq_compile_each0(rb_iseq_t *iseq, LINK_ANCHOR *const ret, const NODE *const no
         break;
       case NODE_DSYM:{
         compile_dstr(iseq, ret, node);
-        if (!popped) {
-            ADD_INSN(ret, node, intern);
-        }
-        else {
+        /* intern raises EncodingError for an invalid symbol, even when the
+         * symbol is not used. [Bug #22799] */
+        ADD_INSN(ret, node, intern);
+        if (popped) {
             ADD_INSN(ret, node, pop);
         }
         break;
