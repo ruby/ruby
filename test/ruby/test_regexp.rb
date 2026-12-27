@@ -96,6 +96,10 @@ class TestRegexp < Test::Unit::TestCase
     assert_equal re.hash, copy.hash
   end
 
+  def test_to_s_keeps_terminated_comment_closed
+    assert_equal '(?-mix:a(?#c))', Regexp.new('a(?#c)').to_s
+  end
+
   def test_to_s_terminates_trailing_extended_comment_in_wide_encoding
     [Encoding::UTF_16LE, Encoding::UTF_16BE, Encoding::UTF_32LE, Encoding::UTF_32BE].each do |enc|
       re = Regexp.new("a#comment".encode(enc), Regexp::EXTENDED)

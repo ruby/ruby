@@ -715,7 +715,8 @@ reg_warn_kept_i(VALUE kept)
 
 static VALUE
 rb_reg_preprocess(const char *p, const char *end, rb_encoding *enc,
-        rb_encoding **fixed_enc, onig_errmsg_buffer err, int options);
+        rb_encoding **fixed_enc, onig_errmsg_buffer err, int options,
+        int *has_trailing_comment);
 
 static VALUE
 rb_reg_str_with_term(VALUE re, int term)
@@ -782,7 +783,7 @@ rb_reg_str_with_term(VALUE re, int term)
             ++ptr;
             len -= 2;
             unescaped = rb_reg_preprocess((const char *)ptr, (const char *)ptr + len,
-                                          enc, &fixed_enc, errmsg, options);
+                                          enc, &fixed_enc, errmsg, options, NULL);
             if (!NIL_P(unescaped) && (!fixed_enc || fixed_enc == enc)) {
                 ruby_verbose = Qnil;
                 err = onig_new(&rp, (UChar *)RSTRING_PTR(unescaped),
@@ -2341,7 +2342,7 @@ reg_prepare_re(VALUE re, VALUE str, bool caller_owned)
     onig_errmsg_buffer err = "";
     unescaped = rb_reg_preprocess(
         pattern, pattern + RSTRING_LEN(src_str), enc,
-        &fixed_enc, err, reg->options);
+        &fixed_enc, err, reg->options, NULL);
 
     if (NIL_P(unescaped)) {
         rb_raise(rb_eArgError, "regexp preprocess failed: %s", err);
@@ -3897,7 +3898,8 @@ fix_comment_encoding(rb_encoding *enc, rb_encoding **encp, onig_errmsg_buffer er
 static int
 unescape_nonascii0(const char **pp, const char *end, rb_encoding *enc,
         VALUE buf, rb_encoding **encp, int *has_property,
-        onig_errmsg_buffer err, int options, int recurse)
+        onig_errmsg_buffer err, int options, int recurse,
+        int *has_trailing_comment)
 {
     const char *p = *pp;
     unsigned char c;
@@ -4036,6 +4038,7 @@ escape_asis:
                 }
                 else {
                     rb_str_buf_cat(buf, "(?#)", 4);
+                    if (has_trailing_comment) *has_trailing_comment = 1;
                 }
                 break;
             }
@@ -4140,7 +4143,8 @@ escape_asis:
                                 rb_str_buf_cat(buf, (char *)&c, 1);
                                 int ret = unescape_nonascii0(&p, end, enc, buf, encp,
                                                              has_property, err,
-                                                             local_options, 1);
+                                                             local_options, 1,
+                                                             has_trailing_comment);
                                 if (ret < 0) return ret;
                                 /* The recursive call consumed this group's ')';
                                  * undo the increment above. */
@@ -4182,18 +4186,21 @@ fallthrough:
 static int
 unescape_nonascii(const char *p, const char *end, rb_encoding *enc,
         VALUE buf, rb_encoding **encp, int *has_property,
-        onig_errmsg_buffer err, int options)
+        onig_errmsg_buffer err, int options, int *has_trailing_comment)
 {
     return unescape_nonascii0(&p, end, enc, buf, encp, has_property,
-                              err, options, 0);
+                              err, options, 0, has_trailing_comment);
 }
 
 static VALUE
 rb_reg_preprocess(const char *p, const char *end, rb_encoding *enc,
-        rb_encoding **fixed_enc, onig_errmsg_buffer err, int options)
+        rb_encoding **fixed_enc, onig_errmsg_buffer err, int options,
+        int *has_trailing_comment)
 {
     VALUE buf;
     int has_property = 0;
+
+    if (has_trailing_comment) *has_trailing_comment = 0;
 
     buf = rb_str_buf_new(0);
 
@@ -4204,7 +4211,8 @@ rb_reg_preprocess(const char *p, const char *end, rb_encoding *enc,
         rb_enc_associate(buf, enc);
     }
 
-    if (unescape_nonascii(p, end, enc, buf, fixed_enc, &has_property, err, options) != 0)
+    if (unescape_nonascii(p, end, enc, buf, fixed_enc, &has_property, err,
+                          options, has_trailing_comment) != 0)
         return Qnil;
 
     if (has_property && !*fixed_enc) {
@@ -4232,7 +4240,7 @@ rb_reg_check_preprocess(VALUE str)
     end = p + RSTRING_LEN(str);
     enc = rb_enc_get(str);
 
-    buf = rb_reg_preprocess(p, end, enc, &fixed_enc, err, 0);
+    buf = rb_reg_preprocess(p, end, enc, &fixed_enc, err, 0, NULL);
     RB_GC_GUARD(str);
 
     if (NIL_P(buf)) {
@@ -4274,7 +4282,7 @@ rb_reg_preprocess_dregexp(VALUE ary, int options)
         p = RSTRING_PTR(str);
         end = p + RSTRING_LEN(str);
 
-        buf = rb_reg_preprocess(p, end, src_enc, &fixed_enc, err, options);
+        buf = rb_reg_preprocess(p, end, src_enc, &fixed_enc, err, options, NULL);
 
         if (NIL_P(buf))
             rb_raise(rb_eArgError, "%s", err);
@@ -4318,6 +4326,7 @@ rb_reg_initialize(VALUE obj, const char *s, rb_len_t len, rb_encoding *enc,
     rb_encoding *fixed_enc = 0;
     rb_encoding *a_enc = rb_ascii8bit_encoding();
     int compiled_has_trailing_comment = 0;
+    int preprocessed_has_trailing_comment = 0;
 
     rb_reg_initialize_check(obj);
 
@@ -4326,7 +4335,8 @@ rb_reg_initialize(VALUE obj, const char *s, rb_len_t len, rb_encoding *enc,
         return -1;
     }
 
-    unescaped = rb_reg_preprocess(s, s+len, enc, &fixed_enc, err, options);
+    unescaped = rb_reg_preprocess(s, s+len, enc, &fixed_enc, err, options,
+                                  &preprocessed_has_trailing_comment);
     if (NIL_P(unescaped))
         return -1;
 
@@ -4361,7 +4371,7 @@ rb_reg_initialize(VALUE obj, const char *s, rb_len_t len, rb_encoding *enc,
         rb_reg_initialize_check(obj);
     }
     *RREGEXP_PTR(obj) = reg;
-    if (compiled_has_trailing_comment) {
+    if (compiled_has_trailing_comment || preprocessed_has_trailing_comment) {
         FL_SET_RAW(obj, HAS_TRAILING_COMMENT);
     }
 

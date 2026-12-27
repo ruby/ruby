@@ -4050,9 +4050,6 @@ fetch_token(OnigToken* tok, UChar** src, UChar* end, ScanEnv* env)
               if (c == ')') break;
             }
           }
-#ifdef RUBY
-          if (PEND) env->has_trailing_comment = 1;
-#endif
           goto start;
         }
 #ifdef USE_PERL_SUBEXP_CALL
