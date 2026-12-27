@@ -1702,13 +1702,15 @@ class UDPSocket < IPSocket
   # an empty packet was received, as the underlying API makes
   # it impossible to distinguish these two cases.
   #
-  # === Parameters
+  # Parameters:
+  #
   # * +maxlen+ - the number of bytes to receive from the socket
   # * +flags+ - zero or more of the +MSG_+ options
   # * +outbuf+ - destination String buffer
   # * +options+ - keyword hash, supporting `exception: false`
   #
-  # === Example
+  # Example:
+  #
   # 	require 'socket'
   # 	s1 = UDPSocket.new
   # 	s1.bind("127.0.0.1", 0)
@@ -1738,8 +1740,7 @@ class UDPSocket < IPSocket
   # that recvfrom_nonblock should not raise an IO::WaitReadable exception, but
   # return the symbol +:wait_readable+ instead.
   #
-  # === See
-  # * Socket#recvfrom
+  # See Socket#recvfrom.
   def recvfrom_nonblock(len, flag = 0, outbuf = nil, exception: true)
     __recvfrom_nonblock(len, flag, outbuf, exception)
   end
