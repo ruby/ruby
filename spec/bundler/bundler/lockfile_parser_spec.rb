@@ -105,7 +105,7 @@ RSpec.describe Bundler::LockfileParser do
   end
 
   describe "#initialize" do
-    before { allow(Bundler::SharedHelpers).to receive(:find_gemfile).and_return(bundled_app("gems.rb")) }
+    before { ENV["BUNDLE_GEMFILE"] = bundled_app("gems.rb").to_s }
     subject { described_class.new(lockfile_contents) }
 
     let(:sources) do

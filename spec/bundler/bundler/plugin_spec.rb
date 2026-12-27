@@ -251,7 +251,7 @@ RSpec.describe Bundler::Plugin do
   describe "#root" do
     context "in app dir" do
       before do
-        allow(Bundler::SharedHelpers).to receive(:find_gemfile).and_return(bundled_app_gemfile)
+        ENV["BUNDLE_GEMFILE"] = bundled_app_gemfile.to_s
       end
 
       it "returns plugin dir in app .bundle path" do
@@ -260,10 +260,6 @@ RSpec.describe Bundler::Plugin do
     end
 
     context "outside app dir" do
-      before do
-        allow(Bundler::SharedHelpers).to receive(:find_gemfile).and_return(nil)
-      end
-
       it "returns plugin dir in global bundle path" do
         expect(subject.root).to eq(home(".bundle/plugin"))
       end

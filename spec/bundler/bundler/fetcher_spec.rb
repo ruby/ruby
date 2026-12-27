@@ -10,7 +10,7 @@ RSpec.describe Bundler::Fetcher do
 
   before do
     unset_proxy_env
-    allow(Bundler).to receive(:root) { Pathname.new("root") }
+    ENV["BUNDLE_GEMFILE"] = bundled_app_gemfile.to_s
   end
 
   describe "#connection" do

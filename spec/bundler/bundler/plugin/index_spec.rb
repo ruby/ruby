@@ -4,7 +4,7 @@ RSpec.describe Bundler::Plugin::Index do
   Index = Bundler::Plugin::Index
 
   before do
-    allow(Bundler::SharedHelpers).to receive(:find_gemfile).and_return(bundled_app_gemfile)
+    ENV["BUNDLE_GEMFILE"] = bundled_app_gemfile.to_s
     gemfile "source 'https://gem.repo1'"
     path = lib_path(plugin_name)
     index.register_plugin("new-plugin", path.to_s, [path.join("lib").to_s], commands, sources, hooks)
@@ -166,7 +166,7 @@ RSpec.describe Bundler::Plugin::Index do
 
   describe "global index" do
     before do
-      allow(Bundler::SharedHelpers).to receive(:find_gemfile).and_return(nil)
+      ENV["BUNDLE_GEMFILE"] = nil
 
       Bundler::Plugin.reset!
       path = lib_path("gplugin")
@@ -241,7 +241,7 @@ RSpec.describe Bundler::Plugin::Index do
 
     before do
       Bundler::Plugin.reset!
-      allow(Bundler::SharedHelpers).to receive(:find_gemfile).and_return(bundled_app_gemfile)
+      ENV["BUNDLE_GEMFILE"] = bundled_app_gemfile.to_s
 
       plugin_root = Bundler::Plugin.root
       FileUtils.mkdir_p(plugin_root)

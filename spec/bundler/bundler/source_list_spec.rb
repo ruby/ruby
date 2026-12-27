@@ -2,7 +2,7 @@
 
 RSpec.describe Bundler::SourceList do
   before do
-    allow(Bundler).to receive(:root) { Pathname.new "./tmp/bundled_app" }
+    ENV["BUNDLE_GEMFILE"] = bundled_app_gemfile.to_s
 
     stub_const "ASourcePlugin", Class.new(Bundler::Plugin::API)
     ASourcePlugin.source "new_source"

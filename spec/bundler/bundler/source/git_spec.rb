@@ -2,7 +2,7 @@
 
 RSpec.describe Bundler::Source::Git do
   before do
-    allow(Bundler).to receive(:root) { Pathname.new("root") }
+    ENV["BUNDLE_GEMFILE"] = bundled_app_gemfile.to_s
   end
 
   let(:uri) { "https://github.com/foo/bar.git" }
@@ -156,7 +156,7 @@ RSpec.describe Bundler::Source::Git do
     end
 
     before do
-      allow(Bundler).to receive(:root).and_return(tmp)
+      ENV["BUNDLE_GEMFILE"] = tmp("Gemfile").to_s
       allow(subject).to receive(:install_path).and_return(tmp("install/bar-123abc"))
 
       create_file(tmp("bar/bar.gemspec"), <<~GEMSPEC)

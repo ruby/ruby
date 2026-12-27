@@ -85,7 +85,7 @@ RSpec.describe Bundler::Env do
              1.10.0
         L
 
-        allow(Bundler::SharedHelpers).to receive(:find_gemfile).and_return(bundled_app_gemfile)
+        ENV["BUNDLE_GEMFILE"] = bundled_app_gemfile.to_s
       end
 
       let(:output) { described_class.report(print_gemfile: true) }
@@ -169,7 +169,7 @@ RSpec.describe Bundler::Env do
           f.write(gemspec)
         end
 
-        allow(Bundler::SharedHelpers).to receive(:find_gemfile).and_return(bundled_app_gemfile)
+        ENV["BUNDLE_GEMFILE"] = bundled_app_gemfile.to_s
       end
 
       it "prints the gemspec" do
@@ -189,10 +189,8 @@ RSpec.describe Bundler::Env do
           eval_gemfile "other/Gemfile"
         G
         gemfile "eval_gemfile #{bundled_app("Gemfile-alt").to_s.dump}"
-        allow(Bundler::SharedHelpers).to receive(:find_gemfile).and_return(bundled_app_gemfile)
-        allow(Bundler::SharedHelpers).to receive(:pwd).and_return(bundled_app)
 
-        output = described_class.report(print_gemspecs: true)
+        output = Dir.chdir(bundled_app) { described_class.report(print_gemspecs: true) }
         expect(output).to include(<<~ENV)
           ## Gemfile
 

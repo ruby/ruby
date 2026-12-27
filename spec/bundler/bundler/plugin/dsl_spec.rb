@@ -5,10 +5,6 @@ RSpec.describe Bundler::Plugin::DSL do
 
   subject(:dsl) { Bundler::Plugin::DSL.new }
 
-  before do
-    allow(Bundler).to receive(:root) { Pathname.new "/" }
-  end
-
   describe "it ignores only the methods defined in Bundler::Dsl" do
     it "doesn't raises error for Dsl methods" do
       expect { dsl.install_if }.not_to raise_error

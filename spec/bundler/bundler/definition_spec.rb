@@ -5,7 +5,7 @@ require "bundler/definition"
 RSpec.describe Bundler::Definition do
   describe "#overrides" do
     before do
-      allow(Bundler::SharedHelpers).to receive(:find_gemfile) { bundled_app_gemfile }
+      ENV["BUNDLE_GEMFILE"] = bundled_app_gemfile.to_s
     end
 
     subject { Bundler::Definition.new(bundled_app_lock, [], Bundler::SourceList.new, {}) }
@@ -23,7 +23,7 @@ RSpec.describe Bundler::Definition do
 
   describe "#preload_git_sources" do
     before do
-      allow(Bundler::SharedHelpers).to receive(:find_gemfile) { bundled_app_gemfile }
+      ENV["BUNDLE_GEMFILE"] = bundled_app_gemfile.to_s
       allow(Bundler.settings).to receive(:installation_parallelization).and_return(4)
     end
 
@@ -62,7 +62,7 @@ RSpec.describe Bundler::Definition do
 
   describe "#lock" do
     before do
-      allow(Bundler::SharedHelpers).to receive(:find_gemfile) { bundled_app_gemfile }
+      ENV["BUNDLE_GEMFILE"] = bundled_app_gemfile.to_s
     end
 
     subject { Bundler::Definition.new(bundled_app_lock, [], Bundler::SourceList.new, {}) }
@@ -309,7 +309,7 @@ RSpec.describe Bundler::Definition do
                1.13.0
           L
 
-          allow(Bundler::SharedHelpers).to receive(:find_gemfile).and_return(bundled_app_gemfile)
+          ENV["BUNDLE_GEMFILE"] = bundled_app_gemfile.to_s
         end
 
         it "should not eagerly unlock shared dependency with bundle install conservative updating behavior" do
@@ -347,7 +347,7 @@ RSpec.describe Bundler::Definition do
 
   describe "#precompute_source_requirements_for_indirect_dependencies?" do
     before do
-      allow(Bundler::SharedHelpers).to receive(:find_gemfile) { Pathname.new("Gemfile") }
+      ENV["BUNDLE_GEMFILE"] = bundled_app_gemfile.to_s
     end
 
     let(:sources) { Bundler::SourceList.new }
@@ -416,7 +416,7 @@ Using the above gem servers may result in installing unexpected gems. To resolve
   describe "#ruby_abis", rubygems: ">= 4.1.0.a" do
     before do
       skip_unless_content_addressing_available!
-      allow(Bundler::SharedHelpers).to receive(:find_gemfile) { bundled_app_gemfile }
+      ENV["BUNDLE_GEMFILE"] = bundled_app_gemfile.to_s
       lockfile_with_content_addresses({ "0a1b2c3d" => "3.3", "1b2c3d4e" => "3.4", "2c3d4e5f" => "4.0" }, ruby_abis: ["4.0", "3.3", "3.4"])
     end
 

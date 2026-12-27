@@ -1,27 +1,30 @@
 # frozen_string_literal: true
 
 RSpec.describe "Bundler.load" do
+  def load_bundle
+    Dir.chdir(bundled_app) { Bundler.load }
+  end
+
   describe "with a gemfile" do
     before(:each) do
       install_gemfile <<-G
         source "https://gem.repo1"
         gem "myrack"
       G
-      allow(Bundler::SharedHelpers).to receive(:pwd).and_return(bundled_app)
     end
 
     it "provides a list of the env dependencies" do
-      expect(Bundler.load.dependencies).to have_dep("myrack", ">= 0")
+      expect(load_bundle.dependencies).to have_dep("myrack", ">= 0")
     end
 
     it "provides a list of the resolved gems" do
-      expect(Bundler.load.gems).to have_gem("myrack-1.0.0", "bundler-#{Bundler::VERSION}")
+      expect(load_bundle.gems).to have_gem("myrack-1.0.0", "bundler-#{Bundler::VERSION}")
     end
 
     it "ignores blank BUNDLE_GEMFILEs" do
       expect do
         ENV["BUNDLE_GEMFILE"] = ""
-        Bundler.load
+        load_bundle
       end.not_to raise_error
     end
   end
@@ -33,15 +36,14 @@ RSpec.describe "Bundler.load" do
         gem "myrack"
       G
       bundle :install
-      allow(Bundler::SharedHelpers).to receive(:pwd).and_return(bundled_app)
     end
 
     it "provides a list of the env dependencies" do
-      expect(Bundler.load.dependencies).to have_dep("myrack", ">= 0")
+      expect(load_bundle.dependencies).to have_dep("myrack", ">= 0")
     end
 
     it "provides a list of the resolved gems" do
-      expect(Bundler.load.gems).to have_gem("myrack-1.0.0", "bundler-#{Bundler::VERSION}")
+      expect(load_bundle.gems).to have_gem("myrack-1.0.0", "bundler-#{Bundler::VERSION}")
     end
   end
 
@@ -103,8 +105,7 @@ RSpec.describe "Bundler.load" do
         source "https://gem.repo1"
         gem "activerecord"
       G
-      allow(Bundler::SharedHelpers).to receive(:find_gemfile).and_return(bundled_app_gemfile)
-      Bundler.load.specs.each do |spec|
+      load_bundle.specs.each do |spec|
         expect(spec.to_yaml).not_to match(/^\s+source:/)
         expect(spec.to_yaml).not_to match(/^\s+groups:/)
       end

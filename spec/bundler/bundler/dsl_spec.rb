@@ -355,7 +355,7 @@ RSpec.describe Bundler::Dsl do
       it "restores it after it's done" do
         other_source = double("other-source")
         allow(Bundler::Source::Rubygems).to receive(:new).and_return(other_source)
-        allow(Bundler).to receive(:default_gemfile).and_return(Pathname.new("./Gemfile"))
+        ENV["BUNDLE_GEMFILE"] = bundled_app_gemfile.to_s
 
         subject.source("https://other-source.org") do
           subject.gem("dobry-pies", path: "foo")

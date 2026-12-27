@@ -24,7 +24,7 @@ RSpec.describe Bundler::RubyDsl do
   end
   let(:project_root) { Pathname.new("/path/to/project") }
   let(:gemfile) { project_root.join("Gemfile") }
-  before { allow(Bundler).to receive(:root).and_return(project_root) }
+  before { ENV["BUNDLE_GEMFILE"] = project_root.join("Gemfile").to_s }
 
   let(:invoke) do
     proc do

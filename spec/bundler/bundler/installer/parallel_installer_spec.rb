@@ -49,7 +49,7 @@ RSpec.describe Bundler::ParallelInstaller do
     end
 
     let(:definition) do
-      allow(Bundler).to receive(:root) { bundled_app }
+      ENV["BUNDLE_GEMFILE"] = bundled_app_gemfile.to_s
 
       definition = Bundler::Definition.build(bundled_app.join("Gemfile"), bundled_app.join("Gemfile.lock"), false)
       definition.tap(&:setup_domain!)
@@ -176,7 +176,7 @@ RSpec.describe Bundler::ParallelInstaller do
     end
 
     let(:definition) do
-      allow(Bundler).to receive(:root) { bundled_app }
+      ENV["BUNDLE_GEMFILE"] = bundled_app_gemfile.to_s
 
       definition = Bundler::Definition.build(bundled_app.join("Gemfile"), bundled_app.join("Gemfile.lock"), false)
       definition.tap(&:setup_domain!)
@@ -290,9 +290,6 @@ RSpec.describe Bundler::ParallelInstaller do
       spec = double("spec", name: "mygem", version: Gem::Version.new("1.0"))
       spec_set = double("spec_set", what_required: [spec])
       parallel_installer.instance_variable_set(:@spec_set, spec_set)
-
-      allow(Bundler::SharedHelpers).to receive(:default_gemfile).
-        and_raise(Bundler::GemfileNotFound, "Could not locate Gemfile")
 
       tree = parallel_installer.send(:require_tree_for_spec, spec)
       expect(tree).to start_with("In Gemfile:\n")

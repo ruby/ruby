@@ -398,7 +398,7 @@ that would suck --ehhh=oh geez it looks like i might have broken bundler somehow
 
   describe "#temporary" do
     it "reset after used" do
-      allow(Bundler::SharedHelpers).to receive(:find_gemfile).and_return(bundled_app_gemfile)
+      ENV["BUNDLE_GEMFILE"] = bundled_app_gemfile.to_s
 
       Bundler.settings.set_command_option :no_install, true
 

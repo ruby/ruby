@@ -2,7 +2,7 @@
 
 RSpec.describe Bundler::Source::Path do
   before do
-    allow(Bundler).to receive(:root) { Pathname.new("root") }
+    ENV["BUNDLE_GEMFILE"] = bundled_app_gemfile.to_s
   end
 
   describe "#eql?" do

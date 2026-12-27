@@ -26,7 +26,7 @@ RSpec.describe "bundle doctor" do
     before(:each) do
       stat = double("stat")
       unwritable_file = double("file")
-      allow(Bundler::SharedHelpers).to receive(:find_gemfile).and_return(bundled_app_gemfile)
+      ENV["BUNDLE_GEMFILE"] = bundled_app_gemfile.to_s
       allow(Find).to receive(:find).with(Bundler.bundle_path.to_s) { [unwritable_file] }
       allow(File).to receive(:exist?).and_call_original
       allow(File).to receive(:writable?).and_call_original
@@ -81,7 +81,7 @@ RSpec.describe "bundle doctor" do
   context "when home contains broken symlinks" do
     before(:each) do
       @broken_symlink = double("file")
-      allow(Bundler::SharedHelpers).to receive(:find_gemfile).and_return(bundled_app_gemfile)
+      ENV["BUNDLE_GEMFILE"] = bundled_app_gemfile.to_s
       allow(Find).to receive(:find).with(Bundler.bundle_path.to_s) { [@broken_symlink] }
       allow(File).to receive(:exist?).and_call_original
       allow(File).to receive(:exist?).with(@broken_symlink) { false }
@@ -102,7 +102,7 @@ RSpec.describe "bundle doctor" do
     before(:each) do
       @stat = double("stat")
       @unwritable_file = double("file")
-      allow(Bundler::SharedHelpers).to receive(:find_gemfile).and_return(bundled_app_gemfile)
+      ENV["BUNDLE_GEMFILE"] = bundled_app_gemfile.to_s
       allow(Find).to receive(:find).with(Bundler.bundle_path.to_s) { [@unwritable_file] }
       allow(File).to receive(:exist?).and_call_original
       allow(File).to receive(:writable?).and_call_original
