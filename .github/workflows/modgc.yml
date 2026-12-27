@@ -96,15 +96,6 @@ jobs:
           sudo chmod -R +rwx /cores/
         if: ${{ contains(matrix.os, 'macos') }}
 
-      - name: Delete unused SDKs
-        # To free up disk space to not run out during the run
-        run: |
-          sudo rm -rf ~/.dotnet
-          sudo rm -rf /Library/Android
-          sudo rm -rf /Library/Developer/CoreSimulator
-        continue-on-error: true
-        if: ${{ contains(matrix.os, 'macos') }}
-
       - name: Setup Ruby GC Directory
         run: |
           echo "MODULAR_GC_DIR=$HOME/ruby_gc" >> $GITHUB_ENV
