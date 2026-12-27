@@ -238,6 +238,40 @@ class TestSuper < Test::Unit::TestCase
     }
   end
 
+  def test_implicit_super_in_define_method_in_forwarding_method
+    base = Class.new do
+      def foo(*args) = args
+    end
+    c = Class.new(base) do
+      def foo(...) = [1].flat_map { super }
+      def define_foo(...) = self.class.define_method(:foo) { |*| super }
+    end
+
+    obj = c.new
+    assert_equal([1, 2], obj.foo(1, 2))
+    obj.define_foo(1, 2)
+    assert_raise_with_message(RuntimeError, /implicit argument passing of super from method defined by define_method/) do
+      obj.foo(3)
+    end
+  end
+
+  def test_explicit_super_in_define_method_in_forwarding_method
+    base = Class.new do
+      def foo(*args) = args
+    end
+    c = Class.new(base) do
+      def define_foo(...) = self.class.define_method(:foo) { |*| super(...) }
+    end
+    d = Class.new(c) do
+      # The implicit super here must not make the one above implicit
+      def define_foo(a, b) = super
+    end
+
+    obj = d.new
+    obj.define_foo(1, 2)
+    assert_equal([1, 2], obj.foo(3))
+  end
+
   class SubSeq
     def initialize
       @first=11
