@@ -7,9 +7,17 @@ RSpec.describe Bundler::RubygemsIntegration do
     let(:bundled) { Gem::Specification.new("in-bundle", "2.0") }
     let(:default_spec) { Gem::Specification.new("not-in-bundle", "1.0") }
     let(:bundled_default_spec) { Gem::Specification.new("in-bundle", "1.0") }
-    let(:stub) { Struct.new(:name, :to_spec) }
-    let(:bundled_stub) { stub.new("in-bundle", bundled_default_spec) }
-    let(:default_stub) { stub.new("not-in-bundle", default_spec) }
+    let(:loaded) { [] }
+    let(:stub) do
+      Struct.new(:name, :spec, :loaded) do
+        def to_spec
+          loaded << name
+          spec
+        end
+      end
+    end
+    let(:bundled_stub) { stub.new("in-bundle", bundled_default_spec, loaded) }
+    let(:default_stub) { stub.new("not-in-bundle", default_spec, loaded) }
 
     before do
       allow(Bundler.rubygems).to receive(:default_stubs).and_return([bundled_stub, default_stub])
@@ -23,8 +31,8 @@ RSpec.describe Bundler::RubygemsIntegration do
     end
 
     it "does not load the full gemspec of a default gem the bundle already has" do
-      expect(bundled_stub).not_to receive(:to_spec)
       Bundler.rubygems.add_default_gems_to([bundled])
+      expect(loaded).to eq(["not-in-bundle"])
     end
   end
 
@@ -33,32 +41,30 @@ RSpec.describe Bundler::RubygemsIntegration do
       Gem::Specification.new do |s|
         s.name = "to-validate"
         s.version = "1.0.0"
+        s.summary = "To validate"
+        s.authors = ["TODO"]
         s.loaded_from = __FILE__
       end
     end
     subject { Bundler.rubygems.validate(spec) }
 
     it "validates for resolution" do
-      expect(spec).to receive(:validate_for_resolution)
-      subject
+      expect { subject }.not_to raise_error
+      expect { spec.validate }.to raise_error(Gem::InvalidSpecificationException, /"TODO" is not an author/)
     end
 
     context "with an invalid spec" do
-      before do
-        expect(spec).to receive(:validate_for_resolution).
-          and_raise(Gem::InvalidSpecificationException.new("TODO is not an author"))
-      end
+      before { spec.authors = [] }
 
       it "should raise a Gem::InvalidSpecificationException and produce a helpful warning message" do
         expect { subject }.to raise_error(Gem::InvalidSpecificationException,
           "The gemspec at #{__FILE__} is not valid. "\
-          "Please fix this gemspec.\nThe validation error was 'TODO is not an author'\n")
+          "Please fix this gemspec.\nThe validation error was 'authors may not be empty'\n")
       end
     end
   end
 
   describe "#download_gem" do
-    let(:bundler_retry) { double(Bundler::Retry) }
     let(:cache_dir) { "#{Gem.path.first}/cache" }
     let(:spec) do
       spec = Gem::Specification.new("Foo", Gem::Version.new("2.5.2"))
@@ -67,17 +73,22 @@ RSpec.describe Bundler::RubygemsIntegration do
     end
     let(:fetcher) { Bundler::Fetcher::GemRemoteFetcher.new }
 
-    before { fake_server("/gems/Foo-2.5.2.gem" => "the package") }
+    # The first request fails, so that the message about the retry is printed.
+    before { @requests = fake_server("/gems/Foo-2.5.2.gem" => [500, "the package"]) }
+
+    def retry_message
+      ui = record_ui { Bundler.rubygems.download_gem(spec, uri, cache_dir, fetcher) }
+      expect(@requests.size).to eq(2)
+      expect(ui.messages(:warn).size).to eq(1)
+      ui.messages(:warn).first
+    end
 
     context "when uri is public" do
       let(:uri) { Gem::URI.parse("https://foo.bar") }
 
       it "successfully downloads gem with retries" do
-        expect(Bundler::Retry).to receive(:new).with("download gem from #{uri}/").
-          and_return(bundler_retry)
-        expect(bundler_retry).to receive(:attempts).and_yield
-
-        Bundler.rubygems.download_gem(spec, uri, cache_dir, fetcher)
+        expect(retry_message).to eq("Retrying download gem from #{uri}/ due to error (2/4): " \
+          "Gem::RemoteFetcher::FetchError Bad response Internal Server Error 500 (#{uri}/gems/Foo-2.5.2.gem)")
         expect(File.binread("#{cache_dir}/Foo-2.5.2.gem")).to eq("the package")
       end
     end
@@ -89,11 +100,8 @@ RSpec.describe Bundler::RubygemsIntegration do
         let(:userinfo) { "user:password" }
 
         it "successfully downloads gem with retries with filtered log" do
-          expect(Bundler::Retry).to receive(:new).with("download gem from https://user:REDACTED@foo.bar/").
-            and_return(bundler_retry)
-          expect(bundler_retry).to receive(:attempts).and_yield
-
-          Bundler.rubygems.download_gem(spec, uri, cache_dir, fetcher)
+          expect(retry_message).to eq("Retrying download gem from https://user:REDACTED@foo.bar/ due to error (2/4): " \
+            "Gem::RemoteFetcher::FetchError Bad response Internal Server Error 500 (https://user:REDACTED@foo.bar/gems/Foo-2.5.2.gem)")
           expect(File.binread("#{cache_dir}/Foo-2.5.2.gem")).to eq("the package")
         end
       end
@@ -102,11 +110,8 @@ RSpec.describe Bundler::RubygemsIntegration do
         let(:userinfo) { "token" }
 
         it "successfully downloads gem with retries with filtered log" do
-          expect(Bundler::Retry).to receive(:new).with("download gem from https://REDACTED@foo.bar/").
-            and_return(bundler_retry)
-          expect(bundler_retry).to receive(:attempts).and_yield
-
-          Bundler.rubygems.download_gem(spec, uri, cache_dir, fetcher)
+          expect(retry_message).to eq("Retrying download gem from https://REDACTED@foo.bar/ due to error (2/4): " \
+            "Gem::RemoteFetcher::FetchError Bad response Internal Server Error 500 (https://REDACTED@foo.bar/gems/Foo-2.5.2.gem)")
           expect(File.binread("#{cache_dir}/Foo-2.5.2.gem")).to eq("the package")
         end
       end

@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "bundler/fetcher"
+require Spec::Path.rubygems_test_dir.join("pem_utilities")
 
 RSpec.describe Bundler::Fetcher do
   let(:uri) { Gem::URI("https://example.com") }
@@ -122,6 +123,8 @@ RSpec.describe Bundler::Fetcher do
       http
     end
 
+    let(:client_cert) { OpenSSL::X509::Certificate.new(File.read(Gem::PEMUtilities::CLIENT_FILE)) }
+
     context "when no ssl configuration is set" do
       it "no cert" do
         expect(configured_connection.cert).to be_nil
@@ -131,37 +134,25 @@ RSpec.describe Bundler::Fetcher do
 
     context "when bunder ssl configuration is set" do
       before do
-        cert = File.join(Spec::Path.tmpdir, "cert")
-        File.open(cert, "w") {|f| f.write "PEM" }
-        Bundler.settings.temporary(ssl_client_cert: cert)
-        expect(OpenSSL::X509::Certificate).to receive(:new).with("PEM").and_return("cert")
-        expect(OpenSSL::PKey).to receive(:read).with("PEM").and_return("key")
-      end
-      after do
-        FileUtils.rm File.join(Spec::Path.tmpdir, "cert")
+        Bundler.settings.temporary(ssl_client_cert: Gem::PEMUtilities::CLIENT_FILE)
       end
       it "use bundler configuration" do
         connection = configured_connection
-        expect(connection.cert).to eq("cert")
-        expect(connection.key).to eq("key")
+        expect(connection.cert.to_der).to eq(client_cert.to_der)
+        expect(connection.cert.check_private_key(connection.key)).to be(true)
       end
     end
 
     context "when gem ssl configuration is set" do
       before do
-        cert = tmp("client.pem")
-        cert.write("PEM")
-        gemrc({ ssl_client_cert: cert.to_s, ssl_ca_cert: "ca" }.to_yaml)
-        expect(OpenSSL::X509::Certificate).to receive(:new).with("PEM").and_return("cert")
-        expect(OpenSSL::PKey).to receive(:read).with("PEM").and_return("key")
-        store = double("ca store")
-        expect(store).to receive(:add_file)
-        expect(OpenSSL::X509::Store).to receive(:new).and_return(store)
+        gemrc({ ssl_client_cert: Gem::PEMUtilities::CLIENT_FILE, ssl_ca_cert: Gem::PEMUtilities::CA_CERT_FILE }.to_yaml)
       end
       it "use gem configuration" do
         connection = configured_connection
-        expect(connection.cert).to eq("cert")
-        expect(connection.key).to eq("key")
+        expect(connection.cert.to_der).to eq(client_cert.to_der)
+        expect(connection.cert.check_private_key(connection.key)).to be(true)
+        # The CA that signed the client certificate is not one of the default ones.
+        expect(connection.cert_store.verify(client_cert)).to be(true)
       end
     end
   end
