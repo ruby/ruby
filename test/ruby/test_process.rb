@@ -1487,6 +1487,29 @@ class TestProcess < Test::Unit::TestCase
     }
   end
 
+  def test_spawn_bat_argument_is_not_cmd_syntax
+    with_tmpchdir do
+      bat = File.expand_path("args.bat")
+      File.binwrite(bat, <<~'BAT'.gsub(/\n/, "\r\n"))
+        @echo off
+        setlocal EnableDelayedExpansion
+        set "A=%~1"
+        set "B=%~2"
+        echo ARG1=[!A!]>out1
+        echo ARG2=[!B!]>out2
+      BAT
+
+      Process.wait spawn(bat, "a&ver", "second")
+      assert_equal("ARG1=[a&ver]", File.binread("out1").chomp)
+      assert_equal("ARG2=[second]", File.binread("out2").chomp)
+
+      File.unlink("out2")
+      Process.wait spawn(bat, 'x"&echo injected>injected.txt&rem"', "second")
+      assert_file.not_exist?("injected.txt")
+      assert_equal("ARG2=[second]", File.binread("out2").chomp)
+    end
+  end if windows?
+
   def test_popen_shell
     with_tmpchdir {|d|
       File.write("script1", <<-'End')
