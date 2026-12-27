@@ -138,6 +138,20 @@ module Random::Formatter
       end
     end
 
+    def test_alphanumeric_chars_too_few
+      [[], ["a"]].each do |chars|
+        [0, 1, 10].each do |n|
+          assert_raise(ArgumentError) { @it.alphanumeric(n, chars: chars) }
+        end
+      end
+    end
+
+    def test_alphanumeric_chars_two
+      10.times do |n|
+        assert_match(/\A[ab]{#{n}}\z/, @it.alphanumeric(n, chars: ["a", "b"]))
+      end
+    end
+
     def assert_in_range(range, result, mesg = nil)
       assert(range.cover?(result), build_message(mesg, "Expected #{result} to be in #{range}"))
     end

@@ -5,136 +5,203 @@
 
 module Ruby::Prism
   # Finds the Ruby::Prism AST node corresponding to a given Method, UnboundMethod,
-  # Proc, or Thread::Backtrace::Location. On CRuby, uses node_id from the
-  # instruction sequence for an exact match. On other implementations, falls
-  # back to best-effort matching by source location line number.
+  # Proc, or Thread::Backtrace::Location.
   #
   # This module is autoloaded so that programs that don't use Ruby::Prism.find don't
   # pay for its definition.
   module NodeFind # :nodoc:
-    # Find the node for the given callable or backtrace location.
-    #
-    #: (Method | UnboundMethod | Proc | Thread::Backtrace::Location callable) -> Node?
-    def self.find(callable)
-      if callable.respond_to?(:source_range) && !defined?(::RubyVM)
-        return SourceRangeFind.new.find(callable)
+    # Whether or not it is safe to rely on the AST structure if we reparse.
+    AST_VERSION_MATCH = defined?(::Ruby::Prism::AST_VERSION) ? (::Ruby::Prism::AST_VERSION == AST_VERSION) : false #: bool
+    private_constant :AST_VERSION_MATCH
+
+    # A wrapper around RubyVM::InstructionSequence that exposes the metadata.
+    class ISeq # :nodoc:
+      attr_reader :parser #: Symbol?
+      attr_reader :source_hash #: Integer?
+      attr_reader :node_id #: Integer?
+      attr_reader :code_location #: [Integer, Integer, Integer, Integer]?
+      attr_reader :script_lines #: Array[String]?
+
+      #: (Method | UnboundMethod | Proc | Thread::Backtrace::Location callable) -> ISeq?
+      def self.of(callable)
+        (iseq = ::RubyVM::InstructionSequence.of(callable)) ? new(iseq) : nil
       end
 
-      case callable
-      when Proc
-        if defined?(::RubyVM)
-          RubyVMCallableFind.new.find(callable)
-        elsif callable.lambda?
-          LineLambdaFind.new.find(callable)
-        else
-          LineProcFind.new.find(callable)
-        end
-      when Method, UnboundMethod
-        if defined?(::RubyVM)
-          RubyVMCallableFind.new.find(callable)
-        else
-          LineMethodFind.new.find(callable)
-        end
-      when Thread::Backtrace::Location
-        if defined?(::RubyVM)
-          RubyVMBacktraceLocationFind.new.find(callable)
-        else
-          LineBacktraceLocationFind.new.find(callable)
-        end
-      else
-        raise ArgumentError, "Expected a Method, UnboundMethod, Proc, or Thread::Backtrace::Location, got #{callable.class}"
+      #: (RubyVM::InstructionSequence iseq) -> void
+      def initialize(iseq)
+        @parser, @source_hash, @node_id, @code_location = iseq.to_a[4].values_at(:parser, :source_hash, :node_id, :code_location)
+        @script_lines = iseq.script_lines if iseq.respond_to?(:script_lines)
       end
     end
+    private_constant :ISeq
 
-    # Base class that handles parsing a file.
-    class Find
-      private
-
-      # Parse the given file path, returning a ParseResult or nil.
-      #
-      #: (String? file) -> ParseResult?
-      def parse_file(file)
-        return unless file && File.readable?(file)
-        result = Ruby::Prism.parse_file(file)
-        result if result.success?
-      end
-    end
-
-    # Finds the AST node for a Method, UnboundMethod, Proc or Thread::Backtrace::Location
-    # using the #source_range
-    class SourceRangeFind < Find
-      # Find the node for the given callable using the #source_range.
+    class << self
+      # Find the node for the given callable or backtrace location.
       #
       #: (Method | UnboundMethod | Proc | Thread::Backtrace::Location callable) -> Node?
       def find(callable)
-        begin
-          range = callable.source_range
-        rescue ArgumentError # eval
-          return
-        end
-        return unless range
-        return unless (result = parse_file(range.absolute_path))
+        filepath =
+          case callable
+          when Method, UnboundMethod, Proc
+            (source_location = callable.source_location) && source_location[0]
+          when Thread::Backtrace::Location
+            callable.absolute_path || callable.path
+          else
+            raise ArgumentError, "Expected a Method, UnboundMethod, Proc, or Thread::Backtrace::Location, got #{callable.class}"
+          end
 
-        start_offset = result.source.byte_offset(range.start_line, range.start_column)
-        end_offset = result.source.byte_offset(range.end_line, range.end_column)
-        result.value.tunnel(range.start_line, range.start_column).reverse_each do |node|
+        parse_result = nil
+        if filepath && File.readable?(filepath)
+          result = Ruby::Prism.parse_file(filepath)
+          parse_result = result if result.success?
+        end
+
+        if defined?(::RubyVM)
+          return unless parse_result
+
+          # Get the instruction sequence of the callable. If we have it, we can
+          # do smarter source location resolution. Otherwise we have to fall
+          # back to checking the #source_range method.
+          return source_range_find(callable, parse_result) if !(iseq = ISeq.of(callable))
+
+          if iseq.parser != :prism
+            if callable.respond_to?(:syntax_tree) && (node = callable.syntax_tree).is_a?(RubyVM::AbstractSyntaxTree::Node)
+              return rubyvm_ast_find(node, parse_result)
+            elsif iseq.script_lines && (node = RubyVM::AbstractSyntaxTree.of(callable, keep_script_lines: true))
+              return rubyvm_ast_find(node, parse_result)
+            else
+              return
+            end
+          end
+
+          # If we get this far, then we are going to re-parse the source to find
+          # the node corresponding to the node id in the iseq. In order to trust
+          # that, we need to verify that the source hash hasn't changed. If we
+          # are on a Ruby that doesn't report the source hash, then we are going
+          # to hope.
+          if (source_hash = iseq.source_hash)
+            return if source_hash != parse_result.source.checksum
+          end
+
+          case callable
+          when Method, UnboundMethod, Proc
+            rubyvm_iseq_of_find(parse_result, iseq) ||
+              rubyvm_code_location_find(parse_result, iseq) ||
+              source_range_find(callable, parse_result)
+          when Thread::Backtrace::Location
+            rubyvm_backtrace_location_find(callable, parse_result) ||
+              source_range_find(callable, parse_result)
+          end
+        else
+          case callable
+          when Method, UnboundMethod
+            source_range_find(callable, parse_result) ||
+              line_method_find(callable, parse_result)
+          when Proc
+            source_range_find(callable, parse_result) ||
+              line_lambda_find(callable, parse_result) ||
+              line_proc_find(callable, parse_result)
+          when Thread::Backtrace::Location
+            source_range_find(callable, parse_result) ||
+              line_backtrace_location_find(callable, parse_result)
+          end
+        end
+      end
+
+      private
+
+      # Find the node at the given location in the parse result.
+      #
+      #: (ParseResult parse_result, Integer start_line, Integer start_column, Integer end_line, Integer end_column) -> Node?
+      def location_find(parse_result, start_line, start_column, end_line, end_column)
+        start_offset = parse_result.source.byte_offset(start_line, start_column)
+        end_offset = parse_result.source.byte_offset(end_line, end_column)
+
+        parse_result.value.tunnel(start_line, start_column).reverse_each do |node|
           if node.start_offset == start_offset && node.end_offset == end_offset
             return node
           end
         end
+
         nil
       end
-    end
 
-    # Finds the AST node for a Method, UnboundMethod, or Proc using the node_id
-    # from the instruction sequence.
-    class RubyVMCallableFind < Find
-      # Find the node for the given callable using the ISeq node_id.
+      # Find the node for the given callable using the #source_range.
       #
-      #: (Method | UnboundMethod | Proc callable) -> Node?
-      def find(callable)
-        return unless (source_location = callable.source_location)
-        return unless (result = parse_file(source_location[0]))
-        return unless (iseq = RubyVM::InstructionSequence.of(callable))
+      #: (Method | UnboundMethod | Proc | Thread::Backtrace::Location callable, ParseResult? parse_result) -> Node?
+      def source_range_find(callable, parse_result)
+        return unless parse_result && callable.respond_to?(:source_range)
 
-        header = iseq.to_a[4]
-        return unless header[:parser] == :prism
+        begin
+          source_range = callable.source_range
+        rescue ArgumentError, RuntimeError, SystemCallError
+          return
+        end
 
-        result.value.find { |node| node.node_id == header[:node_id] }
+        location_find(parse_result, source_range.start_line, source_range.start_column, source_range.end_line, source_range.end_column) if source_range
       end
-    end
 
-    # Finds the AST node for a Thread::Backtrace::Location using the node_id
-    # from the backtrace location.
-    class RubyVMBacktraceLocationFind < Find
+      # Find the node for the given callable using its RubyVM syntax tree.
+      #
+      #: (RubyVM::AbstractSyntaxTree::Node node, ParseResult parse_result) -> Node?
+      def rubyvm_ast_find(node, parse_result)
+        script_lines = parse_result.source.source.lines("\n")
+        if (data_loc = parse_result.data_loc)
+          script_lines = script_lines.take(data_loc.start_line)
+        end
+
+        location_find(parse_result, node.first_lineno, node.first_column, node.last_lineno, node.last_column) if node.script_lines == script_lines
+      end
+
+      # Parse the callable's source and locate its node using the ISeq header.
+      #
+      #: (ParseResult parse_result, ISeq iseq) -> Node?
+      def rubyvm_iseq_of_find(parse_result, iseq)
+        return if !AST_VERSION_MATCH
+
+        parse_result.value.find { |node| node.node_id == iseq.node_id }
+      end
+
+      # Finds a callable by the source range recorded in its instruction sequence.
+      #
+      #: (ParseResult parse_result, ISeq iseq) -> Node?
+      def rubyvm_code_location_find(parse_result, iseq)
+        return if !(code_location = iseq.code_location)
+
+        parse_result.value.find do |node|
+          case node.type
+          when :def_node, :block_node, :for_node
+            code_location == [node.start_line, node.start_column, node.end_line, node.end_column]
+          when :lambda_node
+            lambda_node = node #: Ruby::Prism::LambdaNode
+            code_location == [node.start_line, node.start_column, node.end_line, node.end_column] ||
+              code_location == [node.start_line, lambda_node.operator_loc.end_column, node.end_line, node.end_column]
+          else
+            false
+          end
+        end
+      end
+
       # Find the node for the given backtrace location using node_id.
       #
-      #: (Thread::Backtrace::Location location) -> Node?
-      def find(location)
-        file = location.absolute_path || location.path
-        return unless (result = parse_file(file))
-        return unless RubyVM::AbstractSyntaxTree.respond_to?(:node_id_for_backtrace_location)
+      #: (Thread::Backtrace::Location location, ParseResult parse_result) -> Node?
+      def rubyvm_backtrace_location_find(location, parse_result)
+        return if !AST_VERSION_MATCH || !RubyVM::AbstractSyntaxTree.respond_to?(:node_id_for_backtrace_location)
 
         node_id = RubyVM::AbstractSyntaxTree.node_id_for_backtrace_location(location)
-
-        result.value.find { |node| node.node_id == node_id }
+        parse_result.value.find { |node| node.node_id == node_id }
       end
-    end
 
-    # Finds the AST node for a Method or UnboundMethod using best-effort line
-    # matching. Used on non-CRuby implementations.
-    class LineMethodFind < Find
       # Find the node for the given method by matching on name and line.
       #
-      #: (Method | UnboundMethod callable) -> Node?
-      def find(callable)
-        return unless (source_location = callable.source_location)
-        return unless (result = parse_file(source_location[0]))
+      #: (Method | UnboundMethod callable, ParseResult? parse_result) -> Node?
+      def line_method_find(callable, parse_result)
+        return if !(source_location = callable.source_location) || !parse_result
 
         name = callable.name
         start_line = source_location[1]
 
-        result.value.find do |node|
+        parse_result.value.find do |node|
           case node
           when DefNode
             node.name == name && node.location.start_line == start_line
@@ -145,21 +212,17 @@ module Ruby::Prism
           end
         end
       end
-    end
 
-    # Finds the AST node for a lambda using best-effort line matching. Used
-    # on non-CRuby implementations.
-    class LineLambdaFind < Find
       # Find the node for the given lambda by matching on line.
       #
-      #: (Proc callable) -> Node?
-      def find(callable)
-        return unless (source_location = callable.source_location)
-        return unless (result = parse_file(source_location[0]))
+      #: (Proc callable, ParseResult? parse_result) -> Node?
+      def line_lambda_find(callable, parse_result)
+        return if !callable.lambda?
+        return if !(source_location = callable.source_location) || !parse_result
 
         start_line = source_location[1]
 
-        result.value.find do |node|
+        parse_result.value.find do |node|
           case node
           when LambdaNode
             node.location.start_line == start_line
@@ -170,21 +233,16 @@ module Ruby::Prism
           end
         end
       end
-    end
 
-    # Finds the AST node for a non-lambda Proc using best-effort line
-    # matching. Used on non-CRuby implementations.
-    class LineProcFind < Find
       # Find the node for the given proc by matching on line.
       #
-      #: (Proc callable) -> Node?
-      def find(callable)
-        return unless (source_location = callable.source_location)
-        return unless (result = parse_file(source_location[0]))
+      #: (Proc callable, ParseResult? parse_result) -> Node?
+      def line_proc_find(callable, parse_result)
+        return if !(source_location = callable.source_location) || !parse_result
 
         start_line = source_location[1]
 
-        result.value.find do |node|
+        parse_result.value.find do |node|
           case node
           when ForNode
             node.location.start_line == start_line
@@ -195,20 +253,16 @@ module Ruby::Prism
           end
         end
       end
-    end
 
-    # Finds the AST node for a Thread::Backtrace::Location using best-effort
-    # line matching. Used on non-CRuby implementations.
-    class LineBacktraceLocationFind < Find
       # Find the node for the given backtrace location by matching on line.
       #
-      #: (Thread::Backtrace::Location location) -> Node?
-      def find(location)
-        file = location.absolute_path || location.path
-        return unless (result = parse_file(file))
+      #: (Thread::Backtrace::Location location, ParseResult? parse_result) -> Node?
+      def line_backtrace_location_find(location, parse_result)
+        return if !parse_result
 
         start_line = location.lineno
-        result.value.find { |node| node.location.start_line == start_line }
+
+        parse_result.value.find { |node| node.location.start_line == start_line }
       end
     end
   end

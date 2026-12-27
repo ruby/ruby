@@ -1591,6 +1591,27 @@ class TestBox < Test::Unit::TestCase
     end
   end
 
+  def test_failed_extension_load_deleted_in_user_box
+    require 'tmpdir'
+    dlext = RbConfig::CONFIG['DLEXT']
+    Dir.mktmpdir do |dir|
+      File.binwrite(File.join(dir, "box_broken_ext.#{dlext}"), "not a shared object\n")
+      tmpdir = File.join(dir, "tmp")
+      Dir.mkdir(tmpdir)
+      env = ENV_ENABLE_BOX.merge({'TMPDIR'=>tmpdir, 'BOX_TEST_BROKEN_EXT'=>File.join(dir, "box_broken_ext")})
+      assert_ruby_status([env], "#{<<~"begin;"}\n#{<<~'end;'}")
+      begin;
+        begin
+          Ruby::Box.new.require ENV['BOX_TEST_BROKEN_EXT']
+        rescue LoadError
+        else
+          raise "the broken extension was loaded"
+        end
+      end;
+      assert_empty(Dir.children(tmpdir))
+    end
+  end
+
   def test_loading_extension_from_deep_path_in_user_box
     require 'date'
     dlext = RbConfig::CONFIG['DLEXT']

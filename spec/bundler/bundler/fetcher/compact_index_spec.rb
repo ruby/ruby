@@ -84,24 +84,16 @@ RSpec.describe Bundler::Fetcher::CompactIndex do
       before { allow(compact_index).to receive(:log_specs).and_call_original }
 
       context "with debug on" do
-        before do
-          allow(Bundler).to receive_message_chain(:ui, :debug?).and_return(true)
-        end
-
         it "should log at info level" do
-          expect(Bundler).to receive_message_chain(:ui, :debug).with('Looking up gems ["lskdjf"]')
-          compact_index.specs_for_names(["lskdjf"])
+          ui = record_ui(debug: true) { compact_index.specs_for_names(["lskdjf"]) }
+          expect(ui.calls(:debug)).to eq([['Looking up gems ["lskdjf"]']])
         end
       end
 
       context "with debug off" do
-        before do
-          allow(Bundler).to receive_message_chain(:ui, :debug?).and_return(false)
-        end
-
         it "should log at info level" do
-          expect(Bundler).to receive_message_chain(:ui, :info).with(".", false)
-          compact_index.specs_for_names(["lskdjf"])
+          ui = record_ui(debug: false) { compact_index.specs_for_names(["lskdjf"]) }
+          expect(ui.calls(:info)).to eq([[".", false]])
         end
       end
     end

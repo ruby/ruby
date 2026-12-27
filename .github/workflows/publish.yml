@@ -45,7 +45,7 @@ jobs:
         run: echo "ABI_VERSION=$(echo ${RUBY_VERSION} | cut -d '.' -f 1-2)" >> $GITHUB_ENV
 
       - name: Copy draft package `/tmp` to `/pub` directory
-        run: tool/release.sh ${RUBY_VERSION}
+        run: tool/release.sh --copy ${RUBY_VERSION}
         env:
           AWS_ACCESS_KEY_ID: ${{ secrets.FTP_R_L_O_AWS_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.FTP_R_L_O_AWS_SECRET_ACCESS_KEY }}

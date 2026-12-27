@@ -326,6 +326,7 @@ typedef struct {
 #ifdef RUBY
   const char* sourcefile;
   int sourceline;
+  VALUE* warnings; /* the caller's Array for rb_reg_warn(), or NULL */
 #endif
 } ScanEnv;
 

@@ -650,6 +650,26 @@ describe "CApiObject" do
       @o.rb_extend_object(obj, CApiObjectSpecs::Extend)
       obj.reach.should == :extended
     end
+
+    it "raises FrozenError with a frozen object" do
+      @o.freeze
+      -> do
+        @o.rb_extend_object(@o, Module.new)
+      end.should.raise(FrozenError)
+    end
+
+    it "raises TypeError with false for the module" do
+      -> do
+        @o.rb_extend_object(@o, false)
+      end.should.raise(TypeError)
+    end
+
+    it "raises FrozenError extending frozen object with false" do
+      @o.freeze
+      -> do
+        @o.rb_extend_object(@o, false)
+      end.should.raise(FrozenError)
+    end
   end
 
   describe "rb_obj_freeze" do

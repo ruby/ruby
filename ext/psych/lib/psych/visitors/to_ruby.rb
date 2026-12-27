@@ -16,6 +16,8 @@ module Psych
         DATA_INITIALIZE = Data.instance_method(:initialize)
       end
 
+      MERGE_LIMIT = 1_000_000
+
       def self.create(symbolize_names: false, freeze: false, strict_integer: false, parse_symbols: true)
         class_loader = ClassLoader.new
         scanner      = ScalarScanner.new class_loader, strict_integer: strict_integer, parse_symbols: parse_symbols
@@ -33,6 +35,7 @@ module Psych
         @class_loader = class_loader
         @symbolize_names = symbolize_names
         @freeze = freeze
+        @merged_count = 0
       end
 
       def accept target
@@ -210,7 +213,8 @@ module Psych
           end
 
         when /^!ruby\/data(-with-ivars)?(?::(.*))?$/
-          data = register(o, resolve_class($2).allocate) if $2
+          klass = resolve_subclass($2, ::Data)
+          data = register(o, klass.allocate) if klass
           members = {}
 
           if $1 # data-with-ivars
@@ -304,7 +308,7 @@ module Psych
         when /^!ruby\/exception:?(.*)?$/
           h = Hash[*o.children.map { |c| accept c }]
 
-          e = build_exception((resolve_class($1) || class_loader.exception),
+          e = build_exception((resolve_subclass($1, ::Exception) || class_loader.exception),
                               h.delete('message'))
 
           e.set_backtrace h.delete('backtrace') if h.key? 'backtrace'
@@ -347,6 +351,7 @@ module Psych
         when /^!ruby\/marshalable:(.*)$/
           name = $1
           klass = resolve_class(name)
+          class_loader.check_marshalable(name)
           obj = register(o, klass.allocate)
 
           if obj.respond_to?(:init_with)
@@ -412,7 +417,7 @@ module Psych
             case v
             when Nodes::Alias, Nodes::Mapping
               begin
-                hash.merge! val
+                merge_hash hash, val
               rescue TypeError
                 hash[key] = val
               end
@@ -420,9 +425,9 @@ module Psych
               begin
                 h = {}
                 val.reverse_each do |value|
-                  h.merge! value
+                  merge_hash h, value
                 end
-                hash.merge! h
+                merge_hash hash, h
               rescue TypeError
                 hash[key] = val
               end
@@ -441,6 +446,17 @@ module Psych
 
         }
         hash
+      end
+
+      def merge_hash hash, other
+        other = ::Hash.try_convert(other)
+        raise TypeError, "merge value is not a Hash" unless other
+
+        @merged_count += ::Hash.instance_method(:size).bind(other).call
+        if @merged_count > MERGE_LIMIT
+          raise MergeLimitExceeded
+        end
+        hash.merge! other
       end
 
       def merge_key? node

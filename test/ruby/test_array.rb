@@ -1607,7 +1607,15 @@ class TestArray < Test::Unit::TestCase
     assert_raise(FrozenError) { fa.replace(fa) }
     assert_raise(ArgumentError) { fa.replace() }
     assert_raise(TypeError) { a.replace(42) }
-    assert_raise(FrozenError) { fa.replace(42) }
+    assert_raise(TypeError) { fa.replace(42) }
+  end
+
+  def test_replace_to_ary_freezes_receiver
+    a = @cls[1, 2]
+    obj = Object.new
+    obj.define_singleton_method(:to_ary) { a.freeze; [3] }
+    assert_raise(FrozenError) { a.replace(obj) }
+    assert_equal(@cls[1, 2], a)
   end
 
   def test_replace_wb_variable_width_alloc
@@ -2720,6 +2728,7 @@ class TestArray < Test::Unit::TestCase
     assert_equal(6, a.permutation(2).size)
     assert_equal(6, a.permutation(3).size)
     assert_equal(0, a.permutation(4).size)
+    assert_equal(0, a.permutation(2 ** (RbConfig::SIZEOF['rb_len_t'] * 8 - 1) - 1).size)
     assert_equal(6, a.permutation.size)
     assert_equal(@cls[[]], a.permutation(0).to_a)
     assert_equal(@cls[[1],[2],[3]], a.permutation(1).to_a.sort)
@@ -2738,6 +2747,8 @@ class TestArray < Test::Unit::TestCase
     a.permutation {|x| b << x; a.replace(@cls[9, 8, 7, 6]) }
     assert_equal(@cls[9, 8, 7, 6], a)
     assert_equal(@cls[1, 2, 3, 4].permutation.to_a, b)
+
+    assert_equal(24, @cls[1, 2, 3, 4].permutation(nil).size)
 
     bug3708 = '[ruby-dev:42067]'
     assert_equal(b, @cls[0, 1, 2, 3, 4][1, 4].permutation.to_a, bug3708)
@@ -3015,6 +3026,11 @@ class TestArray < Test::Unit::TestCase
     a = Array.new(100, 0)
     o.define_singleton_method(:to_int) { a.pop(99); -1 }
     assert_equal(0, a.rindex(0, offset: o))
+  end
+
+  def test_rindex_continues_from_new_end_when_block_shrinks_array
+    a = [0, 1, 2]
+    assert_equal(0, a.rindex {|x| a.pop(2) if x == 2; x == 0 })
   end
 
   def test_ary_to_ary
@@ -3547,6 +3563,16 @@ class TestArray < Test::Unit::TestCase
       0.5
     end
     assert_raise(RuntimeError) {ary.shuffle!(random: gen)}
+  end
+
+  def test_shuffle_random_freeze
+    ary = [1, 2, 3, 4, 5]
+    gen = random_generator do
+      ary.freeze
+      0
+    end
+    assert_raise(FrozenError) {ary.shuffle!(random: gen)}
+    assert_equal([1, 2, 3, 4, 5], ary)
   end
 
   def test_shuffle_random_zero

@@ -3,6 +3,8 @@
 RSpec.describe "bundle install" do
   describe "when system_bindir is set" do
     it "overrides Gem.bindir" do
+      skip_if_root
+
       expect(Pathname.new("/usr/bin")).not_to be_writable
       gemfile <<-G
         def Gem.bindir; "/usr/bin"; end

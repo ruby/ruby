@@ -23,9 +23,10 @@ module Ruby::Prism
     end
 
     def test_syntax_error_single
-      error = assert_raise(SyntaxError) { Ruby::Prism.parse("foo(\n", raise_error: :plain, filepath: "single.rb") }
+      filepath = "\xE9.rb".b.force_encoding(Encoding::ISO_8859_1)
+      error = assert_raise(SyntaxError) { Ruby::Prism.parse("foo(\n", raise_error: :plain, filepath: filepath) }
       assert_includes error.message, "syntax error found"
-      assert_syntax_error_path "single.rb", error
+      assert_syntax_error_path filepath, error
     end
 
     def test_stream_error_uses_the_original_parse_options

@@ -312,6 +312,9 @@ module Random::Formatter
   #   prng.choose([*'0'..'9'], 5)  #=> "27309"
   private def choose(source, n)
     size = source.size
+    # With fewer than two characters the result can't be random, and the
+    # first loop below never ends.
+    raise ArgumentError, "character list must have at least two characters" if size < 2
     m = 1
     limit = size
     while limit * size <= 0x100000000
@@ -347,7 +350,8 @@ module Random::Formatter
   # The argument _n_ specifies the length, in characters, of the alphanumeric
   # string to be generated.
   # The argument _chars_ specifies the character list which the result is
-  # consist of.
+  # consist of.  It must have at least two characters, otherwise ArgumentError
+  # is raised.
   #
   # If _n_ is not specified or is nil, 16 is assumed.
   # It may be larger in the future.

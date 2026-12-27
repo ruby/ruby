@@ -159,10 +159,12 @@ RSpec.describe "Resolving" do
   it "does not try to re-resolve including prereleases if gems involved don't have prereleases" do
     @index = a_unresolvable_child_index
     dep "chef_app_error"
-    expect(Bundler.ui).not_to receive(:debug).with("Retrying resolution...", any_args)
-    expect do
-      resolve
-    end.to raise_error(Bundler::SolveFailure)
+    ui = record_ui do
+      expect do
+        resolve
+      end.to raise_error(Bundler::SolveFailure)
+    end
+    expect(ui.messages(:debug)).not_to include("Retrying resolution...")
   end
 
   it "raises an exception with the minimal set of conflicting dependencies" do

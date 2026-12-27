@@ -1323,6 +1323,18 @@ match_cache_table_new(OnigMatchArg* msa, size_t num_bits)
 #define MATCH_ARG_FREE_MATCH_CACHE(msa)
 #endif
 
+#ifdef RUBY
+# define MATCH_ARG_INIT_INTERRUPT(msa) ((msa).interrupt_state = 0)
+/* Raises again what an interrupt raised in the matcher (see
+   CHECK_INTERRUPT_IN_MATCH_AT), after MATCH_ARG_FREE(). */
+# define MATCH_ARG_RAISE_INTERRUPT(msa, r) do {\
+  if ((r) == ONIGERR_INTERRUPTED) rb_jump_tag((msa).interrupt_state);\
+} while(0)
+#else
+# define MATCH_ARG_INIT_INTERRUPT(msa)
+# define MATCH_ARG_RAISE_INTERRUPT(msa, r)
+#endif
+
 #ifdef USE_FIND_LONGEST_SEARCH_ALL_OF_RANGE
 # define MATCH_ARG_INIT(msa, arg_option, arg_region, arg_start, arg_gpos) do {\
   (msa).stack_p  = (void* )0;\
@@ -1333,6 +1345,7 @@ match_cache_table_new(OnigMatchArg* msa, size_t num_bits)
   (msa).best_len = ONIG_MISMATCH;\
   (msa).counter  = 0;\
   (msa).end_time = 0;\
+  MATCH_ARG_INIT_INTERRUPT(msa);\
   MATCH_ARG_INIT_MATCH_CACHE(msa);\
 } while(0)
 #else
@@ -1344,6 +1357,7 @@ match_cache_table_new(OnigMatchArg* msa, size_t num_bits)
   (msa).gpos     = (arg_gpos);\
   (msa).counter  = 0;\
   (msa).end_time = 0;\
+  MATCH_ARG_INIT_INTERRUPT(msa);\
   MATCH_ARG_INIT_MATCH_CACHE(msa);\
 } while(0)
 #endif
@@ -4853,6 +4867,7 @@ onig_match(regex_t* reg, const UChar* str, const UChar* end, const UChar* at, On
   }
 
   MATCH_ARG_FREE(msa);
+  MATCH_ARG_RAISE_INTERRUPT(msa, r);
   return r;
 }
 
@@ -5517,6 +5532,7 @@ onig_search_gpos(regex_t* reg, const UChar* str, const UChar* end,
   if (IS_FIND_NOT_EMPTY(reg->options) && region) {
     onig_region_clear(region);
   }
+  MATCH_ARG_RAISE_INTERRUPT(msa, r);
 
 #ifdef ONIG_DEBUG
   if (r != ONIG_MISMATCH)

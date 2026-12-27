@@ -21,9 +21,7 @@ class CompactIndexRateLimited < CompactIndexAPI
     end
   end
 
-  configure do
-    RequestCounter.queue
-  end
+  RequestCounter.queue
 
   get "/info/:name" do
     RequestCounter.enq(params[:name])

@@ -56,15 +56,6 @@
 #include "zjit.h"
 #include "ruby/internal/attr/nonstring.h"
 
-#if defined HAVE_CRYPT_R
-# if defined HAVE_CRYPT_H
-#  include <crypt.h>
-# endif
-#elif !defined HAVE_CRYPT
-# include "missing/crypt.h"
-# define HAVE_CRYPT_R 1
-#endif
-
 #undef rb_str_new
 #undef rb_usascii_str_new
 #undef rb_utf8_str_new
@@ -173,16 +164,23 @@ VALUE rb_cSymbol;
     }\
 } while (0)
 
+/* A shareable root may be read by other Ractors: write its flags only if they change. */
+#define STR_SET_BORROWED(root) do { \
+    if (RBASIC_CLASS(root) == 0 && !FL_TEST_RAW((root), STR_BORROWED)) \
+        FL_SET_RAW((root), STR_BORROWED); \
+} while (0)
+
 #define STR_SET_SHARED(str, shared_str) do { \
     if (!FL_TEST(str, STR_FAKESTR)) { \
         RUBY_ASSERT(RSTRING_PTR(shared_str) <= RSTRING_PTR(str)); \
         RUBY_ASSERT(RSTRING_PTR(str) <= RSTRING_PTR(shared_str) + RSTRING_LEN(shared_str)); \
+        /* make_shareable marks the root shareable without traversing it */ \
+        RUBY_ASSERT(str_ractor_shareable_root_p(shared_str)); \
         RB_OBJ_WRITE((str), &RSTRING(str)->as.heap.aux.shared, (shared_str)); \
         FL_SET((str), STR_SHARED); \
         rb_gc_register_pinning_obj(str); \
         if (!FL_TEST_RAW((shared_str), STR_SHARED_ROOT)) FL_SET((shared_str), STR_SHARED_ROOT); \
-        if (RBASIC_CLASS((shared_str)) == 0) /* for CoW-friendliness */ \
-            FL_SET_RAW((shared_str), STR_BORROWED); \
+        STR_SET_BORROWED(shared_str); /* for CoW-friendliness */ \
     } \
 } while (0)
 
@@ -333,6 +331,8 @@ STR_EMBEDDABLE_P(rb_len_t len, rb_len_t termlen)
 static VALUE str_replace_shared_without_enc(VALUE str2, VALUE str);
 static VALUE str_new_frozen(VALUE klass, VALUE orig);
 static VALUE str_new_frozen_buffer(VALUE klass, VALUE orig, int copy_encoding);
+static VALUE str_ractor_shareable_root(VALUE str);
+static bool str_ractor_shareable_root_p(VALUE str);
 static VALUE str_new_static(VALUE klass, const char *ptr, rb_len_t len, int encindex);
 static VALUE str_new(VALUE klass, const char *ptr, rb_len_t len);
 static void str_make_independent_expand(VALUE str, rb_len_t len, rb_len_t expand, const int termlen);
@@ -524,8 +524,7 @@ rb_fstring(VALUE str)
             return str;
         }
 
-        if (FL_TEST_RAW(str, STR_SHARED_ROOT | STR_SHARED) == STR_SHARED_ROOT) {
-            RUBY_ASSERT(OBJ_FROZEN(str));
+        if (OBJ_FROZEN_RAW(str)) {
             return str;
         }
     }
@@ -634,6 +633,12 @@ fstring_concurrent_set_create(VALUE str, void *data)
     else {
         if (!OBJ_FROZEN(str) || CHILLED_STRING_P(str)) {
             str = str_new_frozen(rb_cString, str);
+        }
+        else if (STR_SHARED_P(str)) {
+            VALUE copy = str_new(rb_cString, RSTRING_PTR(str), RSTRING_LEN(str));
+            rb_enc_copy(copy, str);
+            OBJ_FREEZE(copy);
+            str = copy;
         }
         if (STR_SHARED_P(str)) { /* str should not be shared */
             /* shared substring  */
@@ -1630,7 +1635,7 @@ str_replace_shared_without_enc(VALUE str2, VALUE str)
             RSTRING_GETMEM(str, ptr, len);
         }
         else {
-            root = rb_str_new_frozen(str);
+            root = str_ractor_shareable_root(rb_str_new_frozen(str));
             RSTRING_GETMEM(root, ptr, len);
         }
         RUBY_ASSERT(OBJ_FROZEN(root));
@@ -1854,6 +1859,92 @@ heap_str_make_shared(VALUE klass, VALUE orig, int termlen)
     return str;
 }
 
+static int
+str_ractor_unshareable_ivar_i(ID key, VALUE val, st_data_t arg)
+{
+    if (RB_SPECIAL_CONST_P(val) || RB_OBJ_SHAREABLE_P(val)) return ST_CONTINUE;
+    *(bool *)arg = true;
+    return ST_STOP;
+}
+
+/* make_shareable marks a shared root without traversing it, so it needs no unshareable ivars.
+ * (An encoding index >= ENCODING_INLINE_MAX is an Integer ivar.) */
+static bool
+str_ractor_shareable_root_p(VALUE str)
+{
+    if (RB_OBJ_SHAREABLE_P(str) || LIKELY(!rb_obj_shape_has_ivars(str))) {
+        return true;
+    }
+    else {
+        bool unshareable = false;
+        rb_ivar_foreach(str, str_ractor_unshareable_ivar_i, (st_data_t)&unshareable);
+        return !unshareable;
+    }
+}
+
+/* Returns a root for frozen str that satisfies str_ractor_shareable_root_p.  Otherwise str's ptr
+ * stays: its heap buffer goes to a new hidden root, or an embedded str is copied.
+ * The hidden root is ASCII-8BIT (termlen 1) like tmp_frozen ones: an encoding index
+ * >= ENCODING_INLINE_MAX would need an ivar on a klass-0 object. */
+static VALUE
+str_ractor_shareable_root(VALUE str)
+{
+    RUBY_ASSERT(OBJ_FROZEN_RAW(str));
+
+    VALUE root;
+    if (str_ractor_shareable_root_p(str)) {
+        root = str;
+    }
+    else {
+        RUBY_ASSERT(!STR_SHARED_P(str));
+        RUBY_ASSERT(!FL_TEST_RAW(str, STR_SHARED_ROOT));
+
+        if (STR_EMBED_P(str)) {
+            const rb_len_t len = RSTRING_LEN(str);
+            const int termlen = TERM_LEN(str);
+            root = str_alloc_heap(0);
+            RSTRING(root)->as.heap.ptr = str_heap_alloc_buffer(len, termlen);
+            memcpy(RSTRING(root)->as.heap.ptr, RSTRING_PTR(str), len + termlen);
+            RSTRING(root)->as.heap.aux.capa = len + termlen - 1;
+            STR_SET_LEN(root, len);
+        }
+        else {
+            root = heap_str_make_shared(0, str, 1);
+        }
+        OBJ_FREEZE(root);
+    }
+    return root;
+}
+
+/* Called before str is marked shareable.  Keeps str's buffer (C code may hold the
+ * RSTRING_PTR of a frozen string) by marking its shared root shareable too. */
+void
+rb_str_prepare_ractor_shareable(VALUE str)
+{
+    if (!str_dependent_p(str) || FL_TEST_RAW(str, STR_SHARED_ROOT)) {
+        /* owns its buffer, or is a shared root itself */
+    }
+    else if (!STR_SHARED_P(str)) {
+        /* STR_NOFREE: the buffer belongs to no object */
+    }
+    else {
+        const VALUE root = RSTRING(str)->as.heap.aux.shared;
+        RUBY_ASSERT(OBJ_FROZEN_RAW(root));
+
+        if (RB_OBJ_SHAREABLE_P(root)) {
+            /* already marked */
+        }
+        else if (UNLIKELY(!str_ractor_shareable_root_p(root))) {
+            rb_bug("rb_str_prepare_ractor_shareable: shared root has unshareable ivars: %s", rb_obj_info(root));
+        }
+        else {
+            /* other Ractors set it otherwise, racing with the owner's flag writes */
+            STR_SET_BORROWED(root);
+            RB_OBJ_SET_SHAREABLE(root);
+        }
+    }
+}
+
 static VALUE
 str_new_frozen_buffer(VALUE klass, VALUE orig, int copy_encoding)
 {
@@ -1886,8 +1977,7 @@ str_new_frozen_buffer(VALUE klass, VALUE orig, int copy_encoding)
                 STR_SET_LEN(str, RSTRING_LEN(str) - (ofs + rest));
             }
             else {
-                if (RBASIC_CLASS(shared) == 0)
-                    FL_SET_RAW(shared, STR_BORROWED);
+                STR_SET_BORROWED(shared);
                 return shared;
             }
         }
@@ -2169,10 +2259,14 @@ str_duplicate_setup_heap(VALUE klass, VALUE str, VALUE dup)
         root = str = str_new_frozen(klass, str);
         flags = FL_TEST_RAW(str, flag_mask);
     }
+    else {
+        root = str_ractor_shareable_root(str);
+    }
     RUBY_ASSERT(!STR_SHARED_P(root));
     RUBY_ASSERT(RB_OBJ_FROZEN_RAW(root));
 
-    RSTRING(dup)->as.heap.ptr = RSTRING_PTR(str);
+    /* RSTRING_PTR(root): str_ractor_shareable_root may have copied an embedded str */
+    RSTRING(dup)->as.heap.ptr = STR_SHARED_P(str) ? RSTRING_PTR(str) : RSTRING_PTR(root);
     FL_SET_RAW(dup, RSTRING_NOEMBED);
     STR_SET_SHARED(dup, root);
     flags |= RSTRING_NOEMBED | STR_SHARED;
@@ -3687,7 +3781,7 @@ str_keep_buffer(VALUE str)
     if (STR_EMBED_P(str) || FL_TEST_RAW(str, STR_NOFREE)) return Qfalse;
     if (STR_SHARED_P(str)) {
         const VALUE shared = RSTRING(str)->as.heap.aux.shared;
-        if (RBASIC_CLASS(shared) == 0) FL_SET_RAW(shared, STR_BORROWED);
+        STR_SET_BORROWED(shared);
         return shared;
     }
     const VALUE root = heap_str_make_shared(0, str, TERM_LEN(str));
@@ -3882,7 +3976,8 @@ str_buf_cat4(VALUE str, const char *ptr, rb_len_t len, bool keep_cr)
     }
     total = olen + len;
     if (capa < total) {
-        if (total >= RB_LEN_MAX / 2) {
+        /* Leave room for the terminator when doubling. */
+        if (total >= RB_LEN_MAX / 2 - termlen) {
             capa = total;
         }
         while (total > capa) {
@@ -4420,7 +4515,6 @@ rb_str_concat(VALUE str1, VALUE str2)
         rb_str_buf_cat_byte(str1, (unsigned char)code);
     }
     else {
-        rb_len_t pos = RSTRING_LEN(str1);
         int cr = ENC_CODERANGE(str1);
         int len;
         char buf[ONIGENC_CODE_TO_MBC_MAXLEN];
@@ -4441,8 +4535,15 @@ rb_str_concat(VALUE str1, VALUE str2)
         if (rb_enc_precise_mbclen(buf, buf + len, enc) != len) {
             rb_raise(rb_eRangeError, "invalid codepoint 0x%X in %s", code, rb_enc_name(enc));
         }
-        rb_str_resize(str1, pos+len);
-        memcpy(RSTRING_PTR(str1) + pos, buf, len);
+        /* str_buf_cat4 checks only the payload size, not the terminator. */
+        rb_len_t pos = RSTRING_LEN(str1);
+        if (RB_UNLIKELY(pos > RB_LEN_MAX - len - rb_enc_mbminlen(enc))) {
+            if (pos > RB_LEN_MAX - len) {
+                rb_raise(rb_eArgError, "negative string size (or size too big)");
+            }
+            rb_raise(rb_eArgError, "string size too big");
+        }
+        str_buf_cat4(str1, buf, len, true);
         if (cr == ENC_CODERANGE_7BIT && code > 127) {
             cr = ENC_CODERANGE_VALID;
         }
@@ -6517,11 +6618,12 @@ rb_str_update(VALUE str, rb_len_t beg, rb_len_t len, VALUE val)
     rb_len_t slen;
     char *p, *e;
     rb_encoding *enc;
-    int singlebyte = single_byte_optimizable(str);
+    int singlebyte;
 
     if (len < 0) rb_raise(rb_eIndexError, "negative length %"PRIdLEN, len);
 
     StringValue(val);
+    singlebyte = single_byte_optimizable(str);
     enc = rb_enc_check(str, val);
     slen = str_strlen(str, enc); /* rb_enc_check */
 
@@ -12414,7 +12516,7 @@ rb_str_squeeze_bang(int argc, VALUE *argv, VALUE str)
     VALUE del = 0, nodel = 0;
     unsigned char *s, *send, *t;
     int i, modify = 0;
-    int ascompat, singlebyte = single_byte_optimizable(str);
+    int ascompat, singlebyte = 1;
     unsigned int save;
 
     if (argc == 0) {
@@ -12431,6 +12533,8 @@ rb_str_squeeze_bang(int argc, VALUE *argv, VALUE str)
             tr_setup_table(s, squeez, i==0, &del, &nodel, enc);
         }
     }
+    if (singlebyte && !single_byte_optimizable(str))
+        singlebyte = 0;
 
     str_modify_keep_cr(str);
     s = t = (unsigned char *)RSTRING_PTR(str);
@@ -12554,11 +12658,12 @@ rb_str_tr_s_bang(VALUE str, VALUE src, VALUE repl)
  *  call-seq:
  *    tr_s(selector, replacements) -> new_string
  *
- *  Like String#tr, except:
+ *  Like String#tr with string arguments +selector+ and +replacements+, except:
  *
  *  - Also squeezes the modified portions of the translated string;
  *    see String#squeeze.
  *  - Returns the translated and squeezed string.
+ *  - Does not accept a hash argument.
  *
  *  Examples:
  *
@@ -13811,44 +13916,69 @@ get_cached_reg_grapheme_cluster(rb_encoding *enc)
     return NULL;
 }
 
+struct count_grapheme_clusters_args {
+    VALUE str;
+    regex_t *reg_grapheme_cluster;
+    size_t count;
+};
+
 static VALUE
-rb_str_each_grapheme_cluster_size(VALUE str, VALUE args, VALUE eobj)
+count_grapheme_clusters(VALUE v)
 {
-    size_t grapheme_cluster_count = 0;
+    struct count_grapheme_clusters_args *args = (struct count_grapheme_clusters_args *)v;
+    const char *ptr = RSTRING_PTR(args->str);
+    const char *end = RSTRING_END(args->str);
+
+    while (ptr < end) {
+        OnigPosition len = onig_match(args->reg_grapheme_cluster,
+                                      (const OnigUChar *)ptr, (const OnigUChar *)end,
+                                      (const OnigUChar *)ptr, NULL, 0);
+        if (len <= 0) break;
+        args->count++;
+        ptr += len;
+    }
+
+    return Qnil;
+}
+
+static VALUE
+free_reg_grapheme_cluster(VALUE reg_grapheme_cluster)
+{
+    onig_free((regex_t *)reg_grapheme_cluster);
+    return Qnil;
+}
+
+static VALUE
+rb_str_each_grapheme_cluster_size(VALUE str, VALUE _, VALUE eobj)
+{
     rb_encoding *enc = get_encoding(str);
-    const char *ptr, *end;
 
     if (!rb_enc_unicode_p(enc)) {
         return rb_str_length(str);
     }
 
-    bool cached_reg_grapheme_cluster = true;
-    regex_t *reg_grapheme_cluster = get_cached_reg_grapheme_cluster(enc);
-    if (!reg_grapheme_cluster) {
-        reg_grapheme_cluster = get_reg_grapheme_cluster(enc);
-        cached_reg_grapheme_cluster = false;
-    }
-
     /* interrupt checks in onig_match may run other threads that modify str */
     str = rb_str_new_frozen(str);
-    ptr = RSTRING_PTR(str);
-    end = RSTRING_END(str);
 
-    while (ptr < end) {
-        OnigPosition len = onig_match(reg_grapheme_cluster,
-                                      (const OnigUChar *)ptr, (const OnigUChar *)end,
-                                      (const OnigUChar *)ptr, NULL, 0);
-        if (len <= 0) break;
-        grapheme_cluster_count++;
-        ptr += len;
+    struct count_grapheme_clusters_args args = {
+        .str = str,
+        .reg_grapheme_cluster = get_cached_reg_grapheme_cluster(enc),
+    };
+
+    if (args.reg_grapheme_cluster) {
+        count_grapheme_clusters((VALUE)&args);
     }
+    else {
+        /* The regexp is not cached, so it must be freed even if an interrupt
+         * raises out of onig_match. */
+        args.reg_grapheme_cluster = get_reg_grapheme_cluster(enc);
 
-    if (!cached_reg_grapheme_cluster) {
-        onig_free(reg_grapheme_cluster);
+        rb_ensure(count_grapheme_clusters, (VALUE)&args,
+                  free_reg_grapheme_cluster, (VALUE)args.reg_grapheme_cluster);
     }
 
     RB_GC_GUARD(str);
-    return SIZET2NUM(grapheme_cluster_count);
+    return SIZET2NUM(args.count);
 }
 
 struct enumerate_grapheme_clusters_args {
@@ -13876,13 +14006,6 @@ enumerate_grapheme_clusters(VALUE v)
         ptr += len;
     }
 
-    return Qnil;
-}
-
-static VALUE
-free_reg_grapheme_cluster(VALUE reg_grapheme_cluster)
-{
-    onig_free((regex_t *)reg_grapheme_cluster);
     return Qnil;
 }
 
@@ -14990,143 +15113,6 @@ rb_str_oct(VALUE str)
 {
     return rb_str_to_inum(str, -8, FALSE);
 }
-
-#ifndef HAVE_CRYPT_R
-# include "ruby/thread_native.h"
-# include "ruby/atomic.h"
-
-static struct {
-    rb_nativethread_lock_t lock;
-} crypt_mutex = {PTHREAD_MUTEX_INITIALIZER};
-#endif
-
-/*
- *  call-seq:
- *    crypt(salt_str) -> new_string
- *
- *  Returns the string generated by calling <code>crypt(3)</code>
- *  standard library function with <code>str</code> and
- *  <code>salt_str</code>, in this order, as its arguments.  Please do
- *  not use this method any longer.  It is legacy; provided only for
- *  backward compatibility with ruby scripts in earlier days.  It is
- *  bad to use in contemporary programs for several reasons:
- *
- *  * Behaviour of C's <code>crypt(3)</code> depends on the OS it is
- *    run.  The generated string lacks data portability.
- *
- *  * On some OSes such as Mac OS, <code>crypt(3)</code> never fails
- *    (i.e. silently ends up in unexpected results).
- *
- *  * On some OSes such as Mac OS, <code>crypt(3)</code> is not
- *    thread safe.
- *
- *  * So-called "traditional" usage of <code>crypt(3)</code> is very
- *    very very weak.  According to its manpage, Linux's traditional
- *    <code>crypt(3)</code> output has only 2**56 variations; too
- *    easy to brute force today.  And this is the default behaviour.
- *
- *  * In order to make things robust some OSes implement so-called
- *    "modular" usage. To go through, you have to do a complex
- *    build-up of the <code>salt_str</code> parameter, by hand.
- *    Failure in generation of a proper salt string tends not to
- *    yield any errors; typos in parameters are normally not
- *    detectable.
- *
- *    * For instance, in the following example, the second invocation
- *      of String#crypt is wrong; it has a typo in "round=" (lacks
- *      "s").  However the call does not fail and something unexpected
- *      is generated.
- *
- *         "foo".crypt("$5$rounds=1000$salt$") # OK, proper usage
- *         "foo".crypt("$5$round=1000$salt$")  # Typo not detected
- *
- *  * Even in the "modular" mode, some hash functions are considered
- *    archaic and no longer recommended at all; for instance module
- *    <code>$1$</code> is officially abandoned by its author: see
- *    http://phk.freebsd.dk/sagas/md5crypt_eol/ .  For another
- *    instance module <code>$3$</code> is considered completely
- *    broken: see the manpage of FreeBSD.
- *
- *  * On some OS such as Mac OS, there is no modular mode. Yet, as
- *    written above, <code>crypt(3)</code> on Mac OS never fails.
- *    This means even if you build up a proper salt string it
- *    generates a traditional DES hash anyways, and there is no way
- *    for you to be aware of.
- *
- *        "foo".crypt("$5$rounds=1000$salt$") # => "$5fNPQMxC5j6."
- *
- *  If for some reason you cannot migrate to other secure contemporary
- *  password hashing algorithms, install the string-crypt gem and
- *  <code>require 'string/crypt'</code> to continue using it.
- */
-
-static VALUE
-rb_str_crypt(VALUE str, VALUE salt)
-{
-#ifdef HAVE_CRYPT_R
-    VALUE databuf;
-    struct crypt_data *data;
-#   define CRYPT_END() ALLOCV_END(databuf)
-#else
-    char *tmp_buf;
-    extern char *crypt(const char *, const char *);
-#   define CRYPT_END() rb_nativethread_lock_unlock(&crypt_mutex.lock)
-#endif
-    VALUE result;
-    const char *s, *saltp, *res;
-#ifdef BROKEN_CRYPT
-    char salt_8bit_clean[3];
-#endif
-
-    StringValue(salt);
-    mustnot_wchar(str);
-    mustnot_wchar(salt);
-    s = StringValueCStr(str);
-    saltp = RSTRING_PTR(salt);
-    if (RSTRING_LEN(salt) < 2 || !saltp[0] || !saltp[1]) {
-        rb_raise(rb_eArgError, "salt too short (need >=2 bytes)");
-    }
-
-#ifdef BROKEN_CRYPT
-    if (!ISASCII((unsigned char)saltp[0]) || !ISASCII((unsigned char)saltp[1])) {
-        salt_8bit_clean[0] = saltp[0] & 0x7f;
-        salt_8bit_clean[1] = saltp[1] & 0x7f;
-        salt_8bit_clean[2] = '\0';
-        saltp = salt_8bit_clean;
-    }
-#endif
-#ifdef HAVE_CRYPT_R
-    data = ALLOCV(databuf, sizeof(struct crypt_data));
-# ifdef HAVE_STRUCT_CRYPT_DATA_INITIALIZED
-    data->initialized = 0;
-# endif
-    res = crypt_r(s, saltp, data);
-#else
-    rb_nativethread_lock_lock(&crypt_mutex.lock);
-    res = crypt(s, saltp);
-#endif
-    if (!res) {
-        int err = errno;
-        CRYPT_END();
-        rb_syserr_fail(err, "crypt");
-    }
-#ifdef HAVE_CRYPT_R
-    result = rb_str_new_cstr(res);
-    CRYPT_END();
-#else
-    // We need to copy this buffer because it's static and we need to unlock the mutex
-    // before allocating a new object (the string to be returned). If we allocate while
-    // holding the lock, we could run GC which fires the VM barrier and causes a deadlock
-    // if other ractors are waiting on this lock.
-    size_t res_size = strlen(res);
-    tmp_buf = ALLOCA_N(char, res_size); // should be small enough to alloca
-    memcpy(tmp_buf, res, res_size);
-    CRYPT_END();
-    result = rb_str_new(tmp_buf, res_size);
-#endif
-    return result;
-}
-
 
 /*
  *  call-seq:
@@ -17361,7 +17347,6 @@ Init_String(void)
     rb_define_method(rb_cString, "append_as_bytes", rb_str_append_as_bytes, -1);
     rb_define_method(rb_cString, "<<", rb_str_concat, 1);
     rb_define_method(rb_cString, "prepend", rb_str_prepend_multi, -1);
-    rb_define_method(rb_cString, "crypt", rb_str_crypt, 1);
     rb_define_method(rb_cString, "intern", rb_str_intern, 0); /* in symbol.c */
     rb_define_method(rb_cString, "to_sym", rb_str_intern, 0); /* in symbol.c */
     rb_define_method(rb_cString, "ord", rb_str_ord, 0);

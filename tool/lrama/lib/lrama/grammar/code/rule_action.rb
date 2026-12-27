@@ -20,6 +20,17 @@ module Lrama
           @grammar = grammar
         end
 
+        # @rbs () -> String
+        def normalized_source
+          token_code.replace_references do |ref|
+            next unless ref.name
+
+            raise "Unresolved reference #{ref.name}" unless ref.name == "$" || ref.index
+
+            ref.spelling
+          end
+        end
+
         private
 
         # * ($$) yyval
@@ -70,7 +81,7 @@ module Lrama
             raise "$:$ is not supported"
           when ref.type == :dollar # $n
             i = -position_in_rhs + ref.index
-            tag = ref.ex_tag || rhs[ref.index - 1].tag
+            tag = ref.ex_tag || (ref.index > 0 ? rhs[ref.index - 1].tag : nil)
             if tag
               # @type var tag: Lexer::Token::Tag
               "(yyvsp[#{i}].#{tag.member})"
@@ -120,7 +131,8 @@ module Lrama
 
         # @rbs (Reference ref) -> bot
         def raise_tag_not_found_error(ref)
-          raise "Tag is not specified for '$#{ref.value}' in '#{@rule.display_name}'"
+          location = token_code.location.partial_location(ref.first_column, ref.last_column)
+          raise ParseError, location.generate_error_message("Tag is not specified for '$#{ref.value}' in '#{@rule.display_name}'")
         end
       end
     end

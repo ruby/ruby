@@ -141,6 +141,39 @@ class TestEncodingConverter < Test::Unit::TestCase
     end;
   end
 
+  def test_initialize_modify_encoding_name
+    name = "NOT-AN-ENCODING".dup
+    dname = Object.new
+    dname.define_singleton_method(:to_str) do
+      name.replace("EUC-JP")
+      "UTF-8"
+    end
+    assert_raise_with_message(ArgumentError, /NOT-AN-ENCODING/) do
+      Encoding::Converter.new([[name, dname]])
+    end
+
+    name = "NOT-AN-ENCODING".dup
+    modify = false
+    dname = Object.new
+    dname.define_singleton_method(:to_str) do
+      modify = true
+      "UTF-8"
+    end
+    load_path = Object.new
+    load_path.define_singleton_method(:to_path) do
+      name.replace("EUC-JP") if modify
+      "/nonexistent"
+    end
+    $LOAD_PATH.push(load_path)
+    begin
+      assert_raise_with_message(Encoding::ConverterNotFoundError, /NOT-AN-ENCODING/) do
+        Encoding::Converter.new(name, dname)
+      end
+    ensure
+      $LOAD_PATH.delete_if {|path| path.equal?(load_path)}
+    end
+  end
+
   def test_initialize_convpath_failure
     assert_separately([], "#{<<~"begin;"}\n#{<<~'end;'}")
     begin;

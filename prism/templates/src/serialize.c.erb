@@ -53,7 +53,7 @@ pm_serialize_location(const pm_location_t *location, pm_buffer_t *buffer) {
     pm_buffer_append_varuint(buffer, location->length);
 }
 
-static void
+void
 pm_serialize_string(const pm_string_t *string, pm_buffer_t *buffer) {
     uint32_t length = pm_sizet_to_u32(pm_string_length(string));
     pm_buffer_append_varuint(buffer, length);

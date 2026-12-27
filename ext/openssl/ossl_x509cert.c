@@ -869,7 +869,7 @@ Init_ossl_x509cert(void)
      * to be read from a string, but also supports the creation of new
      * certificates from scratch.
      *
-     * === Reading a certificate from a file
+     * == Reading a certificate from a file
      *
      * Certificate is capable of handling DER-encoded certificates and
      * certificates encoded in OpenSSL's PEM format.
@@ -877,7 +877,7 @@ Init_ossl_x509cert(void)
      *   raw = File.binread "cert.cer" # DER- or PEM-encoded
      *   certificate = OpenSSL::X509::Certificate.new raw
      *
-     * === Saving a certificate to a file
+     * == Saving a certificate to a file
      *
      * A certificate may be encoded in DER format
      *
@@ -907,7 +907,7 @@ Init_ossl_x509cert(void)
      * PKI, similar to scenarios where the 'openssl' command line tool is
      * used for issuing certificates in a private PKI.
      *
-     * === Creating a root CA certificate and an end-entity certificate
+     * == Creating a root CA certificate and an end-entity certificate
      *
      * First, we need to create a "self-signed" root certificate. To do so,
      * we need to generate a key first. Please note that the choice of "1"

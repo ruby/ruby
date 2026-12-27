@@ -769,6 +769,9 @@ RSpec.describe "bundle install with gems on multiple sources" do
   end
 
   it "fails immediately with a helpful error when a non retriable network error happens while resolving sources" do
+    # A proxy would answer for the host that is expected to be unreachable
+    unset_proxy_env
+
     gemfile <<-G
       source "https://gem.repo1"
 

@@ -513,6 +513,17 @@ class TestEnumerator < Test::Unit::TestCase
     assert_match(/\A#<Enumerator: .*:\u{3042}>\z/, s)
   end
 
+  def test_inspect_arguments_modified
+    assert_separately([], <<~'RUBY')
+      args = nil
+      obj = Object.new
+      obj.define_singleton_method(:inspect) { args.each(&:clear); "obj" }
+      e = Object.new.to_enum(:foo, obj, *1..300)
+      args = ObjectSpace.each_object(Array).select {|a| a.size == 301 && obj.equal?(a[0]) }
+      assert_kind_of(String, e.inspect)
+    RUBY
+  end
+
   def test_generator
     # note: Enumerator::Generator is a class just for internal
     g = Enumerator::Generator.new {|y| y << 1 << 2 << 3; :foo }

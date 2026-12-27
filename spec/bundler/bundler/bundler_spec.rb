@@ -308,9 +308,11 @@ RSpec.describe Bundler do
           allow(Bundler.rubygems).to receive(:user_home).and_return(path)
           allow(File).to receive(:directory?).with(path).and_return false
           allow(Bundler).to receive(:tmp).and_return(Pathname.new("/tmp/trulyrandom"))
-          expect(Bundler.ui).to receive(:warn).with("`/home/oggy` is not a directory.\n")
-          expect(Bundler.ui).to receive(:warn).with("Bundler will use `/tmp/trulyrandom' as your home directory temporarily.\n")
-          expect(Bundler.user_home).to eq(Pathname("/tmp/trulyrandom"))
+          ui = record_ui { expect(Bundler.user_home).to eq(Pathname("/tmp/trulyrandom")) }
+          expect(ui.calls(:warn)).to eq([
+            ["`/home/oggy` is not a directory.\n"],
+            ["Bundler will use `/tmp/trulyrandom' as your home directory temporarily.\n"],
+          ])
         end
       end
 
@@ -325,9 +327,11 @@ RSpec.describe Bundler do
           allow(File).to receive(:writable?).with(path).and_return false
           allow(File).to receive(:directory?).with(dotbundle).and_return false
           allow(Bundler).to receive(:tmp).and_return(Pathname.new("/tmp/trulyrandom"))
-          expect(Bundler.ui).to receive(:warn).with("`/home/oggy` is not writable.\n")
-          expect(Bundler.ui).to receive(:warn).with("Bundler will use `/tmp/trulyrandom' as your home directory temporarily.\n")
-          expect(Bundler.user_home).to eq(Pathname("/tmp/trulyrandom"))
+          ui = record_ui { expect(Bundler.user_home).to eq(Pathname("/tmp/trulyrandom")) }
+          expect(ui.calls(:warn)).to eq([
+            ["`/home/oggy` is not writable.\n"],
+            ["Bundler will use `/tmp/trulyrandom' as your home directory temporarily.\n"],
+          ])
         end
 
         context ".bundle exists and have correct permissions" do
@@ -347,9 +351,11 @@ RSpec.describe Bundler do
       it "should issue warning and return a temporary user home" do
         allow(Bundler.rubygems).to receive(:user_home).and_return(nil)
         allow(Bundler).to receive(:tmp).and_return(Pathname.new("/tmp/trulyrandom"))
-        expect(Bundler.ui).to receive(:warn).with("Your home directory is not set.\n")
-        expect(Bundler.ui).to receive(:warn).with("Bundler will use `/tmp/trulyrandom' as your home directory temporarily.\n")
-        expect(Bundler.user_home).to eq(Pathname("/tmp/trulyrandom"))
+        ui = record_ui { expect(Bundler.user_home).to eq(Pathname("/tmp/trulyrandom")) }
+        expect(ui.calls(:warn)).to eq([
+          ["Your home directory is not set.\n"],
+          ["Bundler will use `/tmp/trulyrandom' as your home directory temporarily.\n"],
+        ])
       end
     end
   end

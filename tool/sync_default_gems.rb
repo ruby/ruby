@@ -12,7 +12,34 @@ module SyncDefaultGems
   include FileUtils
   extend FileUtils
 
+  LANG_ENV = {-"LC_MESSAGES" => -"C", -"LC_TIME" => -"C"}.freeze
+
   module_function
+
+  def `(cmd)
+    ::IO.popen(LANG_ENV, cmd, &:read)
+  end
+
+  def prepend_locale(args)
+    if Hash === (env = args.first)
+      args[0] = {**LANG_ENV, **env}
+    else
+      args.unshift(LANG_ENV)
+    end
+    args
+  end
+
+  (IO = Class.new(::IO)).const_set(:LANG_ENV, LANG_ENV)
+
+  def IO.popen(*args, **, &)
+    SyncDefaultGems.prepend_locale(args)
+    super
+  end
+
+  def system(*args, **, &)
+    prepend_locale(args)
+    super
+  end
 
   # upstream: "owner/repo"
   # branch: "branch_name"
@@ -242,7 +269,7 @@ module SyncDefaultGems
       ["ext/win32/resolv/lib/resolv.rb", "ext/win32/lib/win32/resolv.rb"],
       ["ext/win32/resolv", "ext/win32/resolv"],
     ]),
-    rubygems: repo(["ruby/rubygems", "4.1"], [
+    rubygems: repo("ruby/rubygems", [
       ["lib/rubygems.rb", "lib/rubygems.rb"],
       ["lib/rubygems", "lib/rubygems"],
       ["test/rubygems", "test/rubygems"],

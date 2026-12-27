@@ -12,7 +12,9 @@ module Gem
       # at the end of the line.
       QUOTED_KEY_RE = /\G(?:! )?("(?:[^"\\]|\\.)*"|'(?:[^']|'')*'):(?:[ \t]+(.*))?$/
       # An entry of a flow sequence. A quoted entry may contain commas.
-      FLOW_SEQUENCE_ENTRY_RE = /"(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|[^,\s](?:[^,]*[^,\s])?/
+      FLOW_SEQUENCE_ENTRY_RE = /"(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|(?:! )?\[|[^,\s](?:[^,]*[^,\s])?/
+      # The same inside a nested flow sequence, where "]" ends the sequence.
+      NESTED_FLOW_SEQUENCE_ENTRY_RE = /"(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|(?:! )?\[|\]|[^,\s\]](?:[^,\]]*[^,\s\]])?/
       SEQUENCE_ENTRY_RE = /\G-(?: |\z)/
       # A quoted scalar whose closing quote is on a later line.
       OPEN_QUOTED_RE = /\A(?:! )?(?:"(?>(?:[^"\\]|\\.)*)(\\)?|'(?>(?:[^']|'')*))\z/
@@ -364,9 +366,7 @@ module Gem
         coerce(val)
       end
 
-      def coerce(val, depth = 0)
-        raise_max_nesting! if depth > MAX_NESTING_DEPTH
-
+      def coerce(val)
         val = val.sub(/^! /, "") if val.start_with?("! ")
 
         if val.size >= 2 && val.start_with?("\"") && val.end_with?("\"")
@@ -389,10 +389,7 @@ module Gem
         elsif val == "{}"
           Mapping.new([])
         elsif val =~ /^\[(.*)\]$/
-          inner = $1.strip
-          return Sequence.new([]) if inner.empty?
-          items = inner.scan(FLOW_SEQUENCE_ENTRY_RE).map {|e| Scalar.new(coerce(e, depth + 1)) }
-          Sequence.new(items)
+          parse_flow_sequence($1.strip)
         elsif /\A\d{4}-\d{2}-\d{2}([ T]\d{2}:\d{2}:\d{2})?/.match?(val)
           begin
             Time.new(val)
@@ -409,6 +406,30 @@ module Gem
         else
           val
         end
+      end
+
+      def parse_flow_sequence(content)
+        root = Sequence.new([])
+        stack = [root]
+        pos = 0
+
+        while (index = content.byteindex(stack.size > 1 ? NESTED_FLOW_SEQUENCE_ENTRY_RE : FLOW_SEQUENCE_ENTRY_RE, pos))
+          entry = $&
+          pos = index + entry.bytesize
+
+          if ["[", "! ["].include?(entry)
+            raise_max_nesting! if stack.size >= MAX_NESTING_DEPTH
+            nested = Sequence.new([])
+            stack.last.items << nested
+            stack << nested
+          elsif entry == "]" && stack.size > 1
+            stack.pop
+          else
+            stack.last.items << Scalar.new(coerce(entry))
+          end
+        end
+
+        root
       end
 
       def unescape_code_point(escape)

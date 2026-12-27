@@ -6,8 +6,9 @@ use std::mem::take;
 use std::rc::Rc;
 use crate::bitset::BitSet;
 use crate::perf;
-use crate::cruby::{IseqPtr, RUBY_OFFSET_CFP_SP, SIZEOF_VALUE_I32, VALUE, vm_stack_canary, zjit_jit_frame};
+use crate::cruby::{IseqPtr, SIZEOF_VALUE_I32, VALUE, vm_stack_canary, zjit_jit_frame};
 use crate::hir::{Invariant, SideExitReason};
+use crate::vm_frame::{ControlFrame, sp_slot};
 use crate::hir;
 use crate::options::{TraceExits, get_option};
 use crate::payload::IseqVersionRef;
@@ -2133,7 +2134,7 @@ impl Assembler
     fn set_stack_canary(&mut self) -> Option<Opnd> {
         if cfg!(feature = "runtime_checks") {
             if let Some(stack_size) = self.leaf_ccall_stack_size.take() {
-                let canary_addr = self.lea(Opnd::mem(64, SP, (stack_size as i32) * SIZEOF_VALUE_I32));
+                let canary_addr = self.lea(sp_slot(stack_size));
                 let canary_opnd = Opnd::mem(64, canary_addr, 0);
                 self.mov(canary_opnd, vm_stack_canary().into());
                 return Some(canary_opnd)
@@ -3034,7 +3035,7 @@ impl Assembler
 
             // TODO(alan): Use the stack map to handle cfp->sp
             asm_comment!(asm, "save cfp->sp");
-            asm.lea_into(Opnd::mem(64, CFP, RUBY_OFFSET_CFP_SP), Opnd::mem(64, SP, *vm_stack_size as i32 * SIZEOF_VALUE_I32));
+            asm.lea_into(ControlFrame::CURRENT.sp(), sp_slot(*vm_stack_size));
 
             compile_exit_stack_map(asm, stack_map);
         }

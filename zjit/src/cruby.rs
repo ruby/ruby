@@ -362,49 +362,6 @@ pub fn iseq_rest_param_idx(params: &IseqParameters) -> Option<i32> {
     }
 }
 
-/// Compute the index of a local variable from its slot index
-pub fn ep_offset_to_local_idx(iseq: IseqPtr, ep_offset: u32) -> usize {
-    // Layout illustration
-    // This is an array of VALUE
-    //                                           | VM_ENV_DATA_SIZE |
-    //                                           v                  v
-    // low addr <+-------+-------+-------+-------+------------------+
-    //           |local 0|local 1|  ...  |local n|       ....       |
-    //           +-------+-------+-------+-------+------------------+
-    //           ^       ^                       ^                  ^
-    //           +-------+---local_table_size----+         cfp->ep--+
-    //                   |                                          |
-    //                   +------------------ep_offset---------------+
-    //
-    // See usages of local_var_name() from iseq.c for similar calculation.
-
-    // Equivalent of iseq->body->local_table_size
-    let local_table_size: i32 = unsafe { get_iseq_body_local_table_size(iseq) }
-        .try_into()
-        .unwrap();
-    let op = (ep_offset - VM_ENV_DATA_SIZE) as i32;
-    let local_idx = local_table_size - op - 1;
-    assert!(local_idx >= 0 && local_idx < local_table_size);
-    local_idx.try_into().unwrap()
-}
-
-/// Inverse of ep_offset_to_local_idx(). See [`ep_offset_to_local_idx`] for details.
-pub fn local_idx_to_ep_offset(iseq: IseqPtr, local_idx: usize) -> i32 {
-    let local_size = unsafe { get_iseq_body_local_table_size(iseq) };
-    local_size_and_idx_to_ep_offset(local_size.to_usize(), local_idx)
-}
-
-/// Convert the number of locals and a local index to an offset from the EP
-pub fn local_size_and_idx_to_ep_offset(local_size: usize, local_idx: usize) -> i32 {
-    local_size as i32 - local_idx as i32 - 1 + VM_ENV_DATA_SIZE as i32
-}
-
-/// Convert the number of locals and a local index to an offset from the BP.
-/// We don't move the SP register after entry, so we often use SP as BP.
-pub fn local_size_and_idx_to_bp_offset(local_size: usize, local_idx: usize) -> i32 {
-    local_size_and_idx_to_ep_offset(local_size, local_idx) + 1
-}
-
 /// Iterate over all existing ISEQs
 pub fn for_each_iseq<F: FnMut(IseqPtr)>(mut callback: F) {
     unsafe extern "C" fn callback_wrapper(iseq: IseqPtr, data: *mut c_void) {
@@ -1169,6 +1126,9 @@ where
     //      while there is a stack frame below it that has an overlapping `&mut`. That's UB.
     let gc_disabled_pre_call = !disable_gc || unsafe { rb_gc_disable() }.test();
 
+    #[cfg(debug_assertions)]
+    let gc_count = (!disable_gc).then(|| unsafe { rb_gc_count() });
+
     let ret = match catch_unwind(func) {
         Ok(result) => result,
         Err(_) => {
@@ -1187,12 +1147,20 @@ where
         }
     };
 
+    #[cfg(debug_assertions)]
+    let gc_count_after = (!disable_gc).then(|| unsafe { rb_gc_count() });
+
     unsafe {
         if !gc_disabled_pre_call {
             rb_gc_enable();
         }
         rb_jit_vm_unlock(&mut recursive_lock_level, file, line);
     };
+
+    #[cfg(debug_assertions)]
+    if let (Some(before), Some(after)) = (gc_count, gc_count_after) {
+        assert_eq!(before, after, "GC must not run in with_vm_lock_no_gc_disable at {loc:?}");
+    }
 
     ret
 }
@@ -1202,35 +1170,63 @@ pub struct VmLock {
     barrier: bool,
     gc_disabled: bool,
     gc_was_disabled: bool,
+    #[cfg(debug_assertions)]
+    gc_count: usize,
 }
 
 impl VmLock {
-    /// Stop other Ractors, e.g. to read classes that they may change without the VM lock.
-    /// Releases the VM lock while waiting for them, so recheck anything read under it
-    /// before this call.
+    #[cfg(debug_assertions)]
+    fn assert_no_gc(&self, msg: &str) {
+        assert_eq!(self.gc_count, unsafe { rb_gc_count() }, "{msg}");
+    }
+
+    #[cfg(not(debug_assertions))]
+    fn assert_no_gc(&self, _msg: &str) {}
+
+    #[cfg(debug_assertions)]
+    fn reset_gc_count(&mut self) {
+        self.gc_count = unsafe { rb_gc_count() };
+    }
+
+    #[cfg(not(debug_assertions))]
+    fn reset_gc_count(&mut self) {}
+
+    /// Return true if [VmLock::barrier] has already been taken under this lock.
+    pub fn has_barrier(&self) -> bool {
+        self.barrier
+    }
+
+    /// Stop other Ractors so code can be patched or classes read safely. Releases the VM lock
+    /// while waiting for them, so recheck anything read under it before this call.
     pub fn barrier(&mut self) {
         if !self.barrier {
+            self.assert_no_gc("GC must not run under VM lock before barrier");
             unsafe { rb_vm_barrier() };
             self.barrier = true;
+            self.reset_gc_count();
         }
     }
 
-    /// Stop other Ractors so code can be patched and disable GC, as [with_vm_lock] does.
-    /// Disabling GC finishes lazy sweeping, so call [VmLock::barrier] instead when there may
-    /// be no code to patch.
-    pub fn barrier_and_disable_gc(&mut self) {
-        self.barrier();
+    /// Disable GC until the VM lock is released, as [with_vm_lock] does.
+    /// Disabling GC finishes lazy sweeping, so call only when compiling or allocating Ruby objects.
+    pub fn disable_gc(&mut self) {
         if !self.gc_disabled {
             self.gc_was_disabled = unsafe { rb_gc_disable() }.test();
             self.gc_disabled = true;
         }
     }
+
+    /// Stop other Ractors and disable GC, as [with_vm_lock] does.
+    pub fn barrier_and_disable_gc(&mut self) {
+        self.barrier();
+        self.disable_gc();
+    }
 }
 
 /// Acquire the VM lock without stopping other Ractors and run `func`. Enough to read or
 /// update [crate::invariants::Invariants], whose writers all hold the VM lock; `func` must
-/// call [VmLock::barrier_and_disable_gc] before patching code. GC stays enabled until then, so
-/// `func` must not allocate Ruby objects before it.
+/// call [VmLock::barrier] before patching code, and [VmLock::disable_gc] (or
+/// [VmLock::barrier_and_disable_gc]) before compiling or allocating Ruby objects.
 pub fn with_vm_lock_lazy_barrier<F, R>(loc: SourceLocation, func: F) -> R
 where
     F: FnOnce(&mut VmLock) -> R,
@@ -1240,7 +1236,13 @@ where
     let mut recursive_lock_level: c_uint = 0;
 
     unsafe { rb_jit_vm_lock(&mut recursive_lock_level, file, line) };
-    let mut lock = VmLock { barrier: false, gc_disabled: false, gc_was_disabled: false };
+    let mut lock = VmLock {
+        barrier: false,
+        gc_disabled: false,
+        gc_was_disabled: false,
+        #[cfg(debug_assertions)]
+        gc_count: unsafe { rb_gc_count() },
+    };
 
     let ret = match catch_unwind(AssertUnwindSafe(|| func(&mut lock))) {
         Ok(result) => result,
@@ -1260,12 +1262,18 @@ where
         }
     };
 
+    #[cfg(debug_assertions)]
+    let gc_count_after = unsafe { rb_gc_count() };
+
     unsafe {
         if lock.gc_disabled && !lock.gc_was_disabled {
             rb_gc_enable();
         }
         rb_jit_vm_unlock(&mut recursive_lock_level, file, line);
     }
+
+    #[cfg(debug_assertions)]
+    assert_eq!(lock.gc_count, gc_count_after, "GC must not run in with_vm_lock_lazy_barrier at {loc:?}");
 
     ret
 }
@@ -1365,16 +1373,6 @@ mod manual_defs {
 
     pub const RUBY_OFFSET_RSTRING_AS_HEAP_PTR: i32 = 24; // struct RString, subfield "as.heap.ptr"
     pub const RUBY_OFFSET_RSTRING_AS_ARY: i32 = 24; // struct RString, subfield "as.embed.ary"
-
-    // Constants from rb_control_frame_t vm_core.h
-    pub const RUBY_OFFSET_CFP_PC: i32 = 0;
-    pub const RUBY_OFFSET_CFP_SP: i32 = 8;
-    pub const RUBY_OFFSET_CFP_ISEQ: i32 = 16;
-    pub const RUBY_OFFSET_CFP_SELF: i32 = 24;
-    pub const RUBY_OFFSET_CFP_EP: i32 = 32;
-    pub const RUBY_OFFSET_CFP_BLOCK_CODE: i32 = 40;
-    pub const RUBY_OFFSET_CFP_JIT_RETURN: i32 = 48;
-    pub const RUBY_SIZEOF_CONTROL_FRAME: usize = 56;
 
     // Constants from rb_thread_t in vm_core.h
     pub const RUBY_OFFSET_THREAD_SELF: i32 = 16;
@@ -1845,37 +1843,6 @@ pub fn class_has_leaf_allocator(class: VALUE) -> bool {
     if unsafe { rb_zjit_class_has_struct_allocator(class) } { return true; }
     // rb_class_allocate_instance
     unsafe { rb_zjit_class_has_default_allocator(class) }
-}
-
-/// Whether a method ISEQ defined on `owner` is guaranteed to run with a `self`
-/// that is a heap (non-immediate) object.
-///
-/// True only for plain `def` methods (`ISEQ_TYPE_METHOD`) defined on a normal,
-/// initialized, non-singleton class that uses the default allocator
-/// (`rb_class_allocate_instance`). The receiver of such a method is always
-/// `kind_of?` the owner, and no user class with the default allocator can be
-/// inserted into the ancestry of an immediate, so `self` cannot be an immediate.
-///
-/// The default-allocator check alone is not sufficient: `Object`, `BasicObject`,
-/// and `Numeric` use the default allocator yet are ancestors of immediates (e.g.
-/// `Integer`). Every such class is also an ancestor of `Integer`, so a single
-/// `rb_obj_is_kind_of(<a fixnum>, owner)` check rules all of them out.
-///
-/// Returns `false` conservatively for anything that doesn't clearly qualify
-/// (modules, singleton classes, custom allocators, non-`def` ISEQs, etc.).
-pub fn iseq_self_is_heap_object(iseq: IseqPtr, owner: VALUE) -> bool {
-    if unsafe { rb_get_iseq_body_type(iseq) } != ISEQ_TYPE_METHOD { return false; }
-    if !unsafe { RB_TYPE_P(owner, RUBY_T_CLASS) } { return false; }
-    // Check non-singleton before reading the allocator (reading it otherwise
-    // aborts).
-    // TODO(max): Determine if we can loosen this to allow methods defined on singleton classes.
-    if unsafe { rb_zjit_singleton_class_p(owner) } { return false; }
-    if !unsafe { rb_zjit_class_has_default_allocator(owner) } { return false; }
-    // Exclude Object/BasicObject/Numeric and friends: classes that use the default
-    // allocator but sit above an immediate class in the ancestry chain. They are
-    // all ancestors of Integer, so this single check covers every immediate type.
-    if unsafe { rb_obj_is_kind_of(VALUE::fixnum_from_usize(0), owner) }.test() { return false; }
-    true
 }
 
 /// Interned ID values for Ruby symbols and method names.

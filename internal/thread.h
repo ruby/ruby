@@ -51,6 +51,7 @@ int rb_thread_wait_for_single_fd(struct rb_thread_struct *th, int fd, int events
 
 size_t rb_thread_io_close_interrupt(struct rb_io *);
 void rb_thread_io_close_wait(struct rb_io *);
+bool rb_thread_io_reading_p(struct rb_io *);
 
 void rb_ec_check_ints(struct rb_execution_context_struct *ec);
 
@@ -69,7 +70,7 @@ VALUE rb_thread_io_blocking_region(struct rb_io *io, rb_blocking_function_t *fun
 VALUE rb_thread_io_blocking_call(struct rb_io *io, rb_blocking_function_t *func, void *data1, int events);
 
 // Invoke the given function, with the specified argument, in a way that `IO#close` from another execution context can interrupt it.
-VALUE rb_thread_io_blocking_operation(VALUE self, VALUE(*function)(VALUE), VALUE argument);
+VALUE rb_thread_io_blocking_operation(VALUE self, VALUE(*function)(VALUE), VALUE argument, int events);
 
 /* thread.c (export) */
 int ruby_thread_has_gvl_p(void); /* for ext/fiddle/closure.c */

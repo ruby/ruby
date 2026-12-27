@@ -1,22 +1,92 @@
 //! Optimized bitset implementation.
 
-type Entry = u128;
+use std::mem::ManuallyDrop;
 
+type Entry = u64;
 const ENTRY_NUM_BITS: usize = Entry::BITS as usize;
+const INLINE_NUM_ENTRIES: usize = 2;
 
-// TODO(max): Make a `SmallBitSet` and `LargeBitSet` and switch between them if `num_bits` fits in
-// `Entry`.
-#[derive(Clone, Debug)]
+/// The largest capacity that doesn't need a heap allocation.
+const INLINE_NUM_BITS: usize = INLINE_NUM_ENTRIES * ENTRY_NUM_BITS;
+
+union Entries {
+    inline: [Entry; INLINE_NUM_ENTRIES],
+    heap: ManuallyDrop<Box<[Entry]>>,
+}
+
+/// A fixed-capacity bit vector. Sets of up to [`INLINE_NUM_BITS`] bits don't allocate.
 pub struct BitSet<T: Into<usize> + Copy> {
-    entries: Vec<Entry>,
+    entries: Entries,
+    /// Capacity, and also the tag for `entries`. Must never change after construction.
     num_bits: usize,
     phantom: std::marker::PhantomData<T>,
 }
 
+impl<T: Into<usize> + Copy> Clone for BitSet<T> {
+    fn clone(&self) -> Self {
+        let entries = if self.is_inline() {
+            // SAFETY: `inline` is active when is_inline()
+            Entries { inline: unsafe { self.entries.inline } }
+        } else {
+            // SAFETY: `heap` is active when !is_inline()
+            Entries { heap: unsafe { self.entries.heap.clone() } }
+        };
+        Self { entries, num_bits: self.num_bits, phantom: self.phantom }
+    }
+}
+
+impl<T: Into<usize> + Copy> Drop for BitSet<T> {
+    fn drop(&mut self) {
+        if !self.is_inline() {
+            // SAFETY: `heap` is active when !is_inline(), and nothing uses it after drop
+            unsafe { ManuallyDrop::drop(&mut self.entries.heap) }
+        }
+    }
+}
+
+impl<T: Into<usize> + Copy> std::fmt::Debug for BitSet<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BitSet")
+            .field("entries", &self.entries())
+            .field("num_bits", &self.num_bits)
+            .finish()
+    }
+}
+
 impl<T: Into<usize> + Copy> BitSet<T> {
     pub fn with_capacity(num_bits: usize) -> Self {
-        let num_entries = num_bits.div_ceil(ENTRY_NUM_BITS);
-        Self { entries: vec![0; num_entries], num_bits, phantom: Default::default() }
+        let entries = if num_bits <= INLINE_NUM_BITS {
+            Entries { inline: [0; INLINE_NUM_ENTRIES] }
+        } else {
+            let num_entries = num_bits.div_ceil(ENTRY_NUM_BITS);
+            Entries { heap: ManuallyDrop::new(vec![0; num_entries].into_boxed_slice()) }
+        };
+        Self { entries, num_bits, phantom: Default::default() }
+    }
+
+    /// Whether `entries.inline` is the active union field, as opposed to `entries.heap`.
+    fn is_inline(&self) -> bool {
+        self.num_bits <= INLINE_NUM_BITS
+    }
+
+    fn entries(&self) -> &[Entry] {
+        if self.is_inline() {
+            // SAFETY: `inline` is active when is_inline()
+            unsafe { &self.entries.inline }
+        } else {
+            // SAFETY: `heap` is active when !is_inline()
+            unsafe { &self.entries.heap }
+        }
+    }
+
+    fn entries_mut(&mut self) -> &mut [Entry] {
+        if self.is_inline() {
+            // SAFETY: `inline` is active when is_inline()
+            unsafe { &mut self.entries.inline }
+        } else {
+            // SAFETY: `heap` is active when !is_inline()
+            unsafe { &mut self.entries.heap }
+        }
     }
 
     /// Returns whether the value was newly inserted: true if the set did not originally contain
@@ -25,16 +95,15 @@ impl<T: Into<usize> + Copy> BitSet<T> {
         debug_assert!(idx.into() < self.num_bits);
         let entry_idx = idx.into() / ENTRY_NUM_BITS;
         let bit_idx = idx.into() % ENTRY_NUM_BITS;
-        let newly_inserted = (self.entries[entry_idx] & (1 << bit_idx)) == 0;
-        self.entries[entry_idx] |= 1 << bit_idx;
+        let entry = &mut self.entries_mut()[entry_idx];
+        let newly_inserted = (*entry & (1 << bit_idx)) == 0;
+        *entry |= 1 << bit_idx;
         newly_inserted
     }
 
     /// Set all bits to 1.
     pub fn insert_all(&mut self) {
-        for i in 0..self.entries.len() {
-            self.entries[i] = !0;
-        }
+        self.entries_mut().fill(!0);
     }
 
     /// Clear a bit. Returns whether the bit was previously set.
@@ -42,15 +111,16 @@ impl<T: Into<usize> + Copy> BitSet<T> {
         debug_assert!(idx.into() < self.num_bits);
         let entry_idx = idx.into() / ENTRY_NUM_BITS;
         let bit_idx = idx.into() % ENTRY_NUM_BITS;
-        let was_set = (self.entries[entry_idx] & (1 << bit_idx)) != 0;
-        self.entries[entry_idx] &= !(1 << bit_idx);
+        let entry = &mut self.entries_mut()[entry_idx];
+        let was_set = (*entry & (1 << bit_idx)) != 0;
+        *entry &= !(1 << bit_idx);
         was_set
     }
 
     pub fn get(&self, idx: T) -> bool {
         let entry_idx = idx.into() / ENTRY_NUM_BITS;
         let bit_idx = idx.into() % ENTRY_NUM_BITS;
-        let Some(entry) = self.entries.get(entry_idx) else {
+        let Some(entry) = self.entries().get(entry_idx) else {
             return false;
         };
         (entry & (1 << bit_idx)) != 0
@@ -67,10 +137,10 @@ impl<T: Into<usize> + Copy> BitSet<T> {
     pub fn intersect_with(&mut self, other: &Self) -> bool {
         assert_eq!(self.num_bits, other.num_bits);
         let mut changed = false;
-        for i in 0..self.entries.len() {
-            let before = self.entries[i];
-            self.entries[i] &= other.entries[i];
-            changed |= self.entries[i] != before;
+        for (entry, other_entry) in self.entries_mut().iter_mut().zip(other.entries()) {
+            let before = *entry;
+            *entry &= other_entry;
+            changed |= *entry != before;
         }
         changed
     }
@@ -81,10 +151,10 @@ impl<T: Into<usize> + Copy> BitSet<T> {
     pub fn union_with(&mut self, other: &Self) -> bool {
         assert_eq!(self.num_bits, other.num_bits);
         let mut changed = false;
-        for i in 0..self.entries.len() {
-            let before = self.entries[i];
-            self.entries[i] |= other.entries[i];
-            changed |= self.entries[i] != before;
+        for (entry, other_entry) in self.entries_mut().iter_mut().zip(other.entries()) {
+            let before = *entry;
+            *entry |= other_entry;
+            changed |= *entry != before;
         }
         changed
     }
@@ -95,10 +165,10 @@ impl<T: Into<usize> + Copy> BitSet<T> {
     pub fn difference_with(&mut self, other: &Self) -> bool {
         assert_eq!(self.num_bits, other.num_bits);
         let mut changed = false;
-        for i in 0..self.entries.len() {
-            let before = self.entries[i];
-            self.entries[i] &= !other.entries[i];
-            changed |= self.entries[i] != before;
+        for (entry, other_entry) in self.entries_mut().iter_mut().zip(other.entries()) {
+            let before = *entry;
+            *entry &= !other_entry;
+            changed |= *entry != before;
         }
         changed
     }
@@ -107,13 +177,13 @@ impl<T: Into<usize> + Copy> BitSet<T> {
     /// `self` and `other` must have the same number of bits.
     pub fn equals(&self, other: &Self) -> bool {
         assert_eq!(self.num_bits, other.num_bits);
-        self.entries == other.entries
+        self.entries() == other.entries()
     }
 
     /// Returns an iterator over the indices of set bits.
     /// Only iterates over bits that are set, not all possible indices.
     pub fn iter_set_bits(&self) -> impl Iterator<Item = usize> + '_ {
-        self.entries.iter().enumerate().flat_map(move |(entry_idx, &entry)| {
+        self.entries().iter().enumerate().flat_map(move |(entry_idx, &entry)| {
             let mut bits = entry;
             std::iter::from_fn(move || {
                 if bits == 0 {
@@ -227,7 +297,7 @@ mod tests {
 
     #[test]
     fn test_is_empty_while_progressively_removing_from_a_set() {
-        let num_bits = super::ENTRY_NUM_BITS + 1;
+        let num_bits = super::INLINE_NUM_BITS + 1;
         let mut set: BitSet<usize> = BitSet::with_capacity(num_bits);
         set.insert_all();
         assert!( !set.is_empty());
@@ -249,5 +319,59 @@ mod tests {
 
         let set_bits: Vec<usize> = set.iter_set_bits().collect();
         assert_eq!(set_bits, vec![0, 127, 128, 199]);
+    }
+
+    /// The largest inline capacity and the smallest heap capacity
+    const BOUNDARY_NUM_BITS: [usize; 2] = [super::INLINE_NUM_BITS, super::INLINE_NUM_BITS + 1];
+
+    #[test]
+    fn test_clone_is_independent_at_inline_boundary() {
+        for num_bits in BOUNDARY_NUM_BITS {
+            let last = num_bits - 1;
+            let mut original: BitSet<usize> = BitSet::with_capacity(num_bits);
+            original.insert(last);
+            let mut copy = original.clone();
+            assert!(copy.equals(&original));
+
+            copy.insert(0);
+            assert!(copy.remove(last));
+            assert_eq!(original.iter_set_bits().collect::<Vec<_>>(), vec![last]);
+            drop(original);
+            assert_eq!(copy.iter_set_bits().collect::<Vec<_>>(), vec![0]);
+        }
+    }
+
+    #[test]
+    fn test_set_operations_at_inline_boundary() {
+        for num_bits in BOUNDARY_NUM_BITS {
+            let last = num_bits - 1;
+            let mut left: BitSet<usize> = BitSet::with_capacity(num_bits);
+            let mut right: BitSet<usize> = BitSet::with_capacity(num_bits);
+            left.insert(0);
+            right.insert(last);
+
+            assert!(left.union_with(&right));
+            assert!(!left.union_with(&right));
+            assert_eq!(left.iter_set_bits().collect::<Vec<_>>(), vec![0, last]);
+
+            assert!(left.difference_with(&right));
+            assert!(!left.difference_with(&right));
+            assert_eq!(left.iter_set_bits().collect::<Vec<_>>(), vec![0]);
+
+            assert!(left.intersect_with(&right));
+            assert!(!left.intersect_with(&right));
+            assert!(left.is_empty());
+        }
+    }
+
+    #[test]
+    fn test_out_of_capacity_get_at_inline_boundary() {
+        for num_bits in BOUNDARY_NUM_BITS {
+            let mut set: BitSet<usize> = BitSet::with_capacity(num_bits);
+            set.insert_all();
+            assert!(set.get(num_bits - 1));
+            assert!(!set.get(2 * super::INLINE_NUM_BITS));
+            assert_eq!(set.iter_set_bits().count(), num_bits);
+        }
     }
 }

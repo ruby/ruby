@@ -232,6 +232,13 @@ struct build_options_data {
     VALUE filepath;
 };
 
+/* Ruby exposes canonical encoding names as C strings. */
+static pm_string_t
+encoding_name(rb_encoding *encoding) {
+    const char *name = rb_enc_name(encoding);
+    return (pm_string_t) { (const uint8_t *) name, strlen(name) };
+}
+
 /**
  * An iterator function that is called for each key-value in the keywords hash.
  */
@@ -256,8 +263,8 @@ build_options_i(VALUE key, VALUE value, VALUE argument) {
                 if (encoding == NULL) rb_raise(rb_eArgError, "unknown encoding name - %" PRIsVALUE, value);
                 if (!rb_enc_asciicompat(encoding)) rb_raise(rb_eArgError, "invalid source encoding");
 
-                const char *name = rb_enc_name(encoding);
-                pm_options_encoding_set(options, name, strlen(name));
+                pm_string_t name = encoding_name(encoding);
+                pm_options_encoding_set(options, (const char *) name.source, name.length);
             }
         }
     } else if (key_id == rb_id_option_line) {
@@ -368,6 +375,11 @@ build_options(VALUE argument) {
      */
     VALUE filepath = rb_str_new_frozen(data->filepath);
     pm_options_filepath_set(data->options, RSTRING_PTR(filepath), RSTRING_LEN(filepath));
+
+    rb_encoding *encoding = rb_enc_get(filepath);
+    pm_string_t name = encoding_name(encoding);
+    pm_options_filepath_encoding_set(data->options, (const char *) name.source, name.length, rb_enc_asciicompat(encoding));
+
     return filepath;
 }
 
@@ -415,7 +427,7 @@ string_options(int argc, VALUE *argv, pm_options_t *options, VALUE *filepath) {
  * Read options for methods that look like (filepath, **options).
  */
 static pm_source_t *
-file_options(int argc, VALUE *argv, pm_options_t *options, VALUE *encoded_filepath) {
+file_options(int argc, VALUE *argv, pm_options_t *options, VALUE *parser_filepath) {
     VALUE filepath;
     VALUE keywords;
     rb_scan_args(argc, argv, "1:", &filepath, &keywords);
@@ -427,9 +439,15 @@ file_options(int argc, VALUE *argv, pm_options_t *options, VALUE *encoded_filepa
         rb_jump_tag(state);
     }
 
-    *encoded_filepath = extract_options(options, rb_str_encode_ospath(filepath), keywords);
+    VALUE ospath = rb_protect(rb_str_encode_ospath, filepath, &state);
+    if (state != 0) {
+        pm_options_free(options);
+        rb_jump_tag(state);
+    }
 
-    const char *source = (const char *) pm_string_source(pm_options_filepath(options));
+    *parser_filepath = extract_options(options, filepath, keywords);
+
+    const char *source = RSTRING_PTR(ospath);
     pm_source_init_result_t result;
     pm_source_t *pm_src = pm_source_file_new(source, &result);
 
@@ -458,6 +476,7 @@ file_options(int argc, VALUE *argv, pm_options_t *options, VALUE *encoded_filepa
             break;
     }
 
+    RB_GC_GUARD(ospath);
     return pm_src;
 }
 
@@ -576,7 +595,7 @@ dump(int argc, VALUE *argv, VALUE self) {
     source = (const uint8_t *) dup;
 #endif
 
-    result_t result = dump_input(source, length, options, NULL);
+    result_t result = dump_input(source, length, options, rb_enc_get(filepath));
 
 #ifdef PRISM_BUILD_DEBUG
 #ifdef xfree_sized
@@ -1015,7 +1034,7 @@ parse_lex_input(const uint8_t *input, size_t input_length, const pm_options_t *o
 
         if (return_nodes) {
             VALUE value = rb_ary_new_capa(2);
-            rb_ary_push(value, pm_ast_new(parser, node, parse_lex_data.encoding, source, pm_options_freeze(options)));
+            rb_ary_push(value, pm_ast_new(parser, node, parse_lex_data.encoding, path_encoding, source, pm_options_freeze(options)));
             rb_ary_push(value, parse_lex_data.tokens);
             if (pm_options_freeze(options)) rb_obj_freeze(value);
             result = result_ok(parse_result_create(rb_cPrismParseLexResult, parser, value, parse_lex_data.encoding, source, pm_options_freeze(options)));
@@ -1044,7 +1063,7 @@ lex(int argc, VALUE *argv, VALUE self) {
     VALUE filepath;
     VALUE string = string_options(argc, argv, options, &filepath);
 
-    result_t result = parse_lex_input((const uint8_t *) RSTRING_PTR(string), RSTRING_LEN(string), options, NULL, false);
+    result_t result = parse_lex_input((const uint8_t *) RSTRING_PTR(string), RSTRING_LEN(string), options, rb_enc_get(filepath), false);
     pm_options_free(options);
     RB_GC_GUARD(filepath);
 
@@ -1101,7 +1120,7 @@ parse_input(const uint8_t *input, size_t input_length, const pm_options_t *optio
         parser_comments(parser, comments, source, freeze);
         parser_attachments(parser, comments, attachments, ranges, freeze);
 
-        VALUE value = pm_ast_new(parser, node, encoding, source, freeze);
+        VALUE value = pm_ast_new(parser, node, encoding, path_encoding, source, freeze);
         result = result_ok(parse_result_create(rb_cPrismParseResult, parser, value, encoding, source, freeze));
     }
 
@@ -1190,7 +1209,7 @@ parse(int argc, VALUE *argv, VALUE self) {
     source = (const uint8_t *) dup;
 #endif
 
-    result_t result = parse_input(source, length, options, NULL);
+    result_t result = parse_input(source, length, options, rb_enc_get(filepath));
 
 #ifdef PRISM_BUILD_DEBUG
 #ifdef xfree_sized
@@ -1260,7 +1279,7 @@ profile(int argc, VALUE *argv, VALUE self) {
     VALUE filepath;
     VALUE string = string_options(argc, argv, options, &filepath);
 
-    result_t result = profile_input((const uint8_t *) RSTRING_PTR(string), RSTRING_LEN(string), options, NULL);
+    result_t result = profile_input((const uint8_t *) RSTRING_PTR(string), RSTRING_LEN(string), options, rb_enc_get(filepath));
     pm_options_free(options);
     RB_GC_GUARD(filepath);
     result_get(result);
@@ -1383,7 +1402,8 @@ parse_stream(int argc, VALUE *argv, VALUE self) {
 
     pm_node_t *node = pm_parse_stream(&parser, arena, src, options);
 
-    result_t result = check_raise_error_option(parser, options, NULL);
+    rb_encoding *path_encoding = rb_enc_get(filepath);
+    result_t result = check_raise_error_option(parser, options, path_encoding);
     if (result.type == RESULT_OK) {
         rb_encoding *encoding = rb_enc_find(pm_parser_encoding_name(parser));
 
@@ -1395,7 +1415,7 @@ parse_stream(int argc, VALUE *argv, VALUE self) {
         parser_comments(parser, comments, source, pm_options_freeze(options));
         parser_attachments(parser, comments, attachments, ranges, pm_options_freeze(options));
 
-        VALUE value = pm_ast_new(parser, node, encoding, source, pm_options_freeze(options));
+        VALUE value = pm_ast_new(parser, node, encoding, path_encoding, source, pm_options_freeze(options));
 
         result = result_ok(parse_result_create(rb_cPrismParseResult, parser, value, encoding, source, pm_options_freeze(options)));
     }
@@ -1454,7 +1474,7 @@ parse_comments(int argc, VALUE *argv, VALUE self) {
     VALUE filepath;
     VALUE string = string_options(argc, argv, options, &filepath);
 
-    result_t result = parse_input_comments((const uint8_t *) RSTRING_PTR(string), RSTRING_LEN(string), options, NULL);
+    result_t result = parse_input_comments((const uint8_t *) RSTRING_PTR(string), RSTRING_LEN(string), options, rb_enc_get(filepath));
     pm_options_free(options);
     RB_GC_GUARD(filepath);
 
@@ -1505,7 +1525,7 @@ parse_lex(int argc, VALUE *argv, VALUE self) {
     VALUE filepath;
     VALUE string = string_options(argc, argv, options, &filepath);
 
-    result_t result = parse_lex_input((const uint8_t *) RSTRING_PTR(string), RSTRING_LEN(string), options, NULL, true);
+    result_t result = parse_lex_input((const uint8_t *) RSTRING_PTR(string), RSTRING_LEN(string), options, rb_enc_get(filepath), true);
     pm_options_free(options);
     RB_GC_GUARD(filepath);
 
@@ -1576,7 +1596,7 @@ parse_success_p(int argc, VALUE *argv, VALUE self) {
     VALUE filepath;
     VALUE string = string_options(argc, argv, options, &filepath);
 
-    result_t result = parse_input_success_p((const uint8_t *) RSTRING_PTR(string), RSTRING_LEN(string), options, NULL);
+    result_t result = parse_input_success_p((const uint8_t *) RSTRING_PTR(string), RSTRING_LEN(string), options, rb_enc_get(filepath));
     pm_options_free(options);
     RB_GC_GUARD(filepath);
 
@@ -1708,8 +1728,9 @@ string_query_arguments(int argc, VALUE *argv, string_query_arguments_t *args) {
 
     args->version = string_query_version(&args->version_value, &args->version_length);
 
-    args->encoding = rb_enc_name(rb_enc_get(string));
-    args->encoding_length = strlen(args->encoding);
+    pm_string_t name = encoding_name(rb_enc_get(string));
+    args->encoding = (const char *) name.source;
+    args->encoding_length = name.length;
 
     args->source = (const uint8_t *) RSTRING_PTR(string);
     args->source_length = RSTRING_LEN(string);

@@ -3777,6 +3777,8 @@ date_initialize(int argc, VALUE *argv, VALUE self)
 	rb_raise(rb_eTypeError, "Date expected");
     }
 
+    rb_check_frozen(self);
+
     rb_scan_args(argc, argv, "04", &vy, &vm, &vd, &vsg);
 
     y = INT2FIX(-4712);
@@ -5411,10 +5413,11 @@ d_lite_initialize_copy(VALUE copy, VALUE date)
 	if (simple_dat_p(bdat)) {
 	    if (simple_dat_p(adat)) {
 		adat->s = bdat->s;
+		RB_OBJ_WRITTEN(copy, Qundef, adat->s.nth);
 	    }
 	    else {
 		adat->c.flags = bdat->s.flags | COMPLEX_DAT;
-		adat->c.nth = bdat->s.nth;
+		RB_OBJ_WRITE(copy, &adat->c.nth, bdat->s.nth);
 		adat->c.jd = bdat->s.jd;
 		adat->c.df = 0;
 		adat->c.sf = INT2FIX(0);
@@ -5438,6 +5441,8 @@ d_lite_initialize_copy(VALUE copy, VALUE date)
 			 "cannot load complex into simple");
 
 	    adat->c = bdat->c;
+	    RB_OBJ_WRITTEN(copy, Qundef, adat->c.nth);
+	    RB_OBJ_WRITTEN(copy, Qundef, adat->c.sf);
 	}
     }
     return copy;
@@ -7381,6 +7386,7 @@ date_strftime_alloc(char **buf, const char *format,
     len = date_strftime(*buf, SMALLBUF, format, tmx);
     if (len != 0 || (**buf == '\0' && errno != ERANGE)) return len;
     for (size=1024; ; size*=2) {
+        int e;
 	*buf = xmalloc(size);
 	(*buf)[0] = '\0';
 	len = date_strftime(*buf, size, format, tmx);
@@ -7392,9 +7398,10 @@ date_strftime_alloc(char **buf, const char *format,
 	 * format string, it's not failing for lack of room.
 	 */
 	if (len > 0) break;
+        e = errno;
 	xfree(*buf);
 	if (size >= 1024 * flen) {
-	    rb_sys_fail(format);
+            rb_syserr_fail(e, format);
 	    break;
 	}
     }

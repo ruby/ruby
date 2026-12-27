@@ -160,6 +160,15 @@ module Psych
       assert e.context unless libfyaml?
     end
 
+    class NotAnException
+    end
+
+    def test_exception_tag_rejects_non_exception_class
+      assert_raise(ArgumentError) do
+        Psych.unsafe_load "--- !ruby/exception:#{NotAnException}\nmessage: foo\n"
+      end
+    end
+
     def test_convert
       w = Psych.unsafe_load(Psych.dump(@wups))
       assert_equal @wups.message, w.message
