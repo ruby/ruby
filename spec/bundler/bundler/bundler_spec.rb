@@ -325,21 +325,23 @@ RSpec.describe Bundler do
         end
       end
 
-      context "is not writable" do
+      context "is not writable", :permissions do
         before do
           path.mkpath
           use_home(path)
-          allow(File).to receive(:writable?).and_call_original
-          allow(File).to receive(:writable?).with(path.to_s).and_return false
         end
 
+        after { path.chmod(0o755) if path.exist? }
+
         it "should issue a warning and return a temporary user home" do
+          path.chmod(0o555)
           expect_temporary_home("`#{path}` is not writable.")
         end
 
         context ".bundle exists and have correct permissions" do
           it "should return the user home" do
             path.join(".bundle").mkpath
+            path.chmod(0o555)
             expect(Bundler.user_home).to eq(path)
           end
         end

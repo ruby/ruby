@@ -149,10 +149,11 @@ RSpec.describe Bundler::Fetcher do
 
     context "when gem ssl configuration is set" do
       before do
-        gemrc({ ssl_client_cert: "cert", ssl_ca_cert: "ca" }.to_yaml)
-        expect(File).to receive(:read).and_return("")
-        expect(OpenSSL::X509::Certificate).to receive(:new).and_return("cert")
-        expect(OpenSSL::PKey).to receive(:read).and_return("key")
+        cert = tmp("client.pem")
+        cert.write("PEM")
+        gemrc({ ssl_client_cert: cert.to_s, ssl_ca_cert: "ca" }.to_yaml)
+        expect(OpenSSL::X509::Certificate).to receive(:new).with("PEM").and_return("cert")
+        expect(OpenSSL::PKey).to receive(:read).with("PEM").and_return("key")
         store = double("ca store")
         expect(store).to receive(:add_file)
         expect(OpenSSL::X509::Store).to receive(:new).and_return(store)

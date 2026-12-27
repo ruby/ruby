@@ -41,11 +41,10 @@ RSpec.describe Bundler::Env do
       end
 
       it "prints user path" do
-        with_clear_paths("HOME", "/a/b/c") do
-          allow(File).to receive(:exist?)
-          allow(File).to receive(:exist?).with("/a/b/c/.gem").and_return(true)
+        tmp("user/.gem").mkpath
+        with_clear_paths("HOME", tmp("user").to_s) do
           out = described_class.report
-          expect(out).to include("User Path   /a/b/c/.gem")
+          expect(out).to include("User Path   #{tmp("user/.gem")}")
         end
       end
 

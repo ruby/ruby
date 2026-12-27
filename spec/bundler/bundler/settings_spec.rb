@@ -378,12 +378,13 @@ that would suck --ehhh=oh geez it looks like i might have broken bundler somehow
     end
 
     context "when it's not possible to create the settings directory" do
-      it "raises an PermissionError with explanation" do
-        settings_dir = settings.send(:local_config_file).dirname
-        expect(::Bundler::FileUtils).to receive(:mkdir_p).with(settings_dir).
-          and_raise(Errno::EACCES.new(settings_dir.to_s))
+      it "raises an PermissionError with explanation", :permissions do
+        settings_dir = bundled_app("unwritable/.bundle")
+        settings_dir.dirname.mkpath
+        settings_dir.dirname.chmod(0o555)
+        settings = described_class.new(settings_dir)
         expect { settings.set_local :frozen, "1" }.
-          to raise_error(Bundler::PermissionError, /#{settings_dir}/)
+          to raise_error(Bundler::PermissionError, /create `#{settings_dir}`/)
       end
     end
   end
@@ -422,12 +423,13 @@ that would suck --ehhh=oh geez it looks like i might have broken bundler somehow
 
   describe "#set_global" do
     context "when it's not possible to write to create the settings directory" do
-      it "raises an PermissionError with explanation" do
-        settings_dir = settings.send(:global_config_file).dirname
-        expect(::Bundler::FileUtils).to receive(:mkdir_p).with(settings_dir).
-          and_raise(Errno::EACCES.new(settings_dir.to_s))
+      it "raises an PermissionError with explanation", :permissions do
+        settings_dir = tmp("unwritable/.bundle")
+        settings_dir.dirname.mkpath
+        settings_dir.dirname.chmod(0o555)
+        ENV["BUNDLE_USER_HOME"] = settings_dir.to_s
         expect { settings.set_global(:frozen, "1") }.
-          to raise_error(Bundler::PermissionError, /#{settings_dir}/)
+          to raise_error(Bundler::PermissionError, /create `#{settings_dir}`/)
       end
     end
   end

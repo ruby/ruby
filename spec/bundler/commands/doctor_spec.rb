@@ -1,6 +1,5 @@
 # frozen_string_literal: true
 
-require "find"
 require "bundler/cli"
 require "bundler/cli/doctor"
 require "bundler/cli/doctor/diagnose"
@@ -24,23 +23,7 @@ RSpec.describe "bundle doctor" do
 
   context "when all files in home are readable/writable" do
     before(:each) do
-      stat = double("stat")
-      unwritable_file = double("file")
       ENV["BUNDLE_GEMFILE"] = bundled_app_gemfile.to_s
-      allow(Find).to receive(:find).with(Bundler.bundle_path.to_s) { [unwritable_file] }
-      allow(File).to receive(:exist?).and_call_original
-      allow(File).to receive(:writable?).and_call_original
-      allow(File).to receive(:readable?).and_call_original
-      allow(File).to receive(:exist?).with(unwritable_file).and_return(true)
-      allow(File).to receive(:stat).with(unwritable_file) { stat }
-      allow(stat).to receive(:uid) { Process.uid }
-      allow(File).to receive(:writable?).with(unwritable_file) { true }
-      allow(File).to receive(:readable?).with(unwritable_file) { true }
-
-      # The following lines are for `Gem::PathSupport#initialize`.
-      allow(File).to receive(:exist?).with(Gem.default_dir)
-      allow(File).to receive(:writable?).with(Gem.default_dir)
-      allow(File).to receive(:writable?).with(File.expand_path("..", Gem.default_dir))
     end
 
     it "exits with a success message if the installed gem has no C extensions" do
@@ -80,11 +63,9 @@ RSpec.describe "bundle doctor" do
 
   context "when home contains broken symlinks" do
     before(:each) do
-      @broken_symlink = double("file")
       ENV["BUNDLE_GEMFILE"] = bundled_app_gemfile.to_s
-      allow(Find).to receive(:find).with(Bundler.bundle_path.to_s) { [@broken_symlink] }
-      allow(File).to receive(:exist?).and_call_original
-      allow(File).to receive(:exist?).with(@broken_symlink) { false }
+      @broken_symlink = Bundler.bundle_path.join("gems/myrack-1.0.0/broken_symlink")
+      File.symlink(tmp("missing"), @broken_symlink)
     end
 
     it "exits with an error if home contains files that are not readable/writable" do
@@ -100,23 +81,15 @@ RSpec.describe "bundle doctor" do
 
   context "when home contains files that are not readable/writable" do
     before(:each) do
-      @stat = double("stat")
-      @unwritable_file = double("file")
       ENV["BUNDLE_GEMFILE"] = bundled_app_gemfile.to_s
-      allow(Find).to receive(:find).with(Bundler.bundle_path.to_s) { [@unwritable_file] }
-      allow(File).to receive(:exist?).and_call_original
-      allow(File).to receive(:writable?).and_call_original
-      allow(File).to receive(:readable?).and_call_original
-      allow(File).to receive(:exist?).with(@unwritable_file) { true }
-      allow(File).to receive(:stat).with(@unwritable_file) { @stat }
+      @unwritable_file = Bundler.bundle_path.join("gems/myrack-1.0.0/unwritable_file")
     end
 
-    it "exits with an error if home contains files that are not readable" do
+    it "exits with an error if home contains files that are not readable", :permissions do
       doctor = Bundler::CLI::Doctor::Diagnose.new({})
       allow(doctor).to receive(:lookup_with_fiddle).and_return(false)
-      allow(@stat).to receive(:uid) { Process.uid }
-      allow(File).to receive(:writable?).with(@unwritable_file) { false }
-      allow(File).to receive(:readable?).with(@unwritable_file) { false }
+      FileUtils.touch(@unwritable_file)
+      @unwritable_file.chmod(0o000)
       output = output_of(doctor)
       expect(output).to include(
         "Files exist in the Bundler home that are not readable by the current user. These files are:\n - #{@unwritable_file}"
@@ -127,9 +100,8 @@ RSpec.describe "bundle doctor" do
     it "exits without an error if home contains files that are not writable" do
       doctor = Bundler::CLI::Doctor::Diagnose.new({})
       allow(doctor).to receive(:lookup_with_fiddle).and_return(false)
-      allow(@stat).to receive(:uid) { Process.uid }
-      allow(File).to receive(:writable?).with(@unwritable_file) { false }
-      allow(File).to receive(:readable?).with(@unwritable_file) { true }
+      FileUtils.touch(@unwritable_file)
+      @unwritable_file.chmod(0o444)
       output = output_of(doctor)
       expect(output).not_to include(
         "Files exist in the Bundler home that are not readable by the current user. These files are:\n - #{@unwritable_file}"
@@ -137,16 +109,12 @@ RSpec.describe "bundle doctor" do
       expect(output).to include("No issues")
     end
 
+    # Only root can give a file to another user, so these link to files of root.
     context "when home contains files that are not owned by the current process", :permissions do
-      before(:each) do
-        allow(@stat).to receive(:uid) { 0o0000 }
-      end
-
       it "exits with an error if home contains files that are not readable/writable and are not owned by the current user" do
         doctor = Bundler::CLI::Doctor::Diagnose.new({})
         allow(doctor).to receive(:lookup_with_fiddle).and_return(false)
-        allow(File).to receive(:writable?).with(@unwritable_file) { false }
-        allow(File).to receive(:readable?).with(@unwritable_file) { false }
+        File.symlink(Dir.home("root"), @unwritable_file)
         output = output_of(doctor)
         expect(output).to include(
           "Files exist in the Bundler home that are owned by another user, and are not readable. These files are:\n - #{@unwritable_file}"
@@ -157,8 +125,7 @@ RSpec.describe "bundle doctor" do
       it "exits with a warning if home contains files that are read/write but not owned by current user" do
         doctor = Bundler::CLI::Doctor::Diagnose.new({})
         allow(doctor).to receive(:lookup_with_fiddle).and_return(false)
-        allow(File).to receive(:writable?).with(@unwritable_file) { true }
-        allow(File).to receive(:readable?).with(@unwritable_file) { true }
+        File.symlink(File::NULL, @unwritable_file)
         output = output_of(doctor)
         expect(output).to include(
           "Files exist in the Bundler home that are owned by another user, but are still readable. These files are:\n - #{@unwritable_file}"

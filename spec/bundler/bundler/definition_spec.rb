@@ -69,9 +69,10 @@ RSpec.describe Bundler::Definition do
 
     context "when it's not possible to write to the file" do
       it "raises an PermissionError with explanation" do
-        allow(File).to receive(:open).and_call_original
-        expect(File).to receive(:open).with(bundled_app_lock, "wb").
-          and_raise(Errno::EACCES.new(bundled_app_lock.to_s))
+        skip_if_root
+
+        lockfile ""
+        bundled_app_lock.chmod(0o444)
         expect { subject.lock }.
           to raise_error(Bundler::PermissionError, /Gemfile\.lock/)
       end
