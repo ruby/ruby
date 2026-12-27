@@ -889,8 +889,6 @@ RSpec.describe "bundle lock" do
         gem 'foo'
         gem 'qux'
       G
-
-      allow(Bundler::SharedHelpers).to receive(:find_gemfile).and_return(bundled_app_gemfile)
     end
 
     it "single gem updates dependent gem to minor" do
@@ -978,8 +976,6 @@ RSpec.describe "bundle lock" do
         BUNDLED WITH
           #{Bundler::VERSION}
       L
-
-      allow(Bundler::SharedHelpers).to receive(:find_gemfile).and_return(bundled_app_gemfile)
     end
 
     it "adds the latest version of the new dependency" do
@@ -1038,7 +1034,6 @@ RSpec.describe "bundle lock" do
     bundle "lock --add-platform java x86-mingw32 --verbose"
     expect(out).to include("Resolving dependencies because there's no lockfile")
 
-    allow(Bundler::SharedHelpers).to receive(:find_gemfile).and_return(bundled_app_gemfile)
     expect(the_bundle.locked_platforms).to match_array(default_platform_list("java", "x86-mingw32"))
   end
 
@@ -1082,7 +1077,6 @@ RSpec.describe "bundle lock" do
 
     bundle "lock --add-platform java --add-platform x86-mingw32"
 
-    allow(Bundler::SharedHelpers).to receive(:find_gemfile).and_return(bundled_app_gemfile)
     expect(the_bundle.locked_platforms).to match_array(default_platform_list("java", "x86-mingw32"))
   end
 
@@ -1093,7 +1087,6 @@ RSpec.describe "bundle lock" do
     bundle "lock --add-platform java x86-mingw32 --verbose"
     expect(out).to include("Found changes from the lockfile, re-resolving dependencies because you are adding a new platform to your lockfile")
 
-    allow(Bundler::SharedHelpers).to receive(:find_gemfile).and_return(bundled_app_gemfile)
     expect(the_bundle.locked_platforms).to match_array(default_platform_list("java", "x86-mingw32"))
   end
 
@@ -1174,7 +1167,6 @@ RSpec.describe "bundle lock" do
     bundle_config "force_ruby_platform true"
     bundle "lock --add-platform java x86-mingw32"
 
-    allow(Bundler::SharedHelpers).to receive(:find_gemfile).and_return(bundled_app_gemfile)
     expect(the_bundle.locked_platforms).to contain_exactly(Gem::Platform::RUBY, "x86_64-linux", "java", "x86-mingw32")
   end
 
@@ -1183,7 +1175,6 @@ RSpec.describe "bundle lock" do
 
     bundle "lock --add-platform ruby"
 
-    allow(Bundler::SharedHelpers).to receive(:find_gemfile).and_return(bundled_app_gemfile)
     expect(the_bundle.locked_platforms).to match_array(default_platform_list("ruby"))
   end
 
@@ -1200,7 +1191,6 @@ RSpec.describe "bundle lock" do
 
     bundle "lock --add-platform java x86-mingw32"
 
-    allow(Bundler::SharedHelpers).to receive(:find_gemfile).and_return(bundled_app_gemfile)
     expect(the_bundle.locked_platforms).to match_array(default_platform_list("java", "x86-mingw32"))
 
     bundle "lock --remove-platform java"
@@ -1213,7 +1203,6 @@ RSpec.describe "bundle lock" do
 
     bundle "lock --add-platform java x86-mingw32"
 
-    allow(Bundler::SharedHelpers).to receive(:find_gemfile).and_return(bundled_app_gemfile)
     expect(the_bundle.locked_platforms).to match_array(default_platform_list("java", "x86-mingw32"))
 
     bundle "lock --remove-platform java --remove-platform x86-mingw32"

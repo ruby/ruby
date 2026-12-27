@@ -28,8 +28,6 @@ RSpec.describe "bundle pristine" do
 
       gemspec
     G
-
-    allow(Bundler::SharedHelpers).to receive(:find_gemfile).and_return(bundled_app_gemfile)
   end
 
   context "when sourced from RubyGems" do
@@ -271,6 +269,7 @@ RSpec.describe "bundle pristine" do
 
   def find_spec(name)
     without_env_side_effects do
+      ENV["BUNDLE_GEMFILE"] = bundled_app_gemfile.to_s
       Bundler.definition.specs[name].first
     end
   end

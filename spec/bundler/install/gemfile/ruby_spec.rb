@@ -50,7 +50,6 @@ RSpec.describe "ruby requirement" do
       gem "myrack"
     G
 
-    allow(Bundler::SharedHelpers).to receive(:find_gemfile).and_return(bundled_app_gemfile)
     expect(locked_ruby_version).to eq(Bundler::RubyVersion.system)
 
     install_gemfile <<-G
@@ -88,8 +87,6 @@ RSpec.describe "ruby requirement" do
       BUNDLED WITH
         #{Bundler::VERSION}
     L
-
-    allow(Bundler::SharedHelpers).to receive(:find_gemfile).and_return(bundled_app_gemfile)
 
     install_gemfile <<-G
       source "https://gem.repo1"

@@ -244,7 +244,6 @@ RSpec.describe "bundler plugin install" do
     end
 
     it "installs from a relative path source when inside an app" do
-      allow(Bundler::SharedHelpers).to receive(:find_gemfile).and_return(bundled_app_gemfile)
       gemfile ""
 
       build_lib "ga-plugin" do |s|
@@ -314,10 +313,6 @@ RSpec.describe "bundler plugin install" do
   end
 
   context "Gemfile eval" do
-    before do
-      allow(Bundler::SharedHelpers).to receive(:find_gemfile).and_return(bundled_app_gemfile)
-    end
-
     it "installs plugins listed in gemfile" do
       gemfile <<-G
         source 'https://gem.repo2'
@@ -432,6 +427,7 @@ RSpec.describe "bundler plugin install" do
 
       bundle "install"
 
+      ENV["BUNDLE_GEMFILE"] = bundled_app_gemfile.to_s
       expected = system_gem_path("gems", "foo-2.0.0", "lib").to_s
       expect(Bundler::Plugin.index.load_paths("foo")).to eq([expected])
     end
@@ -837,14 +833,13 @@ RSpec.describe "bundler plugin install" do
 
       ruby code, artifice: "compact_index", env: { "BUNDLER_VERSION" => Bundler::VERSION }
 
-      allow(Bundler::SharedHelpers).to receive(:find_gemfile).and_return(bundled_app_gemfile)
+      ENV["BUNDLE_GEMFILE"] = bundled_app_gemfile.to_s
       plugin_should_be_installed("foo")
     end
   end
 
   describe "local plugin" do
     it "is installed when inside an app" do
-      allow(Bundler::SharedHelpers).to receive(:find_gemfile).and_return(bundled_app_gemfile)
       gemfile ""
       bundle "plugin install foo --source https://gem.repo2"
 
