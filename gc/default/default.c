@@ -1174,6 +1174,9 @@ struct heap_page {
     struct heap_page *free_next;
     struct heap_page_body *body;
     struct arena_descriptor *arena;
+    /* No slot at or above this was ever handed out, so the slots there read as zero
+     * (apart from a free region header at untouched_start itself). */
+    uintptr_t untouched_start;
     struct ccan_list_node page_node;
 
     bits_t wb_unprotected_bits[HEAP_PAGE_BITMAP_LIMIT];
@@ -1235,6 +1238,12 @@ heap_page_in_global_empty_pages_pool(rb_objspace_t *objspace, struct heap_page *
 
         return false;
     }
+}
+
+static inline void
+heap_page_note_cursor(struct heap_page *page, uintptr_t cursor)
+{
+    if (page && cursor > page->untouched_start) page->untouched_start = cursor;
 }
 
 #define GET_PAGE_BODY(x)   ((struct heap_page_body *)((bits_t)(x) & ~(HEAP_PAGE_ALIGN_MASK)))
@@ -2336,6 +2345,15 @@ heap_page_detach_empty(rb_objspace_t *objspace, rb_heap_t *heap, struct heap_pag
 {
     heap_unlink_page(objspace, heap, page);
 
+    /* The region header heap_add_page wrote is the only nonzero part of the body, so
+     * clearing it lets the next heap_add_page skip its memset. */
+    if (page->untouched_start == page->start) {
+        void *header = (void *)page->start;
+        asan_unpoison_memory_region(header, sizeof(struct free_region), false);
+        memset(header, 0, sizeof(struct free_region));
+        page->flags.body_zeroed = TRUE;
+    }
+
     page->start = 0;
     page->total_slots = 0;
     page->slot_size = 0;
@@ -3119,9 +3137,11 @@ heap_add_page(rb_objspace_t *objspace, rb_heap_t *heap, struct heap_page *page)
     uintptr_t slots_end = start + (uintptr_t)slot_count * heap->slot_size;
 
     /* Free slots must read as T_NONE. A page the pool knows is zero already is fine
-     * and writing it anyway would fault in the whole thing */
+     * and writing it anyway would fault in the whole thing. Clear the alignment gap and
+     * tail too, so the body is all zero for whichever slot size reuses it. */
     if (!page->flags.body_zeroed) {
-        memset((void *)start, 0, slots_end - start);
+        uintptr_t body_start = (uintptr_t)page->body + sizeof(struct heap_page_header);
+        memset((void *)body_start, 0, (uintptr_t)page->body + HEAP_PAGE_SIZE - body_start);
     }
     page->flags.body_zeroed = FALSE;
 
@@ -3138,6 +3158,7 @@ heap_add_page(rb_objspace_t *objspace, rb_heap_t *heap, struct heap_page *page)
     asan_lock_freelist(page);
 
     page->free_slots = slot_count;
+    page->untouched_start = start;
 
     heap->total_allocated_pages++;
 
@@ -3402,6 +3423,8 @@ heap_advance_region(rb_heap_t *heap)
         return false;
     }
 
+    heap_page_note_cursor(heap->newobj.alloc_using_page, heap->newobj.alloc_cursor);
+
     rb_asan_unpoison_object((VALUE)region, false);
     GC_ASSERT(RB_TYPE_P((VALUE)region, T_NONE));
     heap->newobj.alloc_cursor = (uintptr_t)region;
@@ -3478,6 +3501,7 @@ heap_set_alloc_page(rb_objspace_t *objspace, size_t heap_idx, struct heap_page *
 
     GC_ASSERT(heap->newobj.alloc_cursor >= heap->newobj.alloc_cursor_end);
     GC_ASSERT(heap->newobj.alloc_next_region == NULL);
+    heap_page_note_cursor(heap->newobj.alloc_using_page, heap->newobj.alloc_cursor);
     GC_ASSERT(page->free_slots != 0);
     GC_ASSERT(page->free_region != NULL);
 
@@ -4748,6 +4772,7 @@ heap_page_alloc_slot_from_region(struct heap_page *free_page)
     struct free_region *next = region->next;
 
     uintptr_t new_start = dest + free_page->slot_size;
+    heap_page_note_cursor(free_page, new_start);
 
     asan_unlock_freelist(free_page);
     if (new_start < region_end) {
@@ -5287,6 +5312,34 @@ gc_sweep_close_free_region(struct gc_sweep_free_regions *regions)
 #endif
 
 static inline void
+gc_sweep_register_free_run(struct gc_sweep_free_regions *regions, uintptr_t start, uintptr_t end)
+{
+#if GC_SWEEP_DOWNWARDS
+    if (RB_LIKELY(end == regions->region_start)) {
+        regions->region_start = start;
+    }
+    else {
+        gc_sweep_close_free_region(regions);
+        regions->region_start = start;
+        regions->region_end = end;
+    }
+#else
+    if (RB_LIKELY(start == regions->head_end)) {
+        regions->head_end = end;
+    }
+    else {
+        gc_sweep_close_free_region(regions);
+        struct free_region *free_region = (struct free_region *)start;
+        rb_asan_unpoison_object(start, false);
+        free_region->next = regions->head;
+        rb_asan_poison_object(start);
+        regions->head = free_region;
+        regions->head_end = end;
+    }
+#endif
+}
+
+static inline void
 gc_sweep_register_free_slot(struct gc_sweep_free_regions *regions, uintptr_t p, short slot_size)
 {
     rb_asan_unpoison_object(p, false);
@@ -5296,27 +5349,7 @@ gc_sweep_register_free_slot(struct gc_sweep_free_regions *regions, uintptr_t p, 
      * object born there; the actual clear happens per bitmap word at the end of
      * gc_sweep_page rather than per slot. */
 
-#if GC_SWEEP_DOWNWARDS
-    if (RB_LIKELY(p + slot_size == regions->region_start)) {
-        regions->region_start = p;
-    }
-    else {
-        gc_sweep_close_free_region(regions);
-        regions->region_start = p;
-        regions->region_end = p + slot_size;
-    }
-#else
-    if (RB_LIKELY(p == regions->head_end)) {
-        regions->head_end = p + slot_size;
-    }
-    else {
-        gc_sweep_close_free_region(regions);
-        struct free_region *free_region = (struct free_region *)p;
-        free_region->next = regions->head;
-        regions->head = free_region;
-        regions->head_end = p + slot_size;
-    }
-#endif
+    gc_sweep_register_free_run(regions, p, p + slot_size);
     rb_asan_poison_object(p);
 }
 
@@ -5499,25 +5532,51 @@ gc_sweep_page(rb_objspace_t *objspace, rb_heap_t *heap, struct gc_sweep_context 
         }
     }
 
+    /* Slots from untouched_start on were never handed out. Reading them would only find
+     * T_NONE, and on pages still backed by the shared zero page that read is slow on some
+     * CPUs, so they become one free region without being visited. */
+    uintptr_t untouched = sweep_page->untouched_start;
+    uintptr_t slots_end = p + (uintptr_t)total_slots * slot_size;
+    GC_ASSERT(untouched >= p && untouched <= slots_end);
+    unsigned int touched_slots = (unsigned int)SLOT_INDEX(sweep_page, untouched);
+    unsigned int touched_planes = CEILDIV(touched_slots, BITS_BITLENGTH);
+    bits_t last_plane_mask = ~(bits_t)0 >> (-touched_slots & (BITS_BITLENGTH - 1));
+
+#if RGENGC_CHECK_MODE
+    for (uintptr_t q = untouched; q < slots_end; q += slot_size) {
+        asan_unpoisoning_object((VALUE)q) {
+            if (RVALUE_MARKED_BITMAP((VALUE)q) || BUILTIN_TYPE((VALUE)q) != T_NONE) {
+                rb_bug("gc_sweep_page: slot %p past untouched_start %p is in use",
+                       (void *)q, (void *)untouched);
+            }
+        }
+    }
+#endif
+
 #if GC_SWEEP_DOWNWARDS
-    p += (uintptr_t)(bitmap_plane_count * BITS_BITLENGTH - 1) * slot_size;
-    for (int i = bitmap_plane_count - 1; i >= 0; i--) {
+    if (untouched < slots_end) gc_sweep_register_free_run(&ctx->regions, untouched, slots_end);
+    p += ((uintptr_t)touched_planes * BITS_BITLENGTH - 1) * slot_size;
+    for (int i = (int)touched_planes - 1; i >= 0; i--) {
         bitset = ~bits[i];
+        if (i == (int)touched_planes - 1) bitset &= last_plane_mask;
         if (bitset) {
             gc_sweep_plane(objspace, heap, p, bitset, ctx);
         }
         p -= BITS_BITLENGTH * slot_size;
     }
 #else
-    for (int i = 0; i < bitmap_plane_count; i++) {
+    for (unsigned int i = 0; i < touched_planes; i++) {
         bitset = ~bits[i];
+        if (i == touched_planes - 1) bitset &= last_plane_mask;
         if (bitset) {
             gc_sweep_plane(objspace, heap, p, bitset, ctx);
         }
         p += BITS_BITLENGTH * slot_size;
     }
+    if (untouched < slots_end) gc_sweep_register_free_run(&ctx->regions, untouched, slots_end);
 #endif
     gc_sweep_close_free_region(&ctx->regions);
+    ctx->empty_slots += total_slots - touched_slots; // add untouched slots
 
     /* Bulk-clear the freed slots' shareable and shref bits before the freelist is
      * published, so a reused slot is clean.  Freed slots are exactly the unmarked ones,
@@ -5699,6 +5758,7 @@ heap_alloc_state_clear(rb_objspace_t *objspace)
         RUBY_DEBUG_LOG("heap alloc_using_page:%p cursor:%p", (void *)page, (void *)heap->newobj.alloc_cursor);
 
         if (page) {
+            heap_page_note_cursor(page, heap->newobj.alloc_cursor);
             heap_page_flush_alloc_regions(page, heap);
         }
 
