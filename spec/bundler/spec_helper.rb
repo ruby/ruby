@@ -33,6 +33,7 @@ require_relative "support/checksums"
 require_relative "support/content_addressable"
 require_relative "support/filters"
 require_relative "support/helpers"
+require_relative "support/in_process"
 require_relative "support/indexes"
 require_relative "support/matchers"
 require_relative "support/permissions"
@@ -81,6 +82,7 @@ RSpec.configure do |config|
   config.include Spec::Checksums
   config.include Spec::ContentAddressable
   config.include Spec::Helpers
+  config.include Spec::InProcess
   config.include Spec::Indexes
   config.include Spec::Matchers
   config.include Spec::Path
@@ -178,6 +180,8 @@ RSpec.configure do |config|
 
     reset!
   end
+
+  config.before(:each, :subprocess) { @subprocess = true }
 
   config.around :each do |example|
     default_system_gems

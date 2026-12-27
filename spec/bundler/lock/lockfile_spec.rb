@@ -84,7 +84,7 @@ RSpec.describe "the lockfile format" do
     G
   end
 
-  it "does not update the lockfile's bundler version if nothing changed during bundle install, but uses the locked version" do
+  it "does not update the lockfile's bundler version if nothing changed during bundle install, but uses the locked version", :subprocess do
     version = "2.3.0"
 
     build_repo4 do

@@ -284,6 +284,33 @@ RSpec.describe "bundler plugin install" do
 
       plugin_should_be_installed("path_plugin", "foo")
     end
+
+    it "does not delete the source directory when the plugin fails to load" do
+      build_lib "path_plugin" do |s|
+        s.write "plugins.rb", "raise 'boom'"
+      end
+      path = lib_path("path_plugin-1.0")
+
+      bundle "plugin install path_plugin --path #{path}", raise_on_error: false
+
+      expect(err).to include("boom")
+      expect(path).to be_a_directory
+      expect(path.join("plugins.rb")).to be_file
+      plugin_should_not_be_installed("path_plugin")
+    end
+
+    it "does not delete a source directory inside the plugin root when the plugin fails to load" do
+      path = home(".bundle", "plugin", "path_plugin")
+      build_lib "path_plugin", path: path do |s|
+        s.write "plugins.rb", "raise 'boom'"
+      end
+
+      bundle "plugin install path_plugin --path #{path}", raise_on_error: false
+
+      expect(err).to include("Failed to install plugin `path_plugin`")
+      expect(path.join("plugins.rb")).to be_file
+      plugin_should_not_be_installed("path_plugin")
+    end
   end
 
   context "Gemfile eval" do
