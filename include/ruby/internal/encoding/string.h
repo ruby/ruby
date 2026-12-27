@@ -212,6 +212,11 @@ VALUE rb_enc_uint_chr(unsigned int code, rb_encoding *enc);
  *   over the  given contents, then  the return value  is a string  of "default
  *   internal" encoding, whose contents are the converted ones.
  *
+ *   - ASCII-8BIT is special-cased.   When `enc` is ASCII-8BIT  and the default
+ *     internal encoding is UTF-8, even  ASCII-only input such as "abc" remains
+ *     ASCII-8BIT.  An  invalid US-ASCII  string (i.e. contains  something non-
+ *     ASCII) would remain ASCII-8BIT as well.
+ *
  * - If the conversion fails, `s` is returned.
  *
  * @param[in]  ptr           A memory region of `len` bytes length.
