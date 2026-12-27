@@ -1753,7 +1753,8 @@ class TCPServer < TCPSocket
   # O_NONBLOCK is set for the underlying file descriptor.
   # It returns an accepted TCPSocket for the incoming connection.
   #
-  # === Example
+  # Example:
+  #
   # 	require 'socket'
   # 	serv = TCPServer.new(2202)
   # 	begin # emulate blocking accept
@@ -1778,9 +1779,11 @@ class TCPServer < TCPSocket
   # that accept_nonblock should not raise an IO::WaitReadable exception, but
   # return the symbol +:wait_readable+ instead.
   #
-  # === See
+  # See:
+  #
   # * TCPServer#accept
   # * Socket#accept
+  #
   def accept_nonblock(exception: true)
     __accept_nonblock(exception)
   end
