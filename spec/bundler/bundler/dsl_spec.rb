@@ -311,7 +311,7 @@ RSpec.describe Bundler::Dsl do
         subject.git "https://github.com/rails/rails.git" do
           rails_gems.each {|rails_gem| subject.send :gem, rails_gem }
         end
-        expect(subject.dependencies.map(&:name)).to match_array rails_gems
+        expect(subject.dependencies.map(&:name).tally).to eq(rails_gems.tally)
       end
     end
 

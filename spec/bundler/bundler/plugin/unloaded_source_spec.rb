@@ -13,7 +13,7 @@ RSpec.describe Bundler::Plugin::UnloadedSource do
       b = source("type_a")
 
       expect(a).to eq(b)
-      expect(a).to eql(b)
+      expect(a.eql?(b)).to be(true)
       expect(a.hash).to eq(b.hash)
     end
 
@@ -22,7 +22,7 @@ RSpec.describe Bundler::Plugin::UnloadedSource do
       b = source("type_b")
 
       expect(a).not_to eq(b)
-      expect(a).not_to eql(b)
+      expect(a.eql?(b)).to be(false)
       expect(a.hash).not_to eq(b.hash)
     end
 

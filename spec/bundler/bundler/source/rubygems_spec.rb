@@ -36,7 +36,7 @@ RSpec.describe Bundler::Source::Rubygems do
       with_credentials = described_class.new("remotes" => ["https://user:pass@gems.example.com/"])
       without_credentials = described_class.new("remotes" => ["https://gems.example.com/"])
 
-      expect(with_credentials).to eql(without_credentials)
+      expect(with_credentials.eql?(without_credentials)).to be(true)
       expect(with_credentials.hash).to eq(without_credentials.hash)
       expect([with_credentials, without_credentials].uniq.size).to eq(1)
     end

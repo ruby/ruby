@@ -135,7 +135,8 @@ RSpec.describe Bundler, "friendly errors" do
       it "Bundler.ui receive error" do
         error = Java::JavaLang::OutOfMemoryError.new
         ui = record_ui { Bundler::FriendlyErrors.log_error(error) }
-        expect(ui.calls(:error)).to match([[/JVM has run out of memory/]])
+        expect(ui.calls(:error).map(&:size)).to eq([1])
+        expect(ui.calls(:error)[0][0]).to match(/JVM has run out of memory/)
       end
     end
 

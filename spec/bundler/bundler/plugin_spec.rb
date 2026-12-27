@@ -192,7 +192,7 @@ RSpec.describe Bundler::Plugin do
     it "returns the plugin for sources in index" do
       allow(index).
         to receive(:source_plugin).with("foo-source") { "my-plugin" }
-      expect(subject.source_plugin("foo-source")).to eql "my-plugin"
+      expect(subject.source_plugin("foo-source")).to eq "my-plugin"
     end
 
     it "returns nil value for source not in index" do

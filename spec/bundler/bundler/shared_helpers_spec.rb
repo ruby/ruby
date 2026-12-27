@@ -227,7 +227,7 @@ RSpec.describe Bundler::SharedHelpers do
     shared_examples_for "ENV['RUBYOPT'] gets set correctly" do
       it "ensures -rbundler/setup is at the beginning of ENV['RUBYOPT']" do
         subject.set_bundle_environment
-        expect(ENV["RUBYOPT"].split(" ")).to start_with("-r#{install_path}/bundler/setup")
+        expect(ENV["RUBYOPT"].split(" ").first).to eq("-r#{install_path}/bundler/setup")
       end
     end
 
@@ -405,7 +405,7 @@ RSpec.describe Bundler::SharedHelpers do
       # to boot with "invalid switch in RUBYOPT".
       it "requires bundler/setup by feature name instead of absolute path" do
         subject.set_bundle_environment
-        expect(ENV["RUBYOPT"].split(" ")).to start_with("-rbundler/setup")
+        expect(ENV["RUBYOPT"].split(" ").first).to eq("-rbundler/setup")
       end
 
       it "does not inject the space-containing path into RUBYOPT" do

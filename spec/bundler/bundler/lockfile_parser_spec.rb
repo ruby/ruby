@@ -35,9 +35,9 @@ RSpec.describe Bundler::LockfileParser do
   describe ".sections_in_lockfile" do
     it "returns the attributes" do
       attributes = described_class.sections_in_lockfile(lockfile_contents)
-      expect(attributes).to contain_exactly(
+      expect(attributes.tally).to eq([
         "BUNDLED WITH", "CHECKSUMS", "DEPENDENCIES", "GEM", "GIT", "PLATFORMS", "RUBY VERSION"
-      )
+      ].tally)
     end
   end
 
@@ -51,7 +51,7 @@ RSpec.describe Bundler::LockfileParser do
 
     it "returns the unknown attributes" do
       attributes = described_class.unknown_sections_in_lockfile(lockfile_contents)
-      expect(attributes).to contain_exactly("UNKNOWN ATTR", "UNKNOWN ATTR 2")
+      expect(attributes.tally).to eq(["UNKNOWN ATTR", "UNKNOWN ATTR 2"].tally)
     end
   end
 
@@ -71,9 +71,9 @@ RSpec.describe Bundler::LockfileParser do
       let(:base_version) { nil }
 
       it "returns the same as > 1.0" do
-        expect(subject).to contain_exactly(
+        expect(subject.tally).to eq([
           described_class::BUNDLED, described_class::CHECKSUMS, described_class::CONTENT_ADDRESSES, described_class::RUBY_ABIS, described_class::RUBY, described_class::PLUGIN
-        )
+        ].tally)
       end
     end
 
@@ -81,9 +81,9 @@ RSpec.describe Bundler::LockfileParser do
       let(:base_version) { Gem::Version.create("1.11.0.rc.1") }
 
       it "returns the same as for the release version" do
-        expect(subject).to contain_exactly(
+        expect(subject.tally).to eq([
           described_class::CHECKSUMS, described_class::CONTENT_ADDRESSES, described_class::RUBY_ABIS, described_class::RUBY, described_class::PLUGIN
-        )
+        ].tally)
       end
     end
 
@@ -519,7 +519,9 @@ RSpec.describe Bundler::LockfileParser do
 
       it "parses dependencies and specs using a placeholder source" do
         expect(subject.valid?).to be(true)
-        expect(subject.dependencies.keys).to include("private_gem", "peiji-san", "rake")
+        expect(subject.dependencies.keys).to include("private_gem")
+        expect(subject.dependencies.keys).to include("peiji-san")
+        expect(subject.dependencies.keys).to include("rake")
         private_spec = subject.specs.find {|s| s.name == "private_gem" }
         expect(private_spec.version).to eq(v("1.2.3"))
         expect(private_spec.source).to be_a(Bundler::Plugin::UnloadedSource)
@@ -553,7 +555,7 @@ RSpec.describe Bundler::LockfileParser do
 
       it "raises a security error" do
         expect { subject }.to raise_error(Bundler::SecurityError) do |e|
-          expect(e.message).to match <<~MESSAGE
+          expect(e.message).to eq <<~MESSAGE
             Bundler found mismatched checksums. This is a potential security risk.
               rake (10.3.2) #{bad_checksum}
                 from the lockfile CHECKSUMS at #{lockfile_path}:20:17

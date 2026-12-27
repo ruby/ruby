@@ -31,7 +31,7 @@ RSpec.describe Bundler::Worker do
         workers.last.enq("second")
 
         responses = Array.new(2) { workers.first.deq.first }
-        expect(responses).to contain_exactly("first", "second")
+        expect(responses.tally).to eq(["first", "second"].tally)
       ensure
         workers&.reverse_each(&:stop)
       end

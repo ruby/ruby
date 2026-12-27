@@ -26,12 +26,12 @@ RSpec.describe Bundler::GemHelper do
     context "fails" do
       it "when there is no gemspec" do
         FileUtils.rm app_gemspec_path
-        expect { subject }.to raise_error(/Unable to determine name/)
+        expect { subject }.to raise_error(Exception, /Unable to determine name/)
       end
 
       it "when there are two gemspecs and the name isn't specified" do
         FileUtils.touch app_path.join("#{app_name}-2.gemspec")
-        expect { subject }.to raise_error(/Unable to determine name/)
+        expect { subject }.to raise_error(Exception, /Unable to determine name/)
       end
     end
 
@@ -109,7 +109,7 @@ RSpec.describe Bundler::GemHelper do
             task_names.each do |name|
               skip "Rake::FileTask '#{name}' exists" if File.exist?(name)
               expect { Rake.application[name] }.
-                to raise_error(/^Don't know how to build task '#{name}'/)
+                to raise_error(Exception, /^Don't know how to build task '#{name}'/)
             end
           end
         end
@@ -138,7 +138,7 @@ RSpec.describe Bundler::GemHelper do
         it "raises an error with appropriate message" do
           # break the gemspec by adding back the TODOs
           File.open(app_gemspec_path, "w") {|file| file << app_gemspec_content }
-          expect { subject.build_gem }.to raise_error(/TODO/)
+          expect { subject.build_gem }.to raise_error(Exception, /TODO/)
         end
       end
 
@@ -181,7 +181,7 @@ RSpec.describe Bundler::GemHelper do
         File.write(app_gem_path, "")
         ui = record_ui { subject.build_checksum(app_gem_path) }
         expect(ui.calls(:confirm)).to eq([[checksum_message(app_name, app_version)]])
-        expect(File.read(app_sha_path).chomp).to eql(Digest::SHA512.hexdigest(""))
+        expect(File.read(app_sha_path).chomp).to eq(Digest::SHA512.hexdigest(""))
       end
 
       context "when build was successful" do
@@ -189,7 +189,7 @@ RSpec.describe Bundler::GemHelper do
           ui = record_ui { subject.build_checksum }
           expect(ui.calls(:confirm)).to eq([[build_message(app_name, app_version)], [checksum_message(app_name, app_version)]])
           expect(app_sha_path).to exist
-          expect(File.read(app_sha_path).chomp).to eql(sha512_hexdigest(app_gem_path))
+          expect(File.read(app_sha_path).chomp).to eq(sha512_hexdigest(app_gem_path))
         end
       end
       context "when building in the current working directory" do
@@ -201,7 +201,7 @@ RSpec.describe Bundler::GemHelper do
           end
           expect(ui.calls(:confirm)).to eq([[build_message(app_name, app_version)], [checksum_message(app_name, app_version)]])
           expect(app_sha_path).to exist
-          expect(File.read(app_sha_path).chomp).to eql(sha512_hexdigest(app_gem_path))
+          expect(File.read(app_sha_path).chomp).to eq(sha512_hexdigest(app_gem_path))
         end
       end
       context "when building in a location relative to the current working directory" do
@@ -213,7 +213,7 @@ RSpec.describe Bundler::GemHelper do
           end
           expect(ui.calls(:confirm)).to eq([[build_message(app_name, app_version)], [checksum_message(app_name, app_version)]])
           expect(app_sha_path).to exist
-          expect(File.read(app_sha_path).chomp).to eql(sha512_hexdigest(app_gem_path))
+          expect(File.read(app_sha_path).chomp).to eq(sha512_hexdigest(app_gem_path))
         end
       end
     end
@@ -237,7 +237,7 @@ RSpec.describe Bundler::GemHelper do
             FileUtils.touch app_gem_path
             app_gem_path
           end
-          expect { subject.install_gem }.to raise_error(/Running `#{gem_bin} install #{app_gem_path}` failed/)
+          expect { subject.install_gem }.to raise_error(Exception, /Running `#{gem_bin} install #{app_gem_path}` failed/)
         end
       end
     end
@@ -265,13 +265,13 @@ RSpec.describe Bundler::GemHelper do
       context "fails" do
         it "when there are unstaged files" do
           expect { Rake.application["release"].invoke }.
-            to raise_error("There are files that need to be committed first.")
+            to raise_error(Exception, "There are files that need to be committed first.")
         end
 
         it "when there are uncommitted files" do
           git("add .", app_path)
           expect { Rake.application["release"].invoke }.
-            to raise_error("There are files that need to be committed first.")
+            to raise_error(Exception, "There are files that need to be committed first.")
         end
 
         it "when there is no git remote" do

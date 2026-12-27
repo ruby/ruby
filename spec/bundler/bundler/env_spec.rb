@@ -105,7 +105,7 @@ RSpec.describe Bundler::Env do
       let(:output) { described_class.report(print_gemfile: true) }
 
       it "prints the environment" do
-        expect(output).to start_with("## Environment")
+        expect(output.start_with?("## Environment")).to be(true)
       end
     end
 

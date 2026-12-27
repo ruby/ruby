@@ -158,7 +158,7 @@ RSpec.describe Bundler::RemoteSpecification do
   describe "#sort_obj" do
     context "when platform is ruby" do
       it "should return a sorting delegate array with name, version, and -1" do
-        expect(subject.sort_obj).to match_array(["foo", version, -1])
+        expect(subject.sort_obj.tally).to eq(["foo", version, -1].tally)
       end
     end
 
@@ -166,7 +166,7 @@ RSpec.describe Bundler::RemoteSpecification do
       let(:suffix) { "jruby" }
 
       it "should return a sorting delegate array with name, version, and 1" do
-        expect(subject.sort_obj).to match_array(["foo", version, 1])
+        expect(subject.sort_obj.tally).to eq(["foo", version, 1].tally)
       end
     end
   end

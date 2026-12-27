@@ -248,7 +248,8 @@ that would suck --ehhh=oh geez it looks like i might have broken bundler somehow
         gemrc ":cooldown: abc"
 
         ui = record_ui { 2.times { settings.rubygems_cooldown } }
-        expect(ui.calls(:warn)).to match([[/Invalid cooldown value "abc"/]])
+        expect(ui.calls(:warn).map(&:size)).to eq([1])
+        expect(ui.calls(:warn)[0][0]).to match(/Invalid cooldown value "abc"/)
       end
 
       it "stays quiet for a usable value" do
@@ -875,7 +876,8 @@ that would suck --ehhh=oh geez it looks like i might have broken bundler somehow
 
       ui = record_ui { settings.set_local "gemserver.example.org", "username:password" }
 
-      expect(ui.calls(:warn)).to match([[%r{credential for gemserver\.example\.org .* #{Regexp.escape(bundled_app.to_s)}/config in plain text}m]])
+      expect(ui.calls(:warn).map(&:size)).to eq([1])
+      expect(ui.calls(:warn)[0][0]).to match(%r{credential for gemserver\.example\.org .* #{Regexp.escape(bundled_app.to_s)}/config in plain text}m)
     end
 
     it "warns when the credential cannot be removed from the credential_store" do
@@ -890,7 +892,8 @@ that would suck --ehhh=oh geez it looks like i might have broken bundler somehow
 
       ui = record_ui { settings.set_local "gemserver.example.org", nil }
 
-      expect(ui.calls(:warn)).to match([[/Could not remove the credential for gemserver\.example\.org/]])
+      expect(ui.calls(:warn).map(&:size)).to eq([1])
+      expect(ui.calls(:warn)[0][0]).to match(/Could not remove the credential for gemserver\.example\.org/)
     end
 
     it "says the store was unreachable rather than claiming a removal" do
@@ -901,7 +904,8 @@ that would suck --ehhh=oh geez it looks like i might have broken bundler somehow
 
       ui = record_ui { settings.set_local "gemserver.example.org", nil }
 
-      expect(ui.calls(:warn)).to match([[/enabled but unavailable/]])
+      expect(ui.calls(:warn).map(&:size)).to eq([1])
+      expect(ui.calls(:warn)[0][0]).to match(/enabled but unavailable/)
       expect(ui.messages(:warn)).not_to include(/Could not remove/)
     end
 

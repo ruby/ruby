@@ -96,11 +96,10 @@ RSpec.describe Bundler::EndpointSpecification do
     context "when the metadata has malformed requirements" do
       let(:metadata) { { "rubygems" => ">\n" } }
       it "raises a helpful error message" do
-        expect { subject }.to raise_error(
-          Bundler::GemspecError,
-          a_string_including("There was an error parsing the metadata for the gem foo (1.0.0)").
-            and(a_string_including("The metadata was #{{ "rubygems" => ">\n" }.inspect}"))
-        )
+        expect { subject }.to raise_error(Bundler::GemspecError) do |e|
+          expect(e.message).to include("There was an error parsing the metadata for the gem foo (1.0.0)")
+          expect(e.message).to include("The metadata was #{{ "rubygems" => ">\n" }.inspect}")
+        end
       end
     end
 
@@ -175,10 +174,9 @@ RSpec.describe Bundler::EndpointSpecification do
       let(:spec_fetcher) { double(:spec_fetcher, uri: "https://rubygems.org") }
 
       it "raises an error mentioning the invalid checksum" do
-        expect { subject }.to raise_error(
-          Bundler::GemspecError,
-          a_string_including("Invalid checksum for foo-1.0.0")
-        )
+        expect { subject }.to raise_error(Bundler::GemspecError) do |e|
+          expect(e.message).to include("Invalid checksum for foo-1.0.0")
+        end
       end
     end
 
@@ -227,7 +225,7 @@ RSpec.describe Bundler::EndpointSpecification do
     remote_spec = double(:remote_spec, required_ruby_version: nil, required_rubygems_version: nil)
     allow(spec_fetcher).to receive(:fetch_spec).and_return(remote_spec)
     other_spec = described_class.new("bar", version, suffix, spec_fetcher, dependencies, metadata)
-    expect(spec).to eql(spec)
-    expect(spec).to_not eql(other_spec)
+    expect(spec.eql?(spec)).to be(true)
+    expect(spec.eql?(other_spec)).to be(false)
   end
 end

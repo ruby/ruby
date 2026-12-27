@@ -292,7 +292,7 @@ RSpec.describe Bundler::ParallelInstaller do
       parallel_installer.instance_variable_set(:@spec_set, spec_set)
 
       tree = parallel_installer.send(:require_tree_for_spec, spec)
-      expect(tree).to start_with("In Gemfile:\n")
+      expect(tree.start_with?("In Gemfile:\n")).to be(true)
       expect(tree).to include("mygem")
     end
   end

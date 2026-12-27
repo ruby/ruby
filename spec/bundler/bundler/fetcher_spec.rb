@@ -20,7 +20,7 @@ RSpec.describe Bundler::Fetcher do
       end
       it "consider environment vars when determine proxy" do
         with_env_vars("HTTP_PROXY" => "http://proxy-example.com") do
-          expect(fetcher.http_proxy).to match("http://proxy-example.com")
+          expect(fetcher.http_proxy).to match(%r{http://proxy-example.com})
         end
       end
     end
@@ -30,11 +30,11 @@ RSpec.describe Bundler::Fetcher do
         gemrc({ "http_proxy" => proxy }.to_yaml)
       end
       it "consider Gem.configuration when determine proxy" do
-        expect(fetcher.http_proxy).to match("http://proxy-example2.com")
+        expect(fetcher.http_proxy).to match(%r{http://proxy-example2.com})
       end
       it "consider Gem.configuration when determine proxy" do
         with_env_vars("HTTP_PROXY" => "http://proxy-example.com") do
-          expect(fetcher.http_proxy).to match("http://proxy-example2.com")
+          expect(fetcher.http_proxy).to match(%r{http://proxy-example2.com})
         end
       end
       context "when the proxy is :no_proxy" do
@@ -110,7 +110,7 @@ RSpec.describe Bundler::Fetcher do
     context "when there are proxy environment variable(s) set" do
       it "consider http_proxy" do
         with_env_vars("HTTP_PROXY" => "http://proxy-example3.com") do
-          expect(fetcher.http_proxy).to match("http://proxy-example3.com")
+          expect(fetcher.http_proxy).to match(%r{http://proxy-example3.com})
         end
       end
       it "consider no_proxy" do
@@ -212,7 +212,10 @@ RSpec.describe Bundler::Fetcher do
         with_env_vars("CI" => "true", "SEMAPHORE" => nil, "TRAVIS" => "foo", "GITLAB_CI" => "gitlab", "CI_NAME" => "MY_ci") do
           ci_part = fetcher.user_agent.split(" ").find {|x| x.start_with?("ci/") }
           cis = ci_part.split("/").last.split(",")
-          expect(cis).to include("ci", "gitlab", "my_ci", "travis")
+          expect(cis).to include("ci")
+          expect(cis).to include("gitlab")
+          expect(cis).to include("my_ci")
+          expect(cis).to include("travis")
           expect(cis).not_to include("semaphore")
         end
       end
