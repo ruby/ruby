@@ -5,6 +5,17 @@ require "bundler/mirror"
 RSpec.describe Bundler::Settings::Mirror do
   let(:mirror) { Bundler::Settings::Mirror.new }
 
+  # Stands in for Bundler::Settings::TCPSocketProbe, and keeps the mirrors that
+  # it was asked about.
+  let(:probe) do
+    Struct.new(:reply, :probed) do
+      def replies?(mirror)
+        probed << mirror
+        reply
+      end
+    end.new(reply, [])
+  end
+
   it "returns zero when fallback_timeout is not set" do
     expect(mirror.fallback_timeout).to eq(0)
   end
@@ -60,13 +71,10 @@ RSpec.describe Bundler::Settings::Mirror do
       end
 
       context "when probed" do
-        let(:probe) { double }
-
         context "with a replying mirror" do
-          before do
-            allow(probe).to receive(:replies?).and_return(true)
-            mirror.validate!(probe)
-          end
+          let(:reply) { true }
+
+          before { mirror.validate!(probe) }
 
           it "is valid" do
             expect(mirror.valid?).to be_truthy
@@ -74,10 +82,9 @@ RSpec.describe Bundler::Settings::Mirror do
         end
 
         context "with a non replying mirror" do
-          before do
-            allow(probe).to receive(:replies?).and_return(false)
-            mirror.validate!(probe)
-          end
+          let(:reply) { false }
+
+          before { mirror.validate!(probe) }
 
           it "is still valid" do
             expect(mirror.valid?).to be_truthy
@@ -94,39 +101,35 @@ RSpec.describe Bundler::Settings::Mirror do
       end
 
       context "when probed" do
-        let(:probe) { double }
-
         context "with a replying mirror" do
-          before do
-            allow(probe).to receive(:replies?).and_return(true)
-            mirror.validate!(probe)
-          end
+          let(:reply) { true }
+
+          before { mirror.validate!(probe) }
 
           it "is valid" do
             expect(mirror.valid?).to be_truthy
           end
 
           it "is validated only once" do
-            allow(probe).to receive(:replies?).and_raise("Only once!")
             mirror.validate!(probe)
             expect(mirror.valid?).to be_truthy
+            expect(probe.probed).to eq([mirror])
           end
         end
 
         context "with a non replying mirror" do
-          before do
-            allow(probe).to receive(:replies?).and_return(false)
-            mirror.validate!(probe)
-          end
+          let(:reply) { false }
+
+          before { mirror.validate!(probe) }
 
           it "is not valid" do
             expect(mirror.valid?).to be_falsey
           end
 
           it "is validated only once" do
-            allow(probe).to receive(:replies?).and_raise("Only once!")
             mirror.validate!(probe)
             expect(mirror.valid?).to be_falsey
+            expect(probe.probed).to eq([mirror])
           end
         end
       end
@@ -147,12 +150,18 @@ end
 RSpec.describe Bundler::Settings::Mirrors do
   let(:localhost_uri) { Gem::URI("http://localhost:9292") }
 
+  # Stands in for Bundler::Settings::TCPSocketProbe.
+  let(:probe) do
+    Struct.new(:reply) do
+      def replies?(_mirror)
+        reply
+      end
+    end.new(reply)
+  end
+  let(:mirrors) { Bundler::Settings::Mirrors.new(probe) }
+
   context "with a just created mirror" do
-    let(:mirrors) do
-      probe = double
-      allow(probe).to receive(:replies?).and_return(true)
-      Bundler::Settings::Mirrors.new(probe)
-    end
+    let(:reply) { true }
 
     it "returns a mirror that contains the source uri for an unknown uri" do
       mirror = mirrors.for("http://rubygems.org/")
@@ -241,11 +250,7 @@ RSpec.describe Bundler::Settings::Mirrors do
   end
 
   context "with a mirror prober that replies on time" do
-    let(:mirrors) do
-      probe = double
-      allow(probe).to receive(:replies?).and_return(true)
-      Bundler::Settings::Mirrors.new(probe)
-    end
+    let(:reply) { true }
 
     context "with a default fallback_timeout for rubygems.org" do
       before do
@@ -287,11 +292,7 @@ RSpec.describe Bundler::Settings::Mirrors do
   end
 
   context "with a mirror prober that does not reply on time" do
-    let(:mirrors) do
-      probe = double
-      allow(probe).to receive(:replies?).and_return(false)
-      Bundler::Settings::Mirrors.new(probe)
-    end
+    let(:reply) { false }
 
     context "with a localhost mirror for all" do
       before { mirrors.parse("mirror.all", localhost_uri) }
