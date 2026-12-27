@@ -3,10 +3,23 @@
 require "rubygems/remote_fetcher"
 
 RSpec.describe Bundler::Fetcher::Downloader do
-  let(:connections)    { nil }
   let(:redirect_limit) { 5 }
   let(:uri)            { Gem::URI("http://www.uri-to-fetch.com/api/v2/endpoint") }
   let(:options)        { { "If-None-Match" => "some-etag" } }
+
+  # Stands in for Bundler::Fetcher::ConnectionPools, and keeps the requests that
+  # it got. It raises the response if that's an error, and fails for any request
+  # that is not in responses.
+  let(:connections) do
+    Struct.new(:responses, :requests) do
+      def request(uri, headers)
+        requests << [uri, headers]
+        response = responses.fetch([uri, headers])
+        raise response if response.is_a?(Exception)
+        response
+      end
+    end.new(responses, [])
+  end
 
   subject { described_class.new(connections, redirect_limit) }
 
@@ -14,9 +27,9 @@ RSpec.describe Bundler::Fetcher::Downloader do
     let(:counter)      { 0 }
     let(:httpv)        { "1.1" }
     let(:http_response) { Gem::Net::HTTPSuccess.new(httpv, 200, "Success") }
+    let(:responses)     { { [uri, options] => http_response } }
 
     before do
-      allow(subject).to receive(:request).with(uri, options).and_return(http_response)
       http_response.body = "Body with info"
       # Return that body, instead of reading one from a socket.
       http_response.instance_variable_set(:@read, true)
@@ -35,55 +48,66 @@ RSpec.describe Bundler::Fetcher::Downloader do
 
       it "should log the HTTP response code and message to debug" do
         ui = record_ui { subject.fetch(uri, options, counter) }
-        expect(ui.calls(:debug)).to eq([["HTTP 200 Success #{uri}"]])
+        expect(ui.calls(:debug)).to eq([["HTTP GET #{uri}"], ["HTTP 200 Success #{uri}"]])
       end
     end
 
     context "when the request response is a Gem::Net::HTTPRedirection" do
       let(:http_response) { Gem::Net::HTTPRedirection.new(httpv, 308, "Moved") }
       let(:options) { {} }
+      let(:redirect_uri) { Gem::URI("http://www.redirect-uri.com/api/v2/endpoint") }
+      let(:redirect_options) { { "X-Gemfile-Source" => nil } }
+      let(:redirect_response) { Gem::Net::HTTPSuccess.new(httpv, 200, "Success") }
+      let(:responses) do
+        { [uri, options] => http_response, [redirect_uri, redirect_options] => redirect_response }
+      end
 
       before { http_response["location"] = "http://www.redirect-uri.com/api/v2/endpoint" }
 
-      it "should try to fetch the redirect uri and iterate the # requests counter" do
-        expect(subject).to receive(:fetch).with(Gem::URI("http://www.uri-to-fetch.com/api/v2/endpoint"), options, 0).and_call_original
-        expect(subject).to receive(:fetch).with(Gem::URI("http://www.redirect-uri.com/api/v2/endpoint"), { "X-Gemfile-Source" => nil }, 1)
-        subject.fetch(uri, options, counter)
+      it "should try to fetch the redirect uri" do
+        expect(subject.fetch(uri, options, counter)).to equal(redirect_response)
+        expect(connections.requests).to eq([[uri, options], [redirect_uri, redirect_options]])
+      end
+
+      it "should iterate the # requests counter" do
+        expect { subject.fetch(uri, options, redirect_limit - 1) }.to raise_error(Bundler::HTTPError, "Too many redirects")
+        expect(connections.requests).to eq([[uri, options]])
       end
 
       context "when the redirect uri and original uri are the same" do
-        let(:uri) { Gem::URI("ssh://username:password@www.uri-to-fetch.com/api/v2/endpoint") }
+        let(:uri) { Gem::URI("https://username:password@www.uri-to-fetch.com/api/v2/endpoint") }
+        let(:redirect_uri) { Gem::URI("https://username:password@www.uri-to-fetch.com/api/v1/endpoint") }
+        let(:redirect_options) { options }
 
-        before { http_response["location"] = "ssh://www.uri-to-fetch.com/api/v1/endpoint" }
+        before { http_response["location"] = "https://www.uri-to-fetch.com/api/v1/endpoint" }
 
         it "should set the same user and password for the redirect uri" do
-          expect(subject).to receive(:fetch).with(Gem::URI("ssh://username:password@www.uri-to-fetch.com/api/v2/endpoint"), options, 0).and_call_original
-          expect(subject).to receive(:fetch).with(Gem::URI("ssh://username:password@www.uri-to-fetch.com/api/v1/endpoint"), options, 1)
           subject.fetch(uri, options, counter)
+          expect(connections.requests).to eq([[uri, options], [redirect_uri, options]])
         end
       end
 
       context "when the redirect uri is on the same host but another port" do
         let(:uri) { Gem::URI("https://username:password@www.uri-to-fetch.com/api/v2/endpoint") }
+        let(:redirect_uri) { Gem::URI("https://www.uri-to-fetch.com:8443/api/v1/endpoint") }
 
         before { http_response["location"] = "https://www.uri-to-fetch.com:8443/api/v1/endpoint" }
 
         it "should not set the user and password for the redirect uri" do
-          expect(subject).to receive(:fetch).with(uri, options, 0).and_call_original
-          expect(subject).to receive(:fetch).with(Gem::URI("https://www.uri-to-fetch.com:8443/api/v1/endpoint"), { "X-Gemfile-Source" => nil }, 1)
           subject.fetch(uri, options, counter)
+          expect(connections.requests).to eq([[uri, options], [redirect_uri, redirect_options]])
         end
       end
 
       context "when the redirect uri is on the same host but another scheme" do
         let(:uri) { Gem::URI("http://username:password@www.uri-to-fetch.com:8080/api/v2/endpoint") }
+        let(:redirect_uri) { Gem::URI("https://www.uri-to-fetch.com:8080/api/v1/endpoint") }
 
         before { http_response["location"] = "https://www.uri-to-fetch.com:8080/api/v1/endpoint" }
 
         it "should not set the user and password for the redirect uri" do
-          expect(subject).to receive(:fetch).with(uri, options, 0).and_call_original
-          expect(subject).to receive(:fetch).with(Gem::URI("https://www.uri-to-fetch.com:8080/api/v1/endpoint"), { "X-Gemfile-Source" => nil }, 1)
           subject.fetch(uri, options, counter)
+          expect(connections.requests).to eq([[uri, options], [redirect_uri, redirect_options]])
         end
       end
 
@@ -93,10 +117,9 @@ RSpec.describe Bundler::Fetcher::Downloader do
         before { http_response["location"] = "http://www.uri-to-fetch.com/api/v2/endpoint" }
 
         it "should raise a Bundler::HTTPError instead of following the redirect" do
-          expect(subject).to receive(:fetch).with(uri, options, 0).and_call_original
-          expect(subject).not_to receive(:fetch).with(Gem::URI("http://username:password@www.uri-to-fetch.com/api/v2/endpoint"), options, 1)
           expect { subject.fetch(uri, options, counter) }.to raise_error(Bundler::HTTPError,
             "Redirecting to a non-https URI is not allowed: http://www.uri-to-fetch.com/api/v2/endpoint")
+          expect(connections.requests).to eq([[uri, options]])
         end
       end
     end
@@ -186,26 +209,16 @@ RSpec.describe Bundler::Fetcher::Downloader do
       let(:http_response) { Gem::Net::HTTPRequestedRangeNotSatisfiable.new("1.1", 416, "Range Not Satisfiable") }
       let(:success_response) { Gem::Net::HTTPSuccess.new("1.1", 200, "Success") }
       let(:options) { { "Range" => "bytes=1000-", "If-None-Match" => "some-etag" } }
-
-      before do
-        # First request returns 416, retry request returns success
-        allow(subject).to receive(:request).with(uri, options).and_return(http_response)
-        allow(subject).to receive(:request).with(uri, { "If-None-Match" => "some-etag" }).and_return(success_response)
-      end
+      let(:retry_options) { { "If-None-Match" => "some-etag" } }
+      # First request returns 416, retry request returns success
+      let(:responses) { { [uri, options] => http_response, [uri, retry_options] => success_response } }
 
       # The 416 handler removes the Range header and retries without incrementing the counter.
       # Importantly, it does NOT add Accept-Encoding header, which would break Ruby's
       # automatic gzip decompression (see issue #9271 for details on that bug).
-      it "should retry the request without the Range header" do
-        expect(subject).to receive(:request).with(uri, options).ordered
-        expect(subject).to receive(:request).with(uri, hash_excluding("Range", "Accept-Encoding")).ordered
+      it "should retry the request without the Range header and preserve other headers" do
         subject.fetch(uri, options, counter)
-      end
-
-      it "should preserve other headers on retry" do
-        expect(subject).to receive(:request).with(uri, options).ordered
-        expect(subject).to receive(:request).with(uri, hash_including("If-None-Match" => "some-etag")).ordered
-        subject.fetch(uri, options, counter)
+        expect(connections.requests).to eq([[uri, options], [uri, retry_options]])
       end
 
       it "should return the successful response" do
@@ -214,15 +227,12 @@ RSpec.describe Bundler::Fetcher::Downloader do
       end
 
       context "when the retry without the Range header gets a 416 too" do
-        before do
-          allow(subject).to receive(:request).with(uri, { "If-None-Match" => "some-etag" }).and_return(http_response)
-        end
+        let(:success_response) { http_response }
 
         it "should raise a Bundler::HTTPError instead of retrying again" do
-          expect(subject).to receive(:request).with(uri, options).ordered
-          expect(subject).to receive(:request).with(uri, { "If-None-Match" => "some-etag" }).ordered
           expect { subject.fetch(uri, options, counter) }.
             to raise_error(Bundler::HTTPError, "Gem::Net::HTTPRangeNotSatisfiable: Body with info")
+          expect(connections.requests).to eq([[uri, options], [uri, retry_options]])
         end
       end
     end
@@ -243,18 +253,7 @@ RSpec.describe Bundler::Fetcher::Downloader do
 
   describe "request" do
     let(:response) { Gem::Net::HTTPSuccess.new("1.1", 200, "Success") }
-
-    # Stands in for Bundler::Fetcher::ConnectionPools. It raises the response if
-    # that's an error, and fails for any other request.
-    let(:connections) do
-      Struct.new(:responses) do
-        def request(uri, headers)
-          response = responses.fetch([uri, headers])
-          raise response if response.is_a?(Exception)
-          response
-        end
-      end.new({ [uri, options] => response })
-    end
+    let(:responses) { { [uri, options] => response } }
 
     it "should log the HTTP GET request to debug" do
       ui = record_ui { subject.request(uri, options) }

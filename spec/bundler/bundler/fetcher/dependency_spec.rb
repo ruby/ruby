@@ -8,6 +8,10 @@ RSpec.describe Bundler::Fetcher::Dependency do
 
   subject { described_class.new(downloader, remote, display_uri, gem_remote_fetcher) }
 
+  def requested_gem_names
+    @requests.map {|request| request.query_params[:gems].split(",") }
+  end
+
   describe "#available?" do
     it "should be truthy" do
       requests = fake_server("/api/v1/dependencies" => "")
@@ -51,32 +55,24 @@ RSpec.describe Bundler::Fetcher::Dependency do
     let(:gem_names)            { %w[foo bar] }
     let(:full_dependency_list) { ["bar"] }
     let(:last_spec_list)       { [["boulder", gem_version1, "ruby", resque]] }
-    let(:bundler_retry)        { double(:bundler_retry) }
     let(:gem_version1)         { "1.0.0" }
     let(:resque)               { [["resque", ["req1"]]] }
-    let(:remote_uri)           { "http://remote-uri.org" }
-
-    before do
-      allow(Bundler::Retry).to receive(:new).with("dependency api", Bundler::Fetcher::FAIL_ERRORS).and_return(bundler_retry)
-      allow(bundler_retry).to receive(:attempts) {|&block| block.call }
-      allow(subject).to receive(:log_specs) {}
-      allow(subject).to receive(:remote_uri).and_return(remote_uri)
-    end
 
     context "when there are given gem names that are not in the full dependency list" do
-      let(:spec_list)        { [["top", gem_version2, "ruby", faraday]] }
-      let(:deps_list)        { [] }
-      let(:dependency_specs) { [spec_list, deps_list] }
-      let(:gem_version2)     { "2.0.0" }
-      let(:faraday)          { [["faraday", ["req2"]]] }
+      let(:gem_version2) { "2.0.0" }
+      let(:faraday)      { [["faraday", ["req2"]]] }
 
-      before { allow(subject).to receive(:dependency_specs).with(["foo"]).and_return(dependency_specs) }
+      before do
+        top = { name: "top", number: gem_version2, platform: "ruby", dependencies: [["faraday", "req2"]] }
+        @requests = fake_server("/api/v1/dependencies" => [Marshal.dump([top]), Marshal.dump([])])
+      end
 
       it "should return a hash with the remote_uri and the list of specs" do
         expect(subject.specs(gem_names, full_dependency_list, last_spec_list)).to eq([
           ["top", gem_version2, "ruby", faraday],
           ["boulder", gem_version1, "ruby", resque],
         ])
+        expect(requested_gem_names).to eq([["foo"], ["faraday"]])
       end
     end
 
@@ -86,29 +82,41 @@ RSpec.describe Bundler::Fetcher::Dependency do
       let(:last_spec_list)       { ["boulder"] }
 
       it "should return a hash with the remote_uri and the last spec list" do
+        requests = fake_server({})
         expect(subject.specs(gem_names, full_dependency_list, last_spec_list)).to eq(["boulder"])
+        expect(requests).to be_empty
+      end
+    end
+
+    context "when a request fails" do
+      it "should retry it" do
+        requests = fake_server("/api/v1/dependencies" => [500, Marshal.dump([])])
+        ui = record_ui do
+          expect(subject.specs(gem_names, full_dependency_list, last_spec_list)).to eq(last_spec_list)
+        end
+        expect(requests.size).to eq(2)
+        expect(ui.messages(:warn).size).to eq(1)
+        expect(ui.messages(:warn).first).to start_with("Retrying dependency api due to error (2/4): ")
+      end
+
+      it "should not retry an error that bypasses retries" do
+        requests = fake_server("/api/v1/dependencies" => 404)
+        expect(subject.specs(gem_names, full_dependency_list, last_spec_list)).to be_nil
+        expect(requests.size).to eq(1)
       end
     end
 
     context "logging" do
-      before { allow(subject).to receive(:log_specs).and_call_original }
+      before { fake_server("/api/v1/dependencies" => Marshal.dump([])) }
 
       context "with debug on" do
-        before do
-          allow(subject).to receive(:dependency_specs).with(["foo"]).and_return([[], []])
-        end
-
         it "should log the query list at debug level" do
           ui = record_ui(debug: true) { subject.specs(gem_names, full_dependency_list, last_spec_list) }
-          expect(ui.calls(:debug)).to eq([["Query List: [\"foo\"]"], ["Query List: []"]])
+          expect(ui.messages(:debug).grep(/\AQuery List/)).to eq(["Query List: [\"foo\"]", "Query List: []"])
         end
       end
 
       context "with debug off" do
-        before do
-          allow(subject).to receive(:dependency_specs).with(["foo"]).and_return([[], []])
-        end
-
         it "should log at info level" do
           ui = record_ui(debug: false) { subject.specs(gem_names, full_dependency_list, last_spec_list) }
           expect(ui.calls(:info)).to eq([[".", false], [".", false]])
@@ -117,6 +125,11 @@ RSpec.describe Bundler::Fetcher::Dependency do
     end
 
     shared_examples_for "the error is properly handled" do
+      before do
+        Bundler.settings.temporary(retry: 0)
+        fake_server("/api/v1/dependencies" => response)
+      end
+
       it "should return nil" do
         expect(subject.specs(gem_names, full_dependency_list, last_spec_list)).to be_nil
       end
@@ -124,57 +137,51 @@ RSpec.describe Bundler::Fetcher::Dependency do
       context "debug logging is not on" do
         it "should log a new line to info" do
           ui = record_ui(debug: false) { subject.specs(gem_names, full_dependency_list, last_spec_list) }
-          expect(ui.calls(:info)).to eq([[""]])
+          # The first new line is from Bundler::Retry.
+          expect(ui.calls(:info)).to eq([[".", false], [""], [""]])
         end
       end
-    end
 
-    shared_examples_for "the error is logged" do
       it "should log the inability to fetch from API at debug level, and mention retrying" do
         ui = record_ui { subject.specs(gem_names, full_dependency_list, last_spec_list) }
-        expect(ui.calls(:debug)).to eq([["could not fetch from the dependency API, trying the full index"]])
+        expect(ui.messages(:debug).grep_v(/\A(?:HTTP|Query) /)).to eq(["could not fetch from the dependency API, trying the full index"])
       end
     end
 
     context "when an HTTPError occurs" do
-      before { allow(subject).to receive(:dependency_specs) { raise Bundler::HTTPError.new } }
+      let(:response) { 500 }
 
       it_behaves_like "the error is properly handled"
-      it_behaves_like "the error is logged"
     end
 
     context "when a GemspecError occurs" do
-      before { allow(subject).to receive(:dependency_specs) { raise Bundler::GemspecError.new } }
+      let(:response) { Bundler::GemspecError.new }
 
       it_behaves_like "the error is properly handled"
-      it_behaves_like "the error is logged"
     end
 
     context "when a MarshalError occurs" do
-      before { allow(subject).to receive(:dependency_specs) { raise Bundler::MarshalError.new } }
+      let(:response) { "not a marshal" }
 
       it_behaves_like "the error is properly handled"
-      it_behaves_like "the error is logged"
     end
   end
 
   describe "#dependency_specs" do
-    let(:gem_names)                { [%w[foo bar], %w[bundler rubocop]] }
+    let(:gem_names)                { %w[foo bar bundler rubocop] }
     let(:gem_list)                 { [{ name: "foo", number: "1.0.0", platform: "ruby", dependencies: [["bar", "req1"]] }] }
     let(:formatted_specs_and_deps) { [[["foo", "1.0.0", "ruby", [["bar", ["req1"]]]]], ["bar"]] }
 
-    before do
-      allow(subject).to receive(:unmarshalled_dep_gems).with(gem_names).and_return(gem_list)
-      allow(subject).to receive(:get_formatted_specs_and_deps).with(gem_list).and_return(formatted_specs_and_deps)
-    end
+    before { @requests = fake_server("/api/v1/dependencies" => Marshal.dump(gem_list)) }
 
     it "should log the query list at debug level" do
       ui = record_ui { subject.dependency_specs(gem_names) }
-      expect(ui.calls(:debug)).to eq([["Query Gemcutter Dependency Endpoint API: foo,bar,bundler,rubocop"]])
+      expect(ui.messages(:debug).grep_v(/\AHTTP /)).to eq(["Query Gemcutter Dependency Endpoint API: foo,bar,bundler,rubocop"])
     end
 
     it "should return formatted specs and a unique list of dependencies" do
       expect(subject.dependency_specs(gem_names)).to eq(formatted_specs_and_deps)
+      expect(requested_gem_names).to eq([%w[bar bundler foo rubocop]])
     end
   end
 
@@ -190,10 +197,6 @@ RSpec.describe Bundler::Fetcher::Dependency do
           Marshal.dump(gems.select {|dep_gem| names.include?(dep_gem[:name]) })
         end
       )
-    end
-
-    def requested_gem_names
-      @requests.map {|request| request.query_params[:gems].split(",") }
     end
 
     it "should fetch dependencies from RubyGems and unmarshal them" do
@@ -245,12 +248,10 @@ RSpec.describe Bundler::Fetcher::Dependency do
   end
 
   describe "#dependency_api_uri" do
-    let(:uri) { Gem::URI("http://gem-api.com") }
+    let(:remote) { Bundler::Source::Rubygems::Remote.new(Gem::URI("http://gem-api.com")) }
 
     context "with gem names" do
       let(:gem_names) { %w[foo bar bundler rubocop] }
-
-      before { allow(subject).to receive(:fetch_uri).and_return(uri) }
 
       it "should return an api calling uri with the gems in the query" do
         expect(subject.dependency_api_uri(gem_names).to_s).to eq(
@@ -261,8 +262,6 @@ RSpec.describe Bundler::Fetcher::Dependency do
 
     context "with no gem names" do
       let(:gem_names) { [] }
-
-      before { allow(subject).to receive(:fetch_uri).and_return(uri) }
 
       it "should return an api calling uri with no query" do
         expect(subject.dependency_api_uri(gem_names).to_s).to eq(

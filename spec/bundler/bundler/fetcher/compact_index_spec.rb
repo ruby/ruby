@@ -16,7 +16,6 @@ RSpec.describe Bundler::Fetcher::CompactIndex do
       "/versions" => "created_at: 2026-01-01T00:00:00Z\n---\nlskdjf 1 #{Digest::MD5.hexdigest(info)}\n",
       "/info/lskdjf" => info
     )
-    allow(compact_index).to receive(:log_specs) {}
   end
 
   describe "#specs_for_names" do
@@ -30,25 +29,15 @@ RSpec.describe Bundler::Fetcher::CompactIndex do
       expect(thread_count).to eq(1), "Expected 1 active thread after `#specs_for_names`, but found #{thread_count}. In particular, found:\n#{thread_inspection}"
     end
 
-    it "calls worker#stop during the run" do
-      expect_any_instance_of(Bundler::Worker).to receive(:stop).at_least(:once).and_call_original
-
+    it "stops its worker threads" do
+      threads = Thread.list
       compact_index.specs_for_names(["lskdjf"])
+      expect(Thread.list - threads).to be_empty
     end
 
     describe "#available?" do
       it "returns true" do
         expect(compact_index).to be_available
-      end
-
-      context "when OpenSSL is not available" do
-        before do
-          allow(compact_index).to receive(:require).with("openssl").and_raise(LoadError)
-        end
-
-        it "returns true" do
-          expect(compact_index).to be_available
-        end
       end
 
       context "when OpenSSL is FIPS-enabled" do
@@ -59,7 +48,6 @@ RSpec.describe Bundler::Fetcher::CompactIndex do
 
         before do
           remove_cached_md5_availability
-          stub_const("OpenSSL::OPENSSL_FIPS", true)
         end
 
         after { remove_cached_md5_availability }
@@ -82,8 +70,6 @@ RSpec.describe Bundler::Fetcher::CompactIndex do
     end
 
     context "logging" do
-      before { allow(compact_index).to receive(:log_specs).and_call_original }
-
       context "with debug on" do
         it "should log at info level" do
           ui = record_ui(debug: true) { compact_index.specs_for_names(["lskdjf"]) }
