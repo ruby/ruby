@@ -2458,20 +2458,6 @@ addrinfo_to_sockaddr(VALUE self)
 
 /*
  * call-seq:
- *   addrinfo.to_s => string
- *
- * Deprecated at 1.9.2.  Do not use.
- */
-static VALUE
-addrinfo_to_s(VALUE self)
-{
-    rb_category_warn(RB_WARN_CATEGORY_DEPRECATED, "Addrinfo#to_s has been "
-                     "deprecated since 1.9.2; Use #to_sockaddr instead");
-    return addrinfo_to_sockaddr(self);
-}
-
-/*
- * call-seq:
  *   addrinfo.canonname => string or nil
  *
  * returns the canonical name as a string.
@@ -3406,7 +3392,6 @@ rsock_init_addrinfo(void)
 #endif
 
     rb_define_method(rb_cAddrinfo, "to_sockaddr", addrinfo_to_sockaddr, 0);
-    rb_define_method(rb_cAddrinfo, "to_s", addrinfo_to_s, 0); /* compatibility for ruby before 1.9.2 */
 
     rb_define_method(rb_cAddrinfo, "getnameinfo", addrinfo_getnameinfo, -1);
 

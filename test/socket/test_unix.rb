@@ -335,8 +335,8 @@ class TestSocket_UNIXSocket < Test::Unit::TestCase
           assert_equal(path, s.path)
           assert_equal("", c.path)
           # [Bug #21702]
-          assert_equal(s.local_address.to_s, c.remote_address.to_s)
-          assert_equal(c.local_address.to_s, s.remote_address.to_s)
+          assert_equal(s.local_address.to_sockaddr, c.remote_address.to_sockaddr)
+          assert_equal(c.local_address.to_sockaddr, s.remote_address.to_sockaddr)
         ensure
           s.close
         end
