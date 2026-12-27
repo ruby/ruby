@@ -1500,7 +1500,7 @@ struct_entry(VALUE s, rb_len_t n)
  *
  *  Returns an array of values from `self`.
  *
- *  With integer arguments `integers` given,
+ *  With integer arguments `indexes` given,
  *  returns an array containing the value `self[n]` for each integer `n` in `indexes`:
  *
  *  ```
