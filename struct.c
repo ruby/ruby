@@ -1530,7 +1530,7 @@ struct_entry(VALUE s, rb_len_t n)
  *  For positive indexes in the range, fills the array with `nil` values as needed:
  *
  *  ```
- *  joe.values_at(2..4)    # => [12345, nil, nil]
+ *  joe.values_at(-4..-2) # Raises RangeError: -4..-2 out of range.
  *  ```
  *
  */
