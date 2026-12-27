@@ -598,16 +598,10 @@ module Ruby::Prism # :nodoc:
     # Returns nil if the version is unknown.
     def version_string_to_number(version)
       case version
-      when /\A3\.3(\.\d+)?\z/
-        1
-      when /\A3\.4(\.\d+)?\z/
-        2
-      when /\A3\.5(\.\d+)?\z/, /\A4\.0(\.\d+)?\z/
-        3
-      when /\A4\.1(\.\d+)?\z/
-        4
-      when /\A4\.2(\.\d+)?\z/
-        5
+      when /\A3\.([3-5])(?:\.\d+)?\z/
+        $1.to_i - 2
+      when /\A4\.(\d+)(?:\.\d+)?\z/
+        $1.to_i + 3
       end
     end
 

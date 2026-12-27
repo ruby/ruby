@@ -45,8 +45,11 @@ typedef enum {
     /* The vendored version of prism in CRuby 4.2.x. */
     PM_OPTIONS_VERSION_CRUBY_4_2 = 5,
 
+    /* The vendored version of prism in CRuby 4.3.x. */
+    PM_OPTIONS_VERSION_CRUBY_4_3 = 6,
+
     /* The current version of prism. */
-    PM_OPTIONS_VERSION_LATEST = PM_OPTIONS_VERSION_CRUBY_4_2
+    PM_OPTIONS_VERSION_LATEST = PM_OPTIONS_VERSION_CRUBY_4_3
 } pm_options_version_t;
 
 /*
@@ -251,6 +254,7 @@ void pm_options_cleanup(pm_options_t *options);
  * | `3`   | use the version of prism that is vendored in CRuby 4.0.0 |
  * | `4`   | use the version of prism that is vendored in CRuby 4.1.0 |
  * | `5`   | use the version of prism that is vendored in CRuby 4.2.0 |
+ * | `6`   | use the version of prism that is vendored in CRuby 4.3.0 |
  *
  * Each scope is laid out as follows:
  *
