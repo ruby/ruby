@@ -20,9 +20,6 @@ module URI
       :path
     ].freeze
 
-    #
-    # == Description
-    #
     # Creates a new URI::File object from components, with syntax checking.
     #
     # The components accepted are +host+ and +path+.
