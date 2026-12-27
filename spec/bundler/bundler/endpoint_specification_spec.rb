@@ -5,7 +5,8 @@ RSpec.describe Bundler::EndpointSpecification do
   let(:version)      { "1.0.0" }
   let(:suffix)       { Gem::Platform::RUBY }
   let(:dependencies) { [] }
-  let(:spec_fetcher) { double(:spec_fetcher) }
+  let(:remote_spec)  { nil }
+  let(:spec_fetcher) { spec_fetcher_for(remote_spec) }
   let(:metadata)     { nil }
 
   subject(:spec) { described_class.new(name, version, suffix, spec_fetcher, dependencies, metadata) }
@@ -171,7 +172,6 @@ RSpec.describe Bundler::EndpointSpecification do
 
     context "when the metadata has an invalid checksum value" do
       let(:metadata) { { "checksum" => ["xyz"] } }
-      let(:spec_fetcher) { double(:spec_fetcher, uri: "https://rubygems.org") }
 
       it "raises an error mentioning the invalid checksum" do
         expect { subject }.to raise_error(Bundler::GemspecError) do |e|
@@ -182,7 +182,6 @@ RSpec.describe Bundler::EndpointSpecification do
 
     context "when the metadata has no created_at" do
       let(:metadata) { { "checksum" => ["abc"] } }
-      let(:spec_fetcher) { double(:spec_fetcher, uri: "https://rubygems.org") }
 
       it "leaves created_at as nil" do
         allow(Bundler::Checksum).to receive(:from_api).and_return(nil)
@@ -202,28 +201,25 @@ RSpec.describe Bundler::EndpointSpecification do
       let(:metadata) { { "ruby" => [">= 3.0"] } }
 
       it "returns the value from metadata without fetching the remote spec" do
-        expect(spec_fetcher).not_to receive(:fetch_spec)
         expect(spec.required_ruby_version).to eq(Gem::Requirement.new(">= 3.0"))
       end
     end
 
     it "returns nil when not set on endpoint specification and metadata is nil" do
-      expect(spec_fetcher).not_to receive(:fetch_spec)
       expect(spec.required_ruby_version).to be_nil
     end
 
-    it "loads required_ruby_version from the remote spec via matches_current_ruby?" do
-      remote_spec = double(:remote_spec, required_ruby_version: Gem::Requirement.new(">= 3.0"), required_rubygems_version: nil)
-      allow(spec_fetcher).to receive(:fetch_spec).and_return(remote_spec)
+    context "when only the remote spec has required_ruby_version" do
+      let(:remote_spec) { Gem::Specification.new(name, version) {|s| s.required_ruby_version = ">= 3.0" } }
 
-      spec.matches_current_ruby?
-      expect(spec.required_ruby_version).to eq(Gem::Requirement.new(">= 3.0"))
+      it "loads required_ruby_version from the remote spec via matches_current_ruby?" do
+        spec.matches_current_ruby?
+        expect(spec.required_ruby_version).to eq(Gem::Requirement.new(">= 3.0"))
+      end
     end
   end
 
   it "supports equality comparison" do
-    remote_spec = double(:remote_spec, required_ruby_version: nil, required_rubygems_version: nil)
-    allow(spec_fetcher).to receive(:fetch_spec).and_return(remote_spec)
     other_spec = described_class.new("bar", version, suffix, spec_fetcher, dependencies, metadata)
     expect(spec.eql?(spec)).to be(true)
     expect(spec.eql?(other_spec)).to be(false)

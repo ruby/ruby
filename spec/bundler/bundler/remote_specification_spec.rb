@@ -4,7 +4,8 @@ RSpec.describe Bundler::RemoteSpecification do
   let(:name)         { "foo" }
   let(:version)      { Gem::Version.new("1.0.0") }
   let(:suffix)       { Gem::Platform::RUBY }
-  let(:spec_fetcher) { double(:spec_fetcher) }
+  let(:remote_spec)  { nil }
+  let(:spec_fetcher) { spec_fetcher_for(remote_spec) }
 
   subject { described_class.new(name, version, suffix, spec_fetcher) }
 
@@ -17,12 +18,10 @@ RSpec.describe Bundler::RemoteSpecification do
   end
 
   describe "#fetch_platform" do
-    let(:remote_spec) { double(:remote_spec, platform: "jruby") }
-
-    before { allow(spec_fetcher).to receive(:fetch_spec).and_return(remote_spec) }
+    let(:remote_spec) { Gem::Specification.new(name, version) {|s| s.platform = "jruby" } }
 
     it "should return the spec platform" do
-      expect(subject.fetch_platform).to eq("jruby")
+      expect(subject.fetch_platform).to eq(Gem::Platform.new("jruby"))
     end
   end
 
@@ -129,12 +128,6 @@ RSpec.describe Bundler::RemoteSpecification do
 
     context "comparing a non sortable object" do
       let(:other) { Object.new }
-      let(:remote_spec) { double(:remote_spec, platform: "jruby") }
-
-      before do
-        allow(spec_fetcher).to receive(:fetch_spec).and_return(remote_spec)
-        allow(remote_spec).to receive(:<=>).and_return(nil)
-      end
 
       it "should use default object comparison" do
         expect(subject <=> other).to eq(nil)
@@ -143,8 +136,8 @@ RSpec.describe Bundler::RemoteSpecification do
   end
 
   describe "#__swap__" do
-    let(:spec) { double(:spec, dependencies: []) }
-    let(:new_spec) { double(:new_spec, dependencies: [], runtime_dependencies: []) }
+    let(:spec) { Gem::Specification.new(name, version) }
+    let(:new_spec) { Gem::Specification.new(name, version) }
 
     before { subject.instance_variable_set(:@_remote_specification, spec) }
 
@@ -173,25 +166,23 @@ RSpec.describe Bundler::RemoteSpecification do
 
   describe "method missing" do
     context "and is present in Gem::Specification" do
-      let(:remote_spec) { double(:remote_spec, authors: "abcd") }
+      let(:remote_spec) { Gem::Specification.new(name, version) {|s| s.author = "abcd" } }
 
       before do
-        allow(subject).to receive(:_remote_specification).and_return(remote_spec)
         expect(subject.methods.map(&:to_sym)).not_to include(:authors)
       end
 
       it "should send through to Gem::Specification" do
-        expect(subject.authors).to eq("abcd")
+        expect(subject.authors).to eq(["abcd"])
       end
     end
   end
 
   describe "respond to missing?" do
     context "and is present in Gem::Specification" do
-      let(:remote_spec) { double(:remote_spec, authors: "abcd") }
+      let(:remote_spec) { Gem::Specification.new(name, version) {|s| s.author = "abcd" } }
 
       before do
-        allow(subject).to receive(:_remote_specification).and_return(remote_spec)
         expect(subject.methods.map(&:to_sym)).not_to include(:authors)
       end
 

@@ -652,6 +652,16 @@ module Spec
       Bundler.ui = old_ui
     end
 
+    # Stands in for the Bundler::Fetcher that remote specs load their gemspec
+    # from. Without +remote_spec+, a fetch fails the example.
+    def spec_fetcher_for(remote_spec)
+      Struct.new(:uri, :remote_spec) do
+        def fetch_spec(name_tuple)
+          remote_spec || raise("Unexpected fetch of #{name_tuple.inspect}")
+        end
+      end.new(Gem::URI("https://rubygems.org/"), remote_spec)
+    end
+
     def empty_repo4
       FileUtils.rm_r gem_repo4
 
