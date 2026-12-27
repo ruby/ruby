@@ -23,8 +23,7 @@ RSpec.describe Bundler::GemInstaller do
 
   context "spec_settings is build option" do
     it "invokes install method with build_args" do
-      allow(Bundler.settings).to receive(:[])
-      allow(Bundler.settings).to receive(:[]).with("build.dummy").and_return("--with-dummy-config=dummy")
+      Bundler.settings.temporary("build.dummy" => "--with-dummy-config=dummy")
       expect(spec_source).to receive(:install).with(
         spec,
         base_options.merge(build_args: ["--with-dummy-config=dummy"])
@@ -35,8 +34,7 @@ RSpec.describe Bundler::GemInstaller do
 
   context "spec_settings is build option with spaces" do
     it "invokes install method with build_args" do
-      allow(Bundler.settings).to receive(:[])
-      allow(Bundler.settings).to receive(:[]).with("build.dummy").and_return("--with-dummy-config=dummy --with-another-dummy-config")
+      Bundler.settings.temporary("build.dummy" => "--with-dummy-config=dummy --with-another-dummy-config")
       expect(spec_source).to receive(:install).with(
         spec,
         base_options.merge(build_args: ["--with-dummy-config=dummy", "--with-another-dummy-config"])

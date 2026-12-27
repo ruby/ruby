@@ -24,7 +24,7 @@ RSpec.describe Bundler::Definition do
   describe "#preload_git_sources" do
     before do
       ENV["BUNDLE_GEMFILE"] = bundled_app_gemfile.to_s
-      allow(Bundler.settings).to receive(:installation_parallelization).and_return(4)
+      Bundler.settings.temporary(jobs: 4)
     end
 
     subject { Bundler::Definition.new(bundled_app_lock, [], Bundler::SourceList.new, {}) }

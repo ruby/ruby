@@ -132,8 +132,7 @@ RSpec.describe Bundler::Source::Git do
 
     before do
       allow(Bundler::Source::Git::GitProxy).to receive(:new).and_return(git_proxy_stub)
-      allow(Bundler.settings).to receive(:[]).and_call_original
-      allow(Bundler.settings).to receive(:[]).with(:cache_all).and_return(true)
+      Bundler.settings.temporary(cache_all: true)
       allow(subject).to receive(:app_cache_path).and_return(app_cache_path)
       allow(subject).to receive(:cache_path).and_return(Pathname.new("global/git/bar-123abc"))
       allow(subject).to receive(:requires_checkout?).and_return(false)

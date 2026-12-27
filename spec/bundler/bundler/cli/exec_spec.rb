@@ -11,7 +11,7 @@ RSpec.describe Bundler::CLI::Exec do
   before do
     allow(Bundler.current_ruby).to receive(:jruby?).and_return(false)
     allow(Bundler::SharedHelpers).to receive(:set_bundle_environment)
-    allow(Bundler).to receive(:settings).and_return({ disable_exec_load: true })
+    Bundler.settings.temporary(disable_exec_load: true)
   end
 
   def expect_exec_path(path, expected_path)

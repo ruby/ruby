@@ -27,7 +27,7 @@ RSpec.describe Bundler::Fetcher do
     context "when Gem.configuration specifies http_proxy " do
       let(:proxy) { "http://proxy-example2.com" }
       before do
-        allow(Gem.configuration).to receive(:[]).with(:http_proxy).and_return(proxy)
+        gemrc({ "http_proxy" => proxy }.to_yaml)
       end
       it "consider Gem.configuration when determine proxy" do
         expect(fetcher.http_proxy).to match("http://proxy-example2.com")
@@ -142,8 +142,7 @@ RSpec.describe Bundler::Fetcher do
       before do
         cert = File.join(Spec::Path.tmpdir, "cert")
         File.open(cert, "w") {|f| f.write "PEM" }
-        allow(Bundler.settings).to receive(:[]).and_return(nil)
-        allow(Bundler.settings).to receive(:[]).with(:ssl_client_cert).and_return(cert)
+        Bundler.settings.temporary(ssl_client_cert: cert)
         expect(OpenSSL::X509::Certificate).to receive(:new).with("PEM").and_return("cert")
         expect(OpenSSL::PKey).to receive(:read).with("PEM").and_return("key")
       end
@@ -159,11 +158,7 @@ RSpec.describe Bundler::Fetcher do
 
     context "when gem ssl configuration is set" do
       before do
-        allow(Gem.configuration).to receive_messages(
-          http_proxy: nil,
-          ssl_client_cert: "cert",
-          ssl_ca_cert: "ca"
-        )
+        gemrc({ ssl_client_cert: "cert", ssl_ca_cert: "ca" }.to_yaml)
         expect(File).to receive(:read).and_return("")
         expect(OpenSSL::X509::Certificate).to receive(:new).and_return("cert")
         expect(OpenSSL::PKey).to receive(:read).and_return("key")
@@ -181,16 +176,18 @@ RSpec.describe Bundler::Fetcher do
 
   describe "#user_agent" do
     it "builds user_agent with current ruby version and Bundler settings" do
-      allow(Bundler.settings).to receive(:all).and_return(%w[foo bar])
+      Bundler.settings.temporary(foo: 1, bar: 1)
       expect(fetcher.user_agent).to match(%r{bundler/(\d.)})
       expect(fetcher.user_agent).to match(%r{rubygems/(\d.)})
       expect(fetcher.user_agent).to match(%r{ruby/(\d.)})
-      expect(fetcher.user_agent).to match(%r{options/foo,bar})
+      expect(fetcher.user_agent).to match(%r{options/bar,foo})
     end
 
     it "strips userinfo from settings keys that embed a URI" do
-      allow(Bundler.settings).to receive(:all).and_return(
-        %w[foo mirror.http://user:token@example.org/ mirror.https://token@example.net/]
+      Bundler.settings.temporary(
+        "foo" => 1,
+        "mirror.http://user:token@example.org/" => "http://localhost",
+        "mirror.https://token@example.net/" => "http://localhost"
       )
       options = fetcher.user_agent.split(" ").find {|x| x.start_with?("options/") }
 
