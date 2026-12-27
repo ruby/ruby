@@ -283,6 +283,24 @@ typedef enum {
 # define Next(p, e, enc) ((p)+ rb_enc_mbclen((p), (e), (enc)))
 # define Inc(p, e, enc) ((p) = Next((p), (e), (enc)))
 
+/* Returns false on an invalid byte sequence, where rb_enc_codepoint raises. */
+static inline bool
+get_codepoint(unsigned int *c, const char *p, const char *e, rb_encoding *enc)
+{
+    if (!MBCLEN_CHARFOUND_P(rb_enc_precise_mbclen(p, e, enc))) return false;
+    *c = rb_enc_mbc_to_codepoint(p, e, enc);
+    return true;
+}
+
+NORETURN(static void raise_invalid_byte_sequence(rb_encoding *enc));
+
+static void
+raise_invalid_byte_sequence(rb_encoding *enc)
+{
+    rb_raise(rb_eArgError, "invalid byte sequence in %s", rb_enc_name(enc));
+}
+
+/* Returns NULL if not matched, and also sets *invalid on an invalid byte sequence. */
 static char *
 bracket(
     const char *p, /* pattern (next to '[') */
@@ -290,7 +308,8 @@ bracket(
     const char *s, /* string */
     const char *send,
     int flags,
-    rb_encoding *enc)
+    rb_encoding *enc,
+    bool *invalid)
 {
     const int nocase = flags & FNM_CASEFOLD;
     const int escape = !(flags & FNM_NOESCAPE);
@@ -330,12 +349,12 @@ bracket(
                 ok = 1;
                 continue;
             }
-            c1 = rb_enc_codepoint(s, send, enc);
+            if (!get_codepoint(&c1, s, send, enc)) goto invalid;
             if (nocase) c1 = rb_enc_toupper(c1, enc);
-            c2 = rb_enc_codepoint(t1, pend, enc);
+            if (!get_codepoint(&c2, t1, pend, enc)) goto invalid;
             if (nocase) c2 = rb_enc_toupper(c2, enc);
             if (c1 < c2) continue;
-            c2 = rb_enc_codepoint(t2, pend, enc);
+            if (!get_codepoint(&c2, t2, pend, enc)) goto invalid;
             if (nocase) c2 = rb_enc_toupper(c2, enc);
             if (c1 > c2) continue;
         }
@@ -346,14 +365,18 @@ bracket(
                 continue;
             }
             if (!nocase) continue;
-            c1 = rb_enc_toupper(rb_enc_codepoint(s, send, enc), enc);
-            c2 = rb_enc_toupper(rb_enc_codepoint(t1, pend, enc), enc);
-            if (c1 != c2) continue;
+            if (!get_codepoint(&c1, s, send, enc)) goto invalid;
+            if (!get_codepoint(&c2, t1, pend, enc)) goto invalid;
+            if (rb_enc_toupper(c1, enc) != rb_enc_toupper(c2, enc)) continue;
         }
         ok = 1;
     }
 
     return ok == not ? NULL : (char *)p + 1;
+
+  invalid:
+    *invalid = true;
+    return NULL;
 }
 
 /* If FNM_PATHNAME is set, only path element will be matched. (up to '/' or '\0')
@@ -413,13 +436,15 @@ fnmatch_helper(
 
           case '[': {
             const char *t;
+            bool invalid = false;
             if (ISEND(s))
                 RETURN(FNM_NOMATCH);
-            if ((t = bracket(p + 1, pend, s, send, flags, enc)) != 0) {
+            if ((t = bracket(p + 1, pend, s, send, flags, enc, &invalid)) != 0) {
                 p = t;
                 Inc(s, send, enc);
                 continue;
             }
+            if (invalid) RETURN(FNM_ERROR);
             goto failed;
           }
         }
@@ -439,8 +464,11 @@ fnmatch_helper(
             continue;
         }
         if (!nocase) goto failed;
-        if (rb_enc_toupper(rb_enc_codepoint(p, pend, enc), enc) !=
-            rb_enc_toupper(rb_enc_codepoint(s, send, enc), enc))
+
+        unsigned int c1, c2;
+        if (!get_codepoint(&c1, p, pend, enc) || !get_codepoint(&c2, s, send, enc))
+            RETURN(FNM_ERROR);
+        if (rb_enc_toupper(c1, enc) != rb_enc_toupper(c2, enc))
             goto failed;
         p += r;
         Inc(s, send, enc);
@@ -480,7 +508,9 @@ fnmatch(
                 ptmp = p;
                 stmp = s;
             }
-            if (fnmatch_helper(&p, &s, flags, enc) == 0) {
+            int r = fnmatch_helper(&p, &s, flags, enc);
+            if (r == FNM_ERROR) return r;
+            if (r == 0) {
                 while (*s && *s != '/') Inc(s, send, enc);
                 if (*p && *s) {
                     p++;
@@ -2113,6 +2143,9 @@ glob_realloc_n(void *p, size_t x, size_t y)
 #define GLOB_FREE(ptr) free(ptr)
 #define GLOB_JUMP_TAG(status) (((status) == -1) ? rb_memerror() : rb_jump_tag(status))
 
+/* Status for an invalid byte sequence. Negative, as positive ones are tags from rb_protect. */
+#define GLOB_INVALID_BYTES (-2)
+
 /*
  * ENOTDIR can be returned by stat(2) if a non-leaf element of the path
  * is not a directory.
@@ -2841,13 +2874,13 @@ typedef struct rb_dirent {
 static inline int
 dirent_match(const char *pat, rb_encoding *enc, const char *name, const rb_dirent_t *dp, int flags)
 {
-    if (fnmatch(pat, enc, name, flags) == 0) return 1;
+    int r = fnmatch(pat, enc, name, flags);
 #ifdef _WIN32
-    if (dp->d_altname && (flags & FNM_SHORTNAME)) {
-        if (fnmatch(pat, enc, dp->d_altname, flags) == 0) return 1;
+    if (r == FNM_NOMATCH && dp->d_altname && (flags & FNM_SHORTNAME)) {
+        r = fnmatch(pat, enc, dp->d_altname, flags);
     }
 #endif
-    return 0;
+    return r == FNM_ERROR ? r : r == 0;
 }
 
 /* Directories on the current traversal path, not a global visited set. */
@@ -3340,6 +3373,7 @@ glob_helper(
             for (cur = beg; cur < end; ++cur) {
                 struct glob_pattern *p = *cur;
                 struct dirent_brace_args args;
+                int match = 0;
                 if (p->type == RECURSIVE) {
                     if (new_pathtype == path_directory || /* not symlink but real directory */
                         new_pathtype == path_exist) {
@@ -3362,23 +3396,28 @@ glob_helper(
                     args.name = name;
                     args.dp = dp;
                     args.flags = flags;
-                    if (ruby_brace_expand(p->str, flags, dirent_match_brace,
-                                          (VALUE)&args, enc, Qfalse) > 0)
-                        *new_end++ = p->next;
+                    match = ruby_brace_expand(p->str, flags, dirent_match_brace,
+                                              (VALUE)&args, enc, Qfalse);
                     break;
                   case ALPHA:
                   case PLAIN:
                   case MAGICAL:
-                    if (dirent_match(p->str, enc, name, dp, flags))
-                        *new_end++ = p->next;
+                    match = dirent_match(p->str, enc, name, dp, flags);
                   default:
                     break;
                 }
+                if (match == FNM_ERROR) {
+                    status = GLOB_INVALID_BYTES;
+                    break;
+                }
+                if (match > 0) *new_end++ = p->next;
             }
 
-            status = glob_helper(fd, buf, baselen, name - buf - baselen + namlen, 1,
-                                 new_pathtype, new_beg, new_end,
-                                 ancestors, flags, funcs, arg, enc);
+            if (!status) {
+                status = glob_helper(fd, buf, baselen, name - buf - baselen + namlen, 1,
+                                     new_pathtype, new_beg, new_end,
+                                     ancestors, flags, funcs, arg, enc);
+            }
             GLOB_FREE(buf);
             GLOB_FREE(new_beg);
             if (status) break;
@@ -3732,8 +3771,10 @@ push_glob(VALUE ary, VALUE str, VALUE base, int flags)
     enc = rb_utf8_encoding();
 #endif
 
-    return ruby_glob0(RSTRING_PTR(str), fd, args.base, flags, &rb_glob_funcs,
-                      (VALUE)&args, enc);
+    int status = ruby_glob0(RSTRING_PTR(str), fd, args.base, flags, &rb_glob_funcs,
+                            (VALUE)&args, enc);
+    if (status == GLOB_INVALID_BYTES) raise_invalid_byte_sequence(enc);
+    return status;
 }
 
 static VALUE
@@ -4125,7 +4166,8 @@ fnmatch_brace(const char *pattern, VALUE val, void *enc)
                 return FNM_NOMATCH;
         }
     }
-    return (fnmatch(pattern, enc, RSTRING_PTR(path), arg->flags) == 0);
+    int r = fnmatch(pattern, enc, RSTRING_PTR(path), arg->flags);
+    return r == FNM_ERROR ? r : r == 0;
 }
 
 /* :nodoc: */
@@ -4146,18 +4188,21 @@ file_s_fnmatch(int argc, VALUE *argv, VALUE obj)
 
     if (flags & FNM_EXTGLOB) {
         struct brace_args args;
+        rb_encoding *enc = rb_enc_get(pattern);
 
         args.value = path;
         args.flags = flags;
-        if (ruby_brace_expand(RSTRING_PTR(pattern), flags, fnmatch_brace,
-                              (VALUE)&args, rb_enc_get(pattern), pattern) > 0)
-            return Qtrue;
+        int r = ruby_brace_expand(RSTRING_PTR(pattern), flags, fnmatch_brace,
+                                  (VALUE)&args, enc, pattern);
+        if (r == FNM_ERROR) raise_invalid_byte_sequence(enc);
+        if (r > 0) return Qtrue;
     }
     else {
         rb_encoding *enc = rb_enc_compatible(pattern, path);
         if (!enc) return Qfalse;
-        if (fnmatch(RSTRING_PTR(pattern), enc, RSTRING_PTR(path), flags) == 0)
-            return Qtrue;
+        int r = fnmatch(RSTRING_PTR(pattern), enc, RSTRING_PTR(path), flags);
+        if (r == FNM_ERROR) raise_invalid_byte_sequence(enc);
+        if (r == 0) return Qtrue;
     }
     RB_GC_GUARD(pattern);
 
