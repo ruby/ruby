@@ -3135,14 +3135,7 @@ rb_add_alias(VALUE klass, ID alias_name, ID original_name, rb_method_visibility_
 
     if (UNDEFINED_METHOD_ENTRY_P(orig_me) ||
         UNDEFINED_REFINED_METHOD_P(orig_me->def)) {
-        if ((!RB_TYPE_P(klass, T_MODULE)) ||
-            (orig_me = search_method(rb_cObject, original_name, &defined_class),
-             UNDEFINED_METHOD_ENTRY_P(orig_me))) {
-            rb_print_undef(target_klass, original_name, METHOD_VISI_UNDEF);
-        }
-        rb_warn_scheduled_deprecation(4.2, 4.3,
-                                      "the fallback to Object for alias of '%"PRIsVALUE"' in module '%"PRIsVALUE"'",
-                                      NULL, QUOTE_ID(original_name), rb_class_path(target_klass));
+        rb_print_undef(target_klass, original_name, METHOD_VISI_UNDEF);
     }
 
     switch (orig_me->def->type) {

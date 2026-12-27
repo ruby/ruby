@@ -202,44 +202,14 @@ class TestAlias < Test::Unit::TestCase
   end
 
   def test_alias_in_module
-    bug9663 = '[ruby-core:61635] [Bug #9663]'
-
-    assert_separately(['-', bug9663], "#{<<-"begin;"}\n#{<<-'end;'}")
-    begin;
-      bug = ARGV[0]
-
-      m = EnvUtil.suppress_warning do
-        Module.new do
-          alias orig_to_s to_s
-        end
-      end
-
-      o = Object.new.extend(m)
-      assert_equal(o.to_s, o.orig_to_s, bug)
-    end;
-  end
-
-  def test_alias_fallback_to_object_is_deprecated
     bug22276 = '[ruby-core:126537] [Bug #22276]'
-    message = /the fallback to Object for alias of 'to_s' in module '.*' is deprecated and will be removed in Ruby 4\.3/
 
-    m = nil
-    assert_deprecated_warning(message) do
-      m = Module.new { alias orig_to_s to_s }
+    assert_raise_with_message(NameError, /undefined method 'to_s'/, bug22276) do
+      Module.new { alias orig_to_s to_s }
     end
-    o = Object.new.extend(m)
-    assert_equal(o.to_s, o.orig_to_s, bug22276)
 
-    assert_deprecated_warning(message) do
+    assert_raise_with_message(NameError, /undefined method 'to_s'/, bug22276) do
       Module.new { alias_method :orig_to_s, :to_s }
-    end
-
-    assert_warning('', bug22276) do
-      EnvUtil.deprecation_warning do
-        Module.new { def foo; end; alias bar foo }
-        Module.new { include Comparable; alias in_range? between? }
-        Class.new { alias to_str to_s }
-      end
     end
   end
 
@@ -393,22 +363,6 @@ class TestAlias < Test::Unit::TestCase
       obj.define_singleton_method(:b) { 2 }
       obj.singleton_class.alias_method :a, :b
       assert_equal 2, obj.a
-    end;
-  end
-
-  def test_alias_object_method_in_module_and_refine
-    assert_separately([], "#{<<~"begin;"}\n#{<<~'end;'}")
-    begin;
-      m = EnvUtil.suppress_warning do
-        Module.new { alias_method :my_id, :__id__; alias_method :my_id2, :__id__ }
-      end
-      c = Class.new { include m }
-      Class.new(c)
-      o = c.new
-      assert_equal o.__id__, o.my_id
-      Process.warmup
-      r = Module.new { refine(c) { def my_id = :refined; def my_id2 = :refined2 } }
-      assert_equal [:refined, :refined2], Module.new { using r; break [o.my_id, o.my_id2] }
     end;
   end
 
