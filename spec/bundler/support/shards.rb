@@ -207,7 +207,9 @@ module Spec
         "spec/install/gemfile/content_addressable_spec.rb",
         "spec/update/security_policy_spec.rb",
         "spec/other/in_process_spec.rb",
+        "spec/bundler/definition/platforms_spec.rb",
         "spec/bundler/definition/to_lock_spec.rb",
+        "spec/bundler/definition/unlock_spec.rb",
       ],
     }.freeze
   end

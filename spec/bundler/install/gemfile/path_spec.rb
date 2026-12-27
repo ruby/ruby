@@ -764,58 +764,6 @@ RSpec.describe "bundle install with explicit source paths" do
 
       expect(the_bundle).to include_gems "myrack 0.9.1"
     end
-
-    it "does not remove existing ruby platform" do
-      build_lib "foo", "1.0", path: lib_path("foo") do |s|
-        s.add_dependency "myrack", "0.9.1"
-      end
-
-      checksums = checksums_section_when_enabled do |c|
-        c.no_checksum "foo", "1.0"
-      end
-
-      lockfile <<~L
-        PATH
-          remote: #{lib_path("foo")}
-          specs:
-            foo (1.0)
-
-        PLATFORMS
-          #{lockfile_platforms("ruby")}
-
-        DEPENDENCIES
-          foo!
-        #{checksums}
-        BUNDLED WITH
-          #{Bundler::VERSION}
-      L
-
-      bundle "lock"
-
-      checksums.checksum gem_repo1, "myrack", "0.9.1"
-
-      expect(lockfile).to eq <<~G
-        PATH
-          remote: #{lib_path("foo")}
-          specs:
-            foo (1.0)
-              myrack (= 0.9.1)
-
-        GEM
-          remote: https://gem.repo1/
-          specs:
-            myrack (0.9.1)
-
-        PLATFORMS
-          #{lockfile_platforms("ruby")}
-
-        DEPENDENCIES
-          foo!
-        #{checksums}
-        BUNDLED WITH
-          #{Bundler::VERSION}
-      G
-    end
   end
 
   context "when platform specific version locked, and having less dependencies that the generic version that's actually installed" do
