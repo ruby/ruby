@@ -2627,7 +2627,7 @@ handle_interrupt_arg_check_i(VALUE key, VALUE val, VALUE args)
  * Masked asynchronous interrupts are delayed until they are enabled.
  * This method is similar to sigprocmask(3).
  *
- * <t>NOTE</b>
+ * <b>NOTE</b>
  *
  * Asynchronous interrupts are difficult to use.
  *
