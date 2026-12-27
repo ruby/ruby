@@ -5249,6 +5249,13 @@ gc_tdata_deferred_free_job(void *unused)
     gc_tdata_unsafe_drain();
 }
 
+/* A sweep that finds the same free slots as the last one rebuilds the same regions.
+ * Store a header field only when it changes: in a forked child, writing the same value
+ * still makes the kernel copy the page shared with the parent. [Bug #22831] */
+#define FREE_REGION_SET(field, value) do { \
+    if ((field) != (value)) (field) = (value); \
+} while (0)
+
 #if GC_SWEEP_DOWNWARDS
 static inline void
 gc_sweep_close_free_region(struct gc_sweep_free_regions *regions)
@@ -5257,8 +5264,8 @@ gc_sweep_close_free_region(struct gc_sweep_free_regions *regions)
 
     struct free_region *region = (struct free_region *)regions->region_start;
     rb_asan_unpoison_object((VALUE)region, false);
-    region->end = regions->region_end;
-    region->next = NULL;
+    FREE_REGION_SET(region->end, regions->region_end);
+    FREE_REGION_SET(region->next, NULL);
     rb_asan_poison_object((VALUE)region);
 
     /* Regions close from the top of the page, so appending each one keeps the highest region
@@ -5266,7 +5273,7 @@ gc_sweep_close_free_region(struct gc_sweep_free_regions *regions)
      * and pushing would also reorder allocation, which made the NT heap fault in more pages. */
     if (regions->tail) {
         rb_asan_unpoison_object((VALUE)regions->tail, false);
-        regions->tail->next = region;
+        FREE_REGION_SET(regions->tail->next, region);
         rb_asan_poison_object((VALUE)regions->tail);
     }
     else {
@@ -5281,7 +5288,7 @@ gc_sweep_close_free_region(struct gc_sweep_free_regions *regions)
     if (!regions->head) return;
 
     rb_asan_unpoison_object((VALUE)regions->head, false);
-    regions->head->end = regions->head_end;
+    FREE_REGION_SET(regions->head->end, regions->head_end);
     rb_asan_poison_object((VALUE)regions->head);
 }
 #endif
@@ -5312,7 +5319,7 @@ gc_sweep_register_free_slot(struct gc_sweep_free_regions *regions, uintptr_t p, 
     else {
         gc_sweep_close_free_region(regions);
         struct free_region *free_region = (struct free_region *)p;
-        free_region->next = regions->head;
+        FREE_REGION_SET(free_region->next, regions->head);
         regions->head = free_region;
         regions->head_end = p + slot_size;
     }
