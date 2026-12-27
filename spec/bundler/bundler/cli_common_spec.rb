@@ -72,8 +72,10 @@ RSpec.describe Bundler::CLI::Common do
       end
 
       it "leaves the RubyGems setting to Bundler::Settings#rubygems_cooldown" do
-        expect(Bundler.settings).not_to receive(:rubygems_cooldown)
-        subject.validate_cooldown!(nil)
+        gemrc ":cooldown: abc"
+
+        ui = record_ui { subject.validate_cooldown!(nil) }
+        expect(ui.calls(:warn)).to be_empty
       end
     end
   end

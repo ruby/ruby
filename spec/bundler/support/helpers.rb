@@ -26,6 +26,7 @@ module Spec
       FileUtils.mkdir_p(tmpdir)
       Bundler.reset!
       Bundler::Source::Git::GitProxy.reset
+      Gem.configuration = nil
       Gem.clear_paths
     end
 
@@ -230,6 +231,13 @@ module Spec
 
     def bundle_config_global(config = nil)
       bundle_config(config, home(".bundle/config"))
+    end
+
+    # Loads +content+ as the gemrc of the test process until the example ends.
+    def gemrc(content)
+      path = home(".gemrc")
+      File.write(path, content)
+      Gem.configuration = Gem::ConfigFile.new(["--config-file", path.to_s])
     end
 
     def create_file(path, contents = "")

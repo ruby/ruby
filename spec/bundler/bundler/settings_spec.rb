@@ -11,15 +11,11 @@ RSpec.describe Bundler::Settings do
     context "root is nil" do
       subject(:settings) { described_class.new(nil) }
 
-      before do
-        allow(Pathname).to receive(:new).and_call_original
-        allow(Pathname).to receive(:new).with(".bundle").and_return home(".bundle")
-      end
-
       it "works" do
-        subject.set_local("foo", "bar")
+        Dir.chdir(home) { subject.set_local("foo", "bar") }
 
         expect(subject["foo"]).to eq("bar")
+        expect(described_class.new(home(".bundle"))["foo"]).to eq("bar")
       end
     end
   end
@@ -188,7 +184,7 @@ that would suck --ehhh=oh geez it looks like i might have broken bundler somehow
 
     describe "#pretty_values_for" do
       it "reports a gemrc cooldown that no Bundler layer configures" do
-        allow(Gem.configuration).to receive(:each).and_yield(:cooldown, 7)
+        gemrc ":cooldown: 7"
 
         expect(settings.pretty_values_for(:cooldown)).to eq(
           ["Set in the RubyGems configuration as `:cooldown:`: 7"]
@@ -196,7 +192,7 @@ that would suck --ehhh=oh geez it looks like i might have broken bundler somehow
       end
 
       it "explains the max rule only when a Bundler layer configures one too" do
-        allow(Gem.configuration).to receive(:each).and_yield(:cooldown, 7)
+        gemrc ":cooldown: 7"
         settings.set_local :cooldown, "3"
 
         expect(settings.pretty_values_for(:cooldown).last).to eq(
@@ -205,33 +201,31 @@ that would suck --ehhh=oh geez it looks like i might have broken bundler somehow
       end
 
       it "leaves out a gemrc value that takes no part in the resolution" do
-        allow(Gem.configuration).to receive(:each).and_yield(:cooldown, "abc")
+        gemrc ":cooldown: abc"
 
         expect(settings.pretty_values_for(:cooldown)).to eq(["You have not configured a value for `cooldown`"])
       end
 
       it "says nothing about RubyGems when it configures no cooldown" do
-        allow(Gem.configuration).to receive(:each)
-
         expect(settings.pretty_values_for(:cooldown)).to eq(["You have not configured a value for `cooldown`"])
       end
     end
 
     describe "#stored_outside_config_files?" do
       it "is true for a cooldown only the gemrc configures" do
-        allow(Gem.configuration).to receive(:each).and_yield(:cooldown, 7)
+        gemrc ":cooldown: 7"
 
         expect(settings.stored_outside_config_files?(:cooldown)).to be true
       end
 
       it "is false for a gemrc value that takes no part in the resolution" do
-        allow(Gem.configuration).to receive(:each).and_yield(:cooldown, "abc")
+        gemrc ":cooldown: abc"
 
         expect(settings.stored_outside_config_files?(:cooldown)).to be false
       end
 
       it "is false for another key the gemrc knows nothing about" do
-        allow(Gem.configuration).to receive(:each).and_yield(:cooldown, 7)
+        gemrc ":cooldown: 7"
 
         expect(settings.stored_outside_config_files?(:jobs)).to be false
       end
@@ -239,28 +233,26 @@ that would suck --ehhh=oh geez it looks like i might have broken bundler somehow
 
     describe "#all_including_stored_credentials" do
       it "lists a cooldown only the gemrc configures" do
-        allow(Gem.configuration).to receive(:each).and_yield(:cooldown, 7)
+        gemrc ":cooldown: 7"
 
         expect(settings.all_including_stored_credentials).to include("cooldown")
       end
 
       it "leaves it out when the gemrc configures none" do
-        allow(Gem.configuration).to receive(:each)
-
         expect(settings.all_including_stored_credentials).not_to include("cooldown")
       end
     end
 
     describe "#rubygems_cooldown" do
       it "warns once when the gemrc value is not a number" do
-        allow(Gem.configuration).to receive(:each).and_yield(:cooldown, "abc")
+        gemrc ":cooldown: abc"
 
         ui = record_ui { 2.times { settings.rubygems_cooldown } }
         expect(ui.calls(:warn)).to match([[/Invalid cooldown value "abc"/]])
       end
 
       it "stays quiet for a usable value" do
-        allow(Gem.configuration).to receive(:each).and_yield(:cooldown, 7)
+        gemrc ":cooldown: 7"
 
         ui = record_ui { expect(settings.rubygems_cooldown).to be 7 }
         expect(ui.calls(:warn)).to be_empty
@@ -268,22 +260,20 @@ that would suck --ehhh=oh geez it looks like i might have broken bundler somehow
 
       it "reads a value that Gem::ConfigFile#[] cannot look up" do
         # RubyGems 3.4 behaves this way. See Settings#gemrc_cooldown.
+        gemrc ":cooldown: 7"
         allow(Gem.configuration).to receive(:[]).with(:cooldown).and_return(nil)
-        allow(Gem.configuration).to receive(:each).and_yield(:cooldown, 7)
 
         expect(settings.rubygems_cooldown).to be 7
       end
 
       it "reads a value stored under a string key" do
-        allow(Gem.configuration).to receive(:each).and_yield("cooldown", 7)
+        gemrc "cooldown: 7"
 
         expect(settings.rubygems_cooldown).to be 7
       end
     end
 
     describe "#cooldown_for" do
-      before { allow(settings).to receive(:rubygems_cooldown).and_return(nil) }
-
       it "is nil when nothing is configured" do
         expect(settings.cooldown_for).to be_nil
       end
@@ -306,13 +296,13 @@ that would suck --ehhh=oh geez it looks like i might have broken bundler somehow
 
       context "when RubyGems configures a cooldown too" do
         it "uses it when Bundler configures none" do
-          allow(settings).to receive(:rubygems_cooldown).and_return(7)
+          gemrc ":cooldown: 7"
 
           expect(settings.cooldown_for).to be 7
         end
 
         it "takes the longer of the two" do
-          allow(settings).to receive(:rubygems_cooldown).and_return(7)
+          gemrc ":cooldown: 7"
           settings.set_local :cooldown, "3"
 
           expect(settings.cooldown_for).to be 7
@@ -323,38 +313,39 @@ that would suck --ehhh=oh geez it looks like i might have broken bundler somehow
         end
 
         it "raises a per-source value to it" do
-          allow(settings).to receive(:rubygems_cooldown).and_return(7)
+          gemrc ":cooldown: 7"
 
           expect(settings.cooldown_for(3)).to be 7
         end
 
         it "leaves a longer per-source value alone" do
-          allow(settings).to receive(:rubygems_cooldown).and_return(7)
+          gemrc ":cooldown: 7"
 
           expect(settings.cooldown_for(14)).to be 14
         end
 
         it "counts a configured 0 as a value rather than as unset" do
-          allow(settings).to receive(:rubygems_cooldown).and_return(7)
+          gemrc ":cooldown: 7"
           settings.set_local :cooldown, "0"
 
           expect(settings.cooldown_for).to be 7
 
-          allow(settings).to receive(:rubygems_cooldown).and_return(0)
+          gemrc ":cooldown: 0"
+          settings = described_class.new(bundled_app)
           settings.set_local :cooldown, "7"
 
           expect(settings.cooldown_for).to be 7
         end
 
         it "ignores a value that is not a number" do
-          allow(settings).to receive(:rubygems_cooldown).and_return("abc")
+          gemrc ":cooldown: abc"
           settings.set_local :cooldown, "7"
 
           expect(settings.cooldown_for).to be 7
         end
 
         it "lets --cooldown win outright so 0 bypasses it" do
-          allow(settings).to receive(:rubygems_cooldown).and_return(7)
+          gemrc ":cooldown: 7"
 
           settings.temporary(cooldown: 0) do
             expect(settings.cooldown_for(14)).to be 0
@@ -720,9 +711,7 @@ that would suck --ehhh=oh geez it looks like i might have broken bundler somehow
         # Written straight to the config file so the store never holds it.
         # Resolution must then be exactly what it was before the store
         # existed, with local beating env.
-        allow(settings).to receive(:active_credential_store).and_return(nil)
-        settings.set_local "other.example.org", "local:pass"
-        allow(settings).to receive(:active_credential_store).and_call_original
+        bundle_config({ "BUNDLE_OTHER__EXAMPLE__ORG" => "local:pass" }, bundled_app("config"))
 
         ENV["BUNDLE_OTHER__EXAMPLE__ORG"] = "env:pass"
         env_settings = Bundler::Settings.new(bundled_app)
@@ -741,10 +730,10 @@ that would suck --ehhh=oh geez it looks like i might have broken bundler somehow
 
       it "prefers the credential_store over a stale local config value" do
         # A plain-text credential left in the config file before the store
-        # was enabled, simulated by routing this one write to the file.
-        allow(settings).to receive(:active_credential_store).and_return(nil)
-        settings.set_local "gemserver.example.org", "stale:value"
-        allow(settings).to receive(:active_credential_store).and_call_original
+        # was enabled.
+        bundle_config({ "BUNDLE_GEMSERVER__EXAMPLE__ORG" => "stale:value" }, bundled_app("config"))
+        settings = described_class.new(bundled_app)
+        expect(settings.locations("gemserver.example.org")[:local]).to eq("stale:value")
 
         settings.set_local "gemserver.example.org", credentials
 
@@ -1025,10 +1014,9 @@ that would suck --ehhh=oh geez it looks like i might have broken bundler somehow
 
     it "removes a stale plaintext credential from the config file once it moves to the store" do
       # written to the config file before the store took over
-      allow(settings).to receive(:active_credential_store).and_return(nil)
-      settings.set_local "gemserver.example.org", "old:secret"
+      bundle_config({ "BUNDLE_GEMSERVER__EXAMPLE__ORG" => "old:secret" }, bundled_app("config"))
+      settings = described_class.new(bundled_app)
       expect(settings.locations("gemserver.example.org")[:local]).to eq("old:secret")
-      allow(settings).to receive(:active_credential_store).and_call_original
 
       settings.set_local "gemserver.example.org", "new:secret"
 
