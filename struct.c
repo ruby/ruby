@@ -1280,7 +1280,9 @@ rb_struct_to_a(VALUE s)
  *  # => {NAME: "JOE SMITH", ADDRESS: "123 MAPLE, ANYTOWN NC", ZIP: "12345"}
  *  ```
  *
- *  Raises ArgumentError if the block returns an inappropriate value.
+ *  Raises ArgumentError if the block returns an array that does not
+ *  contain exactly two elements. Raises TypeError if the block returns
+ *  an object that is not an array.
  */
 
 static VALUE
