@@ -4192,6 +4192,26 @@ assert_equal 'foo', %q{
   foo { "foo" }
 }
 
+# getblockparamproxy with Proc#[], Proc#yield and Proc#=== redefined, both in
+# code compiled before the redefinition and in code compiled after it
+assert_equal '[[:block, :block, :block, :block], [:call, :aref, :yield, :eqq], [:call, :aref, :yield, :eqq]]', %q{
+  $VERBOSE = nil
+
+  def before(&blk) = [blk.call(1), blk[1], blk.yield(1), blk === 1]
+  def after(&blk) = [blk.call(1), blk[1], blk.yield(1), blk === 1]
+
+  results = [30.times.map { before { :block } }.uniq]
+
+  class Proc
+    def [](*) = :aref
+    def yield(*) = :yield
+    def ===(*) = :eqq
+  end
+  results.concat([30.times.map { before { :call } }.uniq, 30.times.map { after { :call } }.uniq])
+
+  results.flatten(1)
+}
+
 # getblockparamproxy in a non-main Ractor, guarding on the proxy's singleton class
 assert_equal 'ok', %q{
   def instrument(&block)
