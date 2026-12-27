@@ -1111,13 +1111,8 @@ rb_struct_each(VALUE s)
  *  ```
  *  # Struct for URL query elements.
  *  Query = Struct.new(:page, :per_page, :sort, :order)
- *  query = Query.new(*%w[2, 20, date, desc])
- *  # => #<struct Query page="2,", per_page="20,", sort="date,", order="desc">
- *  # Form query string.
- *  query.each_pair.map { |name, value| "#{name}=#{value}" }.join('&')
-
  *  query = Query.new(*%w[2 20 date desc])
- *  # => <struct Query page="2", per_page="20", sort="date", order="desc">
+ *  # => #<struct Query page="2", per_page="20", sort="date", order="desc">
  *  # Form query string.
  *  query.each_pair.map { |name, value| "#{name}=#{value}" }.join('&')
  *  # => "page=2&per_page=20&sort=date&order=desc"
