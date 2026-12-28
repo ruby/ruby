@@ -3972,7 +3972,6 @@ retry_fork_async_signal_safe(struct rb_process_status *status, int *ep,
     int err;
 
     while (1) {
-        prefork();
         disable_child_handler_before_fork(&old);
 
         // Older versions of ASAN does not work with vfork
@@ -4023,6 +4022,9 @@ fork_check_err(struct rb_process_status *status, int (*chfunc)(void*, char *, si
     struct waitpid_state *w = eargp && eargp->waitpid_state ? eargp->waitpid_state : 0;
 
     if (status) status->status = 0;
+
+    /* Before creating the pipe, as flushing may raise. */
+    prefork();
 
     if (pipe_nocrash(ep, fds)) return -1;
 

@@ -7965,7 +7965,11 @@ pipe_open(VALUE execarg_obj, const char *modestr, enum rb_io_mode fmode,
     arg.modef = fmode;
     arg.pair[0] = arg.pair[1] = -1;
     arg.write_pair[0] = arg.write_pair[1] = -1;
-# if !defined(HAVE_WORKING_FORK)
+# if defined(HAVE_WORKING_FORK)
+    /* Forking flushes these. Do it before creating the pipes, as it may raise. */
+    rb_io_flush(rb_ractor_stdout());
+    rb_io_flush(rb_ractor_stderr());
+# else
     if (eargp && !eargp->use_shell) {
         args = ARGVSTR2ARGV(eargp->invoke.cmd.argv_str);
     }
