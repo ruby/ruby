@@ -247,6 +247,26 @@ string: &70121654388580 !ruby/string
       assert_equal string, Psych.load(yml)
     end
 
+    def test_non_primitive_binary_string_without_ivars
+      string = X.new("hello \x80 world!".b)
+
+      dumped = Psych.dump(string)
+      assert_equal("--- !binary |-\n  aGVsbG8ggCB3b3JsZCE=\n", dumped)
+
+      loaded = Psych.load(dumped)
+      assert_equal("hello \x80 world!".b, loaded)
+    end
+
+    def test_non_primitive_binary_string_with_cyclic_ivar
+      string = X.new("hello \x80 world!".b)
+      string.instance_variable_set(:@self, string)
+
+      dumped = Psych.dump(string)
+      loaded = Psych.unsafe_load(dumped)
+      assert_equal("hello \x80 world!".b, loaded)
+      assert_same(loaded, loaded.instance_variable_get(:@self))
+    end
+
     def test_non_primitive_binary_string_with_ivars_dudek
       string = X.new("hello \x80 world!".b)
       string.instance_variable_set(:@foo, "bar")

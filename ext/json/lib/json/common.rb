@@ -43,9 +43,9 @@ module JSON
 
   class << self
     # :call-seq:
-    #   JSON[object] -> new_array or new_string
+    #   JSON[object, opts = nil] -> object or new_string
     #
-    # If +object+ is a \String,
+    # If +object+ is a \String, or responds to +to_str+,
     # calls JSON.parse with +object+ and +opts+ (see method #parse):
     #   json = '[0, 1, null]'
     #   JSON[json]# => [0, 1, nil]
@@ -137,11 +137,11 @@ module JSON
   # This exception is raised if a parser error occurs.
   class ParserError < JSONError
     # Line number where the parser encountered an error.
-    # Is +nil+ when raised by JSON::ResumableParser.
+    # Is +nil+ for a JSON::NestingError, and otherwise +0+ when raised by JSON::ResumableParser.
     attr_reader :line
 
     # One-based column number where the parser encountered an error, counted in Unicode codepoints.
-    # Is +nil+ when raised by JSON::ResumableParser.
+    # Is +nil+ for a JSON::NestingError, and otherwise +0+ when raised by JSON::ResumableParser.
     attr_reader :column
 
     # Returns a best effort JSONPath string representing where in the document
@@ -192,8 +192,8 @@ module JSON
     end
   end
 
-  # This exception is raised if the nesting of parsed data structures is too
-  # deep.
+  # This exception is raised if the nesting of data structures exceeds
+  # +max_nesting+, when parsing or generating.
   class NestingError < ParserError; end
 
   # This exception is raised if a generator or unparser error occurs.
@@ -227,7 +227,7 @@ module JSON
 
   # Fragment of JSON document that is to be included as is:
   #   fragment = JSON::Fragment.new("[1, 2, 3]")
-  #   JSON.generate({ count: 3, items: fragments })
+  #   JSON.generate({ count: 3, items: fragment })
   #
   # This allows to easily assemble multiple JSON fragments that have
   # been persisted somewhere without having to parse them nor resorting
@@ -252,13 +252,13 @@ module JSON
   module_function
 
   # :call-seq:
-  #   JSON.parse(source, opts) -> object
+  #   JSON.parse(source, **opts) -> object
   #
   # Returns the Ruby objects created by parsing the given +source+.
   #
-  # Argument +source+ contains the \String to be parsed.
+  # Argument +source+ is the \String to be parsed, or an object that responds to +to_str+.
   #
-  # Argument +opts+, if given, contains a \Hash of options for the parsing.
+  # Keyword arguments +opts+, if given, are options for the parsing.
   # See {Parsing Options}[#module-JSON-label-Parsing+Options].
   #
   # ---
@@ -309,10 +309,10 @@ module JSON
   end
 
   # :call-seq:
-  #   JSON.parse!(source, opts) -> object
+  #   JSON.parse!(source, **opts) -> object
   #
   # Calls
-  #   parse(source, opts)
+  #   parse(source, **opts)
   # with +source+ and possibly modified +opts+.
   #
   # Differences from JSON.parse:
@@ -378,7 +378,7 @@ module JSON
   #
   # Raises an exception if +obj+ contains circular references:
   #   a = []; b = []; a.push(b); b.push(a)
-  #   # Raises JSON::NestingError (nesting of 100 is too deep. Did you try to serialize objects with circular references?):
+  #   # Raises JSON::NestingError (nesting of 101 is too deep. Did you try to serialize objects with circular references?):
   #   JSON.generate(a)
   #
   def generate(obj, opts = nil)
@@ -450,8 +450,7 @@ module JSON
   end
 
   # :call-seq:
-  #   JSON.unsafe_load(source, options = {}) -> object
-  #   JSON.unsafe_load(source, proc = nil, options = {}) -> object
+  #   JSON.unsafe_load(source, proc = nil, **opts) -> object
   #
   # Returns the Ruby objects created by parsing the given +source+.
   #
@@ -462,24 +461,26 @@ module JSON
   # - Argument +source+ must be, or be convertible to, a \String:
   #   - If +source+ responds to instance method +to_str+,
   #     <tt>source.to_str</tt> becomes the source.
-  #   - If +source+ responds to instance method +to_io+,
-  #     <tt>source.to_io.read</tt> becomes the source.
   #   - If +source+ responds to instance method +read+,
   #     <tt>source.read</tt> becomes the source.
+  #   - If +source+ responds to instance method +to_io+,
+  #     <tt>source.to_io.read</tt> becomes the source.
   #   - If both of the following are true, source becomes the \String <tt>'null'</tt>:
-  #     - Option +allow_blank+ specifies a truthy value.
+  #     - Option +allow_blank+ specifies a truthy value (the default).
   #     - The source, as defined above, is +nil+ or the empty \String <tt>''</tt>.
   #   - Otherwise, +source+ remains the source.
-  # - Argument +proc+, if given, must be a \Proc that accepts one argument.
-  #   It will be called recursively with each result (depth-first order).
-  #   See details below.
-  # - Argument +opts+, if given, contains a \Hash of options for the parsing.
+  # - Argument +proc+, if given, is used as the +on_load+ parsing option;
+  #   it may be any object that responds to +to_proc+. See details below.
+  # - Keyword arguments +opts+, if given, are options for the parsing.
+  #   A \Hash passed as the second positional argument is taken as +proc+, not as options.
   #   See {Parsing Options}[#module-JSON-label-Parsing+Options].
+  #   Unlike #parse, option +allow_nan+ defaults to +true+.
+  #   Option +max_nesting+ defaults to +false+, which disables checking for nesting depth.
   #
   # ---
   #
   # When no +proc+ is given, modifies +source+ as above and returns the result of
-  # <tt>parse(source, opts)</tt>;  see #parse.
+  # <tt>parse(source, **opts)</tt>; see #parse.
   #
   # Source for following examples:
   #   source = <<~JSON
@@ -512,11 +513,11 @@ module JSON
   #
   # ---
   #
-  # When +proc+ is given:
-  # - Modifies +source+ as above.
-  # - Gets the +result+ from calling <tt>parse(source, opts)</tt>.
-  # - Recursively calls <tt>proc(result)</tt>.
-  # - Returns the final result.
+  # When +proc+ is given, modifies +source+ as above and returns the result of
+  # <tt>parse(source, on_load: proc, **opts)</tt>: the proc is called with each
+  # parsed value, including object keys, before the array or object that contains
+  # it, and its return value replaces that value. Its return value for the
+  # outermost value is the result.
   #
   # Example:
   #   require 'json'
@@ -584,32 +585,32 @@ module JSON
   end
 
   # :call-seq:
-  #   JSON.load(source, options = {}) -> object
-  #   JSON.load(source, proc = nil, options = {}) -> object
+  #   JSON.load(source, proc = nil, **opts) -> object
   #
   # Returns the Ruby objects created by parsing the given +source+.
   #
   # - Argument +source+ must be, or be convertible to, a \String:
   #   - If +source+ responds to instance method +to_str+,
   #     <tt>source.to_str</tt> becomes the source.
-  #   - If +source+ responds to instance method +to_io+,
-  #     <tt>source.to_io.read</tt> becomes the source.
   #   - If +source+ responds to instance method +read+,
   #     <tt>source.read</tt> becomes the source.
+  #   - If +source+ responds to instance method +to_io+,
+  #     <tt>source.to_io.read</tt> becomes the source.
   #   - If both of the following are true, source becomes the \String <tt>'null'</tt>:
-  #     - Option +allow_blank+ specifies a truthy value.
+  #     - Option +allow_blank+ specifies a truthy value (the default).
   #     - The source, as defined above, is +nil+ or the empty \String <tt>''</tt>.
   #   - Otherwise, +source+ remains the source.
-  # - Argument +proc+, if given, must be a \Proc that accepts one argument.
-  #   It will be called recursively with each result (depth-first order).
-  #   See details below.
-  # - Argument +opts+, if given, contains a \Hash of options for the parsing.
+  # - Argument +proc+, if given, is used as the +on_load+ parsing option;
+  #   it may be any object that responds to +to_proc+. See details below.
+  # - Keyword arguments +opts+, if given, are options for the parsing.
+  #   A \Hash passed as the second positional argument is taken as +proc+, not as options.
   #   See {Parsing Options}[#module-JSON-label-Parsing+Options].
+  #   Unlike #parse, option +allow_nan+ defaults to +true+.
   #
   # ---
   #
   # When no +proc+ is given, modifies +source+ as above and returns the result of
-  # <tt>parse(source, opts)</tt>;  see #parse.
+  # <tt>parse(source, **opts)</tt>; see #parse.
   #
   # Source for following examples:
   #   source = <<~JSON
@@ -642,11 +643,11 @@ module JSON
   #
   # ---
   #
-  # When +proc+ is given:
-  # - Modifies +source+ as above.
-  # - Gets the +result+ from calling <tt>parse(source, opts)</tt>.
-  # - Recursively calls <tt>proc(result)</tt>.
-  # - Returns the final result.
+  # When +proc+ is given, modifies +source+ as above and returns the result of
+  # <tt>parse(source, on_load: proc, **opts)</tt>: the proc is called with each
+  # parsed value, including object keys, before the array or object that contains
+  # it, and its return value replaces that value. Its return value for the
+  # outermost value is the result.
   #
   # Example:
   #   require 'json'
@@ -882,9 +883,9 @@ module JSON
     alias_method :parse, :load
 
     # call-seq:
-    #   load(path) -> Object
+    #   load_file(path) -> Object
     #
-    # Parse the given \JSON document and return an equivalent Ruby object.
+    # Read the \JSON document in the file at +path+ and return an equivalent Ruby object.
     def load_file(path)
       load(File.read(path, encoding: Encoding::UTF_8))
     end

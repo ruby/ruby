@@ -903,6 +903,10 @@ end
     before { ENV.delete("MANPATH") }
 
     it "adds the gem's man dir to the MANPATH, leaving : in the end so that system man pages still work" do
+      # Minimized container images remove the pages, and may replace `man` with a
+      # stub that always succeeds.
+      skip "system man pages are not installed" unless File.exist?(`man -w ls 2>&1`.lines.first.to_s.chomp)
+
       build_repo4 do
         build_gem "with_man" do |s|
           s.write("man/man1/page.1", "MANPAGE")

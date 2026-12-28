@@ -25,8 +25,8 @@ class Gem::CompactIndexClient
       @fetcher = fetcher
     end
 
-    def update(remote_path, local_path, etag_path)
-      append(remote_path, local_path, etag_path) || replace(remote_path, local_path, etag_path)
+    def update(remote_path, local_path, etag_path, conditional: true)
+      append(remote_path, local_path, etag_path, conditional) || replace(remote_path, local_path, etag_path, conditional)
     rescue CacheFile::DigestMismatchError => e
       raise MismatchedChecksumError.new(remote_path, e.message)
     rescue Zlib::GzipFile::Error
@@ -35,11 +35,11 @@ class Gem::CompactIndexClient
 
     private
 
-    def append(remote_path, local_path, etag_path)
+    def append(remote_path, local_path, etag_path, conditional)
       return false unless local_path.file? && local_path.size.nonzero?
 
       CacheFile.copy(local_path) do |file|
-        etag = etag_path.read.tap(&:chomp!) if etag_path.file?
+        etag = etag_path.read.tap(&:chomp!) if conditional && etag_path.file?
 
         # Subtract a byte to ensure the range won't be empty.
         # Avoids 416 (Range Not Satisfiable) responses.
@@ -60,8 +60,8 @@ class Gem::CompactIndexClient
     end
 
     # request without range header to get the full file or a 304 Not Modified
-    def replace(remote_path, local_path, etag_path)
-      etag = etag_path.read.tap(&:chomp!) if etag_path.file?
+    def replace(remote_path, local_path, etag_path, conditional)
+      etag = etag_path.read.tap(&:chomp!) if conditional && etag_path.file?
       response = @fetcher.call(remote_path, request_headers(etag))
       return true if response.is_a?(Gem::Net::HTTPNotModified)
       CacheFile.write(local_path, response.body, parse_digests(response))

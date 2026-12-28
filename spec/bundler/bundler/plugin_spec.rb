@@ -5,8 +5,12 @@ RSpec.describe Bundler::Plugin do
 
   let(:installer) { double(:installer) }
   let(:index) { double(:index) }
-  let(:spec) { double(:spec) }
-  let(:spec2) { double(:spec2) }
+  let(:spec) { plugin_spec("new-plugin") }
+  let(:spec2) { plugin_spec("another-plugin") }
+
+  def plugin_spec(name)
+    Gem::Specification.new(name, "1.0") {|s| s.full_gem_path = lib_path(name).to_s }
+  end
 
   before do
     build_lib "new-plugin", path: lib_path("new-plugin") do |s|
@@ -17,16 +21,6 @@ RSpec.describe Bundler::Plugin do
       s.write "plugins.rb"
     end
 
-    allow(spec).to receive(:full_gem_path).
-      and_return(lib_path("new-plugin").to_s)
-    allow(spec).to receive(:load_paths).
-      and_return([lib_path("new-plugin").join("lib").to_s])
-
-    allow(spec2).to receive(:full_gem_path).
-      and_return(lib_path("another-plugin").to_s)
-    allow(spec2).to receive(:load_paths).
-      and_return([lib_path("another-plugin").join("lib").to_s])
-
     allow(Plugin::Installer).to receive(:new) { installer }
     allow(Plugin).to receive(:index) { index }
     allow(index).to receive(:register_plugin)
@@ -36,8 +30,8 @@ RSpec.describe Bundler::Plugin do
     context "when no plugins are installed" do
       before { allow(index).to receive(:installed_plugins) { [] } }
       it "outputs no plugins installed" do
-        expect(Bundler.ui).to receive(:info).with("No plugins installed")
-        subject.list
+        ui = record_ui { subject.list }
+        expect(ui.calls(:info)).to eq([["No plugins installed"]])
       end
     end
 
@@ -49,8 +43,8 @@ RSpec.describe Bundler::Plugin do
       end
       it "list plugins followed by commands" do
         expected_output = "plug1\n-----\n  c11\n  c12\n\nplug2\n-----\n  c21\n  c22\n\n"
-        expect(Bundler.ui).to receive(:info).with(expected_output)
-        subject.list
+        ui = record_ui { subject.list }
+        expect(ui.calls(:info)).to eq([[expected_output]])
       end
     end
   end
@@ -110,7 +104,7 @@ RSpec.describe Bundler::Plugin do
   end
 
   describe "evaluate gemfile for plugins" do
-    let(:definition) { double("definition") }
+    let(:definition) { Bundler::Definition.new(nil, [], Bundler::SourceList.new, {}) }
     let(:builder) { double("builder") }
     let(:gemfile) { bundled_app_gemfile }
 
@@ -192,7 +186,7 @@ RSpec.describe Bundler::Plugin do
     it "returns the plugin for sources in index" do
       allow(index).
         to receive(:source_plugin).with("foo-source") { "my-plugin" }
-      expect(subject.source_plugin("foo-source")).to eql "my-plugin"
+      expect(subject.source_plugin("foo-source")).to eq "my-plugin"
     end
 
     it "returns nil value for source not in index" do
@@ -230,7 +224,7 @@ RSpec.describe Bundler::Plugin do
       allow(index).to receive(:source_plugin).with("l_source") { "plugin_name" }
 
       stub_const "SClass", Class.new
-      s_instance = double(:s_instance)
+      s_instance = Object.new
       subject.add_source("l_source", SClass)
 
       expect(SClass).to receive(:new).
@@ -251,7 +245,7 @@ RSpec.describe Bundler::Plugin do
   describe "#root" do
     context "in app dir" do
       before do
-        allow(Bundler::SharedHelpers).to receive(:find_gemfile).and_return(bundled_app_gemfile)
+        ENV["BUNDLE_GEMFILE"] = bundled_app_gemfile.to_s
       end
 
       it "returns plugin dir in app .bundle path" do
@@ -260,10 +254,6 @@ RSpec.describe Bundler::Plugin do
     end
 
     context "outside app dir" do
-      before do
-        allow(Bundler::SharedHelpers).to receive(:find_gemfile).and_return(nil)
-      end
-
       it "returns plugin dir in global bundle path" do
         expect(subject.root).to eq(home(".bundle/plugin"))
       end
@@ -365,10 +355,9 @@ RSpec.describe Bundler::Plugin do
           "bundler plugin uninstall foo-plugin && bundler plugin install foo-plugin\n\n" \
           "Continuing without installing plugin foo-plugin.\n"
 
-        expect(Bundler.ui).to receive(:warn).with(msg)
+        ui = record_ui { Plugin.hook(Bundler::Plugin::Events::EVENT1) }
 
-        Plugin.hook(Bundler::Plugin::Events::EVENT1)
-
+        expect(ui.calls(:warn)).to eq([[msg]])
         expect(subject.loaded?("foo-plugin")).to be_falsey
       end
     end

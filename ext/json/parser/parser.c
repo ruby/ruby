@@ -36,6 +36,16 @@ rb_hash_bulk_insert(rb_len_t count, const VALUE *pairs, VALUE hash)
 #define rb_hash_new_capa(n) rb_hash_new()
 #endif
 
+#ifdef HAVE_RB_STR_SCRUB
+#define json_str_scrub(str) rb_str_scrub(str, Qnil)
+#else
+// For TruffleRuby, which declares rb_str_scrub but doesn't implement it.
+static VALUE json_str_scrub(VALUE str)
+{
+    return rb_funcall(str, rb_intern("scrub"), 0);
+}
+#endif
+
 #ifndef HAVE_RB_STR_TO_INTERNED_STR
 static VALUE rb_str_to_interned_str(VALUE str)
 {
@@ -47,6 +57,10 @@ static VALUE rb_str_to_interned_str(VALUE str)
 
 #include <string.h>
 #include <ctype.h>
+
+#ifdef HAVE_RUBY_SCAN_FLOAT
+#include "ruby/util.h"
+#endif
 
 // Object names are likely to be repeated, and are frozen.
 // As such we can re-use them if we keep a cache of the ones we've seen so far,
@@ -641,16 +655,18 @@ static void cursor_position(JSON_ParserState *state, size_t *line_out, rb_len_t 
 
 #define PARSE_ERROR_FRAGMENT_LEN 32
 
+// Formats a parse error message, filling the format's %s with the source text
+// at the cursor, quoted, or with EOF. The quoted text is always valid UTF-8:
+// each invalid byte sequence is replaced with U+FFFD.
 static VALUE build_parse_error_message(const char *format, JSON_ParserState *state)
 {
-    unsigned char buffer[PARSE_ERROR_FRAGMENT_LEN + 3];
-
     const char *ptr = "EOF";
+    VALUE fragment = Qnil;
     if (state->cursor && state->cursor < state->end) {
-        ptr = state->cursor;
+        const char *cursor = state->cursor;
         size_t len = 0;
         while (len < PARSE_ERROR_FRAGMENT_LEN) {
-            char ch = ptr[len];
+            char ch = cursor[len];
             if (!ch || ch == '\n' || ch == ' ' || ch == '\t' || ch == '\r') {
                 break;
             }
@@ -659,21 +675,27 @@ static VALUE build_parse_error_message(const char *format, JSON_ParserState *sta
 
         if (len) {
             if (len == PARSE_ERROR_FRAGMENT_LEN) {
-                // Only trim when the byte limit splits a multibyte character.
-                while (len && (unsigned char)ptr[len] >= 0x80 && (unsigned char)ptr[len] < 0xC0) {
+                // Don't split a multibyte character at the byte limit; one has
+                // at most 3 continuation bytes.
+                size_t min_len = len - 3;
+                while (len > min_len && (unsigned char)cursor[len] >= 0x80 && (unsigned char)cursor[len] < 0xC0) {
                     len--;
                 }
             }
 
-            buffer[0] = '\'';
-            MEMCPY(buffer + 1, ptr, char, len);
-            buffer[len + 1] = '\'';
-            buffer[len + 2] = '\0';
-            ptr = (const char *)buffer;
+            fragment = rb_utf8_str_new_cstr("'");
+            rb_str_cat(fragment, cursor, len);
+            rb_str_cat_cstr(fragment, "'");
+            if (RB_UNLIKELY(rb_enc_str_coderange(fragment) == ENC_CODERANGE_BROKEN)) {
+                fragment = json_str_scrub(fragment);
+            }
+            ptr = StringValueCStr(fragment);
         }
     }
 
-    return rb_enc_sprintf(enc_utf8, format, ptr);
+    VALUE message = rb_enc_sprintf(enc_utf8, format, ptr);
+    RB_GC_GUARD(fragment);
+    return message;
 }
 
 static VALUE json_path_new(JSON_ParserState *state, VALUE duplicate_key)
@@ -1184,6 +1206,15 @@ static inline VALUE json_decode_integer(uint64_t mantissa, ssize_t mantissa_digi
     return json_decode_large_integer(start, end - start);
 }
 
+#ifdef HAVE_RUBY_SCAN_FLOAT
+NOINLINE(static) VALUE json_decode_large_float(const char *start, rb_len_t len)
+{
+    size_t scanned;
+    double value = ruby_scan_float(start, len, &scanned);
+    JSON_ASSERT(scanned == (size_t)len);
+    return DBL2NUM(value);
+}
+#else
 static VALUE json_decode_dnum(const char *buffer)
 {
     return DBL2NUM(rb_cstr_to_dbl(buffer, 1));
@@ -1193,6 +1224,7 @@ NOINLINE(static) VALUE json_decode_large_float(const char *start, rb_len_t len)
 {
     return json_decode_large_number(start, len, json_decode_dnum);
 }
+#endif
 
 /* Ruby JSON optimized float decoder using vendored Ryu algorithm
  * Accepts pre-extracted mantissa and exponent from first-pass validation
@@ -2193,11 +2225,11 @@ static void parser_config_init(JSON_ParserConfig *config, VALUE opts, VALUE self
 }
 
 /*
- * call-seq: new(opts => {})
+ * call-seq: new(opts)
  *
  * Creates a new JSON::Ext::ParserConfig instance.
  *
- * Argument +opts+, if given, contains a \Hash of options for the parsing.
+ * Argument +opts+ is a \Hash of options for the parsing, or +nil+.
  * See {Parsing Options}[rdoc-ref:JSON@Parsing+Options].
  *
  */
@@ -2466,11 +2498,11 @@ static inline JSON_ResumableParser *cResumableParser_get(VALUE self)
 }
 
 /*
- * call-seq: new(opts => {})
+ * call-seq: new(**opts)
  *
  * Creates a new JSON::ResumableParser instance.
  *
- * Argument +opts+, if given, contains a \Hash of options for the parsing.
+ * Keyword arguments +opts+, if given, are options for the parsing.
  * See {Parsing Options}[rdoc-ref:JSON@Parsing+Options].
  *
  * A ResumableParser is able to parse partial documents and resume parsing later
@@ -2479,7 +2511,7 @@ static inline JSON_ResumableParser *cResumableParser_get(VALUE self)
  *   parser = JSON::ResumableParser.new
  *   parser << '{"user": "george", "role": "ad'
  *   parser.parse # => false
- *   parser.eos? # => true
+ *   parser.eos? # => false
  *   parser.partial_value # => { "user" => "george", "role" => nil }
  *   parser.rest # => '"ad'
  *
@@ -2906,10 +2938,10 @@ static VALUE cResumableParser_partial_value(VALUE self)
 /*
  * call-seq: rest -> string
  *
- * Returns a string containing what remains to be parsed in the buffer
+ * Returns a string containing what remains to be parsed in the buffer:
  *   parser << '{ "message": "unterminated message'
  *   parser.parse # => false
- *   parser.rest # => '"unterminated message"'
+ *   parser.rest # => '"unterminated message'
  */
 static VALUE cResumableParser_rest(VALUE self)
 {
@@ -2975,7 +3007,8 @@ static VALUE cResumableParser_partial_value_p(VALUE self)
 /*
  * call-seq: parsed_bytes -> integer
  *
- * Returns the number of bytes parsed since the start of the current partial value.
+ * Returns the number of bytes of the current document consumed by the last
+ * call to #parse, including any incomplete value left in the buffer.
  * This is intended to be used for securing against untrusted input:
  *
  *  loop do

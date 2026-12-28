@@ -429,6 +429,10 @@ module Ruby::Prism
       end
     end
 
+    # This represents a string field that uses the filepath encoding.
+    class FilepathField < StringField
+    end
+
     # This represents a field on a node that is a location.
     class LocationField < Field
       def c_param
@@ -658,6 +662,7 @@ module Ruby::Prism
         when "node?"      then OptionalNodeField
         when "node[]"     then NodeListField
         when "string"     then StringField
+        when "filepath"   then FilepathField
         when "constant"   then ConstantField
         when "constant?"  then OptionalConstantField
         when "constant[]" then ConstantListField

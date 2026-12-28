@@ -19,8 +19,7 @@ RSpec.describe "Bundler::Fetcher local SSL server", if: Gem::HAVE_OPENSSL do
     context "non-PQC" do
       it "connects" do
         ssl_server = start_ssl_server
-        allow(Bundler.settings).to receive(:[]).and_call_original
-        allow(Bundler.settings).to receive(:[]).with(:ssl_ca_cert).and_return(Gem::PEMUtilities::CA_CERT_FILE)
+        Bundler.settings.temporary(ssl_ca_cert: Gem::PEMUtilities::CA_CERT_FILE)
         response = fetch_path("https://localhost:#{ssl_server.addr[1]}/yaml")
         expect(response.code).to eq("200")
       end
@@ -29,9 +28,8 @@ RSpec.describe "Bundler::Fetcher local SSL server", if: Gem::HAVE_OPENSSL do
         ssl_server = start_ssl_server(
           verify_mode: OpenSSL::SSL::VERIFY_PEER | OpenSSL::SSL::VERIFY_FAIL_IF_NO_PEER_CERT
         )
-        allow(Bundler.settings).to receive(:[]).and_call_original
-        allow(Bundler.settings).to receive(:[]).with(:ssl_ca_cert).and_return(Gem::PEMUtilities::CA_CERT_FILE)
-        allow(Bundler.settings).to receive(:[]).with(:ssl_client_cert).and_return(Gem::PEMUtilities::CLIENT_FILE)
+        Bundler.settings.temporary(ssl_ca_cert: Gem::PEMUtilities::CA_CERT_FILE)
+        Bundler.settings.temporary(ssl_client_cert: Gem::PEMUtilities::CLIENT_FILE)
         response = fetch_path("https://localhost:#{ssl_server.addr[1]}/yaml")
         expect(response.code).to eq("200")
       end
@@ -44,8 +42,7 @@ RSpec.describe "Bundler::Fetcher local SSL server", if: Gem::HAVE_OPENSSL do
 
       it "connects" do
         ssl_server = start_ssl_server(mode: :pqc)
-        allow(Bundler.settings).to receive(:[]).and_call_original
-        allow(Bundler.settings).to receive(:[]).with(:ssl_ca_cert).and_return(Gem::PEMUtilities::MLDSA65_CA_CERT_FILE)
+        Bundler.settings.temporary(ssl_ca_cert: Gem::PEMUtilities::MLDSA65_CA_CERT_FILE)
         response = fetch_path("https://localhost:#{ssl_server.addr[1]}/yaml")
         expect(response.code).to eq("200")
       end
@@ -55,9 +52,8 @@ RSpec.describe "Bundler::Fetcher local SSL server", if: Gem::HAVE_OPENSSL do
           mode: :pqc,
           verify_mode: OpenSSL::SSL::VERIFY_PEER | OpenSSL::SSL::VERIFY_FAIL_IF_NO_PEER_CERT
         )
-        allow(Bundler.settings).to receive(:[]).and_call_original
-        allow(Bundler.settings).to receive(:[]).with(:ssl_ca_cert).and_return(Gem::PEMUtilities::MLDSA65_CA_CERT_FILE)
-        allow(Bundler.settings).to receive(:[]).with(:ssl_client_cert).and_return(Gem::PEMUtilities::MLDSA65_CLIENT_FILE)
+        Bundler.settings.temporary(ssl_ca_cert: Gem::PEMUtilities::MLDSA65_CA_CERT_FILE)
+        Bundler.settings.temporary(ssl_client_cert: Gem::PEMUtilities::MLDSA65_CLIENT_FILE)
         response = fetch_path("https://localhost:#{ssl_server.addr[1]}/yaml")
         expect(response.code).to eq("200")
       end
@@ -66,7 +62,7 @@ RSpec.describe "Bundler::Fetcher local SSL server", if: Gem::HAVE_OPENSSL do
 
   def fetch_path(uri)
     uri = Gem::URI(uri)
-    remote = double("remote", uri: uri, original_uri: nil)
+    remote = Bundler::Source::Rubygems::Remote.new(uri)
     fetcher = Bundler::Fetcher.new(remote)
 
     connection = fetcher.send(:connection)

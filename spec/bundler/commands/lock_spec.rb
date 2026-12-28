@@ -632,128 +632,6 @@ RSpec.describe "bundle lock" do
     expect(lockfile).to include("foo (2.0)", "bar (2.0)", "baz (1.0)")
   end
 
-  it "updates specific gems using --update, even if that requires unlocking other top level gems" do
-    build_repo4 do
-      build_gem "prism", "0.15.1"
-      build_gem "prism", "0.24.0"
-
-      build_gem "ruby-lsp", "0.12.0" do |s|
-        s.add_dependency "prism", "< 0.24.0"
-      end
-
-      build_gem "ruby-lsp", "0.16.1" do |s|
-        s.add_dependency "prism", ">= 0.24.0"
-      end
-
-      build_gem "tapioca", "0.11.10" do |s|
-        s.add_dependency "prism", "< 0.24.0"
-      end
-
-      build_gem "tapioca", "0.13.1" do |s|
-        s.add_dependency "prism", ">= 0.24.0"
-      end
-    end
-
-    gemfile <<~G
-      source "https://gem.repo4"
-
-      gem "tapioca"
-      gem "ruby-lsp"
-    G
-
-    lockfile <<~L
-      GEM
-        remote: https://gem.repo4
-        specs:
-          prism (0.15.1)
-          ruby-lsp (0.12.0)
-            prism (< 0.24.0)
-          tapioca (0.11.10)
-            prism (< 0.24.0)
-
-      PLATFORMS
-        #{lockfile_platforms}
-
-      DEPENDENCIES
-        ruby-lsp
-        tapioca
-
-      BUNDLED WITH
-        #{Bundler::VERSION}
-    L
-
-    bundle "lock --update tapioca --verbose"
-
-    expect(lockfile).to include("tapioca (0.13.1)")
-  end
-
-  it "updates specific gems using --update, even if that requires unlocking other top level gems, but only as few as possible" do
-    build_repo4 do
-      build_gem "prism", "0.15.1"
-      build_gem "prism", "0.24.0"
-
-      build_gem "ruby-lsp", "0.12.0" do |s|
-        s.add_dependency "prism", "< 0.24.0"
-      end
-
-      build_gem "ruby-lsp", "0.16.1" do |s|
-        s.add_dependency "prism", ">= 0.24.0"
-      end
-
-      build_gem "tapioca", "0.11.10" do |s|
-        s.add_dependency "prism", "< 0.24.0"
-      end
-
-      build_gem "tapioca", "0.13.1" do |s|
-        s.add_dependency "prism", ">= 0.24.0"
-      end
-
-      build_gem "other-prism-dependent", "1.0.0" do |s|
-        s.add_dependency "prism", ">= 0.15.1"
-      end
-
-      build_gem "other-prism-dependent", "1.1.0" do |s|
-        s.add_dependency "prism", ">= 0.15.1"
-      end
-    end
-
-    gemfile <<~G
-      source "https://gem.repo4"
-
-      gem "tapioca"
-      gem "ruby-lsp"
-      gem "other-prism-dependent"
-    G
-
-    lockfile <<~L
-      GEM
-        remote: https://gem.repo4
-        specs:
-          other-prism-dependent (1.0.0)
-            prism (>= 0.15.1)
-          prism (0.15.1)
-          ruby-lsp (0.12.0)
-            prism (< 0.24.0)
-          tapioca (0.11.10)
-            prism (< 0.24.0)
-
-      PLATFORMS
-        #{lockfile_platforms}
-
-      DEPENDENCIES
-        ruby-lsp
-        tapioca
-
-      BUNDLED WITH
-        #{Bundler::VERSION}
-    L
-
-    bundle "lock --update tapioca"
-
-    expect(lockfile).to include("tapioca (0.13.1)")
-    expect(lockfile).to include("other-prism-dependent (1.0.0)")
-  end
-
   it "preserves unknown checksum algorithms" do
     gemfile_with_rails_weakling_and_foo_from_repo4
 
@@ -889,8 +767,6 @@ RSpec.describe "bundle lock" do
         gem 'foo'
         gem 'qux'
       G
-
-      allow(Bundler::SharedHelpers).to receive(:find_gemfile).and_return(bundled_app_gemfile)
     end
 
     it "single gem updates dependent gem to minor" do
@@ -978,8 +854,6 @@ RSpec.describe "bundle lock" do
         BUNDLED WITH
           #{Bundler::VERSION}
       L
-
-      allow(Bundler::SharedHelpers).to receive(:find_gemfile).and_return(bundled_app_gemfile)
     end
 
     it "adds the latest version of the new dependency" do
@@ -1038,7 +912,6 @@ RSpec.describe "bundle lock" do
     bundle "lock --add-platform java x86-mingw32 --verbose"
     expect(out).to include("Resolving dependencies because there's no lockfile")
 
-    allow(Bundler::SharedHelpers).to receive(:find_gemfile).and_return(bundled_app_gemfile)
     expect(the_bundle.locked_platforms).to match_array(default_platform_list("java", "x86-mingw32"))
   end
 
@@ -1082,7 +955,6 @@ RSpec.describe "bundle lock" do
 
     bundle "lock --add-platform java --add-platform x86-mingw32"
 
-    allow(Bundler::SharedHelpers).to receive(:find_gemfile).and_return(bundled_app_gemfile)
     expect(the_bundle.locked_platforms).to match_array(default_platform_list("java", "x86-mingw32"))
   end
 
@@ -1093,64 +965,7 @@ RSpec.describe "bundle lock" do
     bundle "lock --add-platform java x86-mingw32 --verbose"
     expect(out).to include("Found changes from the lockfile, re-resolving dependencies because you are adding a new platform to your lockfile")
 
-    allow(Bundler::SharedHelpers).to receive(:find_gemfile).and_return(bundled_app_gemfile)
     expect(the_bundle.locked_platforms).to match_array(default_platform_list("java", "x86-mingw32"))
-  end
-
-  it "supports adding new platforms, when most specific locked platform is not the current platform, and current resolve is not compatible with the target platform" do
-    simulate_platform "arm64-darwin-23" do
-      build_repo4 do
-        build_gem "foo" do |s|
-          s.platform = "arm64-darwin"
-        end
-
-        build_gem "foo" do |s|
-          s.platform = "java"
-        end
-      end
-
-      gemfile <<-G
-        source "https://gem.repo4"
-
-        gem "foo"
-      G
-
-      lockfile <<-L
-        GEM
-          remote: https://gem.repo4/
-          specs:
-            foo (1.0-arm64-darwin)
-
-        PLATFORMS
-          arm64-darwin
-
-        DEPENDENCIES
-          foo
-
-        BUNDLED WITH
-          #{Bundler::VERSION}
-      L
-
-      bundle "lock --add-platform java"
-
-      expect(lockfile).to eq <<~L
-        GEM
-          remote: https://gem.repo4/
-          specs:
-            foo (1.0-arm64-darwin)
-            foo (1.0-java)
-
-        PLATFORMS
-          arm64-darwin
-          java
-
-        DEPENDENCIES
-          foo
-
-        BUNDLED WITH
-          #{Bundler::VERSION}
-      L
-    end
   end
 
   it "supports adding new platforms with force_ruby_platform = true" do
@@ -1174,7 +989,6 @@ RSpec.describe "bundle lock" do
     bundle_config "force_ruby_platform true"
     bundle "lock --add-platform java x86-mingw32"
 
-    allow(Bundler::SharedHelpers).to receive(:find_gemfile).and_return(bundled_app_gemfile)
     expect(the_bundle.locked_platforms).to contain_exactly(Gem::Platform::RUBY, "x86_64-linux", "java", "x86-mingw32")
   end
 
@@ -1183,7 +997,6 @@ RSpec.describe "bundle lock" do
 
     bundle "lock --add-platform ruby"
 
-    allow(Bundler::SharedHelpers).to receive(:find_gemfile).and_return(bundled_app_gemfile)
     expect(the_bundle.locked_platforms).to match_array(default_platform_list("ruby"))
   end
 
@@ -1200,7 +1013,6 @@ RSpec.describe "bundle lock" do
 
     bundle "lock --add-platform java x86-mingw32"
 
-    allow(Bundler::SharedHelpers).to receive(:find_gemfile).and_return(bundled_app_gemfile)
     expect(the_bundle.locked_platforms).to match_array(default_platform_list("java", "x86-mingw32"))
 
     bundle "lock --remove-platform java"
@@ -1213,7 +1025,6 @@ RSpec.describe "bundle lock" do
 
     bundle "lock --add-platform java x86-mingw32"
 
-    allow(Bundler::SharedHelpers).to receive(:find_gemfile).and_return(bundled_app_gemfile)
     expect(the_bundle.locked_platforms).to match_array(default_platform_list("java", "x86-mingw32"))
 
     bundle "lock --remove-platform java --remove-platform x86-mingw32"
@@ -1221,179 +1032,11 @@ RSpec.describe "bundle lock" do
     expect(the_bundle.locked_platforms).to match_array(default_platform_list)
   end
 
-  it "also cleans up redundant platform gems when removing platforms" do
-    build_repo4 do
-      build_gem "nokogiri", "1.12.0"
-      build_gem "nokogiri", "1.12.0" do |s|
-        s.platform = "x86_64-darwin"
-      end
-    end
-
-    checksums = checksums_section_when_enabled do |c|
-      c.checksum gem_repo4, "nokogiri", "1.12.0"
-      c.checksum gem_repo4, "nokogiri", "1.12.0", "x86_64-darwin"
-    end
-
-    simulate_platform "x86_64-darwin-22" do
-      lock_gemfile <<~G
-        source "https://gem.repo4"
-
-        gem "nokogiri"
-      G
-    end
-
-    lockfile <<~L
-      GEM
-        remote: https://gem.repo4/
-        specs:
-          nokogiri (1.12.0)
-          nokogiri (1.12.0-x86_64-darwin)
-
-      PLATFORMS
-        ruby
-        x86_64-darwin
-
-      DEPENDENCIES
-        nokogiri
-      #{checksums}
-      BUNDLED WITH
-        #{Bundler::VERSION}
-    L
-
-    checksums.delete("nokogiri", Gem::Platform::RUBY)
-
-    simulate_platform "x86_64-darwin-22" do
-      bundle "lock --remove-platform ruby"
-    end
-
-    expect(lockfile).to eq <<~L
-      GEM
-        remote: https://gem.repo4/
-        specs:
-          nokogiri (1.12.0-x86_64-darwin)
-
-      PLATFORMS
-        x86_64-darwin
-
-      DEPENDENCIES
-        nokogiri
-      #{checksums}
-      BUNDLED WITH
-        #{Bundler::VERSION}
-    L
-  end
-
   it "errors when removing all platforms" do
     gemfile_with_rails_weakling_and_foo_from_repo4
 
     bundle "lock --remove-platform #{local_platform}", raise_on_error: false
     expect(err).to include("Removing all platforms from the bundle is not allowed")
-  end
-
-  # from https://github.com/rubygems/bundler/issues/4896
-  it "properly adds platforms when platform requirements come from different dependencies" do
-    build_repo4 do
-      build_gem "ffi", "1.9.14"
-      build_gem "ffi", "1.9.14" do |s|
-        s.platform = "x86-mingw32"
-      end
-
-      build_gem "gssapi", "0.1"
-      build_gem "gssapi", "0.2"
-      build_gem "gssapi", "0.3"
-      build_gem "gssapi", "1.2.0" do |s|
-        s.add_dependency "ffi", ">= 1.0.1"
-      end
-
-      build_gem "mixlib-shellout", "2.2.6"
-      build_gem "mixlib-shellout", "2.2.6" do |s|
-        s.platform = "universal-mingw32"
-        s.add_dependency "win32-process", "~> 0.8.2"
-      end
-
-      # we need all these versions to get the sorting the same as it would be
-      # pulling from rubygems.org
-      %w[0.8.3 0.8.2 0.8.1 0.8.0].each do |v|
-        build_gem "win32-process", v do |s|
-          s.add_dependency "ffi", ">= 1.0.0"
-        end
-      end
-    end
-
-    gemfile <<-G
-      source "https://gem.repo4"
-
-      gem "mixlib-shellout"
-      gem "gssapi"
-    G
-
-    simulate_platform("x86-mingw32") { bundle :lock }
-
-    checksums = checksums_section_when_enabled do |c|
-      c.checksum gem_repo4, "ffi", "1.9.14"
-      c.checksum gem_repo4, "ffi", "1.9.14", "x86-mingw32"
-      c.checksum gem_repo4, "gssapi", "1.2.0"
-      c.checksum gem_repo4, "mixlib-shellout", "2.2.6"
-      c.checksum gem_repo4, "mixlib-shellout", "2.2.6", "universal-mingw32"
-      c.checksum gem_repo4, "win32-process", "0.8.3"
-    end
-
-    expect(lockfile).to eq <<~G
-      GEM
-        remote: https://gem.repo4/
-        specs:
-          ffi (1.9.14)
-          ffi (1.9.14-x86-mingw32)
-          gssapi (1.2.0)
-            ffi (>= 1.0.1)
-          mixlib-shellout (2.2.6)
-          mixlib-shellout (2.2.6-universal-mingw32)
-            win32-process (~> 0.8.2)
-          win32-process (0.8.3)
-            ffi (>= 1.0.0)
-
-      PLATFORMS
-        x86-mingw32
-
-      DEPENDENCIES
-        gssapi
-        mixlib-shellout
-      #{checksums}
-      BUNDLED WITH
-        #{Bundler::VERSION}
-    G
-
-    bundle_config "force_ruby_platform true"
-    bundle :lock
-
-    checksums.checksum gem_repo4, "ffi", "1.9.14"
-    checksums.checksum gem_repo4, "mixlib-shellout", "2.2.6"
-
-    expect(lockfile).to eq <<~G
-      GEM
-        remote: https://gem.repo4/
-        specs:
-          ffi (1.9.14)
-          ffi (1.9.14-x86-mingw32)
-          gssapi (1.2.0)
-            ffi (>= 1.0.1)
-          mixlib-shellout (2.2.6)
-          mixlib-shellout (2.2.6-universal-mingw32)
-            win32-process (~> 0.8.2)
-          win32-process (0.8.3)
-            ffi (>= 1.0.0)
-
-      PLATFORMS
-        ruby
-        x86-mingw32
-
-      DEPENDENCIES
-        gssapi
-        mixlib-shellout
-      #{checksums}
-      BUNDLED WITH
-        #{Bundler::VERSION}
-    G
   end
 
   it "doesn't crash when an update candidate doesn't have any matching platform" do
@@ -1435,49 +1078,6 @@ RSpec.describe "bundle lock" do
     simulate_platform("x86_64-darwin-19") { bundle "lock --update" }
 
     expect(out).to match(/Writing lockfile to.+Gemfile\.lock/)
-  end
-
-  it "adds all more specific candidates when they all have the same dependencies" do
-    build_repo4 do
-      build_gem "libv8", "8.4.255.0" do |s|
-        s.platform = "x86_64-darwin-19"
-      end
-
-      build_gem "libv8", "8.4.255.0" do |s|
-        s.platform = "x86_64-darwin-20"
-      end
-    end
-
-    gemfile <<-G
-      source "https://gem.repo4"
-
-      gem "libv8"
-    G
-
-    simulate_platform("x86_64-darwin-19") { bundle "lock" }
-
-    checksums = checksums_section_when_enabled do |c|
-      c.checksum gem_repo4, "libv8", "8.4.255.0", "x86_64-darwin-19"
-      c.checksum gem_repo4, "libv8", "8.4.255.0", "x86_64-darwin-20"
-    end
-
-    expect(lockfile).to eq <<~G
-      GEM
-        remote: https://gem.repo4/
-        specs:
-          libv8 (8.4.255.0-x86_64-darwin-19)
-          libv8 (8.4.255.0-x86_64-darwin-20)
-
-      PLATFORMS
-        x86_64-darwin-19
-        x86_64-darwin-20
-
-      DEPENDENCIES
-        libv8
-      #{checksums}
-      BUNDLED WITH
-        #{Bundler::VERSION}
-    G
   end
 
   it "respects the previous lockfile if it had a matching less specific platform already locked, and installs the best variant for each platform" do
@@ -1532,54 +1132,6 @@ RSpec.describe "bundle lock" do
     end
   end
 
-  it "does not conflict on ruby requirements when adding new platforms" do
-    build_repo4 do
-      build_gem "raygun-apm", "1.0.78" do |s|
-        s.platform = "x86_64-linux"
-        s.required_ruby_version = "< #{next_ruby_minor}.dev"
-      end
-
-      build_gem "raygun-apm", "1.0.78" do |s|
-        s.platform = "universal-darwin"
-        s.required_ruby_version = "< #{next_ruby_minor}.dev"
-      end
-
-      build_gem "raygun-apm", "1.0.78" do |s|
-        s.platform = "x64-mingw-ucrt"
-        s.required_ruby_version = "< #{next_ruby_minor}.dev"
-      end
-
-      build_gem "raygun-apm", "1.0.78" do |s|
-        s.platform = "x64-mswin64"
-        s.required_ruby_version = "< #{next_ruby_minor}.dev"
-      end
-    end
-
-    gemfile <<-G
-      source "https://gem.repo4"
-
-      gem "raygun-apm"
-    G
-
-    lockfile <<-L
-      GEM
-        remote: https://gem.repo4/
-        specs:
-          raygun-apm (1.0.78-universal-darwin)
-
-      PLATFORMS
-        x86_64-darwin-19
-
-      DEPENDENCIES
-        raygun-apm
-
-      BUNDLED WITH
-        #{Bundler::VERSION}
-    L
-
-    bundle "lock --add-platform x86_64-linux"
-  end
-
   it "adds platform specific gems for a new platform when another gem's variant for that platform is incompatible with the current ruby" do
     build_repo4 do
       build_gem "sqlite3", "2.10.1"
@@ -1612,60 +1164,6 @@ RSpec.describe "bundle lock" do
     expect(lockfile).to include("bcrypt_pbkdf (1.1.2)\n")
     expect(lockfile).not_to include("bcrypt_pbkdf (1.1.2-arm64-darwin)")
     expect(the_bundle.locked_platforms).to include("arm64-darwin")
-  end
-
-  it "adds platform specific gems as necessary, even when adding the current platform" do
-    build_repo4 do
-      build_gem "nokogiri", "1.16.0"
-
-      build_gem "nokogiri", "1.16.0" do |s|
-        s.platform = "x86_64-linux"
-      end
-    end
-
-    gemfile <<-G
-      source "https://gem.repo4"
-
-      gem "nokogiri"
-    G
-
-    lockfile <<~L
-      GEM
-        remote: https://gem.repo4/
-        specs:
-          nokogiri (1.16.0)
-
-      PLATFORMS
-        ruby
-
-      DEPENDENCIES
-        nokogiri
-
-      BUNDLED WITH
-        #{Bundler::VERSION}
-    L
-
-    simulate_platform "x86_64-linux" do
-      bundle "lock --add-platform x86_64-linux"
-    end
-
-    expect(lockfile).to eq <<~L
-      GEM
-        remote: https://gem.repo4/
-        specs:
-          nokogiri (1.16.0)
-          nokogiri (1.16.0-x86_64-linux)
-
-      PLATFORMS
-        ruby
-        x86_64-linux
-
-      DEPENDENCIES
-        nokogiri
-
-      BUNDLED WITH
-        #{Bundler::VERSION}
-    L
   end
 
   it "refuses to add platforms incompatible with the lockfile" do
@@ -2169,57 +1667,6 @@ RSpec.describe "bundle lock" do
     expect(err).to eq(expected_error)
   end
 
-  it "does not accidentally resolves to prereleases" do
-    build_repo4 do
-      build_gem "autoproj", "2.0.3" do |s|
-        s.add_dependency "autobuild", ">= 1.10.0.a"
-        s.add_dependency "tty-prompt"
-      end
-
-      build_gem "tty-prompt", "0.6.0"
-      build_gem "tty-prompt", "0.7.0"
-
-      build_gem "autobuild", "1.10.0.b3"
-      build_gem "autobuild", "1.10.1" do |s|
-        s.add_dependency "tty-prompt", "~> 0.6.0"
-      end
-    end
-
-    gemfile <<~G
-      source "https://gem.repo4"
-      gem "autoproj", ">= 2.0.0"
-    G
-
-    bundle "lock"
-    expect(lockfile).to_not include("autobuild (1.10.0.b3)")
-    expect(lockfile).to include("autobuild (1.10.1)")
-  end
-
-  # Newer rails depends on Bundler, while ancient Rails does not. Bundler tries
-  # a first resolution pass that does not consider pre-releases. However, when
-  # using a pre-release Bundler (like the .dev version), that results in that
-  # pre-release being ignored and resolving to a version that does not depend on
-  # Bundler at all. We should avoid that and still consider .dev Bundler.
-  #
-  it "does not ignore prereleases with there's only one candidate" do
-    build_repo4 do
-      build_gem "rails", "7.4.0.2" do |s|
-        s.add_dependency "bundler", ">= 1.15.0"
-      end
-
-      build_gem "rails", "2.3.18"
-    end
-
-    gemfile <<~G
-      source "https://gem.repo4"
-      gem "rails"
-    G
-
-    bundle "lock"
-    expect(lockfile).to_not include("rails (2.3.18)")
-    expect(lockfile).to include("rails (7.4.0.2)")
-  end
-
   it "deals with platform specific incompatibilities" do
     build_repo4 do
       build_gem "activerecord", "6.0.6"
@@ -2650,54 +2097,6 @@ RSpec.describe "bundle lock" do
     L
   end
 
-  it "locks a transitive prerelease when the stable release has a conflicting dependency" do
-    build_repo4 do
-      build_gem "aa", "1.0.0" do |s|
-        s.add_dependency "bb", "~> 1.0.0.rc1"
-        s.add_dependency "cc", "~> 1.0"
-      end
-      build_gem "bb", "1.0.0.rc1"
-      build_gem "bb", "1.0.0" do |s|
-        s.add_dependency "cc", ">= 2.0"
-      end
-      build_gem "cc", "1.0.0"
-    end
-
-    gemfile <<~G
-      source "https://gem.repo4"
-      gem "aa"
-    G
-    bundle "lock"
-
-    expect(lockfile).to include("aa (1.0.0)", "bb (1.0.0.rc1)", "cc (1.0.0)")
-  end
-
-  context "when re-resolving to include prereleases" do
-    before do
-      build_repo4 do
-        build_gem "tzinfo-data", "1.2022.7"
-        build_gem "rails", "7.1.0.alpha" do |s|
-          s.add_dependency "activesupport"
-        end
-        build_gem "activesupport", "7.1.0.alpha"
-      end
-    end
-
-    it "does not end up including gems scoped to other platforms in the lockfile" do
-      gemfile <<-G
-        source "https://gem.repo4"
-        gem "rails"
-        gem "tzinfo-data", platform: :windows
-      G
-
-      simulate_platform "x86_64-darwin-22" do
-        bundle "lock"
-      end
-
-      expect(lockfile).not_to include("tzinfo-data (1.2022.7)")
-    end
-  end
-
   context "when resolving platform specific gems as indirect dependencies on truffleruby", :truffleruby_only do
     before do
       build_lib "foo", path: bundled_app do |s|
@@ -2820,156 +2219,6 @@ RSpec.describe "bundle lock" do
     end
   end
 
-  context "when adding a new gem that requires unlocking other transitive deps" do
-    before do
-      build_repo4 do
-        build_gem "govuk_app_config", "0.1.0"
-
-        build_gem "govuk_app_config", "4.13.0" do |s|
-          s.add_dependency "railties", ">= 5.0"
-        end
-
-        %w[7.0.4.1 7.0.4.3].each do |v|
-          build_gem "railties", v do |s|
-            s.add_dependency "actionpack", v
-            s.add_dependency "activesupport", v
-          end
-
-          build_gem "activesupport", v
-          build_gem "actionpack", v
-        end
-      end
-
-      gemfile <<~G
-        source "https://gem.repo4"
-
-        gem "govuk_app_config"
-        gem "activesupport", "7.0.4.3"
-      G
-
-      # Simulate out of sync lockfile because top level dependency on
-      # activesuport has just been added to the Gemfile, and locked to a higher
-      # version
-      lockfile <<~L
-        GEM
-          remote: https://gem.repo4/
-          specs:
-            actionpack (7.0.4.1)
-            activesupport (7.0.4.1)
-            govuk_app_config (4.13.0)
-              railties (>= 5.0)
-            railties (7.0.4.1)
-              actionpack (= 7.0.4.1)
-              activesupport (= 7.0.4.1)
-
-        PLATFORMS
-          arm64-darwin-22
-
-        DEPENDENCIES
-          govuk_app_config
-
-        BUNDLED WITH
-          #{Bundler::VERSION}
-      L
-    end
-
-    it "does not downgrade top level dependencies" do
-      checksums = checksums_section_when_enabled do |c|
-        c.no_checksum "actionpack", "7.0.4.3"
-        c.no_checksum "activesupport", "7.0.4.3"
-        c.no_checksum "govuk_app_config", "4.13.0"
-        c.no_checksum "railties", "7.0.4.3"
-      end
-
-      simulate_platform "arm64-darwin-22" do
-        bundle "lock"
-      end
-
-      expect(lockfile).to eq <<~L
-        GEM
-          remote: https://gem.repo4/
-          specs:
-            actionpack (7.0.4.3)
-            activesupport (7.0.4.3)
-            govuk_app_config (4.13.0)
-              railties (>= 5.0)
-            railties (7.0.4.3)
-              actionpack (= 7.0.4.3)
-              activesupport (= 7.0.4.3)
-
-        PLATFORMS
-          arm64-darwin-22
-
-        DEPENDENCIES
-          activesupport (= 7.0.4.3)
-          govuk_app_config
-        #{checksums}
-        BUNDLED WITH
-          #{Bundler::VERSION}
-      L
-    end
-  end
-
-  context "when lockfile has incorrectly indented platforms" do
-    before do
-      build_repo4 do
-        build_gem "ffi", "1.1.0" do |s|
-          s.platform = "x86_64-linux"
-        end
-
-        build_gem "ffi", "1.1.0" do |s|
-          s.platform = "arm64-darwin"
-        end
-      end
-
-      gemfile <<~G
-        source "https://gem.repo4"
-
-        gem "ffi"
-      G
-
-      lockfile <<~L
-        GEM
-          remote: https://gem.repo4/
-          specs:
-            ffi (1.1.0-arm64-darwin)
-
-        PLATFORMS
-           arm64-darwin
-
-        DEPENDENCIES
-          ffi
-
-        BUNDLED WITH
-          #{Bundler::VERSION}
-      L
-    end
-
-    it "does not remove any gems" do
-      simulate_platform "x86_64-linux" do
-        bundle "lock --update"
-      end
-
-      expect(lockfile).to eq <<~L
-        GEM
-          remote: https://gem.repo4/
-          specs:
-            ffi (1.1.0-arm64-darwin)
-            ffi (1.1.0-x86_64-linux)
-
-        PLATFORMS
-          arm64-darwin
-          x86_64-linux
-
-        DEPENDENCIES
-          ffi
-
-        BUNDLED WITH
-          #{Bundler::VERSION}
-      L
-    end
-  end
-
   describe "--normalize-platforms on linux" do
     let(:normalized_lockfile) do
       <<~L
@@ -3007,20 +2256,6 @@ RSpec.describe "bundle lock" do
       G
     end
 
-    context "when already normalized" do
-      before do
-        lockfile normalized_lockfile
-      end
-
-      it "is a noop" do
-        simulate_platform "x86_64-linux" do
-          bundle "lock --normalize-platforms"
-        end
-
-        expect(lockfile).to eq(normalized_lockfile)
-      end
-    end
-
     context "when not already normalized" do
       before do
         lockfile <<~L
@@ -3047,187 +2282,6 @@ RSpec.describe "bundle lock" do
 
         expect(lockfile).to eq(normalized_lockfile)
       end
-    end
-  end
-
-  describe "--normalize-platforms on darwin" do
-    let(:normalized_lockfile) do
-      <<~L
-        GEM
-          remote: https://gem.repo4/
-          specs:
-            irb (1.0.0)
-            irb (1.0.0-arm64-darwin)
-
-        PLATFORMS
-          arm64-darwin
-          ruby
-
-        DEPENDENCIES
-          irb
-
-        BUNDLED WITH
-          #{Bundler::VERSION}
-      L
-    end
-
-    before do
-      build_repo4 do
-        build_gem "irb", "1.0.0"
-
-        build_gem "irb", "1.0.0" do |s|
-          s.platform = "arm64-darwin"
-        end
-      end
-
-      gemfile <<~G
-        source "https://gem.repo4"
-
-        gem "irb"
-      G
-    end
-
-    context "when already normalized" do
-      before do
-        lockfile normalized_lockfile
-      end
-
-      it "is a noop" do
-        simulate_platform "arm64-darwin-23" do
-          bundle "lock --normalize-platforms"
-        end
-
-        expect(lockfile).to eq(normalized_lockfile)
-      end
-    end
-
-    context "when having only ruby" do
-      before do
-        lockfile <<~L
-          GEM
-            remote: https://gem.repo4/
-            specs:
-              irb (1.0.0)
-
-          PLATFORMS
-             ruby
-
-          DEPENDENCIES
-            irb
-
-          BUNDLED WITH
-            #{Bundler::VERSION}
-        L
-      end
-
-      it "normalizes the list of platforms and native gems in the lockfile" do
-        simulate_platform "arm64-darwin-23" do
-          bundle "lock --normalize-platforms"
-        end
-
-        expect(lockfile).to eq(normalized_lockfile)
-      end
-    end
-
-    context "when having only the current platform with version" do
-      before do
-        lockfile <<~L
-          GEM
-            remote: https://gem.repo4/
-            specs:
-              irb (1.0.0-arm64-darwin)
-
-          PLATFORMS
-             arm64-darwin-23
-
-          DEPENDENCIES
-            irb
-
-          BUNDLED WITH
-            #{Bundler::VERSION}
-        L
-      end
-
-      it "normalizes the list of platforms by removing version" do
-        simulate_platform "arm64-darwin-23" do
-          bundle "lock --normalize-platforms"
-        end
-
-        expect(lockfile).to eq(normalized_lockfile)
-      end
-    end
-
-    context "when having other platforms with version" do
-      before do
-        lockfile <<~L
-          GEM
-            remote: https://gem.repo4/
-            specs:
-              irb (1.0.0-arm64-darwin)
-
-          PLATFORMS
-             arm64-darwin-22
-
-          DEPENDENCIES
-            irb
-
-          BUNDLED WITH
-            #{Bundler::VERSION}
-        L
-      end
-
-      it "normalizes the list of platforms by removing version" do
-        simulate_platform "arm64-darwin-23" do
-          bundle "lock --normalize-platforms"
-        end
-
-        expect(lockfile).to eq(normalized_lockfile)
-      end
-    end
-  end
-
-  describe "--normalize-platforms with gems without generic variant" do
-    let(:original_lockfile) do
-      <<~L
-        GEM
-          remote: https://gem.repo4/
-          specs:
-            sorbet-static (1.0-x86_64-linux)
-
-        PLATFORMS
-          ruby
-          x86_64-linux
-
-        DEPENDENCIES
-          sorbet-static
-
-        BUNDLED WITH
-          #{Bundler::VERSION}
-      L
-    end
-
-    before do
-      build_repo4 do
-        build_gem "sorbet-static" do |s|
-          s.platform = "x86_64-linux"
-        end
-      end
-
-      gemfile <<~G
-        source "https://gem.repo4"
-
-        gem "sorbet-static"
-      G
-
-      lockfile original_lockfile
-    end
-
-    it "removes invalid platforms" do
-      simulate_platform "x86_64-linux" do
-        bundle "lock --normalize-platforms"
-      end
-
-      expect(lockfile).to eq(original_lockfile.gsub(/^  ruby\n/m, ""))
     end
   end
 

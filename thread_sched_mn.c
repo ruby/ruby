@@ -1742,25 +1742,8 @@ timer_thread_polling(rb_vm_t *vm)
     RUBY_DEBUG_LOG("r:%d errno:%d", r, errno);
 
     switch (r) {
-      case 0: // timeout
+      case 0: // timeout; timer_thread_set_timeout does the periodic checks
         RUBY_DEBUG_LOG("timeout%s", "");
-
-        ractor_sched_lock(vm, NULL);
-        {
-            // (1-1) timeslice
-            timer_thread_check_timeslice(vm);
-
-            // (1-4) lazy grq deq
-            if (vm->ractor.sched.grq_cnt > 0) {
-                RUBY_DEBUG_LOG("GRQ cnt: %u", vm->ractor.sched.grq_cnt);
-                rb_native_cond_signal(&vm->ractor.sched.cond);
-            }
-        }
-        ractor_sched_unlock(vm, NULL);
-
-        // (1-2)
-        native_thread_check_and_create_shared(vm);
-
         break;
 
       case -1:
@@ -1853,13 +1836,7 @@ timer_thread_polling(rb_vm_t *vm)
     int r = poll(&pfd, 1, timeout);
 
     switch (r) {
-      case 0: // timeout
-        ractor_sched_lock(vm, NULL);
-        {
-            // (1-1) timeslice
-            timer_thread_check_timeslice(vm);
-        }
-        ractor_sched_unlock(vm, NULL);
+      case 0: // timeout; timer_thread_set_timeout does the periodic checks
         break;
 
       case -1: // error

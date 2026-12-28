@@ -6,15 +6,15 @@ RSpec.describe Bundler::CLI::Common do
   describe "gem_not_found_message" do
     it "should suggest alternate gem names" do
       message = subject.gem_not_found_message("ralis", ["BOGUS"])
-      expect(message).to match("Could not find gem 'ralis'.$")
+      expect(message).to match(/Could not find gem 'ralis'.$/)
       message = subject.gem_not_found_message("ralis", ["rails"])
-      expect(message).to match("Did you mean 'rails'?")
+      expect(message).to match(/Did you mean 'rails'?/)
       message = subject.gem_not_found_message("Rails", ["rails"])
-      expect(message).to match("Did you mean 'rails'?")
+      expect(message).to match(/Did you mean 'rails'?/)
       message = subject.gem_not_found_message("meail", %w[email fail eval])
-      expect(message).to match("Did you mean 'email'?")
+      expect(message).to match(/Did you mean 'email'?/)
       message = subject.gem_not_found_message("nokogri", %w[nokogiri rails sidekiq dog])
-      expect(message).to match("Did you mean 'nokogiri'?")
+      expect(message).to match(/Did you mean 'nokogiri'?/)
       message = subject.gem_not_found_message("methosd", %w[method methods bogus])
       expect(message).to match(/Did you mean 'method(|s)' or 'method(|s)'?/)
     end
@@ -33,43 +33,49 @@ RSpec.describe Bundler::CLI::Common do
     end
 
     it "accepts a non-negative flag value without reading the settings" do
-      expect(Bundler.ui).not_to receive(:warn)
-      expect { subject.validate_cooldown!(0) }.not_to raise_error
-      expect { subject.validate_cooldown!(7) }.not_to raise_error
+      ui = record_ui do
+        expect { subject.validate_cooldown!(0) }.not_to raise_error
+        expect { subject.validate_cooldown!(7) }.not_to raise_error
+      end
+      expect(ui.calls(:warn)).to be_empty
     end
 
     context "when no flag is given" do
       it "warns when the configured value is not a number" do
         Bundler.settings.temporary(cooldown: "abc") do
-          expect(Bundler.ui).to receive(:warn).with(warning('"abc"')).once
-          subject.validate_cooldown!(nil)
+          ui = record_ui { subject.validate_cooldown!(nil) }
+          expect(ui.calls(:warn)).to eq([[warning('"abc"')]])
         end
       end
 
       it "warns when the configured value is negative" do
         Bundler.settings.temporary(cooldown: "-5") do
-          expect(Bundler.ui).to receive(:warn).with(warning('"-5"')).once
-          subject.validate_cooldown!(nil)
+          ui = record_ui { subject.validate_cooldown!(nil) }
+          expect(ui.calls(:warn)).to eq([[warning('"-5"')]])
         end
       end
 
       it "warns when the configured value is only partly a number" do
         Bundler.settings.temporary(cooldown: "7days") do
-          expect(Bundler.ui).to receive(:warn).with(warning('"7days"')).once
-          subject.validate_cooldown!(nil)
+          ui = record_ui { subject.validate_cooldown!(nil) }
+          expect(ui.calls(:warn)).to eq([[warning('"7days"')]])
         end
       end
 
       it "stays quiet for a valid value, an explicit 0, and an unset value" do
-        expect(Bundler.ui).not_to receive(:warn)
-        Bundler.settings.temporary(cooldown: "7") { subject.validate_cooldown!(nil) }
-        Bundler.settings.temporary(cooldown: "0") { subject.validate_cooldown!(nil) }
-        subject.validate_cooldown!(nil)
+        ui = record_ui do
+          Bundler.settings.temporary(cooldown: "7") { subject.validate_cooldown!(nil) }
+          Bundler.settings.temporary(cooldown: "0") { subject.validate_cooldown!(nil) }
+          subject.validate_cooldown!(nil)
+        end
+        expect(ui.calls(:warn)).to be_empty
       end
 
       it "leaves the RubyGems setting to Bundler::Settings#rubygems_cooldown" do
-        expect(Bundler.settings).not_to receive(:rubygems_cooldown)
-        subject.validate_cooldown!(nil)
+        gemrc ":cooldown: abc"
+
+        ui = record_ui { subject.validate_cooldown!(nil) }
+        expect(ui.calls(:warn)).to be_empty
       end
     end
   end

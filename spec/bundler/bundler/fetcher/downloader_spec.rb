@@ -3,21 +3,23 @@
 require "rubygems/remote_fetcher"
 
 RSpec.describe Bundler::Fetcher::Downloader do
-  let(:connections)    { double(:connections) }
+  let(:connections)    { nil }
   let(:redirect_limit) { 5 }
   let(:uri)            { Gem::URI("http://www.uri-to-fetch.com/api/v2/endpoint") }
-  let(:options)        { double(:options) }
+  let(:options)        { { "If-None-Match" => "some-etag" } }
 
   subject { described_class.new(connections, redirect_limit) }
 
   describe "fetch" do
     let(:counter)      { 0 }
     let(:httpv)        { "1.1" }
-    let(:http_response) { double(:response) }
+    let(:http_response) { Gem::Net::HTTPSuccess.new(httpv, 200, "Success") }
 
     before do
       allow(subject).to receive(:request).with(uri, options).and_return(http_response)
-      allow(http_response).to receive(:body).and_return("Body with info")
+      http_response.body = "Body with info"
+      # Return that body, instead of reading one from a socket.
+      http_response.instance_variable_set(:@read, true)
     end
 
     context "when the # requests counter is greater than the redirect limit" do
@@ -32,8 +34,8 @@ RSpec.describe Bundler::Fetcher::Downloader do
       let(:http_response) { Gem::Net::HTTPSuccess.new("1.1", 200, "Success") }
 
       it "should log the HTTP response code and message to debug" do
-        expect(Bundler).to receive_message_chain(:ui, :debug).with("HTTP 200 Success #{uri}")
-        subject.fetch(uri, options, counter)
+        ui = record_ui { subject.fetch(uri, options, counter) }
+        expect(ui.calls(:debug)).to eq([["HTTP 200 Success #{uri}"]])
       end
     end
 
@@ -115,7 +117,7 @@ RSpec.describe Bundler::Fetcher::Downloader do
       end
 
       it "should replace control characters in the response body" do
-        allow(http_response).to receive(:body).and_return("Body with \e[31minfo".b)
+        http_response.body = "Body with \e[31minfo".b
         expect { subject.fetch(uri, options, counter) }.to raise_error(Bundler::Fetcher::FallbackError, "Body with .[31minfo")
       end
     end
@@ -124,7 +126,7 @@ RSpec.describe Bundler::Fetcher::Downloader do
       let(:http_response) { Gem::Net::HTTPTooManyRequests.new("1.1", 429, "Too Many Requests") }
 
       it "should raise a Bundler::Fetcher::TooManyRequestsError with the response body, replacing control characters" do
-        allow(http_response).to receive(:body).and_return("Body with \e[31minfo".b)
+        http_response.body = "Body with \e[31minfo".b
         expect { subject.fetch(uri, options, counter) }.to raise_error(Bundler::Fetcher::TooManyRequestsError, "Body with .[31minfo")
       end
     end
@@ -233,35 +235,43 @@ RSpec.describe Bundler::Fetcher::Downloader do
       end
 
       it "should replace control characters in the response body" do
-        allow(http_response).to receive(:body).and_return("Body with \e[31minfo".b)
+        http_response.body = "Body with \e[31minfo".b
         expect { subject.fetch(uri, options, counter) }.to raise_error(Bundler::HTTPError, "Gem::Net::HTTPBadGateway: Body with .[31minfo")
       end
     end
   end
 
   describe "request" do
-    let(:response) { double(:response) }
+    let(:response) { Gem::Net::HTTPSuccess.new("1.1", 200, "Success") }
 
-    before do
-      allow(connections).to receive(:request).with(uri, options).and_return(response)
+    # Stands in for Bundler::Fetcher::ConnectionPools. It raises the response if
+    # that's an error, and fails for any other request.
+    let(:connections) do
+      Struct.new(:responses) do
+        def request(uri, headers)
+          response = responses.fetch([uri, headers])
+          raise response if response.is_a?(Exception)
+          response
+        end
+      end.new({ [uri, options] => response })
     end
 
     it "should log the HTTP GET request to debug" do
-      expect(Bundler).to receive_message_chain(:ui, :debug).with("HTTP GET http://www.uri-to-fetch.com/api/v2/endpoint")
-      subject.request(uri, options)
+      ui = record_ui { subject.request(uri, options) }
+      expect(ui.calls(:debug)).to eq([["HTTP GET http://www.uri-to-fetch.com/api/v2/endpoint"]])
     end
 
     context "when there are credentials provided in the request" do
       let(:uri) { Gem::URI("http://username:password@www.uri-to-fetch.com/api/v2/endpoint") }
 
       it "should log the HTTP GET request to debug, without the password" do
-        expect(Bundler).to receive_message_chain(:ui, :debug).with("HTTP GET http://username@www.uri-to-fetch.com/api/v2/endpoint")
-        subject.request(uri, options)
+        ui = record_ui { subject.request(uri, options) }
+        expect(ui.calls(:debug)).to eq([["HTTP GET http://username@www.uri-to-fetch.com/api/v2/endpoint"]])
       end
     end
 
     context "when the request response causes a OpenSSL::SSL::SSLError" do
-      before { allow(connections).to receive(:request).with(uri, options) { raise OpenSSL::SSL::SSLError.new } }
+      let(:response) { OpenSSL::SSL::SSLError.new }
 
       it "should raise a Bundler::Fetcher::CertificateFailureError" do
         expect { subject.request(uri, options) }.to raise_error(Bundler::Fetcher::CertificateFailureError,
@@ -271,11 +281,7 @@ RSpec.describe Bundler::Fetcher::Downloader do
 
     context "when the request response causes a Gem::RemoteFetcher::FetchError" do
       let(:message) { "error about network" }
-      let(:error) { Gem::RemoteFetcher::FetchError.new(message, uri) }
-
-      before do
-        allow(connections).to receive(:request).with(uri, options) { raise error }
-      end
+      let(:response) { Gem::RemoteFetcher::FetchError.new(message, uri) }
 
       it "should raise a Bundler::HTTPError" do
         expect { subject.request(uri, options) }.to raise_error(Bundler::HTTPError,
@@ -313,19 +319,16 @@ RSpec.describe Bundler::Fetcher::Downloader do
 
     context "when the request response causes an HTTP error" do
       let(:message) { "error about network" }
-      let(:error) { error_class.new(message) }
-
-      before do
-        allow(connections).to receive(:request).with(uri, options) { raise error }
-      end
+      let(:response) { error_class.new(message) }
 
       context "that it's retryable" do
         let(:error_class) { Gem::Timeout::Error }
 
         it "should trace log the error" do
-          allow(Bundler).to receive_message_chain(:ui, :debug)
-          expect(Bundler).to receive_message_chain(:ui, :trace).with(error)
-          expect { subject.request(uri, options) }.to raise_error(Bundler::HTTPError)
+          ui = record_ui do
+            expect { subject.request(uri, options) }.to raise_error(Bundler::HTTPError)
+          end
+          expect(ui.calls(:trace)).to eq([[response]])
         end
 
         it "should raise a Bundler::HTTPError" do

@@ -235,9 +235,11 @@ By default, this RubyGems will install gem as:
         require "tmpdir"
 
         dest_file = target_bin_path(bin_dir, bin_file)
-        bin_tmp_file = File.join Dir.tmpdir, "#{bin_file}.#{$$}"
 
-        begin
+        # Another user could create a predictable path in the shared temp directory first
+        Dir.mktmpdir do |tmp_dir|
+          bin_tmp_file = File.join tmp_dir, bin_file
+
           bin = File.readlines bin_file
           bin[0] = shebang
 
@@ -247,14 +249,10 @@ By default, this RubyGems will install gem as:
 
           install bin_tmp_file, dest_file, mode: prog_mode
           bin_file_names << dest_file
-        ensure
-          rm bin_tmp_file
-        end
 
-        next unless Gem.win_platform?
+          next unless Gem.win_platform?
 
-        begin
-          bin_cmd_file = File.join Dir.tmpdir, "#{bin_file}.bat"
+          bin_cmd_file = File.join tmp_dir, "#{bin_file}.bat"
 
           File.open bin_cmd_file, "w" do |file|
             file.puts <<-TEXT
@@ -264,8 +262,6 @@ By default, this RubyGems will install gem as:
           end
 
           install bin_cmd_file, "#{dest_file}.bat", mode: prog_mode
-        ensure
-          rm bin_cmd_file
         end
       end
     end

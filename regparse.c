@@ -1156,6 +1156,9 @@ scan_env_clear(ScanEnv* env)
   env->has_recursion       = 0;
 #endif
   env->parse_depth         = 0;
+#ifdef RUBY
+  env->has_trailing_comment = 0;
+#endif
   env->cclass_size         = 0;
   env->warnings_flag       = 0;
 }
@@ -3005,7 +3008,7 @@ onig_syntax_warn(ScanEnv *env, const char *fmt, ...)
     va_end(args);
 #ifdef RUBY
     /* may be kept until the compilation returns (Warning.warn may raise) */
-    rb_reg_warn(env->sourcefile, env->sourceline, (char *)buf);
+    rb_reg_warn(env->warnings, env->sourcefile, env->sourceline, (char *)buf);
 #else
     (*onig_warn)((char* )buf);
 #endif
@@ -4182,11 +4185,21 @@ fetch_token(OnigToken* tok, UChar** src, UChar* end, ScanEnv* env)
 
     case '#':
       if (IS_EXTEND(env->option)) {
+#ifdef RUBY
+        int terminated = 0;
+#endif
         while (!PEND) {
           PFETCH(c);
-          if (ONIGENC_IS_CODE_NEWLINE(enc, c))
+          if (ONIGENC_IS_CODE_NEWLINE(enc, c)) {
+#ifdef RUBY
+            terminated = 1;
+#endif
             break;
+          }
         }
+#ifdef RUBY
+        if (!terminated) env->has_trailing_comment = 1;
+#endif
         goto start;
         break;
       }

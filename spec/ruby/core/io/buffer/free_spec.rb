@@ -37,27 +37,55 @@ describe "IO::Buffer#free" do
     end
 
     context "with a block" do
-      it "disassociates the buffer from the string and nullifies the buffer" do
-        string = +"test"
-        IO::Buffer.for(string) do |buffer|
-          buffer.set_string("meat")
-          buffer.free
-          buffer.null?.should == true
+      ruby_version_is ""..."4.1" do
+        it "disassociates the buffer from the string and nullifies the buffer" do
+          string = +"test"
+          IO::Buffer.for(string) do |buffer|
+            buffer.set_string("meat")
+            buffer.free
+            buffer.null?.should == true
+          end
+          string.should == "meat"
         end
-        string.should == "meat"
+      end
+
+      ruby_version_is "4.1" do
+        it "is disallowed for a mutable String, raising IO::Buffer::LockedError" do
+          IO::Buffer.for(+"test") do |buffer|
+            -> { buffer.free }.should.raise(IO::Buffer::LockedError, "Buffer is locked!")
+            buffer.get_string.should == "test"
+          end
+        end
+
+        it "nullifies the buffer for a frozen String" do
+          IO::Buffer.for("test".freeze) do |buffer|
+            buffer.free
+            buffer.null?.should == true
+          end
+        end
       end
     end
   end
 
   context "with a String-backed buffer created with .string" do
-    it "disassociates the buffer from the string and nullifies the buffer" do
-      string =
+    ruby_version_is ""..."4.1" do
+      it "disassociates the buffer from the string and nullifies the buffer" do
+        string =
+          IO::Buffer.string(4) do |buffer|
+            buffer.set_string("meat")
+            buffer.free
+            buffer.null?.should == true
+          end
+        string.should == "meat"
+      end
+    end
+
+    ruby_version_is "4.1" do
+      it "is disallowed, raising IO::Buffer::LockedError" do
         IO::Buffer.string(4) do |buffer|
-          buffer.set_string("meat")
-          buffer.free
-          buffer.null?.should == true
+          -> { buffer.free }.should.raise(IO::Buffer::LockedError, "Buffer is locked!")
         end
-      string.should == "meat"
+      end
     end
   end
 

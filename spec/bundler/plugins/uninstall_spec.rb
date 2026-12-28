@@ -37,8 +37,6 @@ RSpec.describe "bundler plugin uninstall" do
     path = lib_path("path_plugin-1.0")
     expect(path).to be_a_directory
 
-    allow(Bundler::SharedHelpers).to receive(:find_gemfile).and_return(bundled_app_gemfile)
-
     install_gemfile <<-G
       source 'https://gem.repo2'
       plugin 'path_plugin', :path => "#{path}"

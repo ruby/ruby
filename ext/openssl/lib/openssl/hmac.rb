@@ -26,7 +26,8 @@ module OpenSSL
       # specifies the digest algorithm to use. This may be a String representing
       # the algorithm name or an instance of OpenSSL::Digest.
       #
-      # === Example
+      # Example:
+      #
       #  key = 'key'
       #  data = 'The quick brown fox jumps over the lazy dog'
       #
@@ -45,12 +46,14 @@ module OpenSSL
       # parameter specifies the digest algorithm to use. This may be a String
       # representing the algorithm name or an instance of OpenSSL::Digest.
       #
-      # === Example
-      #  key = 'key'
-      #  data = 'The quick brown fox jumps over the lazy dog'
+      # Example:
       #
-      #  hmac = OpenSSL::HMAC.hexdigest('SHA1', key, data)
-      #  #=> "de7c9b85b8b78aa6bc8a7a36f70a90701c9db4d9"
+      #   key = 'key'
+      #   data = 'The quick brown fox jumps over the lazy dog'
+      #
+      #   hmac = OpenSSL::HMAC.hexdigest('SHA1', key, data)
+      #   #=> "de7c9b85b8b78aa6bc8a7a36f70a90701c9db4d9"
+      #
       def hexdigest(digest, key, data)
         hmac = new(key, digest)
         hmac << data
@@ -64,12 +67,14 @@ module OpenSSL
       # parameter specifies the digest algorithm to use. This may be a String
       # representing the algorithm name or an instance of OpenSSL::Digest.
       #
-      # === Example
-      #  key = 'key'
-      #  data = 'The quick brown fox jumps over the lazy dog'
+      # Example:
       #
-      #  hmac = OpenSSL::HMAC.base64digest('SHA1', key, data)
-      #  #=> "3nybhbi3iqa8ino29wqQcBydtNk="
+      #   key = 'key'
+      #   data = 'The quick brown fox jumps over the lazy dog'
+      #
+      #   hmac = OpenSSL::HMAC.base64digest('SHA1', key, data)
+      #   #=> "3nybhbi3iqa8ino29wqQcBydtNk="
+      #
       def base64digest(digest, key, data)
         [digest(digest, key, data)].pack("m0")
       end

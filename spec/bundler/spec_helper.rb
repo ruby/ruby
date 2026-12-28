@@ -27,18 +27,20 @@ require "rspec/core"
 require "rspec/expectations"
 require "rspec/mocks"
 require "rspec/support/differ"
-gem "rubygems-generate_index"
-require "rubygems/indexer"
 
 require_relative "support/builders"
 require_relative "support/checksums"
 require_relative "support/content_addressable"
+require_relative "support/fake_server"
 require_relative "support/filters"
 require_relative "support/helpers"
+require_relative "support/in_process"
 require_relative "support/indexes"
+require_relative "support/locking"
 require_relative "support/matchers"
 require_relative "support/permissions"
 require_relative "support/platforms"
+require_relative "support/recording_ui"
 require_relative "support/shards"
 
 begin
@@ -81,8 +83,11 @@ RSpec.configure do |config|
   config.include Spec::Builders
   config.include Spec::Checksums
   config.include Spec::ContentAddressable
+  config.include Spec::FakeServer
   config.include Spec::Helpers
+  config.include Spec::InProcess
   config.include Spec::Indexes
+  config.include Spec::Locking
   config.include Spec::Matchers
   config.include Spec::Path
   config.include Spec::Platforms
@@ -93,6 +98,10 @@ RSpec.configure do |config|
   config.example_status_persistence_file_path = ".rspec_status"
 
   config.silence_filter_announcements = !ENV["TEST_ENV_NUMBER"].nil?
+
+  # A parallel worker can get only files without a matching example, so
+  # bin/parallel_rspec checks the total instead.
+  config.fail_if_no_examples = ENV["TEST_ENV_NUMBER"].nil? && !config.only_failures?
 
   config.backtrace_exclusion_patterns <<
     %r{./spec/(spec_helper\.rb|support/.+)}
@@ -176,6 +185,8 @@ RSpec.configure do |config|
     reset!
   end
 
+  config.before(:each, :subprocess) { @subprocess = true }
+
   config.around :each do |example|
     default_system_gems
 
@@ -191,6 +202,7 @@ RSpec.configure do |config|
       end
     end
   ensure
+    stop_fake_server
     reset!
   end
 

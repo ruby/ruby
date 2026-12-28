@@ -30,7 +30,7 @@ RSpec.describe Bundler::Plugin::API::Source do
     it "calls Path::Installer's post_install" do
       expect(installer).to receive(:post_install).once
 
-      source.post_install(double(:spec))
+      source.post_install(Gem::Specification.new("foo", "1.0"))
     end
   end
 

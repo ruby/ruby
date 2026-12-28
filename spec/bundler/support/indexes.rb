@@ -2,6 +2,8 @@
 
 module Spec
   module Indexes
+    DefaultSource = Struct.new(:specs, :to_s, :dependency_api_available?)
+
     def dep(name, reqs = nil)
       @deps ||= []
       @deps << Bundler::Dependency.new(name, reqs)
@@ -16,7 +18,7 @@ module Spec
 
     def resolve(args = [], dependency_api_available: true)
       @platforms ||= ["ruby"]
-      default_source = instance_double("Bundler::Source::Rubygems", specs: @index, to_s: "locally install gems", dependency_api_available?: dependency_api_available)
+      default_source = DefaultSource.new(@index, "locally install gems", dependency_api_available)
       source_requirements = { default: default_source }
       base = args[0] || Bundler::SpecSet.new([])
       base.each {|ls| ls.source = default_source }

@@ -190,28 +190,40 @@ module Spec
     RSpec::Matchers.alias_matcher :include_gem, :include_gems
 
     def plugin_should_be_installed(*names)
-      Bundler::Plugin.instance_variable_set(:@index, nil)
-      names.each do |name|
-        expect(Bundler::Plugin).to be_installed(name)
-        path = Pathname.new(Bundler::Plugin.installed?(name))
-        expect(path + "plugins.rb").to exist
+      in_app_plugins do
+        names.each do |name|
+          expect(Bundler::Plugin).to be_installed(name)
+          path = Pathname.new(Bundler::Plugin.installed?(name))
+          expect(path + "plugins.rb").to exist
+        end
       end
     end
 
     def plugin_should_be_installed_with_version(name, version)
-      Bundler::Plugin.instance_variable_set(:@index, nil)
-      expect(Bundler::Plugin).to be_installed(name)
-      path = Pathname.new(Bundler::Plugin.installed?(name))
+      in_app_plugins do
+        expect(Bundler::Plugin).to be_installed(name)
+        path = Pathname.new(Bundler::Plugin.installed?(name))
 
-      expect(File.basename(path)).to eq("#{name}-#{version}")
-      expect(path + "plugins.rb").to exist
+        expect(File.basename(path)).to eq("#{name}-#{version}")
+        expect(path + "plugins.rb").to exist
+      end
     end
 
     def plugin_should_not_be_installed(*names)
-      Bundler::Plugin.instance_variable_set(:@index, nil)
-      names.each do |name|
-        expect(Bundler::Plugin).not_to be_installed(name)
+      in_app_plugins do
+        names.each do |name|
+          expect(Bundler::Plugin).not_to be_installed(name)
+        end
       end
+    end
+
+    private
+
+    # Reads the plugin index that a `bundle` command in the app uses, which is
+    # the one of the app if it has a Gemfile.
+    def in_app_plugins(&block)
+      [:@index, :@root].each {|name| Bundler::Plugin.instance_variable_set(name, nil) }
+      Dir.chdir(bundled_app, &block)
     end
   end
 end

@@ -4,18 +4,19 @@
 require "rubygems/compact_index_client"
 
 RSpec.describe Bundler::Fetcher::CompactIndex do
-  let(:response) { double(:response) }
-  let(:downloader) { double(:downloader, fetch: response) }
+  let(:downloader) { Bundler::Fetcher::Downloader.new(Bundler::Fetcher::ConnectionPools.new(size: 1, timeout: 1), 5) }
   let(:display_uri) { Gem::URI("http://sampleuri.com") }
-  let(:remote)      { double(:remote, cache_slug: "lsjdf", uri: display_uri) }
+  let(:remote)      { Bundler::Source::Rubygems::Remote.new(display_uri) }
   let(:gem_remote_fetcher) { nil }
   let(:compact_index) { described_class.new(downloader, remote, display_uri, gem_remote_fetcher) }
-  let(:compact_index_client) { double(:compact_index_client, available?: true, info: [["lskdjf", "1", nil, [], []]]) }
 
   before do
-    allow(response).to receive(:is_a?).with(Gem::Net::HTTPNotModified).and_return(true)
+    info = "---\n1 |\n"
+    fake_server(
+      "/versions" => "created_at: 2026-01-01T00:00:00Z\n---\nlskdjf 1 #{Digest::MD5.hexdigest(info)}\n",
+      "/info/lskdjf" => info
+    )
     allow(compact_index).to receive(:log_specs) {}
-    allow(compact_index).to receive(:compact_index_client).and_return(compact_index_client)
   end
 
   describe "#specs_for_names" do
@@ -84,24 +85,16 @@ RSpec.describe Bundler::Fetcher::CompactIndex do
       before { allow(compact_index).to receive(:log_specs).and_call_original }
 
       context "with debug on" do
-        before do
-          allow(Bundler).to receive_message_chain(:ui, :debug?).and_return(true)
-        end
-
         it "should log at info level" do
-          expect(Bundler).to receive_message_chain(:ui, :debug).with('Looking up gems ["lskdjf"]')
-          compact_index.specs_for_names(["lskdjf"])
+          ui = record_ui(debug: true) { compact_index.specs_for_names(["lskdjf"]) }
+          expect(ui.messages(:debug).grep_v(/\AHTTP /)).to eq(['Looking up gems ["lskdjf"]'])
         end
       end
 
       context "with debug off" do
-        before do
-          allow(Bundler).to receive_message_chain(:ui, :debug?).and_return(false)
-        end
-
         it "should log at info level" do
-          expect(Bundler).to receive_message_chain(:ui, :info).with(".", false)
-          compact_index.specs_for_names(["lskdjf"])
+          ui = record_ui(debug: false) { compact_index.specs_for_names(["lskdjf"]) }
+          expect(ui.calls(:info)).to eq([[".", false]])
         end
       end
     end

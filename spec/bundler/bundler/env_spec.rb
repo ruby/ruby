@@ -85,7 +85,7 @@ RSpec.describe Bundler::Env do
              1.10.0
         L
 
-        allow(Bundler::SharedHelpers).to receive(:find_gemfile).and_return(bundled_app_gemfile)
+        ENV["BUNDLE_GEMFILE"] = bundled_app_gemfile.to_s
       end
 
       let(:output) { described_class.report(print_gemfile: true) }
@@ -105,7 +105,7 @@ RSpec.describe Bundler::Env do
       let(:output) { described_class.report(print_gemfile: true) }
 
       it "prints the environment" do
-        expect(output).to start_with("## Environment")
+        expect(output.start_with?("## Environment")).to be(true)
       end
     end
 
@@ -139,6 +139,19 @@ RSpec.describe Bundler::Env do
       end
     end
 
+    context "when there's bundler config with credentials in a mirror URL" do
+      before do
+        bundle "config set mirror.https://rubygems.org https://user:pass@localgemserver.test/"
+      end
+
+      let(:output) { described_class.report(print_gemfile: false, print_gemspecs: false) }
+
+      it "prints the config with redacted values" do
+        expect(output).to include("https://user:[REDACTED]@localgemserver.test/")
+        expect(output).to_not include("user:pass")
+      end
+    end
+
     context "when Gemfile contains a gemspec and print_gemspecs is true" do
       let(:gemspec) do
         <<~GEMSPEC
@@ -156,7 +169,7 @@ RSpec.describe Bundler::Env do
           f.write(gemspec)
         end
 
-        allow(Bundler::SharedHelpers).to receive(:find_gemfile).and_return(bundled_app_gemfile)
+        ENV["BUNDLE_GEMFILE"] = bundled_app_gemfile.to_s
       end
 
       it "prints the gemspec" do
@@ -176,10 +189,8 @@ RSpec.describe Bundler::Env do
           eval_gemfile "other/Gemfile"
         G
         gemfile "eval_gemfile #{bundled_app("Gemfile-alt").to_s.dump}"
-        allow(Bundler::SharedHelpers).to receive(:find_gemfile).and_return(bundled_app_gemfile)
-        allow(Bundler::SharedHelpers).to receive(:pwd).and_return(bundled_app)
 
-        output = described_class.report(print_gemspecs: true)
+        output = Dir.chdir(bundled_app) { described_class.report(print_gemspecs: true) }
         expect(output).to include(<<~ENV)
           ## Gemfile
 
@@ -219,7 +230,7 @@ RSpec.describe Bundler::Env do
 
     context "when the git version is OS specific" do
       it "includes OS specific information with the version number" do
-        status = double("success?" => true)
+        status = Struct.new(:success?).new(true)
         expect(Open3).to receive(:capture3).with("git", "--version").
           and_return(["git version 1.2.3 (Apple Git-BS)", "", status])
         expect(Bundler::Source::Git::GitProxy).to receive(:new).and_return(git_proxy_stub)
@@ -232,7 +243,8 @@ RSpec.describe Bundler::Env do
       report = described_class.report
       expect(report).not_to include("Tools")
       ["rbenv", "RVM", "chruby"].each do |tool|
-        expect(report).not_to include(tool)
+        # Anchored because the reported paths can include a tool's name
+        expect(report).not_to match(/^\s*#{tool}\b/)
       end
     end
   end

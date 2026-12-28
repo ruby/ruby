@@ -123,7 +123,7 @@ ruby_options(int argc, char **argv)
 
     EC_PUSH_TAG(ec);
     if ((state = EC_EXEC_TAG()) == TAG_NONE) {
-        iseq = ruby_process_options(argc, argv);
+        REWIND_ROOT() {iseq = ruby_process_options(argc, argv);}
     }
     else {
         rb_ec_clear_current_thread_trace_func(ec);
@@ -216,7 +216,7 @@ rb_ec_cleanup(rb_execution_context_t *ec, enum ruby_tag_type ex)
 
     EC_PUSH_TAG(ec);
     if ((state = EC_EXEC_TAG()) == TAG_NONE) {
-        RUBY_VM_CHECK_INTS(ec);
+        REWIND_ROOT() {RUBY_VM_CHECK_INTS(ec);}
 
       step_0: step++;
         save_error = ec->errinfo;
@@ -224,7 +224,7 @@ rb_ec_cleanup(rb_execution_context_t *ec, enum ruby_tag_type ex)
 
         /* exits with failure but silently when an exception raised
          * here */
-        rb_ec_teardown(ec);
+        REWIND_ROOT() {rb_ec_teardown(ec);}
 
       step_1: step++;
         VALUE err = ec->errinfo;
@@ -242,7 +242,7 @@ rb_ec_cleanup(rb_execution_context_t *ec, enum ruby_tag_type ex)
             mode1 = exiting_split(err, (mode0 & EXITING_WITH_STATUS) ? NULL : &sysex, &signaled);
             if (mode1 & EXITING_WITH_MESSAGE) {
                 buf = rb_str_new(NULL, 0);
-                rb_ec_error_print_detailed(ec, err, buf, Qundef);
+                REWIND_ROOT() {rb_ec_error_print_detailed(ec, err, buf, Qundef);}
                 message = buf;
             }
         }
@@ -251,7 +251,7 @@ rb_ec_cleanup(rb_execution_context_t *ec, enum ruby_tag_type ex)
         /* protect from Thread#raise */
         th->status = THREAD_KILLED;
 
-        rb_ractor_terminate_all();
+        REWIND_ROOT() {rb_ractor_terminate_all();}
 
       step_3: step++;
         if (!NIL_P(buf = message)) {
@@ -298,7 +298,7 @@ rb_ec_exec_node(rb_execution_context_t *ec, void *n)
 
     EC_PUSH_TAG(ec);
     if ((state = EC_EXEC_TAG()) == TAG_NONE) {
-        rb_iseq_eval_main(iseq);
+        REWIND_ROOT() {rb_iseq_eval_main(iseq);}
     }
     EC_POP_TAG();
     return state;
@@ -1152,7 +1152,7 @@ rb_protect(VALUE (* proc) (VALUE), VALUE data, int *pstate_arg)
 
     EC_PUSH_TAG(ec);
     if ((state = EC_EXEC_TAG()) == TAG_NONE) {
-        result = (*proc)(data);
+        REWIND_ROOT() {result = (*proc) (data);}
     }
     else {
         rb_vm_rewind_cfp(ec, cfp);
@@ -1952,12 +1952,6 @@ rb_obj_call_init_kw(VALUE obj, int argc, const VALUE *argv, int kw_splat)
     rb_funcallv_kw(obj, idInitialize, argc, argv, kw_splat);
 }
 
-void
-rb_extend_object(VALUE obj, VALUE module)
-{
-    rb_include_module(rb_singleton_class(obj), module);
-}
-
 /*
  *  call-seq:
  *     extend_object(obj)    -> obj
@@ -2129,7 +2123,10 @@ rb_ec_get_errinfo(const rb_execution_context_t *ec)
 static VALUE
 get_errinfo(void)
 {
-    return get_ec_errinfo(GET_EC());
+    VALUE errinfo = get_ec_errinfo(GET_EC());
+
+    if (!RB_TYPE_P(errinfo, T_OBJECT)) errinfo = Qnil;
+    return errinfo;
 }
 
 static VALUE

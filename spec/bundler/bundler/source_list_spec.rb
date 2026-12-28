@@ -2,7 +2,7 @@
 
 RSpec.describe Bundler::SourceList do
   before do
-    allow(Bundler).to receive(:root) { Pathname.new "./tmp/bundled_app" }
+    ENV["BUNDLE_GEMFILE"] = bundled_app_gemfile.to_s
 
     stub_const "ASourcePlugin", Class.new(Bundler::Plugin::API)
     ASourcePlugin.source "new_source"
@@ -41,7 +41,7 @@ RSpec.describe Bundler::SourceList do
       end
 
       it "removes existing duplicates" do
-        expect(source_list.path_sources).not_to include equal(@duplicate)
+        expect(source_list.path_sources.none? {|s| s.equal?(@duplicate) }).to be(true)
       end
     end
 
@@ -68,7 +68,7 @@ RSpec.describe Bundler::SourceList do
       it "removes existing duplicates" do
         @duplicate = source_list.add_git_source("uri" => "git://host/path.git")
         @new_source = source_list.add_git_source("uri" => "git://host/path.git")
-        expect(source_list.git_sources).not_to include equal(@duplicate)
+        expect(source_list.git_sources.none? {|s| s.equal?(@duplicate) }).to be(true)
       end
 
       context "with the git: protocol" do
@@ -80,14 +80,14 @@ RSpec.describe Bundler::SourceList do
         end
 
         it "warns about git protocols" do
-          expect(Bundler.ui).to receive(:warn).with(msg)
-          source_list.add_git_source("uri" => "git://existing-git.org/path.git")
+          ui = record_ui { source_list.add_git_source("uri" => "git://existing-git.org/path.git") }
+          expect(ui.calls(:warn)).to eq([[msg]])
         end
 
         it "ignores git protocols on request" do
           Bundler.settings.temporary("git.allow_insecure": true)
-          expect(Bundler.ui).to_not receive(:warn).with(msg)
-          source_list.add_git_source("uri" => "git://existing-git.org/path.git")
+          ui = record_ui { source_list.add_git_source("uri" => "git://existing-git.org/path.git") }
+          expect(ui.calls(:warn)).not_to include([msg])
         end
       end
     end
@@ -111,7 +111,7 @@ RSpec.describe Bundler::SourceList do
       end
 
       it "removes duplicates" do
-        expect(source_list.rubygems_sources).not_to include equal(@duplicate)
+        expect(source_list.rubygems_sources.none? {|s| s.equal?(@duplicate) }).to be(true)
       end
     end
 
@@ -156,7 +156,7 @@ RSpec.describe Bundler::SourceList do
       end
 
       it "removes existing duplicates" do
-        expect(source_list.plugin_sources).not_to include equal(@duplicate)
+        expect(source_list.plugin_sources.none? {|s| s.equal?(@duplicate) }).to be(true)
       end
     end
   end
@@ -164,50 +164,55 @@ RSpec.describe Bundler::SourceList do
   describe "cooldown conflicts between duplicate source declarations" do
     it "warns when a block source duplicates the global source with a different cooldown" do
       source_list.add_global_rubygems_remote("https://rubygems.org", cooldown: 7)
-      expect(Bundler.ui).to receive(:warn).with(/declared more than once with different cooldown values \(`cooldown: 0` here, `cooldown: 7` previously\)/)
-      source_list.add_rubygems_source("remotes" => ["https://rubygems.org"], "cooldown" => 0)
+      ui = record_ui { source_list.add_rubygems_source("remotes" => ["https://rubygems.org"], "cooldown" => 0) }
+      expect(ui.calls(:warn).map(&:size)).to eq([1])
+      expect(ui.calls(:warn)[0][0]).to match(/declared more than once with different cooldown values \(`cooldown: 0` here, `cooldown: 7` previously\)/)
     end
 
     it "warns when a global source duplicates a block source with a different cooldown" do
       source_list.add_rubygems_source("remotes" => ["https://rubygems.org"], "cooldown" => 0)
-      expect(Bundler.ui).to receive(:warn).with(/declared more than once with different cooldown values \(`cooldown: 7` here, `cooldown: 0` previously\)/)
-      source_list.add_global_rubygems_remote("https://rubygems.org", cooldown: 7)
+      ui = record_ui { source_list.add_global_rubygems_remote("https://rubygems.org", cooldown: 7) }
+      expect(ui.calls(:warn).map(&:size)).to eq([1])
+      expect(ui.calls(:warn)[0][0]).to match(/declared more than once with different cooldown values \(`cooldown: 7` here, `cooldown: 0` previously\)/)
     end
 
     it "warns when a block source duplicates another block source with a different cooldown" do
       source_list.add_rubygems_source("remotes" => ["https://rubygems.org"], "cooldown" => 7)
-      expect(Bundler.ui).to receive(:warn).with(/declared more than once with different cooldown values/)
-      source_list.add_rubygems_source("remotes" => ["https://rubygems.org"], "cooldown" => 0)
+      ui = record_ui { source_list.add_rubygems_source("remotes" => ["https://rubygems.org"], "cooldown" => 0) }
+      expect(ui.calls(:warn).map(&:size)).to eq([1])
+      expect(ui.calls(:warn)[0][0]).to match(/declared more than once with different cooldown values/)
     end
 
     it "warns when a global remote is declared again with a different cooldown" do
       source_list.add_global_rubygems_remote("https://rubygems.org", cooldown: 7)
-      expect(Bundler.ui).to receive(:warn).with(/declared more than once with different cooldown values/)
-      source_list.add_global_rubygems_remote("https://rubygems.org", cooldown: 0)
+      ui = record_ui { source_list.add_global_rubygems_remote("https://rubygems.org", cooldown: 0) }
+      expect(ui.calls(:warn).map(&:size)).to eq([1])
+      expect(ui.calls(:warn)[0][0]).to match(/declared more than once with different cooldown values/)
     end
 
     it "warns when a duplicate declaration adds a cooldown to a source declared without one" do
       source_list.add_global_rubygems_remote("https://rubygems.org")
-      expect(Bundler.ui).to receive(:warn).with(/declared more than once with different cooldown values \(`cooldown: 7` here, no cooldown previously\)/)
-      source_list.add_rubygems_source("remotes" => ["https://rubygems.org"], "cooldown" => 7)
+      ui = record_ui { source_list.add_rubygems_source("remotes" => ["https://rubygems.org"], "cooldown" => 7) }
+      expect(ui.calls(:warn).map(&:size)).to eq([1])
+      expect(ui.calls(:warn)[0][0]).to match(/declared more than once with different cooldown values \(`cooldown: 7` here, no cooldown previously\)/)
     end
 
     it "does not warn when the duplicate declaration uses the same cooldown" do
       source_list.add_global_rubygems_remote("https://rubygems.org", cooldown: 7)
-      expect(Bundler.ui).not_to receive(:warn)
-      source_list.add_rubygems_source("remotes" => ["https://rubygems.org"], "cooldown" => 7)
+      ui = record_ui { source_list.add_rubygems_source("remotes" => ["https://rubygems.org"], "cooldown" => 7) }
+      expect(ui.calls(:warn)).to be_empty
     end
 
     it "does not warn when the duplicate declaration has no cooldown" do
       source_list.add_global_rubygems_remote("https://rubygems.org", cooldown: 7)
-      expect(Bundler.ui).not_to receive(:warn)
-      source_list.add_rubygems_source("remotes" => ["https://rubygems.org"])
+      ui = record_ui { source_list.add_rubygems_source("remotes" => ["https://rubygems.org"]) }
+      expect(ui.calls(:warn)).to be_empty
     end
 
     it "does not warn when different sources declare different cooldowns" do
       source_list.add_global_rubygems_remote("https://rubygems.org", cooldown: 7)
-      expect(Bundler.ui).not_to receive(:warn)
-      source_list.add_rubygems_source("remotes" => ["https://other-rubygems.org"], "cooldown" => 0)
+      ui = record_ui { source_list.add_rubygems_source("remotes" => ["https://other-rubygems.org"], "cooldown" => 0) }
+      expect(ui.calls(:warn)).to be_empty
     end
   end
 

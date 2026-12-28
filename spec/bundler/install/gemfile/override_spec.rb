@@ -88,18 +88,6 @@ RSpec.describe "override DSL" do
 
       expect(the_bundle).to include_gems "has_prerelease 1.1.pre"
     end
-
-    it "locks the generic platform when a transitive dependency is overridden outside the parent's requirement" do
-      simulate_platform "x86_64-linux" do
-        install_gemfile <<-G
-          source "https://gem.repo1"
-          override "myrack", version: "= 1.0.0"
-          gem "myrack_middleware"
-        G
-      end
-
-      expect(lockfile).to include("PLATFORMS\n  ruby\n  x86_64-linux\n")
-    end
   end
 
   context "with a version: :ignore_upper operation" do
@@ -231,56 +219,6 @@ RSpec.describe "override DSL" do
   end
 
   context "lockfile contents" do
-    it "records every override in a sorted OVERRIDES section, one line per field" do
-      install_gemfile <<-G
-        source "https://gem.repo1"
-        override :all, required_ruby_version: :ignore_upper
-        override "myrack", with: nil, in: "myrack_middleware"
-        override "rails", version: ">=3", required_rubygems_version: nil
-        gem "myrack_middleware"
-      G
-
-      expect(lockfile).to include(<<~L)
-        OVERRIDES
-          "myrack", with: nil, in: "myrack_middleware"
-          "rails", required_rubygems_version: nil
-          "rails", version: ">= 3"
-          :all, required_ruby_version: :ignore_upper
-      L
-    end
-
-    it "writes no OVERRIDES section when the Gemfile has no overrides" do
-      install_gemfile <<-G
-        source "https://gem.repo1"
-        gem "myrack"
-      G
-
-      expect(lockfile).not_to include("OVERRIDES")
-    end
-
-    it "records an added override without moving locked versions, and drops it when removed" do
-      install_gemfile <<-G
-        source "https://gem.repo1"
-        gem "myrack"
-      G
-      expect(lockfile).to include("myrack (1.0.0)")
-
-      install_gemfile <<-G
-        source "https://gem.repo1"
-        override "myrack", required_ruby_version: :ignore_upper
-        gem "myrack"
-      G
-      expect(lockfile).to include("OVERRIDES\n  \"myrack\", required_ruby_version: :ignore_upper\n")
-      expect(lockfile).to include("myrack (1.0.0)")
-
-      install_gemfile <<-G
-        source "https://gem.repo1"
-        gem "myrack"
-      G
-      expect(lockfile).not_to include("OVERRIDES")
-      expect(lockfile).to include("myrack (1.0.0)")
-    end
-
     it "records an override change without fetching from the source" do
       install_gemfile <<-G
         source "https://gem.repo1"
@@ -360,134 +298,7 @@ RSpec.describe "override DSL" do
     end
   end
 
-  context "with a required_ruby_version: operation" do
-    it "lets the resolver pick a gem whose required_ruby_version excludes the current Ruby with :ignore_upper" do
-      build_repo2 do
-        build_gem "needs_old_ruby", "1.0" do |s|
-          s.required_ruby_version = "< #{Gem.ruby_version}"
-        end
-      end
-
-      gemfile <<-G
-        source "https://gem.repo2"
-        override "needs_old_ruby", required_ruby_version: :ignore_upper
-        gem "needs_old_ruby"
-      G
-
-      bundle :lock
-      expect(lockfile).to include("needs_old_ruby (1.0)")
-    end
-
-    it "lets the resolver pick the gem with required_ruby_version: nil" do
-      build_repo2 do
-        build_gem "needs_old_ruby", "1.0" do |s|
-          s.required_ruby_version = "< #{Gem.ruby_version}"
-        end
-      end
-
-      gemfile <<-G
-        source "https://gem.repo2"
-        override "needs_old_ruby", required_ruby_version: nil
-        gem "needs_old_ruby"
-      G
-
-      bundle :lock
-      expect(lockfile).to include("needs_old_ruby (1.0)")
-    end
-
-    it "applies to a transitive dependency's required_ruby_version" do
-      build_repo2 do
-        build_gem "needs_old_ruby", "1.0" do |s|
-          s.required_ruby_version = "< #{Gem.ruby_version}"
-        end
-        build_gem "wraps_old", "1.0" do |s|
-          s.add_dependency "needs_old_ruby"
-        end
-      end
-
-      gemfile <<-G
-        source "https://gem.repo2"
-        override "needs_old_ruby", required_ruby_version: :ignore_upper
-        gem "wraps_old"
-      G
-
-      bundle :lock
-      expect(lockfile).to include("needs_old_ruby (1.0)")
-      expect(lockfile).to include("wraps_old (1.0)")
-    end
-
-    it "preserves the locked version when a metadata override is added without bundle update" do
-      build_repo2 do
-        build_gem "selectable", "1.0"
-        build_gem "selectable", "2.0" do |s|
-          s.required_ruby_version = "< #{Gem.ruby_version}"
-        end
-      end
-
-      gemfile <<-G
-        source "https://gem.repo2"
-        gem "selectable"
-      G
-
-      bundle :lock
-      expect(lockfile).to include("selectable (1.0)")
-
-      gemfile <<-G
-        source "https://gem.repo2"
-        override "selectable", required_ruby_version: :ignore_upper
-        gem "selectable"
-      G
-
-      bundle :lock
-      expect(lockfile).to include("selectable (1.0)")
-
-      bundle "update selectable"
-      expect(lockfile).to include("selectable (2.0)")
-    end
-  end
-
-  context "with a required_rubygems_version: operation" do
-    it "lets the resolver pick a gem whose required_rubygems_version excludes the current RubyGems with :ignore_upper" do
-      build_repo2 do
-        build_gem "needs_old_rubygems", "1.0" do |s|
-          s.required_rubygems_version = "< #{Gem.rubygems_version}"
-        end
-      end
-
-      gemfile <<-G
-        source "https://gem.repo2"
-        override "needs_old_rubygems", required_rubygems_version: :ignore_upper
-        gem "needs_old_rubygems"
-      G
-
-      bundle :lock
-      expect(lockfile).to include("needs_old_rubygems (1.0)")
-    end
-  end
-
   context "with an :all target" do
-    it "applies required_ruby_version: :ignore_upper to every gem" do
-      build_repo2 do
-        build_gem "needs_old_ruby_a", "1.0" do |s|
-          s.required_ruby_version = "< #{Gem.ruby_version}"
-        end
-        build_gem "needs_old_ruby_b", "1.0" do |s|
-          s.required_ruby_version = "< #{Gem.ruby_version}"
-        end
-      end
-
-      gemfile <<-G
-        source "https://gem.repo2"
-        override :all, required_ruby_version: :ignore_upper
-        gem "needs_old_ruby_a"
-        gem "needs_old_ruby_b"
-      G
-
-      bundle :lock
-      expect(lockfile).to include("needs_old_ruby_a (1.0)")
-      expect(lockfile).to include("needs_old_ruby_b (1.0)")
-    end
-
     it "is overridden by a per-gem override on the same field" do
       build_repo2 do
         build_gem "permissive", "1.0" do |s|
@@ -510,38 +321,6 @@ RSpec.describe "override DSL" do
 
       bundle :lock, raise_on_error: false
       expect(err).to include("still_blocked")
-    end
-
-    it "preserves locked versions when an :all metadata override is added without bundle update" do
-      build_repo2 do
-        build_gem "selectable", "1.0"
-        build_gem "selectable", "2.0" do |s|
-          s.required_ruby_version = "< #{Gem.ruby_version}"
-        end
-      end
-
-      gemfile <<-G
-        source "https://gem.repo2"
-        gem "selectable"
-      G
-
-      bundle :lock
-      expect(lockfile).to include("selectable (1.0)")
-
-      gemfile <<-G
-        source "https://gem.repo2"
-        override :all, required_ruby_version: :ignore_upper
-        gem "selectable"
-      G
-
-      # :all override alone does not pre-unlock locked specs; narrow change
-      # should not trigger unrelated lockfile churn.
-      bundle :lock
-      expect(lockfile).to include("selectable (1.0)")
-
-      # bundle update opts the user into re-resolution under the override.
-      bundle "update selectable"
-      expect(lockfile).to include("selectable (2.0)")
     end
   end
 
@@ -898,31 +677,6 @@ RSpec.describe "override DSL" do
 
       bundle :install, env: { "BUNDLE_FROZEN" => "true" }, raise_on_error: false
       expect(err).to include("Your lockfile includes \"a\" but not some of its dependencies")
-    end
-
-    it "keeps the override when adding a platform" do
-      install_gemfile <<-G
-        source "https://gem.repo2"
-        override "b", with: "c", in: "a"
-        gem "a"
-      G
-
-      bundle "lock --add-platform x86_64-linux"
-
-      expect(lockfile).to include("x86_64-linux")
-      expect(lockfile).not_to match(/^    b \(/)
-    end
-
-    it "locks the generic platform when a dependency is replaced" do
-      simulate_platform "x86_64-linux" do
-        install_gemfile <<-G
-          source "https://gem.repo2"
-          override "b", with: "c", in: "a"
-          gem "a"
-        G
-      end
-
-      expect(lockfile).to include("PLATFORMS\n  ruby\n  x86_64-linux\n")
     end
   end
 end

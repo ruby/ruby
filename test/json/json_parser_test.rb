@@ -950,6 +950,29 @@ class JSONParserTest < Test::Unit::TestCase
     end
   end
 
+  def test_parse_error_snippet_invalid_utf8
+    {
+      "[\xff]" => "unexpected character: '\u{FFFD}]' at line 1 column 2",
+      "[1, \xe3\x81]" => "unexpected character: '\u{FFFD}]' at line 1 column 5",
+      # The 32-byte snippet loses at most 3 trailing continuation bytes.
+      "[#{"\x80" * 40}]" => "unexpected character: '#{"\u{FFFD}" * 29}' at line 1 column 2",
+      "\"a\" \xff" => "unexpected token at end of stream '\u{FFFD}' at line 1 column 5",
+    }.each do |json, message|
+      error = assert_raise(JSON::ParserError) { JSON.parse(json) }
+      assert_predicate error.message, :valid_encoding?, json.inspect
+      if RUBY_ENGINE != "jruby" # JRuby's parser words its messages differently
+        assert_equal message, error.message, json.inspect
+      end
+    end
+
+    omit "JSON::ResumableParser not available" unless defined?(JSON::ResumableParser)
+
+    parser = JSON::ResumableParser.new
+    parser << "[\xff]"
+    error = assert_raise(JSON::ParserError) { parser.parse }
+    assert_equal "unexpected character: '\u{FFFD}]'", error.message
+  end
+
   def test_parse_error_json_path
     assert_parse_error_at "$", "xyz"
     assert_parse_error_at "$.a", '{"a": xyz}'

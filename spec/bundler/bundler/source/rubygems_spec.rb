@@ -2,7 +2,7 @@
 
 RSpec.describe Bundler::Source::Rubygems do
   before do
-    allow(Bundler).to receive(:root) { Pathname.new("root") }
+    ENV["BUNDLE_GEMFILE"] = bundled_app_gemfile.to_s
   end
 
   describe "caches" do
@@ -36,9 +36,26 @@ RSpec.describe Bundler::Source::Rubygems do
       with_credentials = described_class.new("remotes" => ["https://user:pass@gems.example.com/"])
       without_credentials = described_class.new("remotes" => ["https://gems.example.com/"])
 
-      expect(with_credentials).to eql(without_credentials)
+      expect(with_credentials.eql?(without_credentials)).to be(true)
       expect(with_credentials.hash).to eq(without_credentials.hash)
       expect([with_credentials, without_credentials].uniq.size).to eq(1)
+    end
+  end
+
+  describe "#backfill_created_at" do
+    it "gives an installed build the publish date of its own platform" do
+      remote = Struct.new(:full_name, :created_at, :remote)
+      installed = Struct.new(:full_name, :created_at).new("foo-1.0.0-x86_64-linux")
+      index = [
+        remote.new("foo-1.0.0-x86_64-linux", Time.utc(2026, 2, 1)),
+        remote.new("foo-1.0.0", Time.utc(2026, 1, 1)),
+      ]
+      subject.remote!
+
+      snapshot = subject.send(:collect_remote_created_at, index)
+      subject.send(:backfill_created_at, [installed], snapshot)
+
+      expect(installed.created_at).to eq(Time.utc(2026, 2, 1))
     end
   end
 

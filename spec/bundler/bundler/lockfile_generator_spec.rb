@@ -3,15 +3,16 @@
 require "bundler/lockfile_generator"
 
 RSpec.describe Bundler::LockfileGenerator do
-  let(:source) { instance_double(Bundler::Source::Rubygems, checksum_store: Bundler::Checksum::Store.new) }
+  let(:source) { Bundler::Source::Rubygems.new }
   let(:x86_64_linux) { Gem::Platform.new("x86_64-linux") }
 
   def lazy_spec(platform = x86_64_linux, content_addresses: {})
     Bundler::LazySpecification.new("mygem", Gem::Version.new("1.0"), platform, source, content_addresses: content_addresses)
   end
 
-  def write_section(writer, specs, **definition_stubs)
-    definition = instance_double(Bundler::Definition, resolve: specs, **definition_stubs)
+  def write_section(writer, specs, **attributes)
+    attributes[:resolve] = specs
+    definition = Struct.new(*attributes.keys).new(*attributes.values)
     generator = described_class.new(definition)
     generator.send(writer)
     generator.out

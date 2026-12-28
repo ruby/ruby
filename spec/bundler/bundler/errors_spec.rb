@@ -3,7 +3,7 @@
 RSpec.describe Bundler::IncorrectLockfileDependencies do
   describe "#message" do
     let(:spec) do
-      double("LazySpecification", full_name: "rubocop-1.82.0")
+      Bundler::LazySpecification.new("rubocop", "1.82.0", Gem::Platform::RUBY)
     end
 
     context "without dependency details" do
@@ -81,7 +81,7 @@ RSpec.describe Bundler::IncorrectLockfileDependencies do
   end
 
   describe "#status_code" do
-    let(:spec) { double("LazySpecification", full_name: "test-1.0.0") }
+    let(:spec) { Bundler::LazySpecification.new("test", "1.0.0", Gem::Platform::RUBY) }
     subject { described_class.new(spec) }
 
     it "returns 41" do

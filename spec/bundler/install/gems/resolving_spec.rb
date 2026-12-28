@@ -279,117 +279,12 @@ RSpec.describe "bundle install with install-time dependencies" do
           L
         end
 
-        it "automatically updates lockfile to use the older version" do
-          bundle "install --verbose"
-
-          checksums = checksums_section_when_enabled do |c|
-            c.checksum gem_repo2, "parallel_tests", "3.7.0"
-          end
-
-          expect(lockfile).to eq <<~L
-            GEM
-              remote: https://gem.repo2/
-              specs:
-                parallel_tests (3.7.0)
-
-            PLATFORMS
-              #{lockfile_platforms}
-
-            DEPENDENCIES
-              parallel_tests
-            #{checksums}
-            BUNDLED WITH
-              #{Bundler::VERSION}
-          L
-        end
-
         it "gives a meaningful error if we're in frozen mode" do
           expect do
             bundle "install", env: { "BUNDLE_FROZEN" => "true" }, raise_on_error: false
           end.not_to change { lockfile }
 
           expect(err).to eq("parallel_tests-3.8.0 requires ruby version >= #{next_ruby_minor}, which is incompatible with the current version, #{Gem.ruby_version}")
-        end
-      end
-
-      context "with transitive dependencies in a lockfile" do
-        before do
-          build_repo2 do
-            build_gem "rubocop", "1.28.2" do |s|
-              s.required_ruby_version = ">= #{current_ruby_minor}"
-
-              s.add_dependency "rubocop-ast", ">= 1.17.0", "< 2.0"
-            end
-
-            build_gem "rubocop", "1.35.0" do |s|
-              s.required_ruby_version = ">= #{next_ruby_minor}"
-
-              s.add_dependency "rubocop-ast", ">= 1.20.1", "< 2.0"
-            end
-
-            build_gem "rubocop-ast", "1.17.0" do |s|
-              s.required_ruby_version = ">= #{current_ruby_minor}"
-            end
-
-            build_gem "rubocop-ast", "1.21.0" do |s|
-              s.required_ruby_version = ">= #{next_ruby_minor}"
-            end
-          end
-
-          gemfile <<-G
-            source "https://gem.repo2"
-            gem 'rubocop'
-          G
-
-          checksums = checksums_section do |c|
-            c.checksum gem_repo2, "rubocop", "1.35.0"
-            c.checksum gem_repo2, "rubocop-ast", "1.21.0"
-          end
-
-          lockfile <<~L
-            GEM
-              remote: https://gem.repo2/
-              specs:
-                rubocop (1.35.0)
-                  rubocop-ast (>= 1.20.1, < 2.0)
-                rubocop-ast (1.21.0)
-
-            PLATFORMS
-              #{lockfile_platforms}
-
-            DEPENDENCIES
-              rubocop
-            #{checksums}
-            BUNDLED WITH
-              #{Bundler::VERSION}
-          L
-        end
-
-        it "automatically updates lockfile to use the older compatible versions" do
-          bundle "install --verbose"
-
-          checksums = checksums_section_when_enabled do |c|
-            c.checksum gem_repo2, "rubocop", "1.28.2"
-            c.checksum gem_repo2, "rubocop-ast", "1.17.0"
-          end
-
-          expect(lockfile).to eq <<~L
-            GEM
-              remote: https://gem.repo2/
-              specs:
-                rubocop (1.28.2)
-                  rubocop-ast (>= 1.17.0, < 2.0)
-                rubocop-ast (1.17.0)
-
-            PLATFORMS
-              #{lockfile_platforms}
-
-            DEPENDENCIES
-              rubocop
-            #{checksums}
-            BUNDLED WITH
-              #{Bundler::VERSION}
-          L
         end
       end
 

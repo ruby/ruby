@@ -113,6 +113,11 @@ pm_parser_filepath(const pm_parser_t *parser) {
     return &parser->filepath;
 }
 
+pm_string_t
+pm_parser_filepath_encoding_name(const pm_parser_t *parser) {
+    return parser->filepath_encoding.length ? parser->filepath_encoding : pm_encoding_string(parser->encoding);
+}
+
 /**
  * Find a constant in the parser's constant pool. Returns the id of the
  * constant, or 0 if the constant is not found.

@@ -2,6 +2,8 @@
 
 require_relative "compact_index"
 
+require "time"
+
 class CompactIndexV2API < CompactIndexAPI
   helpers do
     def build_gem_version(spec, deps, checksum)

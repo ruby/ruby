@@ -5,7 +5,7 @@ require "bundler/definition"
 RSpec.describe Bundler::Definition do
   describe "#overrides" do
     before do
-      allow(Bundler::SharedHelpers).to receive(:find_gemfile) { bundled_app_gemfile }
+      ENV["BUNDLE_GEMFILE"] = bundled_app_gemfile.to_s
     end
 
     subject { Bundler::Definition.new(bundled_app_lock, [], Bundler::SourceList.new, {}) }
@@ -23,8 +23,8 @@ RSpec.describe Bundler::Definition do
 
   describe "#preload_git_sources" do
     before do
-      allow(Bundler::SharedHelpers).to receive(:find_gemfile) { bundled_app_gemfile }
-      allow(Bundler.settings).to receive(:installation_parallelization).and_return(4)
+      ENV["BUNDLE_GEMFILE"] = bundled_app_gemfile.to_s
+      Bundler.settings.temporary(jobs: 4)
     end
 
     subject { Bundler::Definition.new(bundled_app_lock, [], Bundler::SourceList.new, {}) }
@@ -62,8 +62,7 @@ RSpec.describe Bundler::Definition do
 
   describe "#lock" do
     before do
-      allow(Bundler::SharedHelpers).to receive(:find_gemfile) { bundled_app_gemfile }
-      allow(Bundler).to receive(:ui) { double("UI", info: "", debug: "") }
+      ENV["BUNDLE_GEMFILE"] = bundled_app_gemfile.to_s
     end
 
     subject { Bundler::Definition.new(bundled_app_lock, [], Bundler::SourceList.new, {}) }
@@ -310,7 +309,7 @@ RSpec.describe Bundler::Definition do
                1.13.0
           L
 
-          allow(Bundler::SharedHelpers).to receive(:find_gemfile).and_return(bundled_app_gemfile)
+          ENV["BUNDLE_GEMFILE"] = bundled_app_gemfile.to_s
         end
 
         it "should not eagerly unlock shared dependency with bundle install conservative updating behavior" do
@@ -348,11 +347,13 @@ RSpec.describe Bundler::Definition do
 
   describe "#precompute_source_requirements_for_indirect_dependencies?" do
     before do
-      allow(Bundler::SharedHelpers).to receive(:find_gemfile) { Pathname.new("Gemfile") }
+      ENV["BUNDLE_GEMFILE"] = bundled_app_gemfile.to_s
     end
 
     let(:sources) { Bundler::SourceList.new }
     subject { Bundler::Definition.new(nil, [], sources, []) }
+
+    let(:scoped_source) { Struct.new(:to_s, :dependency_api_available?) }
 
     before do
       allow(sources).to receive(:non_global_rubygems_sources).and_return(non_global_rubygems_sources)
@@ -361,8 +362,8 @@ RSpec.describe Bundler::Definition do
     context "when all the scoped sources implement a dependency API" do
       let(:non_global_rubygems_sources) do
         [
-          double("non-global-source-0", "dependency_api_available?":true, to_s:"a"),
-          double("non-global-source-1", "dependency_api_available?":true, to_s:"b"),
+          scoped_source.new("a", true),
+          scoped_source.new("b", true),
         ]
       end
 
@@ -376,14 +377,17 @@ RSpec.describe Bundler::Definition do
     context "when some scoped sources do not implement a dependency API" do
       let(:non_global_rubygems_sources) do
         [
-          double("non-global-source-0", "dependency_api_available?":true, to_s:"a"),
-          double("non-global-source-1", "dependency_api_available?":false, to_s:"b"),
-          double("non-global-source-2", "dependency_api_available?":false, to_s:"c"),
+          scoped_source.new("a", true),
+          scoped_source.new("b", false),
+          scoped_source.new("c", false),
         ]
       end
 
       it "returns false and warns about the non-API sources" do
-        expect(Bundler.ui).to receive(:warn).with(<<-W.strip)
+        ui = record_ui do
+          expect(subject.send(:precompute_source_requirements_for_indirect_dependencies?)).to be_falsy
+        end
+        expect(ui.calls(:warn)).to eq([[<<-W.strip]])
 Your Gemfile contains scoped sources that don't implement a dependency API, namely:
 
   * b
@@ -391,8 +395,6 @@ Your Gemfile contains scoped sources that don't implement a dependency API, name
 
 Using the above gem servers may result in installing unexpected gems. To resolve this warning, make sure you use gem servers that implement dependency APIs, such as gemstash or geminabox gem servers.
         W
-
-        expect(subject.send(:precompute_source_requirements_for_indirect_dependencies?)).to be_falsy
       end
     end
   end
@@ -416,7 +418,7 @@ Using the above gem servers may result in installing unexpected gems. To resolve
   describe "#ruby_abis", rubygems: ">= 4.1.0.a" do
     before do
       skip_unless_content_addressing_available!
-      allow(Bundler::SharedHelpers).to receive(:find_gemfile) { bundled_app_gemfile }
+      ENV["BUNDLE_GEMFILE"] = bundled_app_gemfile.to_s
       lockfile_with_content_addresses({ "0a1b2c3d" => "3.3", "1b2c3d4e" => "3.4", "2c3d4e5f" => "4.0" }, ruby_abis: ["4.0", "3.3", "3.4"])
     end
 

@@ -1,11 +1,9 @@
 # frozen_string_literal: true
 
 RSpec.describe Bundler::SharedHelpers do
-  before do
-    pwd_stub
+  around do |example|
+    Dir.chdir(bundled_app) { example.run }
   end
-
-  let(:pwd_stub) { allow(subject).to receive(:pwd).and_return(bundled_app) }
 
   subject { Bundler::SharedHelpers }
 
@@ -43,10 +41,10 @@ RSpec.describe Bundler::SharedHelpers do
 
   describe "#default_lockfile" do
     context "gemfile is gems.rb" do
-      let(:gemfile_path)           { Pathname.new("/path/gems.rb") }
-      let(:expected_lockfile_path) { Pathname.new("/path/gems.locked") }
+      let(:gemfile_path)           { "/path/gems.rb" }
+      let(:expected_lockfile_path) { Pathname.new("/path/gems.locked").expand_path }
 
-      before { allow(subject).to receive(:default_gemfile).and_return(gemfile_path) }
+      before { ENV["BUNDLE_GEMFILE"] = gemfile_path }
 
       it "returns the gems.locked path" do
         expect(subject.default_lockfile).to eq(expected_lockfile_path)
@@ -54,10 +52,10 @@ RSpec.describe Bundler::SharedHelpers do
     end
 
     context "is a regular Gemfile" do
-      let(:gemfile_path)           { Pathname.new("/path/Gemfile") }
-      let(:expected_lockfile_path) { Pathname.new("/path/Gemfile.lock") }
+      let(:gemfile_path)           { "/path/Gemfile" }
+      let(:expected_lockfile_path) { Pathname.new("/path/Gemfile.lock").expand_path }
 
-      before { allow(subject).to receive(:default_gemfile).and_return(gemfile_path) }
+      before { ENV["BUNDLE_GEMFILE"] = gemfile_path }
 
       it "returns the lockfile path" do
         expect(subject.default_lockfile).to eq(expected_lockfile_path)
@@ -74,11 +72,10 @@ RSpec.describe Bundler::SharedHelpers do
     end
 
     context ".bundle is global .bundle" do
-      let(:global_rubygems_dir) { Pathname.new(bundled_app) }
-
       before do
         Dir.mkdir bundled_app(".bundle")
-        allow(Bundler.rubygems).to receive(:user_home).and_return(global_rubygems_dir)
+        ENV["HOME"] = bundled_app.to_s
+        Gem.clear_paths
       end
 
       it "returns nil" do
@@ -87,12 +84,10 @@ RSpec.describe Bundler::SharedHelpers do
     end
 
     context ".bundle is not global .bundle" do
-      let(:global_rubygems_dir)      { Pathname.new("/path/rubygems") }
       let(:expected_bundle_dir_path) { Pathname.new("#{bundled_app}/.bundle") }
 
       before do
         Dir.mkdir bundled_app(".bundle")
-        allow(Bundler.rubygems).to receive(:user_home).and_return(global_rubygems_dir)
       end
 
       it "returns the .bundle path" do
@@ -102,11 +97,6 @@ RSpec.describe Bundler::SharedHelpers do
   end
 
   describe "#in_bundle?" do
-    it "calls the find_gemfile method" do
-      expect(subject).to receive(:find_gemfile)
-      subject.in_bundle?
-    end
-
     shared_examples_for "correctly determines whether to return a Gemfile path" do
       context "currently in directory with a Gemfile" do
         before { FileUtils.touch(bundled_app_gemfile) }
@@ -157,10 +147,8 @@ RSpec.describe Bundler::SharedHelpers do
   end
 
   describe "#pwd" do
-    let(:pwd_stub) { nil }
-
     it "returns the current absolute path" do
-      expect(subject.pwd).to eq(git_root.to_s)
+      expect(subject.pwd).to eq(bundled_app.to_s)
     end
   end
 
@@ -239,7 +227,7 @@ RSpec.describe Bundler::SharedHelpers do
     shared_examples_for "ENV['RUBYOPT'] gets set correctly" do
       it "ensures -rbundler/setup is at the beginning of ENV['RUBYOPT']" do
         subject.set_bundle_environment
-        expect(ENV["RUBYOPT"].split(" ")).to start_with("-r#{install_path}/bundler/setup")
+        expect(ENV["RUBYOPT"].split(" ").first).to eq("-r#{install_path}/bundler/setup")
       end
     end
 
@@ -417,7 +405,7 @@ RSpec.describe Bundler::SharedHelpers do
       # to boot with "invalid switch in RUBYOPT".
       it "requires bundler/setup by feature name instead of absolute path" do
         subject.set_bundle_environment
-        expect(ENV["RUBYOPT"].split(" ")).to start_with("-rbundler/setup")
+        expect(ENV["RUBYOPT"].split(" ").first).to eq("-rbundler/setup")
       end
 
       it "does not inject the space-containing path into RUBYOPT" do

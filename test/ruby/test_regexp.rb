@@ -85,6 +85,34 @@ class TestRegexp < Test::Unit::TestCase
     end
   end
 
+  def test_to_s_terminates_trailing_extended_comment_without_changing_source
+    re = Regexp.new("a#comment", Regexp::EXTENDED)
+    copy = Regexp.new(re.source, re.options)
+
+    assert_equal "(?x-mi:a#comment\n)", re.to_s
+    assert_equal re.to_s, re.dup.to_s
+    assert_equal "a#comment", re.source
+    assert_equal re, copy
+    assert_equal re.hash, copy.hash
+  end
+
+  def test_to_s_keeps_terminated_comment_closed
+    assert_equal '(?-mix:a(?#c))', Regexp.new('a(?#c)').to_s
+  end
+
+  def test_to_s_terminates_trailing_extended_comment_in_wide_encoding
+    [Encoding::UTF_16LE, Encoding::UTF_16BE, Encoding::UTF_32LE, Encoding::UTF_32BE].each do |enc|
+      re = Regexp.new("a#comment".encode(enc), Regexp::EXTENDED)
+      assert_equal "(?x-mi:a#comment\n)".encode(enc), re.to_s
+
+      re = Regexp.new("a#comment\nb".encode(enc), Regexp::EXTENDED)
+      assert_equal "(?x-mi:a#comment\nb)".encode(enc), re.to_s
+
+      re = Regexp.new("(x)\\g<1>#comment".encode(enc), Regexp::EXTENDED)
+      assert_equal "(?x-mi:(x)\\g<1>#comment\n)".encode(enc), re.to_s
+    end
+  end
+
   def test_to_s_comment_in_char_class
     re = EnvUtil.suppress_warning { Regexp.new('(?:[](?#\x{7FFFFFFF})])') }
     assert_equal('(?-mix:[](?#\x{7FFFFFFF})])', EnvUtil.suppress_warning { re.to_s })
@@ -99,6 +127,9 @@ class TestRegexp < Test::Unit::TestCase
   def test_to_s_extended_comment_nested
     assert_equal '(?x-mi:[a&&[b]#])', /[a&&[b]#]/x.to_s
     assert_equal '(?x-mi:\\c#foo)', Regexp.new('\\c#foo', Regexp::EXTENDED).to_s
+    assert_equal '(?x-mi:(x)\\g<1>#comment' + "\n)", Regexp.new('(x)\\g<1>#comment', Regexp::EXTENDED).to_s
+    source = '(?x)(?-x:(?<a(((>x))#comment'
+    assert_equal '(?-mix:' + source + "\n)", Regexp.new(source).to_s
     assert_equal "(?x-mi:a(?-x:#)(?x:b#comment\nc))", Regexp.new("a(?-x:#)(?x:b#comment\nc)", Regexp::EXTENDED).to_s
     assert_equal "(?-mix:a(?x:b#comment\nc))", Regexp.new("a(?x:b#comment\nc)").to_s
   end
@@ -125,7 +156,7 @@ class TestRegexp < Test::Unit::TestCase
   def test_to_s_escape_in_extended_comment
     src = "(?x)(?-x:\\p{Alpha}[])]#(\n)#\\u0081)".force_encoding(Encoding::Shift_JIS)
     re = EnvUtil.suppress_warning { Regexp.new(src) }
-    assert_equal("(?-mix:".force_encoding(Encoding::Shift_JIS) + src + ")", EnvUtil.suppress_warning { re.to_s })
+    assert_equal("(?-mix:".force_encoding(Encoding::Shift_JIS) + src + "\n)", EnvUtil.suppress_warning { re.to_s })
   end
 
   def test_to_s_no_warning_from_trial_compilation
@@ -147,6 +178,18 @@ class TestRegexp < Test::Unit::TestCase
     [Encoding::UTF_16LE, Encoding::UTF_16BE].each do |enc|
       src = "(?mi:ab)".force_encoding(enc)
       assert_equal("(?-mix:".encode(enc) + src + ")".encode(enc), Regexp.new(src).to_s)
+    end
+  end
+
+  def test_to_s_parentheses_in_group_name
+    sources = ["(?<a" + "(" * 200 + ">)", "(?'a" + "(" * 200 + "')",
+               "(?<=i:abc)", "(?<!i:abc)"]
+    [Encoding::UTF_16LE, Encoding::UTF_16BE,
+     Encoding::UTF_32LE, Encoding::UTF_32BE].each do |enc|
+      sources.each do |src|
+        re = Regexp.new(src.encode(enc))
+        assert_equal("(?-mix:#{src})".encode(enc), re.to_s, enc.name)
+      end
     end
   end
 
@@ -231,6 +274,25 @@ class TestRegexp < Test::Unit::TestCase
     end
   end
 
+  def test_extended_comment_after_nested_option_group
+    r = Regexp.new('(?x:a(?-x:b))#Z')
+    assert_equal('ab#Z', r.match('ab#Z')[0])
+    assert_nil(r.match('ab'))
+
+    # The fix is in regexp preprocessing, not Regexp#to_s; verify that the
+    # existing to_s output recompiles correctly.
+    r2 = Regexp.new(r.to_s)
+    assert_equal('ab#Z', r2.match('ab#Z')[0])
+    assert_nil(r2.match('ab'))
+    assert_nothing_raised { Regexp.union(r, /Z/) }
+
+    r = Regexp.new('(?-x)a(?x:(?-x:))#', Regexp::EXTENDED)
+    r2 = Regexp.new(r.to_s)
+    assert_equal('a#', r2.match('a#')[0])
+    assert_nil(r2.match('a'))
+    assert_nothing_raised { Regexp.union(r, /b/) }
+  end
+
   def test_nonextended_section_of_extended_regexp_bug_19379
     assert_separately([], <<-'RUBY')
       re = /(?-x:#)/x
@@ -308,6 +370,24 @@ class TestRegexp < Test::Unit::TestCase
       assert_equal(latin1, Regexp.new("#\xE9".dup.force_encoding(latin1), Regexp::EXTENDED).encoding)
       assert_equal(Encoding::US_ASCII, Regexp.new("(?#abc)".dup.force_encoding(latin1)).encoding)
       assert_raise(RegexpError) { Regexp.new("\\u3042(?#\xE9)".dup.force_encoding(latin1)) }
+    RUBY
+  end
+
+  def test_escaped_nonascii_byte_fixes_encoding
+    assert_separately([], <<-'RUBY')
+      re = Regexp.new("\\\x81[(?<a>)]|x".b)
+      assert_raise(Encoding::CompatibilityError) { re.match("\x82\xA0".dup.force_encoding("Shift_JIS")) }
+      assert_equal([], re.names)
+      assert_predicate(re, :fixed_encoding?)
+      assert_equal(Encoding::BINARY, re.encoding)
+      assert_match(re, "\x81(".b)
+      assert_match(re, "x".encode("Shift_JIS"))
+
+      latin1 = Encoding::ISO_8859_1
+      assert_equal(latin1, Regexp.new("\\\xE9".dup.force_encoding(latin1)).encoding)
+      assert_equal(latin1, Regexp.new("[\\\xE9]".dup.force_encoding(latin1)).encoding)
+      assert_equal(Encoding::US_ASCII, Regexp.new("\\a".dup.force_encoding(latin1)).encoding)
+      assert_raise(RegexpError) { Regexp.new("\\u3042\\\xE9".dup.force_encoding(latin1)) }
     RUBY
   end
 
@@ -539,6 +619,17 @@ class TestRegexp < Test::Unit::TestCase
     assert_equal('', //.source)
     assert_equal('\:', /\:/.source, bug5484)
     assert_equal(':', %r:\::.source, bug5484)
+  end
+
+  def test_source_is_plain_string
+    with_ivar = "\u3042".dup
+    with_ivar.instance_variable_set(:@foo, 1)
+    [Class.new(String).new("\u3042"), Class.new(String).new("a"), with_ivar].each do |str|
+      re = Regexp.new(str)
+      assert_not_predicate(str, :frozen?)
+      assert_instance_of(String, re.source)
+      assert_equal(Regexp.new(String.new(str)), re)
+    end
   end
 
   def test_source_escaped
@@ -1247,6 +1338,27 @@ class TestRegexp < Test::Unit::TestCase
     # the replace happened in the other match only if it is still running
     omit "the other match finished first" unless in_match.()
     assert_raise_with_message(RuntimeError, /string modified/) { th.join }
+  end
+
+  # Threads of non-main Ractors are M:N: after a thread switch in the match,
+  # the thread may resume on another native thread, possibly after the first
+  # one exited.  The state of the match must not be in its thread-locals.
+  def test_match_thread_switch_in_ractors
+    assert_ractor("#{<<~"begin;"}\n#{<<~'end;'}", args: [{"RUBY_THREAD_TIMESLICE" => "1"}], timeout: 60)
+    begin;
+      Warning[:experimental] = false
+      s = ("a" * 2000 + "-" * 1000).freeze
+      5.times do
+        rs = Array.new(4) do
+          Ractor.new(s) do |s|
+            Array.new(4) {
+              Thread.new { Array.new(5) { /(\w)\1*\d/.match?(s) } }
+            }.flat_map(&:value)
+          end
+        end
+        rs.each { |r| assert_equal([false] * 20, r.value) }
+      end
+    end;
   end
 
   def test_eqq
@@ -2639,6 +2751,29 @@ class TestRegexp < Test::Unit::TestCase
     assert_equal(0, /x\u2c65/i =~ "x\u023a")
     assert_equal(0, /\u2c65\u2c65\u2c65\u2c65\z/i =~ "\u023a" * 4)
     assert_equal(0, /kkkk\z/i =~ "\u212a" * 4)
+  end
+
+  def test_ignorecase_multi_char_fold_length_estimate
+    assert_equal(0, /k\u0390\z/i =~ "k\u0390")
+    assert_equal(1, /k\u0390\z/i =~ "x\u212a\u0390")
+    assert_equal(0, /k\u0390\Z/i =~ "k\u0390\n")
+    assert_equal(0, /\u023e\u0390\z/i =~ "\u023e\u0390")
+    assert_equal(0, /\u00df\u0390\z/i =~ "\u00df\u0390")
+    assert_equal(15, ("z" * 15 + "\u00df\u0390").rindex(/\u00df\u0390\z/i))
+    assert_nil(/k\u0390\z/i =~ "k\u0390x")
+    assert_equal(0, /(?i:\u00df\u0390)x/ =~ "\u00df\u0390x")
+    %w[UTF-16LE UTF-32BE ISO-8859-1].each do |enc|
+      re = Regexp.new("\u00df\u00df\\z".encode(enc), Regexp::IGNORECASE)
+      assert_equal(0, re =~ "\u00df\u00df".encode(enc), enc)
+    end
+  end
+
+  def test_backref_to_multi_char_fold_length_estimate
+    assert_equal(0, /(?i:(k\u0390))\1\z/ =~ "k\u0390k\u0390")
+    assert_equal(0, /(?i:(\u00df\u0390))\1\z/ =~ "\u00df\u0390\u00df\u0390")
+    assert_equal(0, /(?i:(\u00df\u0390))\1x/ =~ "\u00df\u0390\u00df\u0390x")
+    assert_equal(0, /(?i:(kk))\1\z/ =~ "\u212a" * 4)
+    assert_nil(/(?i:(k\u0390))\1\z/ =~ "k\u0390K\u0390")
   end
 
   def test_match_cache_large_table

@@ -1,12 +1,15 @@
 # frozen_string_literal: true
 
+require "bundler/fetcher/gem_remote_fetcher"
+
 RSpec.describe Bundler::RubygemsIntegration do
   context "#add_default_gems_to" do
     let(:bundled) { Gem::Specification.new("in-bundle", "2.0") }
     let(:default_spec) { Gem::Specification.new("not-in-bundle", "1.0") }
     let(:bundled_default_spec) { Gem::Specification.new("in-bundle", "1.0") }
-    let(:bundled_stub) { double("stub", name: "in-bundle", to_spec: bundled_default_spec) }
-    let(:default_stub) { double("stub", name: "not-in-bundle", to_spec: default_spec) }
+    let(:stub) { Struct.new(:name, :to_spec) }
+    let(:bundled_stub) { stub.new("in-bundle", bundled_default_spec) }
+    let(:default_stub) { stub.new("not-in-bundle", default_spec) }
 
     before do
       allow(Bundler.rubygems).to receive(:default_stubs).and_return([bundled_stub, default_stub])
@@ -62,7 +65,9 @@ RSpec.describe Bundler::RubygemsIntegration do
       spec.remote = Bundler::Source::Rubygems::Remote.new(uri.to_s)
       spec
     end
-    let(:fetcher) { double("gem_remote_fetcher") }
+    let(:fetcher) { Bundler::Fetcher::GemRemoteFetcher.new }
+
+    before { fake_server("/gems/Foo-2.5.2.gem" => "the package") }
 
     context "when uri is public" do
       let(:uri) { Gem::URI.parse("https://foo.bar") }
@@ -71,9 +76,9 @@ RSpec.describe Bundler::RubygemsIntegration do
         expect(Bundler::Retry).to receive(:new).with("download gem from #{uri}/").
           and_return(bundler_retry)
         expect(bundler_retry).to receive(:attempts).and_yield
-        expect(fetcher).to receive(:cache_update_path)
 
         Bundler.rubygems.download_gem(spec, uri, cache_dir, fetcher)
+        expect(File.binread("#{cache_dir}/Foo-2.5.2.gem")).to eq("the package")
       end
     end
 
@@ -87,9 +92,9 @@ RSpec.describe Bundler::RubygemsIntegration do
           expect(Bundler::Retry).to receive(:new).with("download gem from https://user:REDACTED@foo.bar/").
             and_return(bundler_retry)
           expect(bundler_retry).to receive(:attempts).and_yield
-          expect(fetcher).to receive(:cache_update_path)
 
           Bundler.rubygems.download_gem(spec, uri, cache_dir, fetcher)
+          expect(File.binread("#{cache_dir}/Foo-2.5.2.gem")).to eq("the package")
         end
       end
 
@@ -100,50 +105,52 @@ RSpec.describe Bundler::RubygemsIntegration do
           expect(Bundler::Retry).to receive(:new).with("download gem from https://REDACTED@foo.bar/").
             and_return(bundler_retry)
           expect(bundler_retry).to receive(:attempts).and_yield
-          expect(fetcher).to receive(:cache_update_path)
 
           Bundler.rubygems.download_gem(spec, uri, cache_dir, fetcher)
+          expect(File.binread("#{cache_dir}/Foo-2.5.2.gem")).to eq("the package")
         end
       end
     end
   end
 
   describe "#fetch_all_remote_specs" do
-    let(:uri) { "https://example.com" }
-    let(:fetcher) { double("gem_remote_fetcher") }
-    let(:specs_response) { Marshal.dump(["specs"]) }
-    let(:prerelease_specs_response) { Marshal.dump(["prerelease_specs"]) }
+    let(:uri) { Gem::URI("https://example.com/") }
+    let(:remote) { Bundler::Source::Rubygems::Remote.new(uri) }
+    let(:fetcher) { Bundler::Fetcher.new(remote).gem_remote_fetcher }
+    let(:specs_response) { ["specs"] }
+
+    before do
+      @requests = fake_server(
+        "/specs.4.8.gz" => Gem::Util.gzip(Marshal.dump(specs_response)),
+        "/prerelease_specs.4.8.gz" => Gem::Util.gzip(Marshal.dump(["prerelease_specs"]))
+      )
+    end
 
     context "when a rubygems source mirror is set" do
-      let(:orig_uri) { Gem::URI("http://zombo.com") }
-      let(:remote_with_mirror) { double("remote", uri: uri, original_uri: orig_uri) }
+      let(:remote) { Bundler::Source::Rubygems::Remote.new(Gem::URI("http://zombo.com")) }
+
+      before { Bundler.settings.temporary("mirror.http://zombo.com" => uri.to_s) }
 
       it "sets the 'X-Gemfile-Source' header containing the original source" do
-        expect(fetcher).to receive(:fetch_path).with(uri + "specs.4.8.gz").and_return(specs_response)
-        expect(fetcher).to receive(:fetch_path).with(uri + "prerelease_specs.4.8.gz").and_return(prerelease_specs_response)
-        result = Bundler.rubygems.fetch_all_remote_specs(remote_with_mirror, fetcher)
+        result = Bundler.rubygems.fetch_all_remote_specs(remote, fetcher)
         expect(result).to eq(%w[specs prerelease_specs])
+        expect(@requests.map {|request| [request.host, request.env["HTTP_X_GEMFILE_SOURCE"]] }).to eq([["example.com", "http://zombo.com"]] * 2)
       end
     end
 
     context "when there is no rubygems source mirror set" do
-      let(:remote_no_mirror) { double("remote", uri: uri, original_uri: nil) }
-
       it "does not set the 'X-Gemfile-Source' header" do
-        expect(fetcher).to receive(:fetch_path).with(uri + "specs.4.8.gz").and_return(specs_response)
-        expect(fetcher).to receive(:fetch_path).with(uri + "prerelease_specs.4.8.gz").and_return(prerelease_specs_response)
-        result = Bundler.rubygems.fetch_all_remote_specs(remote_no_mirror, fetcher)
+        result = Bundler.rubygems.fetch_all_remote_specs(remote, fetcher)
         expect(result).to eq(%w[specs prerelease_specs])
+        expect(@requests.map {|request| [request.host, request.env["HTTP_X_GEMFILE_SOURCE"]] }).to eq([["example.com", nil]] * 2)
       end
     end
 
     context "when loading an unexpected class" do
-      let(:remote_no_mirror) { double("remote", uri: uri, original_uri: nil) }
-      let(:unexpected_specs_response) { Marshal.dump(3) }
+      let(:specs_response) { 3 }
 
       it "raises a MarshalError error" do
-        expect(fetcher).to receive(:fetch_path).with(uri + "specs.4.8.gz").and_return(unexpected_specs_response)
-        expect { Bundler.rubygems.fetch_all_remote_specs(remote_no_mirror, fetcher) }.to raise_error(Bundler::MarshalError, /unexpected class/i)
+        expect { Bundler.rubygems.fetch_all_remote_specs(remote, fetcher) }.to raise_error(Bundler::MarshalError, /unexpected class/i)
       end
     end
   end

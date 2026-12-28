@@ -611,7 +611,7 @@ rb_parser_lex_get_str(struct parser_params *p, struct lex_pointer_string *ptr_st
     len = RSTRING_LEN(s);
     start = beg;
     if (ptr_str->ptr) {
-        if (len == ptr_str->ptr) return 0;
+        if (len <= ptr_str->ptr) return 0;
         beg += ptr_str->ptr;
         len -= ptr_str->ptr;
     }

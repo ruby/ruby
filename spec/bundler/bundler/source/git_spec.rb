@@ -2,13 +2,16 @@
 
 RSpec.describe Bundler::Source::Git do
   before do
-    allow(Bundler).to receive(:root) { Pathname.new("root") }
+    ENV["BUNDLE_GEMFILE"] = bundled_app_gemfile.to_s
   end
 
   let(:uri) { "https://github.com/foo/bar.git" }
   let(:options) do
     { "uri" => uri }
   end
+
+  let(:repository) { build_git("bar") }
+  let(:revision) { repository.ref_for("HEAD") }
 
   subject { described_class.new(options) }
 
@@ -37,45 +40,40 @@ RSpec.describe Bundler::Source::Git do
     end
 
     context "when the source has a reference" do
-      let(:git_proxy_stub) do
-        instance_double(Bundler::Source::Git::GitProxy, revision: "123abc", branch: "v1.0.0")
-      end
+      let(:uri) { file_uri_for(repository.path) }
       let(:options) do
         { "uri" => uri, "ref" => "v1.0.0" }
       end
 
       before do
-        allow(Bundler::Source::Git::GitProxy).to receive(:new).and_return(git_proxy_stub)
+        git "tag v1.0.0", repository.path
+        subject.remote!
       end
 
       it "includes it" do
-        expect(subject.to_s).to eq "https://github.com/foo/bar.git (at v1.0.0@123abc)"
+        expect(subject.to_s).to eq "#{uri} (at v1.0.0@#{revision[0..6]})"
       end
     end
 
     context "when the source has both reference and glob specifiers" do
-      let(:git_proxy_stub) do
-        instance_double(Bundler::Source::Git::GitProxy, revision: "123abc", branch: "v1.0.0")
-      end
+      let(:uri) { file_uri_for(repository.path) }
       let(:options) do
         { "uri" => uri, "ref" => "v1.0.0", "glob" => "gems/foo/*.gemspec" }
       end
 
       before do
-        allow(Bundler::Source::Git::GitProxy).to receive(:new).and_return(git_proxy_stub)
+        git "tag v1.0.0", repository.path
+        subject.remote!
       end
 
       it "includes both" do
-        expect(subject.to_s).to eq "https://github.com/foo/bar.git (at v1.0.0@123abc, glob: gems/foo/*.gemspec)"
+        expect(subject.to_s).to eq "#{uri} (at v1.0.0@#{revision[0..6]}, glob: gems/foo/*.gemspec)"
       end
     end
   end
 
   describe "#locked_revision_checked_out?" do
-    let(:revision) { "abc" }
-    let(:git_proxy_revision) { revision }
-    let(:git_proxy_installed) { true }
-    let(:git_proxy) { subject.send(:git_proxy) }
+    let(:uri) { file_uri_for(repository.path) }
     let(:options) do
       {
         "uri" => uri,
@@ -83,13 +81,12 @@ RSpec.describe Bundler::Source::Git do
       }
     end
 
-    before do
-      allow(git_proxy).to receive(:revision).and_return(git_proxy_revision)
-      allow(git_proxy).to receive(:installed_to?).with(subject.install_path).and_return(git_proxy_installed)
-    end
+    before { subject.remote! }
 
     context "when the locked revision is checked out" do
       it "returns true" do
+        subject.specs
+
         expect(subject.send(:locked_revision_checked_out?)).to be true
       end
     end
@@ -100,21 +97,25 @@ RSpec.describe Bundler::Source::Git do
       end
 
       it "returns falsey value" do
+        subject.specs
+
         expect(subject.send(:locked_revision_checked_out?)).to be_falsey
       end
     end
 
     context "when the git proxy revision is different than the git revision" do
-      let(:git_proxy_revision) { revision.next }
-
       it "returns falsey value" do
+        revision
+        update_git "bar"
+        Bundler.settings.temporary(disable_local_branch_check: true) do
+          subject.local_override!(repository.path)
+        end
+
         expect(subject.send(:locked_revision_checked_out?)).to be_falsey
       end
     end
 
     context "when the gem hasn't been installed" do
-      let(:git_proxy_installed) { false }
-
       it "returns falsey value" do
         expect(subject.send(:locked_revision_checked_out?)).to be_falsey
       end
@@ -122,31 +123,27 @@ RSpec.describe Bundler::Source::Git do
   end
 
   describe "#cache" do
+    let(:uri) { file_uri_for(repository.path) }
     let(:options) do
-      { "uri" => uri, "revision" => "123abc" }
-    end
-    let(:app_cache_path) { Pathname.new("vendor/cache/bar-123abc") }
-    let(:git_proxy_stub) do
-      instance_double(Bundler::Source::Git::GitProxy, revision: "123abc", copy_to: nil)
+      { "uri" => uri, "revision" => revision }
     end
 
     before do
-      allow(Bundler::Source::Git::GitProxy).to receive(:new).and_return(git_proxy_stub)
-      allow(Bundler.settings).to receive(:[]).and_call_original
-      allow(Bundler.settings).to receive(:[]).with(:cache_all).and_return(true)
-      allow(subject).to receive(:app_cache_path).and_return(app_cache_path)
-      allow(subject).to receive(:cache_path).and_return(Pathname.new("global/git/bar-123abc"))
-      allow(subject).to receive(:requires_checkout?).and_return(false)
-      allow(subject).to receive(:serialize_gemspecs_in)
-      allow(::Bundler::FileUtils).to receive(:rm_rf)
+      Bundler.settings.temporary(cache_all: true)
+      subject.remote!
     end
 
     it "copies the repository only once when several gems share the same source" do
-      subject.cache(double("spec for gem a"))
-      subject.cache(double("spec for gem b"))
+      spec = subject.specs.first
+      subject.cache(spec)
+      copy = bundled_app("vendor/cache/bar-1.0-#{revision[0..11]}")
+      expect(copy.join("bar.gemspec")).to exist
 
-      expect(git_proxy_stub).to have_received(:copy_to).once
-      expect(::Bundler::FileUtils).to have_received(:rm_rf).once
+      # Copying again would replace the whole directory.
+      copy.join("marker").write("")
+      subject.cache(spec)
+
+      expect(copy.join("marker")).to exist
     end
   end
 
@@ -156,7 +153,7 @@ RSpec.describe Bundler::Source::Git do
     end
 
     before do
-      allow(Bundler).to receive(:root).and_return(tmp)
+      ENV["BUNDLE_GEMFILE"] = tmp("Gemfile").to_s
       allow(subject).to receive(:install_path).and_return(tmp("install/bar-123abc"))
 
       create_file(tmp("bar/bar.gemspec"), <<~GEMSPEC)
