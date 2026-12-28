@@ -1608,6 +1608,49 @@ class TestISeq < Test::Unit::TestCase
     end
   end
 
+  def test_jump_in_return_value_preserves_stack_in_loop
+    loops = [
+      "while true; break n if (n += 1) > 2; return(%s); end",
+      "until false; break n if (n += 1) > 2; [4, (return(%s) if true)]; end",
+      "begin; break n if (n += 1) > 2; return(%s); end while true",
+      "while (n += 1) > 2 ? (break n if true) : (return(%s) if true); end",
+    ]
+    values = ["break 3", "break(Integer('3'))", "next", "next(Integer('3'))", "redo"].flat_map do |jump|
+      [
+        "(#{jump} if true)",
+        "(#{jump} if true) rescue 0",
+        "begin; raise; rescue; #{jump}; end",
+        "begin; 0; ensure; (#{jump} if true); end",
+        "defined?([(#{jump} if true)].size)",
+        "[5, (return([6, (#{jump} if true)]) if true)]",
+        "[(for _ in ((#{jump} if true) rescue 0); end)]",
+        "[(for _ in [(#{jump} if true)]; end)]",
+        "[1.step((begin; raise; rescue; #{jump}; end)) { break }]",
+        "super(((#{jump} if true) rescue 0))",
+      ]
+    end
+    # The index of a for loop is evaluated in a block, but jumps to the enclosing loop.
+    values.push("(for a[(next if true)] in [0]; end)", "(for a[(redo if true)] in [0]; end)")
+
+    loops.product(values) do |context, value|
+      assert_evaluates([1, 2, 3], <<~RUBY)
+        Class.new { def self.m(a, n) = [1, 2, (#{format(context, value)})] }.m([], 0)
+      RUBY
+    end
+  end
+
+  def test_return_in_loop_leaves_directly_without_jump_to_loop
+    ["", " foo", "((while true; break 0 if foo; end))", "([0].map { break 1 })"].each do |value|
+      each_compiler("def m; while true; return#{value} if bar; end; end") do |iseq|
+        iseq.each_child do |method|
+          instructions = method.to_a.last.grep(Array).map(&:first)
+          assert_include(instructions, :leave, value)
+          assert_not_include(instructions, :throw, value)
+        end
+      end
+    end
+  end
+
   def test_top_level_return_with_rescue_modifier
     assert_equal(12, compile('return Integer("12") rescue :fallback').eval)
     assert_equal(:fallback, compile('return Integer("x") rescue :fallback').eval)

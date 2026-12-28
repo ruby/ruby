@@ -273,6 +273,7 @@ struct iseq_compile_data {
     bool in_rescue;
     bool for_loop_block;
     int loopval_popped;	/* used by NODE_BREAK */
+    unsigned int loop_jumps; /* break, next and redo compiled so far for the current while/until */
     int last_line;
     int label_no;
     int node_level;

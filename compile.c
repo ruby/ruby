@@ -8749,6 +8749,7 @@ compile_loop(rb_iseq_t *iseq, LINK_ANCHOR *const ret, const NODE *const node, in
     LABEL *prev_end_label = ISEQ_COMPILE_DATA(iseq)->end_label;
     LABEL *prev_redo_label = ISEQ_COMPILE_DATA(iseq)->redo_label;
     int prev_loopval_popped = ISEQ_COMPILE_DATA(iseq)->loopval_popped;
+    unsigned int prev_loop_jumps = ISEQ_COMPILE_DATA(iseq)->loop_jumps;
     VALUE branches = Qfalse;
 
     struct iseq_compile_data_ensure_node_stack enl;
@@ -8846,6 +8847,7 @@ compile_loop(rb_iseq_t *iseq, LINK_ANCHOR *const ret, const NODE *const node, in
     ISEQ_COMPILE_DATA(iseq)->end_label = prev_end_label;
     ISEQ_COMPILE_DATA(iseq)->redo_label = prev_redo_label;
     ISEQ_COMPILE_DATA(iseq)->loopval_popped = prev_loopval_popped;
+    ISEQ_COMPILE_DATA(iseq)->loop_jumps = prev_loop_jumps;
     ISEQ_COMPILE_DATA(iseq)->ensure_node_stack = enl.prev;
     return result;
 }
@@ -8950,6 +8952,7 @@ compile_break(rb_iseq_t *iseq, LINK_ANCHOR *const ret, const NODE *const node, i
     if (ISEQ_COMPILE_DATA(iseq)->redo_label != 0 && can_inline_jump(iseq, RNODE_BREAK(node)->nd_stts != NULL)) {
         /* while/until */
         LABEL *splabel = NEW_LABEL(0);
+        ISEQ_COMPILE_DATA(iseq)->loop_jumps++;
         ADD_LABEL(ret, splabel);
         ADD_ADJUST(ret, line_node, ISEQ_COMPILE_DATA(iseq)->redo_label);
         CHECK(COMPILE_(ret, "break val (while/until)", RNODE_BREAK(node)->nd_stts,
@@ -8973,6 +8976,7 @@ compile_break(rb_iseq_t *iseq, LINK_ANCHOR *const ret, const NODE *const node, i
 
             if (ISEQ_COMPILE_DATA(ip)->redo_label != 0) {
                 throw_flag = VM_THROW_NO_ESCAPE_FLAG;
+                ISEQ_COMPILE_DATA(ip)->loop_jumps++;
             }
             else if (ISEQ_BODY(ip)->type == ISEQ_TYPE_BLOCK) {
                 throw_flag = 0;
@@ -9002,13 +9006,17 @@ compile_break(rb_iseq_t *iseq, LINK_ANCHOR *const ret, const NODE *const node, i
 
 /* next and redo can use a catch entry in a loop or a block body. Block
  * parameter defaults run before that entry. A for index runs in a generated
- * block and can use a catch entry in the enclosing scope. */
+ * block and can use a catch entry in the enclosing scope. A jump to a loop is
+ * counted in its loop_jumps. */
 static int
 block_exit_throw_flag(const rb_iseq_t *iseq)
 {
     for (; iseq && ISEQ_COMPILE_DATA(iseq); iseq = ISEQ_PARENT(iseq)) {
-        const struct iseq_compile_data *data = ISEQ_COMPILE_DATA(iseq);
-        if (data->start_label) return VM_THROW_NO_ESCAPE_FLAG;
+        struct iseq_compile_data *data = ISEQ_COMPILE_DATA(iseq);
+        if (data->start_label) {
+            if (data->redo_label) data->loop_jumps++;
+            return VM_THROW_NO_ESCAPE_FLAG;
+        }
         enum rb_iseq_type type = ISEQ_BODY(iseq)->type;
         if (type == ISEQ_TYPE_BLOCK && !data->for_loop_block) break;
         if (type == ISEQ_TYPE_EVAL || type == ISEQ_TYPE_METHOD) break;
@@ -9024,6 +9032,7 @@ compile_next(rb_iseq_t *iseq, LINK_ANCHOR *const ret, const NODE *const node, in
     if (ISEQ_COMPILE_DATA(iseq)->redo_label != 0 && can_add_ensure_iseq(iseq)) {
         LABEL *splabel = NEW_LABEL(0);
         debugs("next in while loop\n");
+        ISEQ_COMPILE_DATA(iseq)->loop_jumps++;
         ADD_LABEL(ret, splabel);
         CHECK(COMPILE(ret, "next val/valid syntax?", RNODE_NEXT(node)->nd_stts));
         add_ensure_iseq(ret, iseq, 0);
@@ -9095,6 +9104,7 @@ compile_redo(rb_iseq_t *iseq, LINK_ANCHOR *const ret, const NODE *const node, in
     if (ISEQ_COMPILE_DATA(iseq)->redo_label && can_add_ensure_iseq(iseq)) {
         LABEL *splabel = NEW_LABEL(0);
         debugs("redo in while");
+        ISEQ_COMPILE_DATA(iseq)->loop_jumps++;
         ADD_LABEL(ret, splabel);
         ADD_ADJUST(ret, line_node, ISEQ_COMPILE_DATA(iseq)->redo_label);
         add_ensure_iseq(ret, iseq, 0);
@@ -9341,7 +9351,8 @@ compile_return(rb_iseq_t *iseq, LINK_ANCHOR *const ret, const NODE *const node, 
         const rb_iseq_t *is = iseq;
         enum rb_iseq_type t = type;
         const NODE *retval = RNODE_RETURN(node)->nd_stts;
-        LABEL *splabel = 0;
+        const unsigned int loop_jumps = ISEQ_COMPILE_DATA(iseq)->loop_jumps;
+        DECL_ANCHOR(value);
 
         while (t == ISEQ_TYPE_RESCUE || t == ISEQ_TYPE_ENSURE) {
             if (!(is = ISEQ_PARENT(is))) break;
@@ -9362,16 +9373,15 @@ compile_return(rb_iseq_t *iseq, LINK_ANCHOR *const ret, const NODE *const node, 
             break;
         }
 
-        bool direct_return = can_inline_return(iseq, type);
-        if (direct_return) {
-            splabel = NEW_LABEL(0);
+        INIT_ANCHOR(value);
+        CHECK(COMPILE(value, "return nd_stts (return val)", retval));
+
+        /* A jump in the value resumes the loop with the pending operands. */
+        if (can_inline_return(iseq, type) && ISEQ_COMPILE_DATA(iseq)->loop_jumps == loop_jumps) {
+            LABEL *splabel = NEW_LABEL(0);
             ADD_LABEL(ret, splabel);
             ADD_ADJUST(ret, line_node, 0);
-        }
-
-        CHECK(COMPILE(ret, "return nd_stts (return val)", retval));
-
-        if (direct_return) {
+            ADD_SEQ(ret, value);
             add_ensure_iseq(ret, iseq, 1);
             ADD_TRACE(ret, RUBY_EVENT_RETURN);
             ADD_INSN(ret, line_node, leave);
@@ -9382,6 +9392,7 @@ compile_return(rb_iseq_t *iseq, LINK_ANCHOR *const ret, const NODE *const node, 
             }
         }
         else {
+            ADD_SEQ(ret, value);
             ADD_INSN1(ret, line_node, throw, INT2FIX(TAG_RETURN));
             if (popped) {
                 ADD_INSN(ret, line_node, pop);
