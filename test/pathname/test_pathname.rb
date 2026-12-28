@@ -332,6 +332,23 @@ class TestPathname < Test::Unit::TestCase
   defassert_raise(:relative_path_from, ArgumentError, "a", "..")
   defassert_raise(:relative_path_from, ArgumentError, ".", "..")
 
+  def test_empty_name
+    return unless File.basename("ab:c") == "ab"
+    path = Pathname.new("a/:s/b/c")
+    assert_raise(ArgumentError) { path.each_filename.to_a }
+    assert_raise(ArgumentError) { path.cleanpath }
+    assert_raise(ArgumentError) { path.cleanpath(true) }
+    assert_raise(ArgumentError) { path.parent }
+    assert_raise(ArgumentError) { path + "x" }
+    assert_raise(ArgumentError) { Pathname.new("x") + path }
+    assert_raise(ArgumentError) { Pathname.new("x").join(path, "y") }
+    assert_raise(ArgumentError) { path.relative_path_from("a") }
+    assert_raise(ArgumentError) { path.ascend.to_a }
+    assert_raise(ArgumentError) { path.descend.to_a }
+    assert_raise(ArgumentError) { Pathname.new("a/ ").parent }
+    assert_equal("C:.", Pathname.new("C:a").parent.to_s)
+  end
+
   def with_tmpchdir(base=nil)
     Dir.mktmpdir(base) {|d|
       d = Pathname.new(d).realpath.to_s
@@ -685,7 +702,7 @@ class TestPathname < Test::Unit::TestCase
     if File.basename("ab:c") == "ab"
       assert_equal(%w[a b], Pathname.new("a/b.").each_filename.to_a)
       assert_equal(%w[a b d], Pathname.new("a/b:c/d").each_filename.to_a)
-      assert_equal(%w[b], Pathname.new("a/:s/b").each_filename.to_a)
+      assert_raise(ArgumentError) { Pathname.new("a/:s/b").each_filename.to_a }
     end
   end
 
