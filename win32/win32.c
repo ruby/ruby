@@ -5583,7 +5583,7 @@ w32_readlink(UINT cp, const char *path, char *buf, size_t bufsize)
     ret = WideCharToMultiByte(cp, 0, wname, len, buf, bufsize, NULL, NULL);
     free(wpath);
     free(rp_bigger);
-    if (!ret) {
+    if (!ret && len) {
         ret = bufsize;
     }
     return ret;

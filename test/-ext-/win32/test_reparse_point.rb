@@ -81,6 +81,11 @@ module Bug
         end
       end
 
+      def test_junction_empty_name
+        set_junction("\\??\\", "C:\\foo")
+        assert_link("")
+      end
+
       def test_junction_around_buffer_size
         assert_equal(BUFFER_SIZE, set_junction("\\??\\C:\\" + "a" * 93, ""))
         Dir.rmdir(@link)
