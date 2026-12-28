@@ -5740,7 +5740,7 @@ ospath_new(const char *ptr, rb_len_t len, rb_encoding *fsenc)
 static char *
 append_fspath(VALUE result, VALUE fname, VALUE dirname, rb_encoding **enc, rb_encoding *fsenc)
 {
-    if (RB_UNLIKELY(!rb_enc_asciicompat(fsenc) || rb_enc_str_coderange(dirname) != ENC_CODERANGE_7BIT)) {
+    if (RB_UNLIKELY(*enc != fsenc || !rb_enc_asciicompat(fsenc) || rb_enc_str_coderange(dirname) != ENC_CODERANGE_7BIT)) {
         dirname = rb_str_new_shared(dirname);
         rb_enc_associate(dirname, fsenc);
     }

@@ -1117,6 +1117,13 @@ class TestFileExhaustive < Test::Unit::TestCase
     ENV["HOME"] = home
   end
 
+  def test_expand_path_encoding_relative_us_ascii
+    fs = Encoding.find("filesystem")
+
+    assert_equal fs, File.expand_path("foo".encode("US-ASCII")).encoding
+    assert_equal fs, File.expand_path("".encode("US-ASCII")).encoding
+  end unless NTFS
+
   UnknownUserHome = "~foo_bar_baz_unknown_user_wahaha".freeze
 
   def test_expand_path_home
