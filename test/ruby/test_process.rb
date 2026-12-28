@@ -2145,6 +2145,27 @@ class TestProcess < Test::Unit::TestCase
     }
   end
 
+  def test_flush_error_fd_leak
+    stdout = $stdout
+    fds = "/proc/self/fd"
+    omit "#{fds} is not available" unless File.directory?(fds)
+
+    r, w = IO.pipe
+    w.sync = false
+    w.write("x")
+    r.close
+    $stdout = w
+
+    count = Dir.children(fds).size
+    assert_raise(Errno::EPIPE) { system(RUBY, "-e", "") }
+    assert_raise(Errno::EPIPE) { IO.popen([RUBY, "-e", ""], "r+") }
+    assert_raise(Errno::EPIPE) { IO.popen("-") }
+    assert_operator(Dir.children(fds).size, :<=, count)
+  ensure
+    $stdout = stdout
+    w&.close rescue nil
+  end
+
   def test_popen_exit
     bug11510 = '[ruby-core:70671] [Bug #11510]'
     pid = nil
