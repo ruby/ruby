@@ -62,7 +62,7 @@ module URI
     end
 
     # Do not allow empty host names, as they are not allowed by RFC 3986.
-    def check_host(v)
+    def check_host(v) # :nodoc:
       ret = super
 
       if ret && v.empty?
