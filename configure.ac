@@ -1958,6 +1958,7 @@ AC_CHECK_MEMBERS([struct stat.st_ctimensec])
 AC_CHECK_MEMBERS([struct stat.st_birthtimespec])
 AS_IF([test "x$ac_cv_member_struct_stat_st_birthtimespec" != xyes],
     [AC_CHECK_MEMBERS([struct statx.stx_btime])])
+AC_CHECK_MEMBERS([struct statx.stx_mnt_id])
 
 AC_CHECK_TYPES([struct timeval], [], [], [@%:@ifdef HAVE_TIME_H
 @%:@include <time.h>
