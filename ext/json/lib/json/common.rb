@@ -175,13 +175,12 @@ module JSON
         when String, Symbol
           segment = segment.to_s
           if !segment.valid_encoding?
-            segment = segment.b.gsub(/["\\]/n, { '"' => '\\"', '\\' => '\\\\' }).force_encoding(Encoding::UTF_8)
+            segment = escape_json_path_segment(segment.b).force_encoding(Encoding::UTF_8)
             %{["#{segment}"]}
           elsif segment.match?(/\A[a-zA-Z\$\_][a-zA-Z\$\_0-9]*\z/)
             ".#{segment}"
           else
-            segment = segment.gsub(/["\\]/, { '"' => '\\"', '\\' => '\\\\' })
-            %{["#{segment}"]}
+            %{["#{escape_json_path_segment(segment)}"]}
           end
         else
           error = true
@@ -189,6 +188,23 @@ module JSON
         end
       end.join
       "$#{path}".freeze
+    end
+
+    JSON_PATH_ESCAPES = {
+      '"' => '\\"',
+      '\\' => '\\\\',
+      "\b" => '\\b',
+      "\f" => '\\f',
+      "\n" => '\\n',
+      "\r" => '\\r',
+      "\t" => '\\t',
+    }.freeze
+    private_constant :JSON_PATH_ESCAPES
+
+    def escape_json_path_segment(segment)
+      segment.gsub(/["\\]|[\x00-\x1f]/) do |char|
+        JSON_PATH_ESCAPES[char] || format('\\u%04x', char.ord)
+      end
     end
   end
 

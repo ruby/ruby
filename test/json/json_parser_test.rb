@@ -1057,6 +1057,12 @@ class JSONParserTest < Test::Unit::TestCase
     assert_parse_error_at '$["hello world"]', '{"hello world": xyz}'
     assert_parse_error_at '$["a\"b"]', '{"a\"b": xyz}'
     assert_parse_error_at '$[""]', '{"": xyz}'
+    assert_parse_error_at '$["a\nb"]', '{"a\nb": xyz}'
+    assert_parse_error_at '$["a\tb"]', '{"a\tb": xyz}'
+    assert_parse_error_at '$["a\rb"]', '{"a\rb": xyz}'
+    assert_parse_error_at '$["a\bb"]', '{"a\bb": xyz}'
+    assert_parse_error_at '$["a\fb"]', '{"a\fb": xyz}'
+    assert_parse_error_at '$["a\u0001b"]', '{"a\u0001b": xyz}'
     assert_parse_error_at '$["あ"]', '{"あ": xyz}'
     assert_parse_error_at '$.foo["1x"]', '{"foo": {"1x": xyz}}'
   end
