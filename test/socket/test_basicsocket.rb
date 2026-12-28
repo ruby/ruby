@@ -259,6 +259,24 @@ class TestSocket_BasicSocket < Test::Unit::TestCase
     end
   end
 
+  def test_recv_buffer_shrunk_while_waiting
+    omit "UNIXSocket is not supported" unless defined?(UNIXSocket)
+    require_relative "../fiber/scheduler"
+
+    UNIXSocket.pair do |r, w|
+      buf = "a" * 4096
+      Thread.new do
+        Fiber.set_scheduler(Scheduler.new)
+        Fiber.schedule { r.recv(4096, 0, buf) }
+        Fiber.schedule do
+          buf.clear
+          w.send("x" * 4096, 0)
+        end
+      end.join
+      assert_equal("x" * 4096, buf)
+    end
+  end
+
   def test_recv_gc_compact
     omit "UNIXSocket is not supported" unless defined?(UNIXSocket)
     omit "fork is not supported" unless Process.respond_to?(:fork)

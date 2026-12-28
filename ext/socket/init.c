@@ -229,7 +229,6 @@ rsock_s_recvfrom(VALUE socket, int argc, VALUE *argv, enum sock_recv_type from)
     // Only a buffer allocated here may shrink, as io_setstrbuf() decides in io.c.
     int shrinkable = NIL_P(str);
     str = rsock_strbuf(str, buflen);
-    rb_str_make_heap(str);
 
     RB_IO_POINTER(socket, fptr);
 
@@ -250,6 +249,8 @@ rsock_s_recvfrom(VALUE socket, int argc, VALUE *argv, enum sock_recv_type from)
         rb_io_wait(fptr->self, RB_INT2NUM(RUBY_IO_READABLE), Qnil);
 #endif
 
+        str = rsock_strbuf(str, buflen);
+        rb_str_make_heap(str);
         rb_str_locktmp(str);
         slen = (long)rb_ensure(recvfrom_locktmp, (VALUE)&arg, rb_str_unlocktmp, str);
 
