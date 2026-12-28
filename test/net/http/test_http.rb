@@ -1668,6 +1668,59 @@ class TestNetHTTPKeepAlive < Test::Unit::TestCase
     }
   end
 
+  def test_keep_alive_reset_content_and_use_proxy
+    content = "HTTP/1.1 200 OK\r\nContent-Length: 7\r\n\r\ncontent"
+    chunked = "#{content.bytesize.to_s(16)}\r\n#{content}\r\n0\r\n\r\n"
+    [205, 305].each do |code|
+      [
+        [:get, "Content-Length: #{content.bytesize}\r\n\r\n#{content}", content, false],
+        [:get, "Transfer-Encoding: chunked\r\n\r\n#{chunked}", content, false],
+        [:get, "Content-Length: 0\r\n\r\n", "", true],
+        [:head, "Content-Length: #{content.bytesize}\r\n\r\n", nil, false],
+        [:head, "Content-Length: 0\r\n\r\n", nil, true],
+      ].each do |method, rest, body, reused|
+        first = "HTTP/1.1 #{code} X\r\n#{rest}"
+        connections = 0
+        TCPServer.open('127.0.0.1', 0) {|server|
+          th = Thread.new do
+            loop do
+              sock = server.accept
+              connections += 1
+              begin
+                response = connections == 1 ? first : nil
+                while sock.gets("\r\n\r\n")
+                  sock.write(response || "HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\nsecond")
+                  response = nil
+                end
+              rescue Errno::ECONNRESET, Errno::ECONNABORTED
+              ensure
+                sock.close
+              end
+            end
+          end
+          begin
+            http = Net::HTTP.new('127.0.0.1', server.addr[1])
+            http.max_retries = 0
+            http.start do
+              res = http.__send__(method, '/first')
+              assert_equal(code.to_s, res.code, first)
+              if body
+                assert_equal(body, res.body, first)
+              else
+                assert_nil(res.body, first)
+              end
+              assert_equal('second', http.get('/second').body, first)
+            end
+            assert_equal(code == 305 || reused ? 1 : 2, connections, first)
+          ensure
+            th.kill
+            th.join
+          end
+        }
+      end
+    end
+  end
+
   def test_keep_alive_server_close
     def @server.run(sock)
       sock.close

@@ -2624,6 +2624,11 @@ module Net   #:nodoc:
       elsif not res.body and @close_on_empty_response
         debug 'Conn close'
         @socket.close
+      elsif HTTPResetContent === res and res['content-length'] != '0'
+        # A server must not generate content in a 205 response, so do not
+        # reuse the connection unless the response says that there is none.
+        debug 'Conn close'
+        @socket.close
       elsif keep_alive?(req, res)
         debug 'Conn keep-alive'
         @last_communicated = Process.clock_gettime(Process::CLOCK_MONOTONIC)

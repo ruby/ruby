@@ -267,7 +267,7 @@ module Net
   #
   class HTTPResetContent < HTTPSuccess
     # :stopdoc:
-    HAS_BODY = false
+    HAS_BODY = true
   end
 
   # Response class for <tt>Partial Content</tt> responses (status code 206).
@@ -450,7 +450,7 @@ module Net
   #
   class HTTPUseProxy < HTTPRedirection
     # :stopdoc:
-    HAS_BODY = false
+    HAS_BODY = true
   end
 
   # Response class for <tt>Temporary Redirect</tt> responses (status code 307).
