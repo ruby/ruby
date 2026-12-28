@@ -1099,6 +1099,7 @@ class TestString < Test::Unit::TestCase
   def test_bit_get
     s = S("\xAA\x80")
     assert_equal(0, s.bit_get(0))
+    assert_equal(0, s.bit_get(0, lsb_first: true))
     assert_equal(1, s.bit_get(1))
     assert_equal(1, s.bit_get(7))
     assert_equal(1, s.bit_get(0, lsb_first: false))
@@ -1108,6 +1109,7 @@ class TestString < Test::Unit::TestCase
     assert_raise(IndexError) { s.bit_get(-1) }
     assert_raise(ArgumentError) { s.bit_get(2**100) }
     assert_raise(ArgumentError) { s.bit_get(0, lsb_first: nil) }
+    assert_raise(ArgumentError) { s.bit_get(0, unknown: true) }
   end
 
   def test_bit_set_p
@@ -1520,6 +1522,7 @@ class TestString < Test::Unit::TestCase
     assert_raise(IndexError) { data.bit_get(-1, 4) }
     assert_raise(ArgumentError) { data.bit_get(0, -1) }
     assert_raise(ArgumentError) { data.bit_get(0..3, 4) }
+    assert_raise(ArgumentError) { data.bit_get(0..3, nil) }
     assert_raise(ArgumentError) { data.bit_get(0, 4, 1) }
     assert_raise(TypeError) { data.bit_get(0, nil) }
     assert_raise(ArgumentError) { data.bit_get(0, 4, lsb_first: nil) }
