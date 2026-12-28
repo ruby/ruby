@@ -1,16 +1,20 @@
 # frozen_string_literal: false
 require 'test/unit'
 require 'tmpdir'
+begin
+  require '-test-/win32/reparse_point'
+rescue LoadError
+  return
+end
 
-module Bug
-  module Win32
+if /mswin|mingw/ =~ RUBY_PLATFORM
+  module Bug::Win32
     class TestReparsePoint < Test::Unit::TestCase
       TAG_MOUNT_POINT = 0xA0000003
       TAG_SYMLINK = 0xA000000C
       BUFFER_SIZE = 220
 
       def setup
-        require '-test-/win32/reparse_point'
         @root = Dir.mktmpdir
         @link = File.join(@root, "link")
       end
@@ -30,7 +34,7 @@ module Bug
         body = [0, substitute.bytesize, substitute.bytesize + 2, print.bytesize].pack("v4")
         body << substitute << "\0\0" << print << "\0\0"
         Dir.mkdir(@link)
-        Win32.set_reparse_point(@link, [TAG_MOUNT_POINT, body.bytesize, 0].pack("Vvv") << body)
+        Bug::Win32.set_reparse_point(@link, [TAG_MOUNT_POINT, body.bytesize, 0].pack("Vvv") << body)
         8 + body.bytesize
       end
 
@@ -41,7 +45,7 @@ module Bug
         body << substitute << print
         File.write(@link, "")
         begin
-          Win32.set_reparse_point(@link, [TAG_SYMLINK, body.bytesize, 0].pack("Vvv") << body)
+          Bug::Win32.set_reparse_point(@link, [TAG_SYMLINK, body.bytesize, 0].pack("Vvv") << body)
         rescue Errno::EACCES, Errno::EPERM
           omit "need privilege"
         end
@@ -110,4 +114,4 @@ module Bug
       end
     end
   end
-end if /mswin|mingw/ =~ RUBY_PLATFORM
+end
