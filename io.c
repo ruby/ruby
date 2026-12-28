@@ -3689,6 +3689,7 @@ io_getpartial(VALUE io, VALUE length, VALUE str, int no_exception, int nonblock)
 
     if (!nonblock)
         READ_CHECK(fptr);
+    io_setstrbuf(&str, len);
     n = read_buffered_data(RSTRING_PTR(str), len, fptr);
     if (n <= 0) {
       again:

@@ -171,6 +171,46 @@ class TestFiberIO < Test::Unit::TestCase
     assert_predicate(o, :closed?)
   end
 
+  def test_readpartial_buffer_shrunk_while_flushing
+    omit "UNIXSocket is not defined!" unless defined?(UNIXSocket)
+
+    i, o = UNIXSocket.pair
+    if RUBY_PLATFORM =~ /mswin|mingw/
+      i.nonblock = true
+      o.nonblock = true
+    end
+
+    o.write("a\n" + "x" * 1000)
+    assert_equal("a\n", i.gets)
+
+    i.sync = false
+    nil while i.write_nonblock("y" * 65536, exception: false) != :wait_writable
+    i.write("y")
+
+    buffer = "b" * 4096
+
+    thread = Thread.new do
+      scheduler = Scheduler.new
+      Fiber.set_scheduler scheduler
+
+      Fiber.schedule do
+        i.readpartial(4096, buffer)
+      end
+
+      Fiber.schedule do
+        buffer.clear
+        nil while o.read_nonblock(65536, exception: false) != :wait_readable
+      end
+    end
+
+    thread.join
+
+    assert_equal("x" * 1000, buffer)
+  ensure
+    i&.close
+    o&.close
+  end
+
   def test_puts_empty
     omit "UNIXSocket is not defined!" unless defined?(UNIXSocket)
 
