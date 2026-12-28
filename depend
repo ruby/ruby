@@ -49,6 +49,7 @@ ast.$(OBJEXT): {$(VPATH)}ast.c
 bignum.$(OBJEXT): {$(VPATH)}bignum.c
 box.$(OBJEXT): {$(VPATH)}box.c
 builtin.$(OBJEXT): {$(VPATH)}builtin.c
+cfguard.$(OBJEXT): {$(VPATH)}cfguard.c
 class.$(OBJEXT): {$(VPATH)}class.c
 compar.$(OBJEXT): {$(VPATH)}compar.c
 compile.$(OBJEXT): {$(VPATH)}compile.c
@@ -179,7 +180,6 @@ vm_backtrace.$(OBJEXT): {$(VPATH)}vm_backtrace.c
 vm_dump.$(OBJEXT): {$(VPATH)}vm_dump.c
 vm_sync.$(OBJEXT): {$(VPATH)}vm_sync.c
 vm_trace.$(OBJEXT): {$(VPATH)}vm_trace.c
-cfguard.$(OBJEXT): {$(VPATH)}cfguard.c
 weakmap.$(OBJEXT): {$(VPATH)}weakmap.c
 yjit.$(OBJEXT): {$(VPATH)}yjit.c
 zjit.$(OBJEXT): {$(VPATH)}zjit.c
