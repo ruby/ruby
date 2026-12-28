@@ -1067,6 +1067,17 @@ class TestGc < Test::Unit::TestCase
     RUBY
   end
 
+  def test_major_gc_releases_empty_pages_after_spike
+    assert_separately([], __FILE__, __LINE__, <<~'RUBY', timeout: 60)
+      GC.start
+      ary = Array.new(1_000_000) { Object.new }
+      peak = GC.stat(:heap_allocated_pages)
+      ary.clear
+      GC.start
+      assert_operator GC.stat(:heap_allocated_pages), :<, peak / 2
+    RUBY
+  end
+
   def test_heaps_grow_independently
     # [Bug #21214]
 

@@ -5885,6 +5885,28 @@ gc_sweep_finish_heap(rb_objspace_t *objspace, rb_heap_t *heap)
     }
 }
 
+static size_t
+gc_excess_empty_pages(rb_objspace_t *objspace)
+{
+    double goal_ratio = gc_params.heap_free_slots_goal_ratio;
+    if (goal_ratio >= 1.0) return 0;
+
+    double factor = goal_ratio == 0.0 ? gc_params.growth_factor : 1 / (1 - goal_ratio);
+    size_t live_bytes = 0;
+    for (int i = 0; i < HEAP_COUNT; i++) {
+        rb_heap_t *heap = &heaps[i];
+        GC_ASSERT(heap->total_slots >= heap->freed_slots + heap->empty_slots);
+        live_bytes += (heap->total_slots - heap->freed_slots - heap->empty_slots) * heap->slot_size;
+    }
+
+    size_t goal_pages = (size_t)(live_bytes * factor) / HEAP_PAGE_SIZE;
+    size_t eden_pages = heap_eden_total_pages(objspace);
+    size_t reserve = goal_pages > eden_pages ? goal_pages - eden_pages : 0;
+    reserve = MAX(reserve, objspace_heap_init_bytes(objspace) / HEAP_PAGE_SIZE);
+
+    return objspace->empty_pages_count > reserve ? objspace->empty_pages_count - reserve : 0;
+}
+
 static void
 gc_sweep_finish(rb_objspace_t *objspace)
 {
@@ -5897,6 +5919,9 @@ gc_sweep_finish(rb_objspace_t *objspace)
     /* A retire GC (postmortem) frees its empty pages in one batch at its end. */
     if (!objspace->flags.during_postmortem) {
         bool allow_minor_reclaim = rb_gc_single_objspace_p();
+        if (is_full_marking(objspace)) {
+            heap_pages_freeable_pages = MAX(heap_pages_freeable_pages, gc_excess_empty_pages(objspace));
+        }
         heap_pages_free_unused_pages(objspace, allow_minor_reclaim && !is_full_marking(objspace));
         /* A global GC reclaims once, after every objspace is swept. */
         if (is_full_marking(objspace) && !objspace->flags.during_global_gc) {
