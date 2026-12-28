@@ -2145,7 +2145,7 @@ static const lazyenum_funcs lazy_flat_map_funcs = {
  *  Otherwise, +x+ is contained as-is in the return value.
  *
  *    [{a:1}, {b:2}].lazy.flat_map {|i| i}.force
- *    #=> [{:a=>1}, {:b=>2}]
+ *    #=> [{a: 1}, {b: 2}]
  */
 static VALUE
 lazy_flat_map(VALUE obj)
