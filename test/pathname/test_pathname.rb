@@ -674,6 +674,19 @@ class TestPathname < Test::Unit::TestCase
     Pathname.new("/usr/bin/ruby").each_filename {|f| result << f }
     assert_equal(%w[usr bin ruby], result)
     assert_equal(%w[usr bin ruby], Pathname.new("/usr/bin/ruby").each_filename.to_a)
+    assert_equal(%w[a b], Pathname.new("a/b").each_filename.to_a)
+    if DOSISH_DRIVE_LETTER
+      assert_equal(%w[a b], Pathname.new("C:/a/b").each_filename.to_a)
+      assert_equal(%w[a b], Pathname.new("C:a/b").each_filename.to_a)
+    end
+    if DOSISH_UNC
+      assert_equal(%w[a b], Pathname.new("//host/share/a/b").each_filename.to_a)
+    end
+    if File.basename("ab:c") == "ab"
+      assert_equal(%w[a b], Pathname.new("a/b.").each_filename.to_a)
+      assert_equal(%w[a b d], Pathname.new("a/b:c/d").each_filename.to_a)
+      assert_equal(%w[b], Pathname.new("a/:s/b").each_filename.to_a)
+    end
   end
 
   def test_kernel_pathname
