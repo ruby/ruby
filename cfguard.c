@@ -1,5 +1,5 @@
 /*
- * Control flow guard for C method dispatch.  See cfguard.h.
+ * Control flow guard.  See cfguard.h.
  */
 #include "cfguard.h"
 
@@ -158,6 +158,19 @@ rb_cfguard_register(const void *cfunc, uintptr_t func, uintptr_t invoker, int ar
 }
 
 void
+rb_cfguard_set_jit_region(const void *start, size_t size)
+{
+    size_t page_size = (size_t)sysconf(_SC_PAGESIZE);
+
+    RB_VM_LOCKING() {
+        if (cfguard_sealed) cfguard_protect(&rb_cfguard_root, page_size, PROT_READ | PROT_WRITE);
+        rb_cfguard_root.jit_start = (uintptr_t)start;
+        rb_cfguard_root.jit_size = size;
+        if (cfguard_sealed) cfguard_protect(&rb_cfguard_root, page_size, PROT_READ);
+    }
+}
+
+void
 rb_cfguard_seal(void)
 {
     RB_VM_LOCKING() {
@@ -171,7 +184,7 @@ rb_cfguard_seal(void)
 void
 rb_cfguard_violation(void)
 {
-    CFGUARD_DIE("C method call does not match its definition");
+    CFGUARD_DIE("invalid indirect call target");
 }
 
 #endif /* RUBY_CFGUARD */

@@ -1,3 +1,4 @@
+#include "cfguard.h"
 #include "internal.h"
 #include "internal/array.h"
 #include "internal/eval.h"
@@ -34,6 +35,18 @@ pm_prelude_load(pm_parse_result_t *result, VALUE name, VALUE code, int line)
     }
 }
 
+#ifdef RUBY_CFGUARD
+static void
+register_builtin_functions(const struct rb_builtin_function *table)
+{
+    for (const struct rb_builtin_function *bf = table; bf && bf->index >= 0; bf++) {
+        rb_cfguard_register(bf, (uintptr_t)bf->func_ptr, RB_CFGUARD_BUILTIN, bf->argc);
+    }
+}
+#else
+# define register_builtin_functions(table) ((void)0)
+#endif
+
 static const rb_iseq_t *
 builtin_iseq_load(const char *feature_name, const struct rb_builtin_function *table)
 {
@@ -46,6 +59,8 @@ builtin_iseq_load(const char *feature_name, const struct rb_builtin_function *ta
                  "probably miniprelude.c is out of date",
                  feature_name);
     }
+
+    register_builtin_functions(table);
 
     rb_vm_t *vm = GET_VM();
     static const rb_compile_option_t optimization = {

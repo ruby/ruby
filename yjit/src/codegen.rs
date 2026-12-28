@@ -7862,7 +7862,7 @@ fn gen_send_iseq(
                 let stack_opnd = asm.stack_opnd(builtin_argc - i);
                 args.push(stack_opnd);
             }
-            let val = asm.ccall(unsafe { (*builtin_info).func_ptr as *const u8 }, args);
+            let val = asm.ccall(unsafe { rb_get_builtin_func(builtin_info) } as *const u8, args);
             asm.stack_pop((builtin_argc + 1).try_into().unwrap()); // Keep them on stack during ccall for GC
 
             // Push the return value
@@ -10874,7 +10874,7 @@ fn gen_invokebuiltin(
         args.push(stack_opnd);
     }
 
-    let val = asm.ccall(unsafe { (*bf).func_ptr } as *const u8, args);
+    let val = asm.ccall(unsafe { rb_get_builtin_func(bf) } as *const u8, args);
 
     // Push the return value
     asm.stack_pop(bf_argc);
@@ -10919,7 +10919,7 @@ fn gen_opt_invokebuiltin_delegate(
             args.push(local_opnd);
         }
     }
-    let val = asm.ccall(unsafe { (*bf).func_ptr } as *const u8, args);
+    let val = asm.ccall(unsafe { rb_get_builtin_func(bf) } as *const u8, args);
 
     // Push the return value
     let stack_ret = asm.stack_push(Type::Unknown);

@@ -1080,7 +1080,7 @@ fn gen_invokebuiltin(jit: &JITState, asm: &mut Assembler, function: &Function, s
     cargs.extend(args);
 
     asm.count_call_to_with(|| unsafe { std::ffi::CStr::from_ptr(bf.name) }.to_str().unwrap().to_owned());
-    asm.ccall(bf.func_ptr as *const u8, cargs)
+    asm.ccall(unsafe { rb_get_builtin_func(bf) } as *const u8, cargs)
 }
 
 /// Record a patch point that should be invalidated on a given invariant

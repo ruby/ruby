@@ -279,6 +279,17 @@ rb_get_mct_func(const rb_method_cfunc_t *mct)
     return (void*)func;
 }
 
+// The JITs embed this address in the code they generate
+const void *
+rb_get_builtin_func(const struct rb_builtin_function *bf)
+{
+    const void *func = bf->func_ptr;
+#ifdef RUBY_CFGUARD
+    rb_cfguard_check(bf, (uintptr_t)func, RB_CFGUARD_BUILTIN, bf->argc);
+#endif
+    return func;
+}
+
 const rb_iseq_t *
 rb_get_def_iseq_ptr(rb_method_definition_t *def)
 {
@@ -931,6 +942,9 @@ rb_jit_reserve_addr_space(uint32_t mem_size)
         abort();
     }
 
+#ifdef RUBY_CFGUARD
+    rb_cfguard_set_jit_region(mem_block, mem_size);
+#endif
     return mem_block;
 #else
     // Only reserve the address space. rb_jit_mark_writable() commits pages.

@@ -172,6 +172,12 @@ default:                        \
     } \
 } while (0)
 
+#ifdef RUBY_CFGUARD
+# define vm_check_jit_target(target) rb_cfguard_check_jit((uintptr_t)(target))
+#else
+# define vm_check_jit_target(target) ((void)0)
+#endif
+
 // Run the JIT from the interpreter
 #define JIT_EXEC(ec, val) do { \
     /* don't run tailcalls since that breaks FINISH */ \
@@ -180,6 +186,7 @@ default:                        \
         if (rb_yjit_enabled_p) { \
             rb_jit_func_t func = yjit_compile(ec); \
             if (func) { \
+                vm_check_jit_target(func); \
                 val = func(ec, ec->cfp); \
                 if (ec->tag->state) THROW_EXCEPTION(val); \
             } \
@@ -187,6 +194,8 @@ default:                        \
         else if ((zjit_entry = (rb_zjit_func_t)rb_zjit_entry)) { \
             rb_jit_func_t func = zjit_compile(ec); \
             if (func) { \
+                vm_check_jit_target(zjit_entry); \
+                vm_check_jit_target(func); \
                 val = zjit_entry(ec, ec->cfp, func); \
             } \
         } \

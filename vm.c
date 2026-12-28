@@ -673,6 +673,7 @@ jit_exec(rb_execution_context_t *ec)
     if (rb_yjit_enabled_p) {
         rb_jit_func_t func = yjit_compile(ec);
         if (func) {
+            vm_check_jit_target(func);
             return func(ec, ec->cfp);
         }
         return Qundef;
@@ -684,6 +685,8 @@ jit_exec(rb_execution_context_t *ec)
     if (zjit_entry) {
         rb_jit_func_t func = zjit_compile(ec);
         if (func) {
+            vm_check_jit_target(zjit_entry);
+            vm_check_jit_target(func);
             VALUE result = ((rb_zjit_func_t)zjit_entry)(ec, ec->cfp, func);
             return result;
         }
@@ -747,6 +750,7 @@ jit_exec_exception(rb_execution_context_t *ec)
     rb_jit_func_t func = jit_compile_exception(ec);
     if (func) {
         // Call the JIT code
+        vm_check_jit_target(func);
         return func(ec, ec->cfp);
     }
     else {
