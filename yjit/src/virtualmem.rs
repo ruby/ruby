@@ -77,6 +77,12 @@ pub struct CodePtr(u32);
 
 impl CodePtr {
     /// Advance the CodePtr. Can return a dangling pointer.
+    pub fn sub_bytes(self, bytes: usize) -> Self {
+        let CodePtr(raw) = self;
+        let bytes: u32 = bytes.try_into().unwrap();
+        CodePtr(raw - bytes)
+    }
+
     pub fn add_bytes(self, bytes: usize) -> Self {
         let CodePtr(raw) = self;
         let bytes: u32 = bytes.try_into().unwrap();

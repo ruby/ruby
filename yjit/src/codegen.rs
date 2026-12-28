@@ -1014,6 +1014,7 @@ fn gen_full_cfunc_return(ocb: &mut OutlinedCb) -> Option<CodePtr> {
 fn gen_leave_exit(ocb: &mut OutlinedCb) -> Option<CodePtr> {
     let ocb = ocb.unwrap();
     let mut asm = Assembler::new_without_iseq();
+    let entry = asm.landing_pad();
 
     // gen_leave() fully reconstructs interpreter state and leaves the
     // return value in C_RET_OPND before coming here.
@@ -1031,7 +1032,8 @@ fn gen_leave_exit(ocb: &mut OutlinedCb) -> Option<CodePtr> {
 
     asm.cret(ret_opnd);
 
-    asm.compile(ocb, None).map(|(code_ptr, _)| code_ptr)
+    asm.compile(ocb, None)?;
+    entry.get()
 }
 
 // Increment SP and transfer the execution to the interpreter after jit_exec_exception().
@@ -1041,6 +1043,7 @@ fn gen_leave_exit(ocb: &mut OutlinedCb) -> Option<CodePtr> {
 fn gen_leave_exception(ocb: &mut OutlinedCb) -> Option<CodePtr> {
     let ocb = ocb.unwrap();
     let mut asm = Assembler::new_without_iseq();
+    let entry = asm.landing_pad();
 
     // gen_leave() leaves the return value in C_RET_OPND before coming here.
     let ruby_ret_val = asm.live_reg_opnd(C_RET_OPND);
@@ -1065,7 +1068,8 @@ fn gen_leave_exception(ocb: &mut OutlinedCb) -> Option<CodePtr> {
     // Execute vm_exec_core
     asm.cret(Qundef.into());
 
-    asm.compile(ocb, None).map(|(code_ptr, _)| code_ptr)
+    asm.compile(ocb, None)?;
+    entry.get()
 }
 
 // Generate a runtime guard that ensures the PC is at the expected
@@ -1107,12 +1111,11 @@ pub fn gen_entry_prologue(
     jit_exception: bool,
 ) -> Option<(CodePtr, RegMapping)> {
     let iseq = blockid.iseq;
-    let code_ptr = cb.get_write_ptr();
-
     let mut asm = Assembler::new(unsafe { get_iseq_body_local_table_size(iseq) });
     asm_comment!(asm, "YJIT entry point: {}", iseq_get_location(iseq, 0));
 
     // rb_yjit_reserve_addr_space() describes this frame to the Windows unwinder
+    let entry = asm.landing_pad();
     asm.frame_setup();
 
     // Save the CFP, EC, SP registers to the C stack
@@ -1165,6 +1168,7 @@ pub fn gen_entry_prologue(
     let reg_mapping = gen_entry_reg_mapping(&mut asm, blockid, stack_size);
 
     asm.compile(cb, Some(ocb))?;
+    let code_ptr = entry.get()?;
 
     if cb.has_dropped_bytes() {
         None
@@ -11212,6 +11216,9 @@ pub struct CodegenGlobals {
     /// Map of cfunc YARV PCs to CMEs and receiver indexes, used to lazily push
     /// a frame when rb_yjit_lazy_push_frame() is called with a PC in this HashMap.
     pc_to_cfunc: HashMap<*mut VALUE, (*const rb_callable_method_entry_t, u8)>,
+
+    /// Thunks made by jit_return_thunk(), keyed by the offset they jump to
+    jit_return_thunks: HashMap<i64, CodePtr>,
 }
 
 /// For implementing global code invalidation. A position in the inline
@@ -11317,6 +11324,7 @@ impl CodegenGlobals {
             entry_stub_hit_trampoline,
             global_inval_patches: Vec::new(),
             pc_to_cfunc: HashMap::new(),
+            jit_return_thunks: HashMap::new(),
         };
 
         // Initialize the codegen globals instance
@@ -11351,6 +11359,42 @@ impl CodegenGlobals {
 
     pub fn get_leave_exit_code() -> CodePtr {
         CodegenGlobals::get_instance().leave_exit_code
+    }
+
+    /// The value to store in cfp->jit_return to have leave continue at +target+.
+    ///
+    /// leave branches to whatever cfp->jit_return holds, so that branch is
+    /// checked by BTI: it has to land on a landing pad. Block starts get
+    /// rewritten by branch regeneration and invalidation, so point at a small
+    /// thunk which is never patched instead.
+    pub fn jit_return_thunk(target: Target) -> Target {
+        if !cfg!(target_arch = "aarch64") {
+            return target;
+        }
+        let dst = target.unwrap_code_ptr();
+        if let Some(&thunk) = CodegenGlobals::get_instance().jit_return_thunks.get(&dst.as_offset()) {
+            return Target::CodePtr(thunk);
+        }
+
+        let ocb = CodegenGlobals::get_outlined_cb().unwrap();
+        let mut asm = Assembler::new_without_iseq();
+        asm_comment!(asm, "jit_return thunk");
+        let entry = asm.landing_pad();
+        asm.jmp(dst.as_side_exit());
+
+        match asm.compile(ocb, None).and_then(|_| entry.get()) {
+            Some(thunk) => {
+                CodegenGlobals::get_instance().jit_return_thunks.insert(dst.as_offset(), thunk);
+                Target::CodePtr(thunk)
+            }
+            // Out of code memory. Returning to the interpreter is always correct.
+            None => Target::CodePtr(CodegenGlobals::get_leave_exit_code()),
+        }
+    }
+
+    /// Forget all thunks, for when code memory is about to be reused
+    pub fn clear_jit_return_thunks() {
+        CodegenGlobals::get_instance().jit_return_thunks.clear();
     }
 
     pub fn get_leave_exception_code() -> CodePtr {

@@ -1308,7 +1308,7 @@ impl BranchGenFn {
             BranchGenFn::JITReturn => {
                 asm_comment!(asm, "update cfp->jit_return");
                 let jit_return = RUBY_OFFSET_CFP_JIT_RETURN - RUBY_SIZEOF_CONTROL_FRAME as i32;
-                let raw_ptr = asm.lea_jump_target(target0);
+                let raw_ptr = asm.lea_jump_target(CodegenGlobals::jit_return_thunk(target0));
                 asm.mov(Opnd::mem(64, CFP, jit_return), raw_ptr);
             }
         }
@@ -3429,7 +3429,8 @@ pub fn gen_entry_stub_hit_trampoline(ocb: &mut OutlinedCb) -> Option<CodePtr> {
     let jump_addr = asm.ccall(entry_stub_hit as *mut u8, vec![C_ARG_OPNDS[0], EC]);
 
     // Jump to the address returned by the entry_stub_hit() call
-    asm.jmp_opnd(jump_addr);
+    // This address was not read from writable memory, so needs no check
+    asm.ret_opnd(jump_addr);
 
     asm.compile(ocb, None).map(|(code_ptr, _)| code_ptr)
 }
@@ -3836,7 +3837,8 @@ pub fn gen_branch_stub_hit_trampoline(ocb: &mut OutlinedCb) -> Option<CodePtr> {
     }
 
     // Jump to the address returned by the branch_stub_hit() call
-    asm.jmp_opnd(jump_addr);
+    // This address was not read from writable memory, so needs no check
+    asm.ret_opnd(jump_addr);
 
     // HACK: popping into C_RET_REG clobbers the return value of branch_stub_hit() we need to jump
     // to, so we need a scratch register to preserve it. This extends the live range of the C

@@ -801,9 +801,37 @@ rb_jit_align_ptr(uint8_t *ptr, uint32_t multiple)
 
 // Address space reservation. Memory pages are mapped on an as-needed basis.
 // See virtualmem.rs for details.
+#if defined(__linux__) && defined(__aarch64__) && defined(__ARM_FEATURE_BTI_DEFAULT)
+# include <sys/auxv.h>
+# ifndef PROT_BTI
+#  define PROT_BTI 0x10
+# endif
+# ifndef HWCAP2_BTI
+#  define HWCAP2_BTI (1 << 17)
+# endif
+// Extra protection bits for executable JIT pages.  With PROT_BTI, an indirect
+// branch into them faults unless it lands on a BTI instruction.
+static int jit_bti_prot;
+
+static void
+jit_init_bti(uint32_t mem_size)
+{
+    // The JITs only put landing pads where their own indirect branches go.  In
+    // a region larger than the range of B, jumps between any two points in it
+    // become indirect branches too, so it cannot be guarded.
+    if (mem_size <= 128 * 1024 * 1024 && (getauxval(AT_HWCAP2) & HWCAP2_BTI)) {
+        jit_bti_prot = PROT_BTI;
+    }
+}
+#else
+# define jit_bti_prot 0
+static void jit_init_bti(uint32_t mem_size) { (void)mem_size; }
+#endif
+
 uint8_t *
 rb_jit_reserve_addr_space(uint32_t mem_size)
 {
+    jit_init_bti(mem_size);
 #ifdef JIT_PROBE_NEAR_TEXT
     // Probe for an address range close to this function to improve
     // odds of being in-range for a short call instruction.
@@ -1043,7 +1071,7 @@ rb_jit_mark_executable(void *mem_block, uint32_t mem_size)
     }
     jit_writable_count = kept;
 #else
-    if (mprotect(mem_block, mem_size, PROT_READ | PROT_EXEC)) {
+    if (mprotect(mem_block, mem_size, PROT_READ | PROT_EXEC | jit_bti_prot)) {
         rb_bug("Couldn't make JIT page (%p, %lu bytes) executable, errno: %s",
             mem_block, (unsigned long)mem_size, strerror(errno));
     }

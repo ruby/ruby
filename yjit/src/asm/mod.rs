@@ -629,6 +629,10 @@ impl CodeBlock {
         // we could limit that to patch only on-stack ISEQs for optimizing code GC.
         rb_yjit_tracing_invalidate_all();
 
+        // No frame refers to a jit_return thunk any more, and the pages holding
+        // them are about to be reused
+        CodegenGlobals::clear_jit_return_thunks();
+
         // Assert that all code pages are freeable
         assert_eq!(
             0,

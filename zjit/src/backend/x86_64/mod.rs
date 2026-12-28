@@ -993,6 +993,13 @@ impl Assembler {
                     test(cb, left.into(), right.into());
                 }
 
+                Insn::RetOpnd(opnd) => {
+                    jmp_rm(cb, opnd.into());
+                }
+
+                // Only AArch64 has landing pads here
+                Insn::LandingPad => {}
+
                 Insn::JmpOpnd(opnd) => {
                     jmp_rm(cb, opnd.into());
                 }
