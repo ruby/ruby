@@ -855,7 +855,8 @@ module SyncDefaultGems
     # Attempt to cherry-pick a commit
     result = IO.popen(%W"git cherry-pick #{rewritten}", "rb", err: [:child, :out], &:read)
     unless $?.success?
-      if result =~ /The previous cherry-pick is now empty/
+      # Assume that the command suggestion will remain unchanged
+      if /^ +git commit --allow-empty$/.match?(result)
         system(*%w"git cherry-pick --skip")
         puts "Skip empty commit #{sha}"
         return false
