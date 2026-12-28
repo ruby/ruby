@@ -361,6 +361,15 @@ class TestPathname < Test::Unit::TestCase
     end
   end
 
+  def test_join_from_left
+    assert_equal("a/c", Pathname.new("a").join("b", "../c").to_s)
+    assert_equal("/c/d", Pathname.new("a").join("b", "/c", "d").to_s)
+    if DOSISH_UNC
+      assert_equal("//host/share/a", Pathname.new("//host").join("share", "../a").to_s)
+      assert_equal("//host/share/a", (Pathname.new("//host") + "share" + "../a").to_s)
+    end
+  end
+
   def with_tmpchdir(base=nil)
     Dir.mktmpdir(base) {|d|
       d = Pathname.new(d).realpath.to_s

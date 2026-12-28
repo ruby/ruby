@@ -986,15 +986,15 @@ class Pathname
   #
   def join(*args)
     return self if args.empty?
-    result = args.pop
-    result = Pathname.new(result) unless Pathname === result
-    return result if result.absolute?
+    paths = []
     args.reverse_each {|arg|
       arg = Pathname.new(arg) unless Pathname === arg
-      result = arg + result
-      return result if result.absolute?
+      return arg if paths.empty? && arg.absolute?
+      paths.unshift arg
+      break if arg.absolute?
     }
-    self + result
+    paths.unshift self unless paths.first.absolute?
+    paths.inject {|result, arg| result + arg }
   end
 
   # :markup: markdown
