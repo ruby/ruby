@@ -1494,6 +1494,50 @@ class TestISeq < Test::Unit::TestCase
     end
   end
 
+  def test_break_from_loop_in_operand_of_call
+    values = [
+      "begin; raise; rescue; break 3; end",
+      "begin; raise; ensure; (break 3 if true); end",
+      "begin; break 3; rescue; 0; ensure; 1; end",
+      "break(3) rescue 0",
+      "defined?([(break(3) if true)].size)",
+    ]
+    calls = [
+      "for _ in (%s); end",
+      "for _ in [(%s)]; break; end",
+      "(%s).each { break }",
+      "[(%s)].each { }",
+      "1.step((%s)) { break }",
+      "self&.tap((%s)) { break }",
+      "[0].each { break }.then((%s)) { break }",
+      "super((%s))",
+      "super((%s), &nil)",
+      "super((%s), &proc { })",
+      "super(&(%s))",
+      "super((%s)) { break }",
+    ]
+    calls.product(values) do |call, value|
+      expression = format(call, value)
+      assert_evaluates([1, 2, 3], <<~RUBY)
+        Class.new { def m = [1, 2, (while true; [4, (#{expression})]; break 0; end)] }.new.m
+      RUBY
+      assert_evaluates([:ensured, 3], <<~RUBY)
+        log = []
+        Class.new do
+          define_method(:m) { while true; begin; #{expression}; ensure; log << :ensured; end; break 0; end }
+        end.new.m.then { log << it }
+      RUBY
+    end
+  end
+
+  def test_break_from_block_in_loop
+    assert_evaluates([1, 2, 3], "[1, 2, (while true; break [[3]].each { |x| break x[0] }; end)]")
+    assert_evaluates([1, 2, 3], "[1, 2, (while true; break (for x in [3]; break x; end); end)]")
+    assert_evaluates([1, 2, 3], <<~RUBY)
+      [1, 2, (while true; break [[0].each { break 3 }].each { |x| begin; raise; rescue; break x; end }; end)]
+    RUBY
+  end
+
   def test_top_level_return_with_rescue_modifier
     assert_equal(12, compile('return Integer("12") rescue :fallback').eval)
     assert_equal(:fallback, compile('return Integer("x") rescue :fallback').eval)
@@ -1839,6 +1883,13 @@ class TestISeq < Test::Unit::TestCase
         end.new.run
       };
       assert_equal [1, {j: 2}, 3], iseq.eval
+    end
+  end
+
+  def assert_evaluates(expected, src)
+    each_compiler(src) do |iseq|
+      assert_equal(expected, iseq.eval, src)
+      assert_equal(expected, ISeq.load_from_binary(iseq_to_binary(iseq)).eval, src)
     end
   end
 
