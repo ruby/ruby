@@ -168,6 +168,11 @@ pm_options_version_parse(const char *version, size_t length, pm_options_version_
             return true;
         }
 
+        if (pm_memequal(version, "4.3", 3)) {
+            *result = PM_OPTIONS_VERSION_CRUBY_4_3;
+            return true;
+        }
+
         return false;
     }
 
@@ -194,6 +199,11 @@ pm_options_version_parse(const char *version, size_t length, pm_options_version_
 
         if (pm_memequal(version, "4.2.", 4)) {
             *result = PM_OPTIONS_VERSION_CRUBY_4_2;
+            return true;
+        }
+
+        if (pm_memequal(version, "4.3.", 4)) {
+            *result = PM_OPTIONS_VERSION_CRUBY_4_3;
             return true;
         }
     }

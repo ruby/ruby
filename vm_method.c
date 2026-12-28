@@ -3125,6 +3125,7 @@ rb_add_alias(VALUE klass, ID alias_name, ID original_name, rb_method_visibility_
     }
 
     rb_class_modify_check(target_klass);
+    klass = RCLASS_ORIGIN(klass);
 
   again:
     orig_me = search_method(klass, original_name, &defined_class);
@@ -3135,14 +3136,7 @@ rb_add_alias(VALUE klass, ID alias_name, ID original_name, rb_method_visibility_
 
     if (UNDEFINED_METHOD_ENTRY_P(orig_me) ||
         UNDEFINED_REFINED_METHOD_P(orig_me->def)) {
-        if ((!RB_TYPE_P(klass, T_MODULE)) ||
-            (orig_me = search_method(rb_cObject, original_name, &defined_class),
-             UNDEFINED_METHOD_ENTRY_P(orig_me))) {
-            rb_print_undef(target_klass, original_name, METHOD_VISI_UNDEF);
-        }
-        rb_warn_scheduled_deprecation(4.2, 4.3,
-                                      "the fallback to Object for alias of '%"PRIsVALUE"' in module '%"PRIsVALUE"'",
-                                      NULL, QUOTE_ID(original_name), rb_class_path(target_klass));
+        rb_print_undef(target_klass, original_name, METHOD_VISI_UNDEF);
     }
 
     switch (orig_me->def->type) {
@@ -3161,28 +3155,6 @@ rb_add_alias(VALUE klass, ID alias_name, ID original_name, rb_method_visibility_
 
     if (visi == METHOD_VISI_UNDEF) visi = METHOD_ENTRY_VISI(orig_me);
     if (visi_alias != METHOD_VISI_UNDEF) visi = visi_alias;
-
-    if (!NIL_P(ruby_verbose) && rb_warning_category_enabled_p(RB_WARN_CATEGORY_DEPRECATED)) {
-        VALUE owner_class = orig_me->defined_class ? orig_me->defined_class : defined_class;
-        VALUE origin = RCLASS_ORIGIN(target_klass);
-        bool in_prepended_module = false;
-
-        if (origin != target_klass) {
-            for (VALUE p = RCLASS_SUPER(target_klass); !in_prepended_module && p && p != origin; p = RCLASS_SUPER(p)) {
-                if (p == owner_class) {
-                    in_prepended_module = true;
-                }
-            }
-        }
-
-        if (in_prepended_module) {
-            rb_warn_scheduled_deprecation(4.2, 4.3,
-                "aliasing %"PRIsVALUE"#%"PRIsVALUE" defined in a prepended module %"PRIsVALUE,
-                NULL,
-                rb_class_path(target_klass), QUOTE_ID(original_name),
-                rb_class_path(orig_me->owner));
-        }
-    }
 
     if (orig_me->defined_class == 0) {
         struct method_entry_warnings warnings = {0};

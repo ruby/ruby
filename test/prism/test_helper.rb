@@ -262,7 +262,7 @@ module Ruby::Prism
     end
 
     # All versions that prism can parse
-    SYNTAX_VERSIONS = %w[3.3 3.4 4.0 4.1 4.2]
+    SYNTAX_VERSIONS = %w[3.3 3.4 4.0 4.1 4.2 4.3]
 
     # `RUBY_VERSION` with the patch version excluded
     CURRENT_MAJOR_MINOR = RUBY_VERSION.split(".")[0, 2].join(".")
@@ -270,7 +270,7 @@ module Ruby::Prism
     # Returns an array of ruby versions that a given filepath should test against:
     # test.txt         # => all available versions
     # 3.4/test.txt     # => versions since 3.4 (inclusive)
-    # 3.4-4.2/test.txt # => verisions since 3.4 (inclusive) up to 4.2 (inclusive)
+    # 3.4-4.3/test.txt # => verisions since 3.4 (inclusive) up to 4.3 (inclusive)
     def self.ruby_versions_for(filepath)
       return [ENV['SYNTAX_VERSION']] if ENV['SYNTAX_VERSION']
 

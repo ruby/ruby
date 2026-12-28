@@ -1625,27 +1625,20 @@ class TestModule < Test::Unit::TestCase
   end
 
   def test_alias_prepended_module_warning
-    assert_in_out_err([], <<-INPUT, [], /aliasing C#foo defined in a prepended module M is deprecated/)
-      Warning[:deprecated] = true
-      module M
-        def foo = :foo
-      end
-      class C
-        prepend M
-        alias bar foo
-      end
-    INPUT
+    m = labeled_module "M" do
+      def foo = :foo
+    end
+    c = labeled_class "C" do
+      prepend m
+    end
 
-    assert_in_out_err([], <<-INPUT, [], /aliasing C#foo defined in a prepended module M is deprecated/)
-      Warning[:deprecated] = true
-      module M
-        def foo = :foo
-      end
-      class C
-        prepend M
-        alias_method :bar, :foo
-      end
-    INPUT
+    assert_raise_with_message(NameError, "undefined method 'foo' for class 'C'") do
+      c.module_eval {alias bar foo}
+    end
+
+    assert_raise_with_message(NameError, "undefined method 'foo' for class 'C'") do
+      c.module_eval {alias_method :bar, :foo}
+    end
   end
 
   def test_mod_constants
@@ -2861,11 +2854,9 @@ class TestModule < Test::Unit::TestCase
       alias m2 m
       prepend p
     end
-    assert_deprecated_warning(/aliasing .*#m defined in a prepended module .* is deprecated/) do
-      b.class_eval { alias m3 m }
-    end
+    b.class_eval { alias m3 m }
     assert_equal("BA", b.new.m2, bug7842)
-    assert_equal("PBA", b.new.m3, bug7842)
+    assert_equal("BA", b.new.m3, bug7842)
   end
 
   def test_include_super_in_alias
