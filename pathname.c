@@ -337,18 +337,27 @@ static VALUE
 split_names(VALUE self, VALUE path)
 {
     rb_encoding *enc = rb_enc_get(check_strpath(path));
-    const char *beg = RSTRING_PTR(path), *ptr = beg;
-    const char *end = RSTRING_END(path);
-    const char *root = rb_enc_path_skip_prefix_root(ptr, end, enc);
-    VALUE pre = rb_str_subseq(path, 0, root - ptr);
+    const char *beg = RSTRING_PTR(path), *end = RSTRING_END(path);
+    const char *top = rb_enc_path_skip_prefix(beg, end, enc);
+    const char *ptr = rb_enc_path_skip_prefix_root(beg, end, enc);
+    const char *pre = ptr, *from = ptr > top ? ptr - 1 : beg;
     VALUE names = rb_ary_new();
     while (ptr < end) {
         const char *next = rb_enc_path_next(ptr, end, enc);
-        if (next > ptr) rb_ary_push(names, rb_str_subseq(path, ptr - beg, next - ptr));
+        while (next < end && isdirsep(*next)) ++next;
+        rb_len_t baselen, alllen = next - from;
+        const char *base = ruby_enc_find_basename(from, &baselen, &alllen, enc);
+        if (baselen < 1 || (baselen == 1 && isdirsep(*base))) {
+            rb_ary_clear(names);
+            pre = next;
+        }
+        else {
+            rb_ary_push(names, rb_enc_str_new(base, alllen, enc));
+        }
+        from = next - 1;
         ptr = next;
-        while (ptr < end && isdirsep(*ptr)) ++ptr;
     }
-    return rb_assoc_new(pre, names);
+    return rb_assoc_new(rb_str_subseq(path, 0, pre - beg), names);
 }
 
 /* :nodoc: */
