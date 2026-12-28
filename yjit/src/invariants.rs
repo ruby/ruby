@@ -23,6 +23,8 @@ use std::mem;
 /// about the state of the virtual machine.
 pub struct Invariants {
     /// Tracks block assumptions about callable method entry validity.
+    /// The keys are weak references. Blocks mark and pin the CMEs they depend on, so a CME stays
+    /// alive and in place for as long as there is an ISEQ alive with a block depending on it.
     cme_validity: HashMap<*const rb_callable_method_entry_t, HashSet<BlockRef>>,
 
     /// A map from a class and its associated basic operator to a set of blocks
@@ -185,6 +187,20 @@ pub fn iseq_free_invariants(iseq: IseqPtr) {
     Invariants::get_instance().no_ep_escape_iseqs.remove(&iseq);
 }
 
+/// GC callback for finalizing a CME. CMEs are shareable, so sweeping one only happens during
+/// global GC or when there's 1 Ractor so it doesn't have to be protected by a lock.
+///
+/// Since blocks keep the CMEs they depend on alive, the ISEQs of all blocks depending on this CME
+/// are garbage too, but might get swept later. Forget the CME now, because its address can be
+/// reused by then.
+#[no_mangle]
+pub extern "C" fn rb_yjit_cme_free(cme: *const rb_callable_method_entry_t) {
+    if unsafe { INVARIANTS.is_none() } {
+        return;
+    }
+    Invariants::get_instance().cme_validity.remove(&cme);
+}
+
 // Checks rb_method_basic_definition_p and registers the current block for invalidation if method
 // lookup changes.
 // A "basic method" is one defined during VM boot, so we can use this to check assumptions based on
@@ -335,35 +351,13 @@ pub extern "C" fn rb_yjit_constant_state_changed(id: ID) {
     });
 }
 
-/// Callback for marking GC objects inside [Invariants].
-/// See `struct yjijt_root_struct` in C.
+/// Callback for marking GC root objects owned by YJIT.
 #[no_mangle]
 pub extern "C" fn rb_yjit_root_mark() {
     // Call rb_gc_mark on exit location's raw_samples to
     // wrap frames in a GC allocated object. This needs to be called
     // at the same time as root mark.
     YjitExitLocations::gc_mark_raw_samples();
-
-    // Comment from C YJIT:
-    //
-    // Why not let the GC move the cme keys in this table?
-    // Because this is basically a compare_by_identity Hash.
-    // If a key moves, we would need to reinsert it into the table so it is rehashed.
-    // That is tricky to do, especially as it could trigger allocation which could
-    // trigger GC. Not sure if it is okay to trigger GC while the GC is updating
-    // references.
-    //
-    // NOTE(alan): since we are using Rust data structures that don't interact
-    // with the Ruby GC now, it might be feasible to allow movement.
-
-    let invariants = Invariants::get_instance();
-
-    // Mark CME imemos
-    for cme in invariants.cme_validity.keys() {
-        let cme: VALUE = (*cme).into();
-
-        unsafe { rb_gc_mark(cme) };
-    }
 }
 
 #[no_mangle]
@@ -371,7 +365,17 @@ pub extern "C" fn rb_yjit_root_update_references() {
     if unsafe { INVARIANTS.is_none() } {
         return;
     }
-    let no_ep_escape_iseqs = &mut Invariants::get_instance().no_ep_escape_iseqs;
+    let invariants = Invariants::get_instance();
+
+    // Blocks pin the CMEs they depend on, so when a CME moved, all blocks depending on it belong to
+    // ISEQs that are garbage but not swept yet. They can't run anymore, so there is no need to
+    // invalidate them. Forget the old address of the CME, because it can be reused.
+    invariants.cme_validity.retain(|&cme, _| {
+        let cme: VALUE = cme.into();
+        unsafe { rb_gc_location(cme) == cme }
+    });
+
+    let no_ep_escape_iseqs = &mut invariants.no_ep_escape_iseqs;
 
     // Make a copy of the table with updated ISEQ keys
     let mut updated_copy = HashMap::with_capacity(no_ep_escape_iseqs.len());
