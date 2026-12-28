@@ -4813,7 +4813,10 @@ static void
 pm_defined_expr(rb_iseq_t *iseq, const pm_node_t *node, const pm_node_location_t *node_location, LINK_ANCHOR *const ret, bool popped, pm_scope_node_t *scope_node, bool in_condition, LABEL **lfinish)
 {
     LINK_ELEMENT *lcur = ret->last;
+    bool prev_in_rescue = ISEQ_COMPILE_DATA(iseq)->in_rescue;
+    ISEQ_COMPILE_DATA(iseq)->in_rescue = true;
     pm_compile_defined_expr0(iseq, node, node_location, ret, popped, scope_node, in_condition, lfinish, false);
+    ISEQ_COMPILE_DATA(iseq)->in_rescue = prev_in_rescue;
 
     if (lfinish[1]) {
         LABEL *lstart = NEW_LABEL(node_location->line);
@@ -7602,7 +7605,7 @@ pm_compile_break_node(rb_iseq_t *iseq, const pm_break_node_t *node, const pm_nod
 {
     unsigned long throw_flag = 0;
 
-    if (ISEQ_COMPILE_DATA(iseq)->redo_label != 0 && can_add_ensure_iseq(iseq)) {
+    if (ISEQ_COMPILE_DATA(iseq)->redo_label != 0 && can_inline_jump(iseq, node->arguments != NULL)) {
         /* while/until */
         LABEL *splabel = NEW_LABEL(0);
         PUSH_LABEL(ret, splabel);
@@ -8568,7 +8571,7 @@ pm_compile_next_node(rb_iseq_t *iseq, const pm_next_node_t *node, const pm_node_
         PUSH_ADJUST_RESTORE(ret, splabel);
         if (!popped) PUSH_INSN(ret, *location, putnil);
     }
-    else if (ISEQ_COMPILE_DATA(iseq)->end_label && can_add_ensure_iseq(iseq)) {
+    else if (ISEQ_COMPILE_DATA(iseq)->end_label && can_inline_jump(iseq, node->arguments != NULL)) {
         LABEL *splabel = NEW_LABEL(0);
 
         PUSH_LABEL(ret, splabel);

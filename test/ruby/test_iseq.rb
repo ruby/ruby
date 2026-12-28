@@ -1538,6 +1538,76 @@ class TestISeq < Test::Unit::TestCase
     RUBY
   end
 
+  def test_break_and_next_value_preserves_stack_in_rescue
+    [
+      ["next", "tap { break %s }"],
+      ["next", "for _ in [1]; break %s; end"],
+      ["break", "while true; break %s; end"],
+      ["break", "until false; break %s; end"],
+      ["break", "begin; break %s; end while true"],
+    ].each do |jump, context|
+      [
+        "#{jump}(Integer('x')) rescue 4",
+        "begin; #{jump}(Integer('x')); rescue; 4; end",
+        "begin; #{jump} 0, Integer('x'); rescue; 4; end",
+        "n = 0; begin; #{jump}(Integer('x')); rescue; retry if (n += 1) < 4; n; end",
+        "begin; begin; #{jump}(Integer('x')); ensure; 5; end; rescue; 4; end",
+      ].each do |expression|
+        assert_evaluates([1, 2, 3, 4], format(context, "[1, 2, 3, (#{expression})]"))
+        assert_evaluates("1234", format(context, "'1'.dup.concat('2', '3', (#{expression}).to_s)"))
+      end
+    end
+  end
+
+  def test_break_and_next_value_in_rescue
+    {"" => nil, " 5" => 5, " 5, 6" => [5, 6], "([5, (6 rescue 0)])" => [5, 6]}.each do |value, expected|
+      [["next", "[0].map { %s }.first"], ["break", "while true; %s; end"]].each do |jump, context|
+        [
+          "#{jump}#{value}",
+          "[1, 2, (#{jump}#{value} if true)]",
+        ].each do |expression|
+          assert_evaluates(expected, format(context, "begin; #{expression}; rescue; 0; end"))
+          assert_evaluates([[:ensured], expected], <<~RUBY)
+            log = []
+            result = #{format(context, "[3, (begin; #{expression}; rescue; 0; ensure; log << :ensured; end)]")}
+            [log, result]
+          RUBY
+        end
+      end
+    end
+
+    # The jump leaves the innermost loop or block only.
+    assert_evaluates([[1, [2, 3]], [1, [2, 3]]], <<~RUBY)
+      [0, 0].map { [1, (while true; [4, (begin; break [2, 3]; rescue; 0; end)]; end)] }
+    RUBY
+    assert_evaluates([1, [2, 3]], <<~RUBY)
+      while true; break [1, [2, 3].map { |x| [4, (begin; next x; rescue; 0; end)] }]; end
+    RUBY
+  end
+
+  def test_jump_value_preserves_stack_in_defined
+    [
+      "tap { break [1, 2, 3, defined?([(next(Integer('x')) if true)].size)] }",
+      "while true; break [1, 2, 3, defined?([(break(Integer('x')) if true)].size)]; end",
+      "Class.new { def self.m = [1, 2, 3, defined?([(return(Integer('x')) if true)].size)] }.m",
+    ].each do |source|
+      assert_evaluates([1, 2, 3, nil], source)
+    end
+  end
+
+  def test_jump_in_defined_runs_ensure_once
+    ["next 1", "next", "redo"].each do |jump|
+      assert_evaluates([:ensured], <<~RUBY)
+        log = []
+        begin
+          tap { begin; defined?([(#{jump} if true)].size); ensure; log << :ensured; raise "ensure"; end }
+        rescue RuntimeError
+        end
+        log
+      RUBY
+    end
+  end
+
   def test_top_level_return_with_rescue_modifier
     assert_equal(12, compile('return Integer("12") rescue :fallback').eval)
     assert_equal(:fallback, compile('return Integer("x") rescue :fallback').eval)

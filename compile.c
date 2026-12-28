@@ -6777,7 +6777,10 @@ defined_expr(rb_iseq_t *iseq, LINK_ANCHOR *const ret,
              const NODE *const node, LABEL **lfinish, VALUE needstr, bool ignore)
 {
     LINK_ELEMENT *lcur = ret->last;
+    bool prev_in_rescue = ISEQ_COMPILE_DATA(iseq)->in_rescue;
+    ISEQ_COMPILE_DATA(iseq)->in_rescue = true;
     defined_expr0(iseq, ret, node, lfinish, needstr, false);
+    ISEQ_COMPILE_DATA(iseq)->in_rescue = prev_in_rescue;
     if (lfinish[1]) {
         int line = nd_line(node);
         LABEL *lstart = NEW_LABEL(line);
@@ -6917,6 +6920,13 @@ can_inline_return(const rb_iseq_t *iseq, enum rb_iseq_type type)
     /* If the return value raises, rescue can resume with the pending operands. */
     return type == ISEQ_TYPE_METHOD && !ISEQ_COMPILE_DATA(iseq)->in_rescue &&
         (!ISEQ_COMPILE_DATA(iseq)->redo_label || !has_ensure_iseq(iseq));
+}
+
+static bool
+can_inline_jump(const rb_iseq_t *iseq, bool has_value)
+{
+    /* Likewise for the value of break and next. Without a value, nothing is evaluated. */
+    return has_value ? !ISEQ_COMPILE_DATA(iseq)->in_rescue : can_add_ensure_iseq(iseq);
 }
 
 static void
@@ -8937,7 +8947,7 @@ compile_break(rb_iseq_t *iseq, LINK_ANCHOR *const ret, const NODE *const node, i
     const NODE *line_node = node;
     unsigned long throw_flag = 0;
 
-    if (ISEQ_COMPILE_DATA(iseq)->redo_label != 0 && can_add_ensure_iseq(iseq)) {
+    if (ISEQ_COMPILE_DATA(iseq)->redo_label != 0 && can_inline_jump(iseq, RNODE_BREAK(node)->nd_stts != NULL)) {
         /* while/until */
         LABEL *splabel = NEW_LABEL(0);
         ADD_LABEL(ret, splabel);
@@ -9024,7 +9034,7 @@ compile_next(rb_iseq_t *iseq, LINK_ANCHOR *const ret, const NODE *const node, in
             ADD_INSN(ret, line_node, putnil);
         }
     }
-    else if (ISEQ_COMPILE_DATA(iseq)->end_label && can_add_ensure_iseq(iseq)) {
+    else if (ISEQ_COMPILE_DATA(iseq)->end_label && can_inline_jump(iseq, RNODE_NEXT(node)->nd_stts != NULL)) {
         LABEL *splabel = NEW_LABEL(0);
         debugs("next in block\n");
         ADD_LABEL(ret, splabel);
