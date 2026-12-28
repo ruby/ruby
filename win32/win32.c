@@ -5537,11 +5537,8 @@ rb_w32_read_reparse_point(const WCHAR *path, rb_w32_reparse_buffer_t *rp,
             return -1;
         }
         *result = name;
-        if (e) {
-            if ((char *)name + ret + sizeof(WCHAR) > (char *)rp + bufsize)
-                return e;
-            /* SubstituteName is not used */
-        }
+        if ((char *)name + ret + sizeof(WCHAR) > (char *)rp + bufsize)
+            return ERROR_MORE_DATA;
         ((WCHAR *)name)[ret/sizeof(WCHAR)] = L'\0';
         translate_wchar(name, L'\\', L'/');
         return 0;
