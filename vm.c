@@ -10,6 +10,7 @@
 
 #define vm_exec rb_vm_exec
 
+#include "cfguard.h"
 #include "eval_intern.h"
 #include "internal.h"
 #include "internal/box.h"

@@ -179,6 +179,7 @@ vm_backtrace.$(OBJEXT): {$(VPATH)}vm_backtrace.c
 vm_dump.$(OBJEXT): {$(VPATH)}vm_dump.c
 vm_sync.$(OBJEXT): {$(VPATH)}vm_sync.c
 vm_trace.$(OBJEXT): {$(VPATH)}vm_trace.c
+cfguard.$(OBJEXT): {$(VPATH)}cfguard.c
 weakmap.$(OBJEXT): {$(VPATH)}weakmap.c
 yjit.$(OBJEXT): {$(VPATH)}yjit.c
 zjit.$(OBJEXT): {$(VPATH)}zjit.c

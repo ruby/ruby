@@ -217,6 +217,7 @@ COMMONOBJS    = \
 		vm_dump.$(OBJEXT) \
 		vm_sync.$(OBJEXT) \
 		vm_trace.$(OBJEXT) \
+		cfguard.$(OBJEXT) \
 		weakmap.$(OBJEXT) \
 		$(PRISM_OBJS) \
 		$(YJIT_OBJ) \

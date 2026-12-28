@@ -4024,6 +4024,22 @@ vm_method_cfunc_entry(const rb_callable_method_entry_t *me)
     return UNALIGNED_MEMBER_PTR(me->def, body.cfunc);
 }
 
+/* The one place where the interpreter calls through a method's C function
+ * pointers.  With cfguard, the values which are checked are the ones called:
+ * the volatile loads stop the compiler from reading them a second time. */
+static inline VALUE
+vm_cfunc_invoke(const rb_method_cfunc_t *cfunc, VALUE recv, int argc, const VALUE *argv)
+{
+#ifdef RUBY_CFGUARD
+    __typeof__(cfunc->func) func = *(__typeof__(cfunc->func) const volatile *)&cfunc->func;
+    __typeof__(cfunc->invoker) invoker = *(__typeof__(cfunc->invoker) const volatile *)&cfunc->invoker;
+    rb_cfguard_check(cfunc, (uintptr_t)func, (uintptr_t)invoker, cfunc->argc);
+    return (*invoker)(recv, argc, argv, func);
+#else
+    return (*cfunc->invoker)(recv, argc, argv, cfunc->func);
+#endif
+}
+
 static VALUE
 vm_call_cfunc_with_frame_(rb_execution_context_t *ec, rb_control_frame_t *reg_cfp, struct rb_calling_info *calling,
                           int argc, VALUE *argv, VALUE *stack_bottom)
@@ -4056,7 +4072,7 @@ vm_call_cfunc_with_frame_(rb_execution_context_t *ec, rb_control_frame_t *reg_cf
     if (len >= 0) rb_check_arity(argc, len, len);
 
     reg_cfp->sp = stack_bottom;
-    val = (*cfunc->invoker)(recv, argc, argv, cfunc->func);
+    val = vm_cfunc_invoke(cfunc, recv, argc, argv);
 
     CHECK_CFP_CONSISTENCY("vm_call_cfunc");
 

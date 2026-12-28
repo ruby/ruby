@@ -769,6 +769,17 @@ AC_ARG_ENABLE(devel,
 )dnl
 AC_SUBST(RUBY_DEVEL)
 particular_werror_flags=${RUBY_DEVEL:-no}
+AC_ARG_ENABLE(cfguard,
+    AS_HELP_STRING([--enable-cfguard],
+        [check C method function pointers against a read-only table of valid targets before calling them]),
+    [], [enable_cfguard=no])
+AS_IF([test "x$enable_cfguard" != xno], [
+    AS_CASE(["$target_os"], [mswin*|mingw*|wasi*|emscripten*], [
+        AC_MSG_ERROR([--enable-cfguard is not supported on $target_os])
+    ])
+    AC_DEFINE(RUBY_CFGUARD, 1)
+])
+
 AC_ARG_ENABLE(werror,
 	AS_HELP_STRING([--disable-werror],
 		       [don't make warnings into errors

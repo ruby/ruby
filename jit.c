@@ -5,6 +5,7 @@
 //
 // Code specific to YJIT and ZJIT should go to yjit.c and zjit.c respectively.
 
+#include "cfguard.h"
 #include "internal.h"
 #include "vm_core.h"
 #include "vm_callinfo.h"
@@ -269,7 +270,13 @@ rb_get_mct_argc(const rb_method_cfunc_t *mct)
 void *
 rb_get_mct_func(const rb_method_cfunc_t *mct)
 {
-    return (void*)(uintptr_t)mct->func; // this field is defined as type VALUE (*func)(ANYARGS)
+    // this field is defined as type VALUE (*func)(ANYARGS)
+    uintptr_t func = (uintptr_t)mct->func;
+#ifdef RUBY_CFGUARD
+    // The JITs embed this address in the code they generate
+    rb_cfguard_check(mct, func, (uintptr_t)mct->invoker, mct->argc);
+#endif
+    return (void*)func;
 }
 
 const rb_iseq_t *
