@@ -349,6 +349,18 @@ class TestPathname < Test::Unit::TestCase
     assert_equal("C:.", Pathname.new("C:a").parent.to_s)
   end
 
+  def test_drive_letter_like_name
+    return unless DOSISH_DRIVE_LETTER
+    assert_equal("./C:y", (Pathname.new("a") + "../C:y").to_s)
+    assert_equal("x/C:y", Pathname.new("x").join("a", "../C:y").to_s)
+    assert_equal("C:y", (Pathname.new("a") + "C:y").to_s)
+    if File.basename("ab:c") != "ab"
+      assert_equal("./C:y", Pathname.new("./C:y").cleanpath.to_s)
+      assert_equal("./C:y", Pathname.new("./C:y").cleanpath(true).to_s)
+      assert_equal("./C:y", Pathname.new("a/C:y").relative_path_from("a").to_s)
+    end
+  end
+
   def with_tmpchdir(base=nil)
     Dir.mktmpdir(base) {|d|
       d = Pathname.new(d).realpath.to_s
