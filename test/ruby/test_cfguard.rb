@@ -99,6 +99,22 @@ class TestCFGuard < Test::Unit::TestCase
     assert_blocked(out)
   end
 
+  # leave in YJIT code jumps to cfp->jit_return
+  def test_jit_return_outside_jit_code
+    omit "YJIT is not supported" unless defined?(RubyVM::YJIT.enable)
+    script = <<~'RUBY'
+      def g(x) = (Kernel.sleep(0) if x; 1)
+      def f(x) = g(x) + 1
+      100.times {f(false)}
+      $stdout.puts "RESULT: #{f(true)}"
+    RUBY
+    # g's frame is below the frame of the sleep method it is calling
+    out = gdb_run(script,
+                  "set var (((rb_control_frame_t *)rb_current_ec_noinline()->cfp)[1]).jit_return = (void *)&getpid",
+                  options: ["--yjit-call-threshold=2"])
+    assert_blocked(out)
+  end
+
   # Not covered: replacing the whole definition pointer with that of another
   # method calls that other method, consistently
   def test_replaced_definition_is_allowed

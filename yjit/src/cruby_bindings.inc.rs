@@ -1334,6 +1334,8 @@ extern "C" {
     ) -> VALUE;
     pub fn rb_jit_iseq_builtin_attrs(iseq: *const rb_iseq_t) -> ::std::os::raw::c_uint;
     pub fn rb_get_mct_argc(mct: *const rb_method_cfunc_t) -> ::std::os::raw::c_int;
+    pub fn rb_jit_cfguard_region(start: *mut usize, size: *mut usize) -> bool;
+    pub fn rb_jit_cfguard_violation();
     pub fn rb_get_builtin_func(
         bf: *const rb_builtin_function,
     ) -> *const ::std::os::raw::c_void;

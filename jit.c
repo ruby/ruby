@@ -279,6 +279,30 @@ rb_get_mct_func(const rb_method_cfunc_t *mct)
     return (void*)func;
 }
 
+// Where generated code may jump to.  False without --enable-cfguard.
+bool
+rb_jit_cfguard_region(uintptr_t *start, size_t *size)
+{
+#ifdef RUBY_CFGUARD
+    *start = rb_cfguard_root.jit_start;
+    *size = rb_cfguard_root.jit_size;
+    return true;
+#else
+    return false;
+#endif
+}
+
+// Called by generated code whose check failed
+void
+rb_jit_cfguard_violation(void)
+{
+#ifdef RUBY_CFGUARD
+    rb_cfguard_violation();
+#else
+    rb_bug("rb_jit_cfguard_violation");
+#endif
+}
+
 // The JITs embed this address in the code they generate
 const void *
 rb_get_builtin_func(const struct rb_builtin_function *bf)

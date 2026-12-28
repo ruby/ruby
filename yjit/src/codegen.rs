@@ -1036,6 +1036,19 @@ fn gen_leave_exit(ocb: &mut OutlinedCb) -> Option<CodePtr> {
     entry.get()
 }
 
+/// Where gen_leave() goes when cfp->jit_return does not point into JIT code
+fn gen_cfguard_violation(ocb: &mut OutlinedCb) -> Option<CodePtr> {
+    let ocb = ocb.unwrap();
+    let code_ptr = ocb.get_write_ptr();
+    let mut asm = Assembler::new_without_iseq();
+
+    asm_comment!(asm, "cfguard violation");
+    asm.ccall(rb_jit_cfguard_violation as *const u8, vec![]);
+
+    asm.compile(ocb, None)?;
+    Some(code_ptr)
+}
+
 // Increment SP and transfer the execution to the interpreter after jit_exec_exception().
 // On jit_exec_exception(), you need to return Qundef to keep executing caller non-FINISH
 // frames on the interpreter. You also need to increment SP to push the return value to
@@ -10239,7 +10252,19 @@ fn gen_leave(
     // Each jump target do it as necessary.
     let offset_to_jit_return =
         -(RUBY_SIZEOF_CONTROL_FRAME as i32) + RUBY_OFFSET_CFP_JIT_RETURN;
-    asm.jmp_opnd(Opnd::mem(64, CFP, offset_to_jit_return));
+    let jit_return = asm.load(Opnd::mem(64, CFP, offset_to_jit_return));
+
+    // With --enable-cfguard, only jump into JIT code. The bounds are constants
+    // here, so overwriting data cannot change them.
+    if let Some((violation, start, size)) = CodegenGlobals::get_cfguard_violation() {
+        asm_comment!(asm, "cfguard: check jit_return");
+        let offset = asm.sub(jit_return, Opnd::UImm(start));
+        let last = asm.load(Opnd::UImm(size - 1));
+        asm.cmp(last, offset);
+        asm.jb(Target::CodePtr(violation));
+    }
+
+    asm.jmp_opnd(jit_return);
 
     Some(EndBlock)
 }
@@ -11191,6 +11216,10 @@ pub struct CodegenGlobals {
     /// Code for exiting back to the interpreter from the leave instruction
     leave_exit_code: CodePtr,
 
+    /// With --enable-cfguard, the stub which reports a bad jit_return, and the
+    /// start and size of the region it has to point into
+    cfguard_violation: Option<(CodePtr, u64, u64)>,
+
     /// Code for exiting back to the interpreter after handling an exception
     leave_exception_code: CodePtr,
 
@@ -11299,6 +11328,13 @@ impl CodegenGlobals {
 
         let stub_exit_code = gen_stub_exit(&mut ocb).unwrap();
 
+        let (mut start, mut size) = (0, 0);
+        let cfguard_violation = if unsafe { rb_jit_cfguard_region(&mut start, &mut size) } {
+            Some((gen_cfguard_violation(&mut ocb).unwrap(), start as u64, size as u64))
+        } else {
+            None
+        };
+
         let branch_stub_hit_trampoline = gen_branch_stub_hit_trampoline(&mut ocb).unwrap();
         let entry_stub_hit_trampoline = gen_entry_stub_hit_trampoline(&mut ocb).unwrap();
 
@@ -11317,6 +11353,7 @@ impl CodegenGlobals {
             outlined_cb: ocb,
             ocb_pages,
             leave_exit_code,
+            cfguard_violation,
             leave_exception_code,
             stub_exit_code,
             outline_full_cfunc_return_pos: cfunc_exit_code,
@@ -11355,6 +11392,11 @@ impl CodegenGlobals {
     /// Get a mutable reference to the outlined code block
     pub fn get_outlined_cb() -> &'static mut OutlinedCb {
         &mut CodegenGlobals::get_instance().outlined_cb
+    }
+
+    pub fn get_cfguard_violation() -> Option<(CodePtr, u64, u64)> {
+        // Some unit tests generate code without initializing the globals
+        unsafe { CODEGEN_GLOBALS.as_ref() }.and_then(|globals| globals.cfguard_violation)
     }
 
     pub fn get_leave_exit_code() -> CodePtr {
