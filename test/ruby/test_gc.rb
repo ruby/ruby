@@ -1068,6 +1068,8 @@ class TestGc < Test::Unit::TestCase
   end
 
   def test_major_gc_releases_empty_pages_after_spike
+    omit 'default GC only' unless GC.config[:implementation] == 'default'
+
     assert_separately([], __FILE__, __LINE__, <<~'RUBY', timeout: 60)
       GC.start
       ary = Array.new(1_000_000) { Object.new }
