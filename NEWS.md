@@ -120,6 +120,11 @@ They are still available on rubygems.org and can be installed with
 
 ### The following default gems are updated.
 
+* RubyGems 4.2.0.dev
+* bundler 4.2.0.dev
+* did_you_mean 2.0.1
+* io-wait 999.999.999
+* psych 5.5.5
 
 ### The following bundled gems are updated.
 
