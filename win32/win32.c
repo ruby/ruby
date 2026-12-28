@@ -5524,14 +5524,14 @@ rb_w32_read_reparse_point(const WCHAR *path, rb_w32_reparse_buffer_t *rp,
             ret = rp->MountPointReparseBuffer.SubstituteNameLength;
             *len = (DWORD)((rp->MountPointReparseBuffer.SubstituteNameOffset + ret +
                             sizeof(WCHAR) - 1) / sizeof(WCHAR));
-            if (ret < volume_prefix_len * sizeof(WCHAR) ||
-                memcmp(name, prefix, volume_prefix_len * sizeof(WCHAR)) != 0)
-                return -1;
-            name = (char *)name + volume_prefix_len * sizeof(WCHAR);
-            ret -= volume_prefix_len * sizeof(WCHAR);
-            if (ret > sizeof(volume) - 1 * sizeof(WCHAR) &&
-                memcmp(name, volume, sizeof(volume) - 1 * sizeof(WCHAR)) == 0)
-                return -1;
+            if (ret >= volume_prefix_len * sizeof(WCHAR) &&
+                memcmp(name, prefix, volume_prefix_len * sizeof(WCHAR)) == 0) {
+                name = (char *)name + volume_prefix_len * sizeof(WCHAR);
+                ret -= volume_prefix_len * sizeof(WCHAR);
+                if (ret > sizeof(volume) - 1 * sizeof(WCHAR) &&
+                    memcmp(name, volume, sizeof(volume) - 1 * sizeof(WCHAR)) == 0)
+                    return -1;
+            }
         }
         else {
             return -1;
