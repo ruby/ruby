@@ -4454,7 +4454,7 @@ unlink_recursive_internal(const char *path, void *arg)
 }
 #else
 
-#if USE_UNLINKAT_TREE && defined(STATX_MNT_ID)
+#if USE_UNLINKAT_TREE && defined(HAVE_STRUCT_STATX_STX_MNT_ID)
 typedef struct statx unlink_statbuf_t;
 
 struct rb_file_id {
@@ -4501,7 +4501,7 @@ static bool
 stop_descending_p(bool multi_fs, const struct rb_file_id id, const unlink_statbuf_t *st)
 {
     if (multi_fs) return false;
-#if USE_UNLINKAT_TREE && defined(STATX_MNT_ID)
+#if USE_UNLINKAT_TREE && defined(HAVE_STRUCT_STATX_STX_MNT_ID)
     if (st->stx_mask & STATX_MNT_ID) {
         /* assume mnt_id is available on the same mount */
         if (!id.has_mnt_id) return true;
@@ -4546,7 +4546,7 @@ struct unlink_tree {
 static bool
 unlink_tree_identical(const struct rb_file_id id, const unlink_statbuf_t *st)
 {
-#if USE_UNLINKAT_TREE && defined(STATX_MNT_ID)
+#if USE_UNLINKAT_TREE && defined(HAVE_STRUCT_STATX_STX_MNT_ID)
     return id.dev[0] == st->stx_dev_major && id.dev[1] == st->stx_dev_minor &&
         id.ino == st->stx_ino;
 #else
