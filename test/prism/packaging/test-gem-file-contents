@@ -62,7 +62,7 @@ Minitest::Reporters.use!([Minitest::Reporters::SpecReporter.new])
 
 puts "Testing '#{gemfile}' (#{gemspec.platform})"
 describe File.basename(gemfile) do
-  let(:native_ruby_versions) { ["3.3", "3.4", "4.0"] }
+  let(:native_ruby_versions) { ["3.3", "3.4", "4.0", "4.1"] }
 
   describe "setup" do
     it "gemfile contains some files" do
