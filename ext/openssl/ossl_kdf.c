@@ -62,7 +62,8 @@ pbkdf2_hmac_nogvl(void *args_)
 static VALUE
 kdf_pbkdf2_hmac(int argc, VALUE *argv, VALUE self)
 {
-    VALUE pass, salt, opts, kwargs[4], str, md_holder, pass_tmp, salt_tmp;
+    VALUE pass, salt, opts, kwargs[4], str, md_holder, pass_tmp, salt_tmp,
+          out_tmp;
     static ID kwargs_ids[4];
     int passlen, saltlen, iters, len, state;
     const EVP_MD *md;
@@ -81,10 +82,11 @@ kdf_pbkdf2_hmac(int argc, VALUE *argv, VALUE self)
     salt = StringValue(kwargs[0]);
     iters = NUM2INT(kwargs[1]);
     len = NUM2INT(kwargs[2]);
+    if (len < 0)
+        rb_raise(rb_eArgError, "length must be non-negative");
     md = ossl_evp_md_fetch(kwargs[3], &md_holder);
     passlen = RSTRING_LENINT(pass);
     saltlen = RSTRING_LENINT(salt);
-    str = rb_str_new(NULL, len);
     struct pbkdf2_hmac_args args = {
         .pass = ALLOCV(pass_tmp, passlen),
         .passlen = passlen,
@@ -93,7 +95,7 @@ kdf_pbkdf2_hmac(int argc, VALUE *argv, VALUE self)
         .iters = iters,
         .md = md,
         .len = len,
-        .out = (unsigned char *)RSTRING_PTR(str),
+        .out = ALLOCV(out_tmp, len),
     };
     memcpy(args.pass, RSTRING_PTR(pass), passlen);
     memcpy(args.salt, RSTRING_PTR(salt), saltlen);
@@ -108,6 +110,9 @@ kdf_pbkdf2_hmac(int argc, VALUE *argv, VALUE self)
     }
     if (!ret)
         ossl_raise(eKDF, "PKCS5_PBKDF2_HMAC");
+    str = rb_str_new((const char *)args.out, len);
+    OPENSSL_cleanse(args.out, len);
+    ALLOCV_END(out_tmp);
     return str;
 }
 
@@ -179,7 +184,7 @@ scrypt_nogvl(void *args_)
 static VALUE
 kdf_scrypt(int argc, VALUE *argv, VALUE self)
 {
-    VALUE pass, salt, opts, kwargs[5], str, pass_tmp, salt_tmp;
+    VALUE pass, salt, opts, kwargs[5], str, pass_tmp, salt_tmp, out_tmp;
     static ID kwargs_ids[5];
     size_t passlen, saltlen;
     rb_len_t len;
@@ -203,9 +208,10 @@ kdf_scrypt(int argc, VALUE *argv, VALUE self)
     r = NUM2UINT64T(kwargs[2]);
     p = NUM2UINT64T(kwargs[3]);
     len = NUM2LEN(kwargs[4]);
+    if (len < 0)
+        rb_raise(rb_eArgError, "length must be non-negative");
     passlen = RSTRING_LEN(pass);
     saltlen = RSTRING_LEN(salt);
-    str = rb_str_new(NULL, len);
     struct scrypt_args args = {
         .pass = ALLOCV(pass_tmp, passlen),
         .passlen = passlen,
@@ -215,7 +221,7 @@ kdf_scrypt(int argc, VALUE *argv, VALUE self)
         .r = r,
         .p = p,
         .len = len,
-        .out = (unsigned char *)RSTRING_PTR(str),
+        .out = ALLOCV(out_tmp, len),
     };
     memcpy(args.pass, RSTRING_PTR(pass), passlen);
     memcpy(args.salt, RSTRING_PTR(salt), saltlen);
@@ -230,6 +236,9 @@ kdf_scrypt(int argc, VALUE *argv, VALUE self)
     }
     if (!ret)
         ossl_raise(eKDF, "EVP_PBE_scrypt");
+    str = rb_str_new((const char *)args.out, len);
+    OPENSSL_cleanse(args.out, len);
+    ALLOCV_END(out_tmp);
     return str;
 }
 #endif

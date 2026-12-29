@@ -356,6 +356,11 @@ class OpenSSL::TestEC < OpenSSL::PKeyTestCase
     assert_equal group1.degree, group4.degree
   end
 
+  def test_ec_group_new_nul_in_name
+    # Not ECParameters, and the NUL byte makes the conversion to a C string raise
+    assert_raise(ArgumentError) { OpenSSL::PKey::EC::Group.new("prime256v1\0") }
+  end
+
   def test_ec_group_initialize_error_message
     # Test that passing 2 arguments raises the helpful error
     e = assert_raise(ArgumentError) do

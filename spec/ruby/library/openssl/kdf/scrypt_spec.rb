@@ -204,7 +204,7 @@ guard -> { OpenSSL::OPENSSL_VERSION.start_with?('OpenSSL') and OpenSSL::OPENSSL_
     it "requires length to be not negative" do
       -> {
         OpenSSL::KDF.scrypt("secret", **@defaults, length: -1)
-      }.should.raise(ArgumentError, "negative string size (or size too big)")
+      }.should.raise(ArgumentError)
     end
   end
 end

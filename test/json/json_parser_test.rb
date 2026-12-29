@@ -1116,18 +1116,34 @@ class JSONParserTest < Test::Unit::TestCase
     end
   end
 
-  def test_config_reinitialize_resets_options
-    parser_config = JSON::Parser::Config.new(symbolize_names: true, freeze: true, on_load: ->(v) { v }, decimal_class: Float)
-    parser_config.send(:initialize, {})
-    result = parser_config.parse('{"a":"b","c":1.5}')
-    assert_equal({ "a" => "b", "c" => 1.5 }, result)
-    refute_predicate result, :frozen?
-    assert_raise(JSON::NestingError) { parser_config.parse("[" * 101 + "1" + "]" * 101) }
+  def test_config_prevent_double_initialize
+    parser_config = JSON::Parser::Config.new(symbolize_names: true)
+    assert_raise(TypeError) { parser_config.send(:initialize, {}) }
+    assert_raise(TypeError) { parser_config.send(:initialize_copy, JSON::Parser::Config.new({})) }
+    assert_same parser_config, parser_config.send(:initialize_copy, parser_config)
+    assert_equal({ a: 1 }, parser_config.parse('{"a":1}'))
   end
 
-  def test_config_allocate_has_default_max_nesting
+  def test_config_initialize_during_parse
+    parser_config = JSON::Parser::Config.new(on_load: ->(v) { parser_config.send(:initialize, { symbolize_names: true }) if v == 1; v })
+    assert_raise(TypeError) { parser_config.parse('[{"name": 1}, {"name": 2}]') }
+  end
+
+  def test_config_initialize_copy_during_parse
+    other = JSON::Parser::Config.new(symbolize_names: true)
+    parser_config = JSON::Parser::Config.new(on_load: ->(v) { parser_config.send(:initialize_copy, other) if v == 1; v })
+    assert_raise(TypeError) { parser_config.parse('[{"name": 1}, {"name": 2}]') }
+  end
+
+  def test_config_parse_before_initialize
     parser_config = JSON::Parser::Config.allocate
-    assert_raise(JSON::NestingError) { parser_config.parse("[" * 101 + "1" + "]" * 101) }
+    assert_raise(TypeError) { parser_config.parse('{"a":1}') }
+  end
+
+  def test_config_parse_after_failed_initialize
+    parser_config = JSON::Parser::Config.allocate
+    assert_raise(ArgumentError) { parser_config.send(:initialize, { symbolize_names: true, unknown: 1 }) }
+    assert_raise(TypeError) { parser_config.parse('{"a":1}') }
   end
 
   def test_config_dup

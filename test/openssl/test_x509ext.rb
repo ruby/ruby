@@ -112,6 +112,13 @@ class OpenSSL::TestX509Extension < OpenSSL::TestCase
     assert_equal ext.to_der, deserialized.to_der
   end
 
+  def test_value_unparseable
+    # Not DER: #value prints the raw extension value instead
+    ext = OpenSSL::X509::Extension.new("subjectAltName", "DNS:example.com")
+    assert_equal("DNS:example.com", ext.value)
+    assert_equal("subjectAltName = DNS:example.com", ext.to_s)
+  end
+
   def test_value_der
     ext = OpenSSL::X509::Extension.new(@basic_constraints.to_der)
     assert_equal @basic_constraints_value.to_der, ext.value_der

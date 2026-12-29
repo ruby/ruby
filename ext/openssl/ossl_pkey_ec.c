@@ -652,10 +652,10 @@ static VALUE ossl_ec_group_initialize(int argc, VALUE *argv, VALUE self)
             BIO_free(in);
 
             if (!group) {
+                ossl_clear_error(); /* ignore errors in d2i_ECPKParameters_bio() */
+
                 const char *name = StringValueCStr(arg1);
                 int nid = OBJ_sn2nid(name);
-
-                ossl_clear_error(); /* ignore errors in d2i_ECPKParameters_bio() */
                 if (nid == NID_undef)
                     ossl_raise(eEC_GROUP, "unknown curve name (%"PRIsVALUE")", arg1);
 #if !defined(OPENSSL_IS_AWSLC)
