@@ -37,8 +37,10 @@ class ParallelRSpec < Test::Unit::TestCase
     end
 
     def rspec(env, *args)
-      # ruby/ruby sets RSPEC_EXECUTABLE to run the specs with the built ruby.
-      command = ENV["RSPEC_EXECUTABLE"]&.split || [RbConfig.ruby, File.expand_path("rspec", __dir__)]
+      # ruby/ruby sets RSPEC_EXECUTABLE, or PARALLEL_TESTS_EXECUTABLE in Ruby 3.4,
+      # to run the specs with the built ruby.
+      executable = ENV["RSPEC_EXECUTABLE"] || ENV["PARALLEL_TESTS_EXECUTABLE"]
+      command = executable&.split || [RbConfig.ruby, File.expand_path("rspec", __dir__)]
       Open3.capture3(env, *command, *args)
     end
 
