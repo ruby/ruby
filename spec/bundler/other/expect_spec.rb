@@ -75,7 +75,7 @@ RSpec.describe Spec::Expect do
     check([], [1]) { be_empty }
     check(nil, false) { be_nil }
     check(Pathname.new(__dir__), Pathname.new(__FILE__)) { be_a_directory }
-    check(Pathname.new(__FILE__), Pathname.new("missing")) { exist }
+    check(Pathname.new(__FILE__), Pathname.new("#{__FILE__}.missing")) { exist }
     check({ a: 1 }, { b: 1 }) { have_key :a }
     check([1, 2], [1]) { be_any {|value| value > 1 } }
 
