@@ -142,6 +142,18 @@ class TestSocket_TCPSocket < Test::Unit::TestCase
     RUBY
   end
 
+  def test_initialize_invalid_connect_timeout_fd_leak
+    fds = "/proc/self/fd"
+    omit "#{fds} is not available" unless File.directory?(fds)
+
+    count = Dir.children(fds).size
+    assert_raise(ArgumentError) do
+      # The local address limits this to IPv4, so that there is no race with IPv6.
+      TCPSocket.new("localhost", 12345, "127.0.0.1", connect_timeout: -1, fast_fallback: true)
+    end
+    assert_operator(Dir.children(fds).size, :<=, count)
+  end
+
   def test_initialize_connect_timeout
     assert_raise(IO::TimeoutError, Errno::ENETUNREACH, Errno::EACCES) do
       TCPSocket.new("192.0.2.1", 80, connect_timeout: 0)
