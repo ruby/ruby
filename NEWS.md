@@ -18,14 +18,17 @@ Note: We're only listing outstanding class updates.
 * minitest 6.1.0
 * power_assert 3.1.1
 * rake 13.4.2
+  * 13.4.1 to [v13.4.2][rake-v13.4.2]
 * test-unit 3.8.0
 * rexml 3.5.3
+  * 3.5.2 to [v3.5.3][rexml-v3.5.3]
 * rss 0.3.4
 * net-imap 0.7.0
 * net-smtp 0.5.2
 * matrix 0.4.3
 * prime 0.1.4
 * rbs 4.4.0
+  * 4.4.0 to [v4.4.1][rbs-v4.4.1]
 * typeprof 0.33.3
 * debug 1.13.3
 * racc 1.8.1
@@ -63,6 +66,7 @@ Note: We're only listing outstanding class updates.
 * date 3.7.1
 * delegate 0.7.0
 * did_you_mean 2.0.1
+  * 2.0.0 to [v2.0.1][did_you_mean-v2.0.1]
 * digest 3.3.1
 * english 0.8.1
 * erb 6.1.0
@@ -86,6 +90,7 @@ Note: We're only listing outstanding class updates.
 * pp 0.6.4
 * prettyprint 0.2.1
 * psych 5.5.5
+  * 5.5.4 to [v5.5.5][psych-v5.5.5]
 * resolv 0.8.3
 * ruby2_keywords 0.0.5
 * securerandom 0.4.1
@@ -123,11 +128,21 @@ They are still available on rubygems.org and can be installed with
 * RubyGems 4.2.0.dev
 * bundler 4.2.0.dev
 * did_you_mean 2.0.1
+  * 2.0.0 to [v2.0.1][did_you_mean-v2.0.1]
 * io-wait 999.999.999
 * psych 5.5.5
+  * 5.5.4 to [v5.5.5][psych-v5.5.5]
 
 ### The following bundled gems are updated.
 
+* rake 13.4.2
+  * 13.4.1 to [v13.4.2][rake-v13.4.2]
+* rexml 3.5.3
+  * 3.5.2 to [v3.5.3][rexml-v3.5.3]
+* rbs 4.4.1
+  * 4.4.0 to [v4.4.1][rbs-v4.4.1]
+* mutex_m 0.3.0
+* resolv-replace 0.2.0
 
 ### RubyGems and Bundler
 
@@ -182,3 +197,8 @@ A lot of work has gone into making Ractors more stable, performant, and usable. 
 ## Miscellaneous changes
 
 [GH-psych #858]: https://github.com/ruby/psych/pull/858
+[rake-v13.4.2]: https://github.com/ruby/rake/releases/tag/v13.4.2
+[rexml-v3.5.3]: https://github.com/ruby/rexml/releases/tag/v3.5.3
+[rbs-v4.4.1]: https://github.com/ruby/rbs/releases/tag/v4.4.1
+[did_you_mean-v2.0.1]: https://github.com/ruby/did_you_mean/releases/tag/v2.0.1
+[psych-v5.5.5]: https://github.com/ruby/psych/releases/tag/v5.5.5
