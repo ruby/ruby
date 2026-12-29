@@ -70,9 +70,12 @@ module DTrace
     if RUBY_PLATFORM =~ /darwin/i
       READ_PROBES = proc do |cmd|
         lines = nil
-        PTY.spawn(*cmd) do |io, _, pid|
-          lines = io.readlines.each {|line| line.sub!(/\r$/, "")}
+        PTY.spawn(*cmd) do |r, w, pid|
+          lines = r.readlines.each {|line| line.sub!(/\r$/, "")}
           Process.wait(pid)
+        ensure
+          r.close
+          w.close
         end
         lines
       end if defined?(PTY)
