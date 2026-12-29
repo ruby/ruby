@@ -1735,8 +1735,7 @@ yes-test-bundler: $(PREPARE_BUNDLER)
 	$(gnumake_recursive)$(XRUBY) --enable-gems \
 		-r./$(arch)-fake \
 		-r$(tooldir)/lib/_tmpdir \
-		-e "Dir.chdir(ARGV.shift)" \
-		-e "load(%w[rspec test-unit].map {|n| 'spec/bin/' + n}.find {|f| File.exist?(f)})" \
+		-e "Dir.chdir(ARGV.shift); load('spec/bin/test-unit')" \
 		-s -- -no-report-tmpdir -- "$(srcdir)" \
 		--no-parallel $(BUNDLER_SPECOPTS) spec/bundler/$(BUNDLER_SPECS)
 no-test-bundler:
@@ -1748,10 +1747,9 @@ yes-test-bundler-parallel: $(PREPARE_BUNDLER)
 		-r./$(arch)-fake \
 		-r$(tooldir)/lib/_tmpdir \
 		-e "ARGV[-1] = File.expand_path(ARGV[-1])" \
-		-e "bin = ARGV.shift" \
-		-e "load(%w[parallel_rspec test-unit].map {|n| bin + n}.find {|f| File.exist?(f)})" \
+		-e "load ARGV.shift" \
 		-s -- -no-report-tmpdir -- \
-		$(srcdir)/spec/bin/ $(BUNDLER_SPECOPTS) \
+		$(srcdir)/spec/bin/test-unit $(BUNDLER_SPECOPTS) \
 		$(BUNDLER_PARALLEL_SPECOPTS) $(srcdir)/spec/bundler/$(BUNDLER_SPECS)
 no-test-bundler-parallel:
 

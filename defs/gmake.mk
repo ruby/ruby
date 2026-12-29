@@ -453,7 +453,7 @@ test_%.rb test/%: programs PHONY
 
 spec/bundler/%: PHONY
 	$(Q)$(exec) $(XRUBY) --enable-gems -r$(abspath $(arch)-fake) -C $(srcdir) \
-		spec/bin/$(if $(wildcard $(srcdir)/spec/bin/rspec),rspec,test-unit) $(BUNDLER_SPECOPTS) $@
+		spec/bin/test-unit $(BUNDLER_SPECOPTS) $@
 
 spec/bundler: test-bundler-parallel
 	$(Q)$(NULLCMD)
