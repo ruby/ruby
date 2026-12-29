@@ -2,7 +2,7 @@
 
 require "bundler/installer/gem_installer"
 
-RSpec.describe Bundler::GemInstaller do
+Bundler::TestCase.describe Bundler::GemInstaller do
   let(:definition) { Bundler::Definition.new(nil, [], Bundler::SourceList.new, {}) }
   let(:installer) { Bundler::Installer.new(bundled_app, definition) }
   let(:spec_source) do

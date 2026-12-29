@@ -3,7 +3,7 @@
 # load CompactIndexClient upfront to prevent thread safety issues during parallel specs
 require "rubygems/compact_index_client"
 
-RSpec.describe Bundler::Fetcher::CompactIndex do
+Bundler::TestCase.describe Bundler::Fetcher::CompactIndex do
   let(:downloader) { Bundler::Fetcher::Downloader.new(Bundler::Fetcher::ConnectionPools.new(size: 1, timeout: 1), 5) }
   let(:display_uri) { Gem::URI("http://sampleuri.com") }
   let(:remote)      { Bundler::Source::Rubygems::Remote.new(display_uri) }

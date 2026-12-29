@@ -2,7 +2,7 @@
 
 require "bundler/installer/parallel_installer"
 
-RSpec.describe Bundler::ParallelInstaller::SpecInstallation do
+Bundler::TestCase.describe Bundler::ParallelInstaller::SpecInstallation do
   def build_spec(name, extensions: [])
     spec = Object.new
     spec.define_singleton_method(:name) { name }

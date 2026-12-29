@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-RSpec.describe "bundle init" do
+Bundler::TestCase.describe "bundle init" do
   it "generates a Gemfile" do
     bundle :init
     expect(out).to include("Writing new Gemfile")

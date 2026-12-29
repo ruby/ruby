@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-RSpec.describe "git base name" do
+Bundler::TestCase.describe "git base name" do
   it "base_name should strip private repo uris" do
     source = Bundler::Source::Git.new("uri" => "git@github.com:bundler.git")
     expect(source.send(:base_name)).to eq("bundler")
@@ -12,7 +12,7 @@ RSpec.describe "git base name" do
   end
 end
 
-RSpec.describe "bundle cache with git" do
+Bundler::TestCase.describe "bundle cache with git" do
   it "does not copy repository to vendor cache when cache_all set to false" do
     git = build_git "foo"
     ref = git.ref_for("main", 11)

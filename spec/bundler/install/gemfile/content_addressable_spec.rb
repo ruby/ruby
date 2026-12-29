@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-RSpec.describe "bundle install with content-addressable gems", :compact_index, rubygems: ">= 4.1.0.a" do
+Bundler::TestCase.describe "bundle install with content-addressable gems", :compact_index, rubygems: ">= 4.1.0.a" do
   before { skip_unless_content_addressing_available! }
 
   it "installs the content-addressed gem when the Ruby ABI matches" do
@@ -900,7 +900,7 @@ RSpec.describe "bundle install with content-addressable gems", :compact_index, r
   end
 end
 
-RSpec.describe "bundle install with content-addressable gems invisible to pre-4.1 RubyGems clients", :compact_index, rubygems: ">= 4.1.0.a" do
+Bundler::TestCase.describe "bundle install with content-addressable gems invisible to pre-4.1 RubyGems clients", :compact_index, rubygems: ">= 4.1.0.a" do
   before do
     skip "A prerelease Ruby does not satisfy the ~> X.Y.0 ABI pin of content-addressed gems" if Gem.ruby_version.prerelease?
   end
@@ -941,7 +941,7 @@ RSpec.describe "bundle install with content-addressable gems invisible to pre-4.
   end
 end
 
-RSpec.describe "content-addressed lockfiles on older RubyGems", :compact_index, rubygems: "< 4.1.0.a" do
+Bundler::TestCase.describe "content-addressed lockfiles on older RubyGems", :compact_index, rubygems: "< 4.1.0.a" do
   before do
     skip_unless_content_addressing_available!
     build_repo2_with_content_addressed_gems
@@ -1031,7 +1031,7 @@ RSpec.describe "content-addressed lockfiles on older RubyGems", :compact_index, 
   end
 end
 
-RSpec.describe "content-addressed lockfiles on older RubyGems when resolving again", :compact_index, rubygems: "< 4.1.0.a" do
+Bundler::TestCase.describe "content-addressed lockfiles on older RubyGems when resolving again", :compact_index, rubygems: "< 4.1.0.a" do
   before do
     skip_unless_content_addressing_available!
 

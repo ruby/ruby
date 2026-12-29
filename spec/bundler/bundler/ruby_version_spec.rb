@@ -2,7 +2,7 @@
 
 require "bundler/ruby_version"
 
-RSpec.describe "Bundler::RubyVersion and its subclasses" do
+Bundler::TestCase.describe "Bundler::RubyVersion and its subclasses" do
   let(:version)              { "2.0.0" }
   let(:patchlevel)           { "645" }
   let(:engine)               { "jruby" }

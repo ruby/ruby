@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-RSpec.describe "bundle open" do
+Bundler::TestCase.describe "bundle open" do
   context "when opening a regular gem" do
     before do
       install_gemfile <<-G

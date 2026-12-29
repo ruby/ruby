@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-RSpec.describe "bundle install with win32-generated lockfile" do
+Bundler::TestCase.describe "bundle install with win32-generated lockfile" do
   it "should read lockfile" do
     File.open(bundled_app_lock, "wb") do |f|
       f << "GEM\r\n"

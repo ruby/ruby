@@ -2,7 +2,7 @@
 
 require "bundler/definition"
 
-RSpec.describe Bundler::Definition do
+Bundler::TestCase.describe Bundler::Definition do
   describe "#overrides" do
     before do
       ENV["BUNDLE_GEMFILE"] = bundled_app_gemfile.to_s

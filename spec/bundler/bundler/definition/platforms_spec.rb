@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-RSpec.describe Bundler::Definition, "#to_lock with platforms" do
+Bundler::TestCase.describe Bundler::Definition, "#to_lock with platforms" do
   it "supports adding new platforms, when most specific locked platform is not the current platform, and current resolve is not compatible with the target platform" do
     simulate_platform "arm64-darwin-23" do
       index = build_index do

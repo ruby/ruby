@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-RSpec.describe "bundle help" do
+Bundler::TestCase.describe "bundle help" do
   it "uses man when available" do
     with_fake_man do
       bundle "help gemfile"

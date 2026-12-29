@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-RSpec.describe "bundle commands" do
+Bundler::TestCase.describe "bundle commands" do
   it "expects all commands to have all options and subcommands documented" do
     check_commands!(Bundler::CLI)
 

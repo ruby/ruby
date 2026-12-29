@@ -4,7 +4,7 @@ require "tmpdir"
 require "bundler/cli"
 require "bundler/cli/open"
 
-RSpec.describe Bundler::CLI::Open do
+Bundler::TestCase.describe Bundler::CLI::Open do
   subject { described_class.new({}, "rack") }
 
   describe "#editor_command" do

@@ -3,7 +3,7 @@
 require "openssl"
 require "bundler/digest"
 
-RSpec.describe Bundler::Digest do
+Bundler::TestCase.describe Bundler::Digest do
   context "SHA1" do
     subject { Bundler::Digest }
     let(:stdlib) { OpenSSL::Digest::SHA1 }

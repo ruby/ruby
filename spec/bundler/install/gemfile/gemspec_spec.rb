@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-RSpec.describe "bundle install from an existing gemspec" do
+Bundler::TestCase.describe "bundle install from an existing gemspec" do
   before(:each) do
     build_repo2 do
       build_gem "bar"

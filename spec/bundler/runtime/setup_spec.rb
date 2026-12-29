@@ -2,7 +2,7 @@
 
 require "tmpdir"
 
-RSpec.describe "Bundler.setup" do
+Bundler::TestCase.describe "Bundler.setup" do
   describe "with no arguments" do
     it "makes all groups available" do
       install_gemfile <<-G

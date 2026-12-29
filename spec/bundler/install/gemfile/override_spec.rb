@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-RSpec.describe "override DSL" do
+Bundler::TestCase.describe "override DSL" do
   context "with a version: string operation" do
     it "replaces a direct dependency requirement with the override version spec" do
       install_gemfile <<-G

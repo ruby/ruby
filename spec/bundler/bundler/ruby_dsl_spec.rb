@@ -2,7 +2,7 @@
 
 require "bundler/ruby_dsl"
 
-RSpec.describe Bundler::RubyDsl do
+Bundler::TestCase.describe Bundler::RubyDsl do
   class MockDSL
     include Bundler::RubyDsl
 

@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-RSpec.describe Bundler::Plugin::UnloadedSource do
+Bundler::TestCase.describe Bundler::Plugin::UnloadedSource do
   let(:uri) { "uri://to/test" }
 
   def source(type)

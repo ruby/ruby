@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-RSpec.describe "parallel", realworld: true do
+Bundler::TestCase.describe "parallel", realworld: true do
   it "installs" do
     gemfile <<-G
       source "https://rubygems.org"

@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-RSpec.describe "ruby requirement" do
+Bundler::TestCase.describe "ruby requirement" do
   def locked_ruby_version
     Bundler::RubyVersion.from_string(Bundler::LockfileParser.new(File.read(bundled_app_lock)).ruby_version)
   end

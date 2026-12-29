@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-RSpec.describe "bundler plugin list" do
+Bundler::TestCase.describe "bundler plugin list" do
   before do
     build_repo2 do
       build_plugin "foo" do |s|

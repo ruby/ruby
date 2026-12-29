@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-RSpec.describe "command plugins" do
+Bundler::TestCase.describe "command plugins" do
   before do
     build_repo2 do
       build_plugin "command-mah" do |s|

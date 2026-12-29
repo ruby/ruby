@@ -2,7 +2,7 @@
 
 require "bundler/fetcher/gem_remote_fetcher"
 
-RSpec.describe Bundler::Fetcher::Index do
+Bundler::TestCase.describe Bundler::Fetcher::Index do
   let(:downloader)  { nil }
   let(:remote)      { Bundler::Source::Rubygems::Remote.new(remote_uri) }
   let(:remote_uri)  { Gem::URI("http://#{userinfo}remote-uri.org") }

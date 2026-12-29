@@ -5,7 +5,7 @@ require "bundler/rubygems_gem_installer"
 require "rubygems/remote_fetcher"
 require "bundler"
 
-RSpec.describe Bundler::ParallelInstaller do
+Bundler::TestCase.describe Bundler::ParallelInstaller do
   describe "priority queue" do
     before do
       require "support/artifice/compact_index"

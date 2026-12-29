@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-RSpec.describe Bundler::Settings::Validator do
+Bundler::TestCase.describe Bundler::Settings::Validator do
   describe ".validate!" do
     def validate!(key, value, settings)
       transformed_key = Bundler.settings.key_for(key)

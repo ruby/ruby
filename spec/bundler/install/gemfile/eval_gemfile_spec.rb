@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-RSpec.describe "bundle install with gemfile that uses eval_gemfile" do
+Bundler::TestCase.describe "bundle install with gemfile that uses eval_gemfile" do
   before do
     build_lib("gunks", path: bundled_app("gems/gunks")) do |s|
       s.name    = "gunks"

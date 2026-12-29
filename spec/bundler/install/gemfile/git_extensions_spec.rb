@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-RSpec.describe "bundle install with git sources" do
+Bundler::TestCase.describe "bundle install with git sources" do
   describe "switching sources" do
     it "doesn't explode when switching Path to Git sources" do
       build_gem "foo", "1.0", to_system: true do |s|

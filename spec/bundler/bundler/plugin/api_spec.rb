@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-RSpec.describe Bundler::Plugin::API do
+Bundler::TestCase.describe Bundler::Plugin::API do
   context "plugin declarations" do
     let(:plugin_class) { handler_class }
 

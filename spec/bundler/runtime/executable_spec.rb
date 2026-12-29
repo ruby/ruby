@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-RSpec.describe "Running bin/* commands" do
+Bundler::TestCase.describe "Running bin/* commands" do
   before :each do
     install_gemfile <<-G
       source "https://gem.repo1"

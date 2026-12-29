@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-RSpec.describe "real source plugins" do
+Bundler::TestCase.describe "real source plugins" do
   context "with a minimal source plugin" do
     before do
       build_repo2 do

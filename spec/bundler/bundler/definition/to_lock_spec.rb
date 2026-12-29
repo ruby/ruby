@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-RSpec.describe Bundler::Definition, "#to_lock" do
+Bundler::TestCase.describe Bundler::Definition, "#to_lock" do
   let(:index) do
     build_index do
       gem "myrack", %w[0.9.1 1.0.0]

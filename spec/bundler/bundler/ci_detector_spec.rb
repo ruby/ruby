@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-RSpec.describe Bundler::CIDetector do
+Bundler::TestCase.describe Bundler::CIDetector do
   # This is properly tested in rubygems, under the name Gem::CIDetector
   # But the test that confirms that our version _stays in sync_ with that version
   # will live here.

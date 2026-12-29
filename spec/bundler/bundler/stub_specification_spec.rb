@@ -2,7 +2,7 @@
 
 require "tmpdir"
 
-RSpec.describe Bundler::StubSpecification do
+Bundler::TestCase.describe Bundler::StubSpecification do
   let(:with_bundler_stub_spec) do
     gemspec = Gem::Specification.new do |s|
       s.name = "gemname"

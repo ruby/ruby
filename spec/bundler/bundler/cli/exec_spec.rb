@@ -3,7 +3,7 @@
 require "bundler/cli"
 require "bundler/cli/exec"
 
-RSpec.describe Bundler::CLI::Exec do
+Bundler::TestCase.describe Bundler::CLI::Exec do
   subject(:command) { described_class.new(options, ["script"]) }
 
   let(:options) { Struct.new(:keep_file_descriptors?).new(false) }

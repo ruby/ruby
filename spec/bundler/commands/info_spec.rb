@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-RSpec.describe "bundle info" do
+Bundler::TestCase.describe "bundle info" do
   context "with a standard Gemfile" do
     before do
       build_repo2 do

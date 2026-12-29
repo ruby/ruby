@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-RSpec.describe ".bundle/config" do
+Bundler::TestCase.describe ".bundle/config" do
   describe "config" do
     before { bundle "config set foo bar" }
 
@@ -658,7 +658,7 @@ E
   end
 end
 
-RSpec.describe "setting gemfile via config" do
+Bundler::TestCase.describe "setting gemfile via config" do
   context "when a default Gemfile exists" do
     before do
       gemfile <<-G
@@ -705,7 +705,7 @@ RSpec.describe "setting gemfile via config" do
   end
 end
 
-RSpec.describe "setting lockfile via config" do
+Bundler::TestCase.describe "setting lockfile via config" do
   it "persists the lockfile location to .bundle/config" do
     gemfile bundled_app("NotGemfile"), <<-G
       source "https://gem.repo1"

@@ -3,7 +3,7 @@
 require "rubygems/security"
 require Spec::Path.rubygems_test_dir.join("pem_utilities")
 
-RSpec.describe "bundle install with unsigned gems" do
+Bundler::TestCase.describe "bundle install with unsigned gems" do
   before do
     gemfile <<-G
       source "https://gems.security"
@@ -76,7 +76,7 @@ RSpec.describe "bundle install with unsigned gems" do
   end
 end
 
-RSpec.describe "bundle install with signed gems and no CA" do
+Bundler::TestCase.describe "bundle install with signed gems and no CA" do
   before do
     gemfile <<-G
       source "https://gems.security"
@@ -138,7 +138,7 @@ RSpec.describe "bundle install with signed gems and no CA" do
   end
 end
 
-RSpec.describe "bundle install with signed gems and a trusted CA" do
+Bundler::TestCase.describe "bundle install with signed gems and a trusted CA" do
   before do
     gemfile <<-G
       source "https://gems.security"

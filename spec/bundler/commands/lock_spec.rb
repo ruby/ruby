@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-RSpec.describe "bundle lock" do
+Bundler::TestCase.describe "bundle lock" do
   let(:expected_lockfile) do
     checksums = checksums_section_when_enabled do |c|
       c.checksum gem_repo4, "actionmailer", "2.3.2"

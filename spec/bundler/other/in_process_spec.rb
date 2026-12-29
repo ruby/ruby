@@ -2,7 +2,7 @@
 
 require "rubygems/vendored_net_http"
 
-RSpec.describe Spec::InProcess do
+Bundler::TestCase.describe Spec::InProcess do
   before do
     skip "commands always run in a subprocess with another RubyGems" if ENV["BUNDLER_SPEC_SYSTEM_RUBYGEMS_VERSION"]
   end

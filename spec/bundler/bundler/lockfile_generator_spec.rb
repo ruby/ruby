@@ -2,7 +2,7 @@
 
 require "bundler/lockfile_generator"
 
-RSpec.describe Bundler::LockfileGenerator do
+Bundler::TestCase.describe Bundler::LockfileGenerator do
   let(:source) { Bundler::Source::Rubygems.new }
   let(:x86_64_linux) { Gem::Platform.new("x86_64-linux") }
 

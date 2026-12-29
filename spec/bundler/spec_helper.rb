@@ -21,6 +21,9 @@ require "bundler"
 
 require "rspec/core"
 
+# The spec files start with this name, which will be a test case of test-unit.
+Bundler::TestCase = RSpec
+
 require_relative "support/builders"
 require_relative "support/checksums"
 require_relative "support/content_addressable"

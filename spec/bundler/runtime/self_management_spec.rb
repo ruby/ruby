@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-RSpec.describe "Self management" do
+Bundler::TestCase.describe "Self management" do
   describe "auto switching" do
     let(:previous_minor) do
       "9.3.0"

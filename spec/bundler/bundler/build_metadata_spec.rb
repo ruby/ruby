@@ -3,7 +3,7 @@
 require "bundler"
 require "bundler/build_metadata"
 
-RSpec.describe Bundler::BuildMetadata do
+Bundler::TestCase.describe Bundler::BuildMetadata do
   before do
     stub!(Time, :now, Time.at(0))
     Bundler::BuildMetadata.instance_variable_set(:@timestamp, nil)

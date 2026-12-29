@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-RSpec.describe "bundle clean" do
+Bundler::TestCase.describe "bundle clean" do
   def should_have_gems(*gems)
     gems.each do |g|
       expect(vendored_gems("gems/#{g}")).to exist

@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-RSpec.describe Spec::Expect do
+Bundler::TestCase.describe Spec::Expect do
   # These raise on their own, because an `expect` that never fails could not
   # report itself.
   def assert_equal(expected, actual)

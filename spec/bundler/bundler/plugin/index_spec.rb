@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-RSpec.describe Bundler::Plugin::Index do
+Bundler::TestCase.describe Bundler::Plugin::Index do
   Index = Bundler::Plugin::Index
 
   before do

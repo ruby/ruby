@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-RSpec.describe Bundler::IncorrectLockfileDependencies do
+Bundler::TestCase.describe Bundler::IncorrectLockfileDependencies do
   describe "#message" do
     let(:spec) do
       Bundler::LazySpecification.new("rubocop", "1.82.0", Gem::Platform::RUBY)

@@ -2,7 +2,7 @@
 
 require "bundler/source/rubygems/remote"
 
-RSpec.describe Bundler::Source::Rubygems::Remote do
+Bundler::TestCase.describe Bundler::Source::Rubygems::Remote do
   def remote(uri)
     Bundler::Source::Rubygems::Remote.new(uri)
   end

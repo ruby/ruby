@@ -5,7 +5,7 @@ require "shellwords"
 require "socket"
 require_relative "../../../support/fake_credential_backend"
 
-RSpec.describe Bundler::Source::Git::GitProxy do
+Bundler::TestCase.describe Bundler::Source::Git::GitProxy do
   let(:path) { tmp("git_cache/rubygems") }
   let(:uri) { "https://github.com/ruby/rubygems.git" }
   let(:ref) { nil }

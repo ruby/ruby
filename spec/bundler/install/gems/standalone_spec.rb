@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-RSpec.describe "bundle install --standalone" do
+Bundler::TestCase.describe "bundle install --standalone" do
   shared_examples "common functionality" do
     it "still makes the gems available to normal bundler" do
       args = expected_gems.map {|k, v| "#{k} #{v}" }
@@ -462,7 +462,7 @@ RSpec.describe "bundle install --standalone" do
   end
 end
 
-RSpec.describe "bundle install --standalone run in a subdirectory" do
+Bundler::TestCase.describe "bundle install --standalone run in a subdirectory" do
   let(:cwd) { bundled_app("bob").tap(&:mkpath) }
 
   before do
@@ -491,7 +491,7 @@ RSpec.describe "bundle install --standalone run in a subdirectory" do
   end
 end
 
-RSpec.describe "bundle install --standalone --local" do
+Bundler::TestCase.describe "bundle install --standalone --local" do
   before do
     gemfile <<-G
       source "https://gem.repo1"

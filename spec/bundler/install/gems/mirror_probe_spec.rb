@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-RSpec.describe "fetching dependencies with a not available mirror" do
+Bundler::TestCase.describe "fetching dependencies with a not available mirror" do
   before do
     build_repo2
 

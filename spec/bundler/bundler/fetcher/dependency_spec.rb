@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-RSpec.describe Bundler::Fetcher::Dependency do
+Bundler::TestCase.describe Bundler::Fetcher::Dependency do
   let(:downloader)  { Bundler::Fetcher::Downloader.new(Bundler::Fetcher::ConnectionPools.new(size: 1, timeout: 1), 5) }
   let(:remote)      { Bundler::Source::Rubygems::Remote.new(Gem::URI("http://localhost:5000")) }
   let(:display_uri) { "http://sample_uri.com" }

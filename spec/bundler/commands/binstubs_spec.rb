@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-RSpec.describe "bundle binstubs <gem>" do
+Bundler::TestCase.describe "bundle binstubs <gem>" do
   context "when the gem exists in the lockfile" do
     it "sets up the binstub" do
       install_gemfile <<-G

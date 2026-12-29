@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-RSpec.describe Bundler::Fetcher::Base do
+Bundler::TestCase.describe Bundler::Fetcher::Base do
   let(:downloader)  { Bundler::Fetcher::Downloader.new(nil, 5) }
   let(:remote)      { Bundler::Source::Rubygems::Remote.new(remote_uri) }
   let(:remote_uri)  { Gem::URI("http://rubygems.org/") }

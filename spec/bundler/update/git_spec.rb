@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-RSpec.describe "bundle update" do
+Bundler::TestCase.describe "bundle update" do
   describe "git sources" do
     def cached_head_for(name)
       path = default_cache_path("git/#{name}-#{Digest(:SHA1).hexdigest(lib_path(name).to_s)}")

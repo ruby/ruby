@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-RSpec.describe Bundler::SelfManager do
+Bundler::TestCase.describe Bundler::SelfManager do
   describe "#restart_with" do
     # When the running Ruby lives under a path containing whitespace, Gem.ruby
     # returns a quoted string. That quoting must not leak into the argv passed

@@ -2,7 +2,7 @@
 
 require "bundler/cli"
 
-RSpec.describe Bundler::CLI::Common do
+Bundler::TestCase.describe Bundler::CLI::Common do
   describe "gem_not_found_message" do
     it "should suggest alternate gem names" do
       message = subject.gem_not_found_message("ralis", ["BOGUS"])

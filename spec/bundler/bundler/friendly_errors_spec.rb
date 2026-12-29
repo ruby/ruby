@@ -5,7 +5,7 @@ require "bundler/friendly_errors"
 require "cgi/escape"
 require "cgi/util" unless defined?(CGI::EscapeExt)
 
-RSpec.describe Bundler, "friendly errors" do
+Bundler::TestCase.describe Bundler, "friendly errors" do
   context "with invalid YAML in .gemrc" do
     before do
       File.open(home(".gemrc"), "w") do |f|

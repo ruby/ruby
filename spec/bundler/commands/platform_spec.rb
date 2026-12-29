@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-RSpec.describe "bundle platform" do
+Bundler::TestCase.describe "bundle platform" do
   context "without flags" do
     it "returns all the output" do
       gemfile <<-G

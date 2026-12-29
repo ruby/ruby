@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-RSpec.describe "major deprecations" do
+Bundler::TestCase.describe "major deprecations" do
   let(:warnings) { err }
 
   describe "Bundler" do

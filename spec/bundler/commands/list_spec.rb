@@ -2,7 +2,7 @@
 
 require "json"
 
-RSpec.describe "bundle list" do
+Bundler::TestCase.describe "bundle list" do
   def find_gem_name(json:, name:)
     parse_json(json)["gems"].detect {|h| h["name"] == name }
   end

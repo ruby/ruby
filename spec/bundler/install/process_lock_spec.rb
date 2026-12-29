@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-RSpec.describe "process lock spec" do
+Bundler::TestCase.describe "process lock spec" do
   describe "when an install operation is already holding a process lock" do
     before { FileUtils.mkdir_p(default_bundle_path) }
 

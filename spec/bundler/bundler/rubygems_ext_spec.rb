@@ -2,7 +2,7 @@
 
 require "bundler/rubygems_ext"
 
-RSpec.describe Gem::NameTupleContentAddress do
+Bundler::TestCase.describe Gem::NameTupleContentAddress do
   # Reproduces the RubyGems < 4.1 `Gem::NameTuple`, which neither takes a
   # content address nor includes one in its full name.
   let(:legacy_name_tuple_class) do
@@ -53,7 +53,7 @@ RSpec.describe Gem::NameTupleContentAddress do
   end
 end
 
-RSpec.describe Gem::SplitCompactIndexEntryOnFirstColon do
+Bundler::TestCase.describe Gem::SplitCompactIndexEntryOnFirstColon do
   # Reproduces the RubyGems < 4.0.13 `Gem::Resolver::APISet::GemParser` that
   # split each compact index entry on every colon, corrupting metadata values
   # that themselves contain colons.

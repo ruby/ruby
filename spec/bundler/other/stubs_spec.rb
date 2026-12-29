@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-RSpec.describe Spec::Stubs do
+Bundler::TestCase.describe Spec::Stubs do
   let(:object) do
     Class.new do
       def self.greet(name, mark: ".") = "hello #{name}#{mark}"

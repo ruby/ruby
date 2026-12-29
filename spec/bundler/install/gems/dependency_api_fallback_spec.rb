@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-RSpec.describe "gemcutter's dependency API" do
+Bundler::TestCase.describe "gemcutter's dependency API" do
   context "when Gemcutter API takes too long to respond" do
     before do
       bundle_config "timeout 1"

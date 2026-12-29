@@ -4,7 +4,7 @@ require "bundler/fetcher"
 require Spec::Path.rubygems_test_dir.join("pem_utilities")
 require Spec::Path.rubygems_test_dir.join("local_ssl_server_utilities")
 
-RSpec.describe "Bundler::Fetcher local SSL server", if: Gem::HAVE_OPENSSL do
+Bundler::TestCase.describe "Bundler::Fetcher local SSL server", if: Gem::HAVE_OPENSSL do
   include Gem::LocalSSLServerUtilities
 
   before do

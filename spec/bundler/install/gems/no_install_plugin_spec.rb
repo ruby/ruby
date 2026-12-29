@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-RSpec.describe "bundle install with --no-install-plugin" do
+Bundler::TestCase.describe "bundle install with --no-install-plugin" do
   before do
     build_repo2 do
       build_gem "with_plugin", "1.0" do |s|

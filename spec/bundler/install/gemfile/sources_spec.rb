@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-RSpec.describe "bundle install with gems on multiple sources" do
+Bundler::TestCase.describe "bundle install with gems on multiple sources" do
   # repo1 is built automatically before all of the specs run
   # it contains myrack-obama 1.0.0 and myrack 0.9.1 & 1.0.0 amongst other gems
 

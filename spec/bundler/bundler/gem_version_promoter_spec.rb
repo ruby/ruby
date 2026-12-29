@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-RSpec.describe Bundler::GemVersionPromoter do
+Bundler::TestCase.describe Bundler::GemVersionPromoter do
   let(:gvp) { described_class.new }
 
   # Rightmost (highest array index) in result is most preferred.

@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-RSpec.describe "bundle cache" do
+Bundler::TestCase.describe "bundle cache" do
   it "doesn't update the cache multiple times, even if it already exists" do
     gemfile <<-G
       source "https://gem.repo1"
@@ -396,7 +396,7 @@ RSpec.describe "bundle cache" do
   end
 end
 
-RSpec.describe "bundle install with gem sources" do
+Bundler::TestCase.describe "bundle install with gem sources" do
   describe "when cached and locked" do
     it "does not hit the remote at all" do
       build_repo2

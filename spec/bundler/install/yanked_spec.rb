@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-RSpec.context "when installing a bundle that includes yanked gems" do
+Bundler::TestCase.describe "when installing a bundle that includes yanked gems" do
   it "throws an error when the original gem version is yanked" do
     build_repo4 do
       build_gem "foo", "9.0.0"
@@ -130,7 +130,7 @@ RSpec.context "when installing a bundle that includes yanked gems" do
   end
 end
 
-RSpec.context "when updating a bundle whose locked top-level gem was yanked" do
+Bundler::TestCase.describe "when updating a bundle whose locked top-level gem was yanked" do
   before do
     build_repo4 do
       build_gem "foo", %w[1.0.0 2.0.0]
@@ -157,7 +157,7 @@ RSpec.context "when updating a bundle whose locked top-level gem was yanked" do
   end
 end
 
-RSpec.context "when resolving a bundle that includes yanked gems, but unlocking an unrelated gem" do
+Bundler::TestCase.describe "when resolving a bundle that includes yanked gems, but unlocking an unrelated gem" do
   before(:each) do
     build_repo4 do
       build_gem "foo", "10.0.0"
@@ -214,7 +214,7 @@ RSpec.context "when resolving a bundle that includes yanked gems, but unlocking 
   end
 end
 
-RSpec.context "when using gem before installing" do
+Bundler::TestCase.describe "when using gem before installing" do
   it "does not suggest the author has yanked the gem" do
     gemfile <<-G
       source "https://gem.repo1"

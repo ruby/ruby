@@ -2,7 +2,7 @@
 
 require "bundler/lockfile_parser"
 
-RSpec.describe Bundler::LockfileParser do
+Bundler::TestCase.describe Bundler::LockfileParser do
   let(:lockfile_contents) { <<~L }
     GIT
       remote: https://github.com/alloy/peiji-san.git

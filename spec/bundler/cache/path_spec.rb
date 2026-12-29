@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-RSpec.describe "bundle cache with path" do
+Bundler::TestCase.describe "bundle cache with path" do
   it "is no-op when the path is within the bundle" do
     build_lib "foo", path: bundled_app("lib/foo")
 

@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-RSpec.describe Bundler::Source do
+Bundler::TestCase.describe Bundler::Source do
   class ExampleSource < Bundler::Source
     attr_accessor :specs
   end

@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-RSpec.describe "bundle cache with multiple platforms" do
+Bundler::TestCase.describe "bundle cache with multiple platforms" do
   before :each do
     gemfile <<-G
       source "https://gem.repo1"

@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-RSpec.describe Bundler::UI::Shell do
+Bundler::TestCase.describe Bundler::UI::Shell do
   subject { described_class.new }
 
   before { subject.level = "debug" }
