@@ -2223,10 +2223,10 @@ offset_option(VALUE opts)
 /*
  *  call-seq:
  *    find_index(object, offset: 0) -> integer or nil
- *    find_index {|element| ... } -> integer or nil
+ *    find_index(offset: 0) {|element| ... } -> integer or nil
  *    find_index(offset: 0) -> new_enumerator
  *    index(object, offset: 0) -> integer or nil
- *    index {|element| ... } -> integer or nil
+ *    index(offset: 0) {|element| ... } -> integer or nil
  *    index(offset: 0) -> new_enumerator
  *
  *  Returns the zero-based integer index of a specified element, or +nil+.
@@ -2246,6 +2246,7 @@ offset_option(VALUE opts)
  *
  *    a = [:foo, 'bar', 2, 'bar']
  *    a.index {|element| element == 'bar' } # => 1
+ *    a.index(offset: 2) {|element| element == 'bar' } # => 3
  *
  *  Returns +nil+ if the block never returns a truthy value.
  *
@@ -2300,9 +2301,9 @@ rb_ary_index(int argc, VALUE *argv, VALUE ary)
 
 /*
  *  call-seq:
- *    rindex(object, offset: nil) -> integer or nil
- *    rindex {|element| ... } -> integer or nil
- *    rindex(offset: nil) -> new_enumerator
+ *    rindex(object, offset: -1) -> integer or nil
+ *    rindex(offset: -1) {|element| ... } -> integer or nil
+ *    rindex(offset: -1) -> new_enumerator
  *
  *  Returns the index of the last element for which <tt>object == element</tt>.
  *
@@ -2318,8 +2319,11 @@ rb_ary_index(int argc, VALUE *argv, VALUE ary)
  *
  *    a = [:foo, 'bar', 2, 'bar']
  *    a.rindex {|element| element == 'bar' } # => 3
+ *    a.rindex(offset: 2) {|element| element == 'bar' } # => 1
  *
  *  Returns +nil+ if the block never returns a truthy value.
+ *
+ *  By default, the search starts at the last element.
  *
  *  When +offset+ is non-negative, begins the search backward at position +offset+;
  *  the returned index is relative to the beginning of +self+:
