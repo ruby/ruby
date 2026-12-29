@@ -2,6 +2,7 @@
 
 RSpec.describe Bundler::Source do
   class ExampleSource < Bundler::Source
+    attr_accessor :specs
   end
 
   subject { ExampleSource.new }
@@ -18,7 +19,7 @@ RSpec.describe Bundler::Source do
     end
 
     before do
-      allow(subject).to receive(:specs).and_return(specs)
+      subject.specs = specs
     end
 
     it "should return the names of unmet dependencies" do

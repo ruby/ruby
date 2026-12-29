@@ -56,23 +56,34 @@ RSpec.describe Bundler::ParallelInstaller do
     end
     let(:installer) { Bundler::Installer.new(bundled_app, definition) }
 
+    # The name and the options of every spec that the pool is given from now on.
+    def record_enqueued(worker_pool)
+      enqueued = []
+      worker_pool.extend(Module.new do
+        define_method(:enq) do |spec, **options|
+          enqueued << [spec.name, options]
+          super(spec, **options)
+        end
+      end)
+      enqueued
+    end
+
     it "prioritizes native extensions for installation" do
       parallel_installer = Bundler::ParallelInstaller.new(installer, definition.specs, 2, false, true)
       download_worker_pool = parallel_installer.send(:download_worker_pool)
       install_worker_pool = parallel_installer.send(:worker_pool)
 
-      expect(download_worker_pool).to receive(:enq).exactly(3).times.and_call_original
-      expect(install_worker_pool).to receive(:enq).exactly(3).times.and_wrap_original do |original_enq, spec, opts|
-        if spec.name == "gem_with_extension"
-          expect(opts).to eq({ priority: true })
-        else
-          expect(opts).to eq({ priority: false })
-        end
-
-        original_enq.call(spec, **opts)
-      end
+      downloads = record_enqueued(download_worker_pool)
+      installs = record_enqueued(install_worker_pool)
 
       parallel_installer.call
+
+      expect(downloads.map(&:first).sort).to eq(%w[bundler gem_with_extension gem_without_extension])
+      expect(installs.sort_by(&:first)).to eq([
+        ["bundler", { priority: false }],
+        ["gem_with_extension", { priority: true }],
+        ["gem_without_extension", { priority: false }],
+      ])
     end
   end
 

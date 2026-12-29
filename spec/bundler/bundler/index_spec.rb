@@ -9,7 +9,7 @@ RSpec.describe Bundler::Index do
       Gem::Specification.new do |s|
         s.name = "json"
         s.version = "1.8.3"
-        allow(s).to receive(:platform).and_return(nil)
+        s.define_singleton_method(:platform) { nil }
       end
     end
     let(:specs) { [spec] }

@@ -37,24 +37,30 @@ RSpec.describe Bundler::Definition do
       max_running = Hash.new(0)
       max_total = 0
 
+      runs = []
+
+      source_class = Struct.new(:cache_path, :loader) do
+        def specs
+          loader.call(self)
+        end
+      end
       sources = %w[monorepo monorepo monorepo other].map do |repo|
-        source = double("git source #{repo}", cache_path: Pathname.new("/cache/git/#{repo}"))
-        allow(source).to receive(:specs) do
+        source_class.new(Pathname.new("/cache/git/#{repo}"), lambda do |source|
           lock.synchronize do
+            runs << source
             running[repo] += 1
             max_running[repo] = [max_running[repo], running[repo]].max
             max_total = [max_total, running.values.sum].max
           end
           sleep 0.1
           lock.synchronize { running[repo] -= 1 }
-        end
-        source
+        end)
       end
       allow(subject).to receive(:needed_git_sources).and_return(sources)
 
       subject.send(:preload_git_sources)
 
-      sources.each {|source| expect(source).to have_received(:specs).once }
+      sources.each {|source| expect(runs.count {|run| run.equal?(source) }).to eq(1) }
       expect(max_running["monorepo"]).to eq(1)
       expect(max_total).to eq(2)
     end
@@ -349,40 +355,33 @@ RSpec.describe Bundler::Definition do
   describe "#precompute_source_requirements_for_indirect_dependencies?" do
     before do
       ENV["BUNDLE_GEMFILE"] = bundled_app_gemfile.to_s
+
+      # Only a and b have the compact index
+      versions = "created_at: 2026-01-01T00:00:00Z\n---\nfoo 1.0 #{Digest::MD5.hexdigest("---\n1.0 |\n")}\n"
+      fake_server("/a/versions" => versions, "/b/versions" => versions)
     end
 
     let(:sources) { Bundler::SourceList.new }
     subject { Bundler::Definition.new(nil, [], sources, []) }
 
-    let(:scoped_source) { Struct.new(:to_s, :dependency_api_available?) }
-
-    before do
-      allow(sources).to receive(:non_global_rubygems_sources).and_return(non_global_rubygems_sources)
+    def add_scoped_sources(*names)
+      names.each {|name| sources.add_rubygems_source("remotes" => ["https://example.org/#{name}/"]) }
+      sources.remote!
     end
 
     context "when all the scoped sources implement a dependency API" do
-      let(:non_global_rubygems_sources) do
-        [
-          scoped_source.new("a", true),
-          scoped_source.new("b", true),
-        ]
-      end
+      before { add_scoped_sources("a", "b") }
 
       it "returns true without warning" do
-        expect(subject).not_to receive(:non_dependency_api_warning)
-
-        expect(subject.send(:precompute_source_requirements_for_indirect_dependencies?)).to be_truthy
+        ui = record_ui do
+          expect(subject.send(:precompute_source_requirements_for_indirect_dependencies?)).to be_truthy
+        end
+        expect(ui.calls(:warn)).to be_empty
       end
     end
 
     context "when some scoped sources do not implement a dependency API" do
-      let(:non_global_rubygems_sources) do
-        [
-          scoped_source.new("a", true),
-          scoped_source.new("b", false),
-          scoped_source.new("c", false),
-        ]
-      end
+      before { add_scoped_sources("a", "c", "d") }
 
       it "returns false and warns about the non-API sources" do
         ui = record_ui do
@@ -391,8 +390,8 @@ RSpec.describe Bundler::Definition do
         expect(ui.calls(:warn)).to eq([[<<-W.strip]])
 Your Gemfile contains scoped sources that don't implement a dependency API, namely:
 
-  * b
-  * c
+  * rubygems repository https://example.org/d/
+  * rubygems repository https://example.org/c/
 
 Using the above gem servers may result in installing unexpected gems. To resolve this warning, make sure you use gem servers that implement dependency APIs, such as gemstash or geminabox gem servers.
         W

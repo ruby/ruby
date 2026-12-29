@@ -4,10 +4,11 @@ RSpec.describe Bundler::SourceList do
   before do
     ENV["BUNDLE_GEMFILE"] = bundled_app_gemfile.to_s
 
-    stub_const "ASourcePlugin", Class.new(Bundler::Plugin::API)
-    ASourcePlugin.source "new_source"
-    allow(Bundler::Plugin).to receive(:source_plugin).with("new_source").and_return("new_source")
+    source_plugin.source "new_source"
+    Bundler::Plugin.index.register_plugin("new-plugin", lib_path("new-plugin").to_s, [], [], ["new_source"], [])
   end
+
+  let(:source_plugin) { Class.new(Bundler::Plugin::API) }
 
   subject(:source_list) { Bundler::SourceList.new }
 
@@ -257,9 +258,9 @@ RSpec.describe Bundler::SourceList do
         Bundler::Source::Git.new("uri" => "git://first-git.org/path.git"),
         Bundler::Source::Git.new("uri" => "git://second-git.org/path.git"),
         Bundler::Source::Git.new("uri" => "git://third-git.org/path.git"),
-        ASourcePlugin.new("uri" => "https://some.url/c"),
-        ASourcePlugin.new("uri" => "https://some.o.url/"),
-        ASourcePlugin.new("uri" => "https://some.url/b"),
+        source_plugin.new("uri" => "https://some.url/c"),
+        source_plugin.new("uri" => "https://some.o.url/"),
+        source_plugin.new("uri" => "https://some.url/b"),
         Bundler::Source::Rubygems.new("remotes" => ["https://first-rubygems.org"]),
         Bundler::Source::Rubygems.new("remotes" => ["https://second-rubygems.org"]),
         Bundler::Source::Rubygems.new("remotes" => ["https://third-rubygems.org"]),
@@ -350,9 +351,9 @@ RSpec.describe Bundler::SourceList do
       source_list.add_plugin_source("new_source", "uri" => "git://first-git.org/path.git")
 
       expect(source_list.plugin_sources).to eq [
-        ASourcePlugin.new("uri" => "git://first-git.org/path.git"),
-        ASourcePlugin.new("uri" => "git://second-git.org/path.git"),
-        ASourcePlugin.new("uri" => "https://third-git.org/path.git"),
+        source_plugin.new("uri" => "git://first-git.org/path.git"),
+        source_plugin.new("uri" => "git://second-git.org/path.git"),
+        source_plugin.new("uri" => "https://third-git.org/path.git"),
       ]
     end
   end
@@ -438,8 +439,8 @@ RSpec.describe Bundler::SourceList do
         Bundler::Source::Git.new("uri" => "git://first-git.org/path.git"),
         Bundler::Source::Git.new("uri" => "git://second-git.org/path.git"),
         Bundler::Source::Git.new("uri" => "git://third-git.org/path.git"),
-        ASourcePlugin.new("uri" => "https://second-plugin.org/random"),
-        ASourcePlugin.new("uri" => "https://third-bar.org/foo"),
+        source_plugin.new("uri" => "https://second-plugin.org/random"),
+        source_plugin.new("uri" => "https://third-bar.org/foo"),
         Bundler::Source::Path.new("path" => "/first/path/to/gem"),
         Bundler::Source::Path.new("path" => "/second/path/to/gem"),
         Bundler::Source::Path.new("path" => "/third/path/to/gem"),
@@ -477,39 +478,56 @@ RSpec.describe Bundler::SourceList do
     end
   end
 
-  describe "#cached!" do
-    let(:rubygems_source) { source_list.add_rubygems_source("remotes" => ["https://rubygems.org"]) }
-    let(:git_source)      { source_list.add_git_source("uri" => "git://host/path.git") }
-    let(:path_source)     { source_list.add_path_source("path" => "/path/to/gem") }
+  describe "switching all the sources" do
+    let(:source_class) do
+      Class.new(Bundler::Source) do
+        def calls
+          @calls ||= []
+        end
+
+        def cached!
+          calls << :cached!
+        end
+
+        def remote!
+          calls << :remote!
+        end
+      end
+    end
+
+    # A source of every kind that can be added to the list.
+    let!(:sources) do
+      [source_list.path_sources, source_list.git_sources, source_list.plugin_sources, source_list.non_global_rubygems_sources].map do |list|
+        source_class.new.tap {|source| list << source }
+      end
+    end
 
     it "calls #cached! on all the sources" do
-      expect(rubygems_source).to receive(:cached!)
-      expect(git_source).to receive(:cached!)
-      expect(path_source).to receive(:cached!)
       source_list.cached!
+      expect(sources.map(&:calls)).to eq([[:cached!]] * 4)
     end
-  end
-
-  describe "#remote!" do
-    let(:rubygems_source) { source_list.add_rubygems_source("remotes" => ["https://rubygems.org"]) }
-    let(:git_source)      { source_list.add_git_source("uri" => "git://host/path.git") }
-    let(:path_source)     { source_list.add_path_source("path" => "/path/to/gem") }
 
     it "calls #remote! on all the sources" do
-      expect(rubygems_source).to receive(:remote!)
-      expect(git_source).to receive(:remote!)
-      expect(path_source).to receive(:remote!)
       source_list.remote!
+      expect(sources.map(&:calls)).to eq([[:remote!]] * 4)
     end
   end
 
   describe "#clear_cache" do
     let(:rubygems_source) { source_list.add_rubygems_source("remotes" => ["https://rubygems.org"]) }
 
-    it "calls #clear_cache on all rubygems sources" do
-      expect(rubygems_source).to receive(:clear_cache)
-      expect(source_list.global_rubygems_source).to receive(:clear_cache)
+    it "makes all rubygems sources look for the installed gems again" do
+      sources = [rubygems_source, source_list.global_rubygems_source]
+      installed = -> { sources.map {|source| source.specs.search("myrack").map(&:full_name) } }
+      source_list.local!
+      expect(installed.call).to eq([[], []])
+
+      system_gems "myrack-1.0.0"
+      Gem::Specification.reset
+      expect(installed.call).to eq([[], []])
+
       source_list.clear_cache
+      expect(installed.call).to eq([["myrack-1.0.0"], ["myrack-1.0.0"]])
     end
   end
 

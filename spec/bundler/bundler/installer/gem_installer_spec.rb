@@ -5,7 +5,16 @@ require "bundler/installer/gem_installer"
 RSpec.describe Bundler::GemInstaller do
   let(:definition) { Bundler::Definition.new(nil, [], Bundler::SourceList.new, {}) }
   let(:installer) { Bundler::Installer.new(bundled_app, definition) }
-  let(:spec_source) { instance_double("SpecSource") }
+  let(:spec_source) do
+    Class.new do
+      attr_reader :installs
+
+      def install(spec, **options)
+        (@installs ||= []) << [spec, options]
+        nil
+      end
+    end.new
+  end
   let(:spec) do
     Gem::Specification.new("dummy", "0.0.1") {|s| s.source = spec_source }
   end
@@ -15,33 +24,24 @@ RSpec.describe Bundler::GemInstaller do
 
   context "spec_settings is nil" do
     it "invokes install method with empty build_args" do
-      allow(spec_source).to receive(:install).with(
-        spec,
-        base_options.merge(build_args: [])
-      )
       subject.install_from_spec
+      expect(spec_source.installs).to eq([[spec, base_options.merge(build_args: [])]])
     end
   end
 
   context "spec_settings is build option" do
     it "invokes install method with build_args" do
       Bundler.settings.temporary("build.dummy" => "--with-dummy-config=dummy")
-      expect(spec_source).to receive(:install).with(
-        spec,
-        base_options.merge(build_args: ["--with-dummy-config=dummy"])
-      )
       subject.install_from_spec
+      expect(spec_source.installs).to eq([[spec, base_options.merge(build_args: ["--with-dummy-config=dummy"])]])
     end
   end
 
   context "spec_settings is build option with spaces" do
     it "invokes install method with build_args" do
       Bundler.settings.temporary("build.dummy" => "--with-dummy-config=dummy --with-another-dummy-config")
-      expect(spec_source).to receive(:install).with(
-        spec,
-        base_options.merge(build_args: ["--with-dummy-config=dummy", "--with-another-dummy-config"])
-      )
       subject.install_from_spec
+      expect(spec_source.installs).to eq([[spec, base_options.merge(build_args: ["--with-dummy-config=dummy", "--with-another-dummy-config"])]])
     end
   end
 end
