@@ -4196,6 +4196,9 @@ arith_seq_first(int argc, VALUE *argv, VALUE self)
         if (!NIL_P(e)) {
             VALUE zero = INT2FIX(0);
             int r = rb_cmpint(rb_num_coerce_cmp(s, zero, idCmp), s, zero);
+            if (arith_seq_exclude_end_p(self) && rb_equal(b, e)) {
+                return Qnil;
+            }
             if (r > 0 && RTEST(rb_funcall(b, '>', 1, e))) {
                 return Qnil;
             }
@@ -4325,6 +4328,9 @@ arith_seq_last(int argc, VALUE *argv, VALUE self)
 
     last = num_plus(b, num_mul(s, len_1));
     if ((last_is_adjusted = arith_seq_exclude_end_p(self) && rb_equal(last, e))) {
+        if (argc == 0 && len_1 == INT2FIX(0)) {
+            return Qnil;
+        }
         last = num_minus(last, s);
     }
 
