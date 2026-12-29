@@ -110,6 +110,7 @@ class Gem::RequestSet
     @git_set             = nil
     @ignore_dependencies = false
     @install_dir         = Gem.dir
+    @locked_sets         = []
     @prerelease          = false
     @remote              = true
     @requests            = []
@@ -385,7 +386,7 @@ class Gem::RequestSet
             added.each {|s| s.add_dependency dep }
           end
         end
-        @sets << lock_set
+        @locked_sets << lock_set
       when Bundler::Source::Git
         git_set = Gem::Resolver::GitSet.new
         git_set.root_dir = @install_dir
@@ -400,7 +401,7 @@ class Gem::RequestSet
           locked_versions[spec.name] ||= spec.version
           spec.dependencies.each {|dep| git_spec.add_dependency dep }
         end
-        @sets << git_set
+        @locked_sets << git_set
       when Bundler::Source::Path
         vendor_set = Gem::Resolver::VendorSet.new
         specs.each do |spec|
@@ -408,9 +409,11 @@ class Gem::RequestSet
           locked_versions[spec.name] ||= loaded.version
           spec.dependencies.each {|dep| loaded.dependencies << dep }
         end
-        @sets << vendor_set
+        @locked_sets << vendor_set
       end
     end
+
+    @sets.concat @locked_sets
 
     parser.dependencies.each_value do |dep|
       requirements = dep.requirement.as_list
@@ -491,6 +494,7 @@ class Gem::RequestSet
     resolver.development         = @development
     resolver.development_shallow = @development_shallow
     resolver.ignore_dependencies = @ignore_dependencies
+    resolver.locked_sets         = @locked_sets
     resolver.soft_missing        = @soft_missing
 
     if @conservative

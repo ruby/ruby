@@ -172,6 +172,28 @@ class TestGemResolver < Gem::TestCase
     assert_resolves_to [a2_spec, b1_spec], res
   end
 
+  def test_conservative_prefers_installed_version_over_locked_version
+    a1_spec = util_spec "a", 1
+    a2_spec = util_spec "a", 2
+    a3_spec = util_spec "a", 3
+
+    lock_set = Gem::Resolver::LockSet.new [Gem::Source.new(@gem_repo)]
+    lock_set.add "a", "1", Gem::Platform::RUBY
+
+    s = Gem::Resolver.compose_sets lock_set, set(a1_spec, a2_spec, a3_spec)
+
+    res = Gem::Resolver.new [make_dep("a")], s
+    res.locked_sets = [lock_set]
+
+    assert_equal %w[a-1], res.resolve.map(&:full_name)
+
+    res = Gem::Resolver.new [make_dep("a")], s
+    res.locked_sets = [lock_set]
+    res.skip_gems = { "a" => [a2_spec] }
+
+    assert_equal %w[a-2], res.resolve.map(&:full_name)
+  end
+
   def test_resolve_development
     a_spec = util_spec "a", 1 do |s|
       s.add_development_dependency "b"
@@ -499,6 +521,35 @@ class TestGemResolver < Gem::TestCase
     dependency = make_dep "a"
     resolver = Gem::Resolver.new([dependency], s)
     assert_resolves_to [ca_spec], resolver
+  end
+
+  def test_locked_gem_uses_content_addressed_build_from_the_locked_source
+    util_set_arch "x86_64-linux"
+
+    {
+      %w[https://rubygems.org/ https://index.rubygems.org/] => "abc1234567",
+      %w[https://gems.example/private https://user:pass@gems.example/private/] => "abc1234567",
+      %w[https://gems.example/private/ https://gems.example/public/] => nil,
+      %w[https://gems.example/ https://rubygems.org/] => nil,
+    }.each do |(locked_uri, uri), content_address|
+      ca_spec = util_ca_spec "a", 1, "abc1234567", ruby_abi: Gem.ruby_abi
+
+      lock_set = Gem::Resolver::LockSet.new [Gem::Source.new(locked_uri)]
+      lock_set.add "a", "1", Gem::Platform.new("x86_64-linux")
+
+      remote_set = StaticSet.new [Gem::Resolver::SpecSpecification.new(nil, ca_spec, Gem::Source.new(uri))]
+
+      resolver = Gem::Resolver.new [make_dep("a")], Gem::Resolver.compose_sets(lock_set, remote_set)
+      resolver.locked_sets = [lock_set]
+
+      actual = resolver.resolve.first.spec.content_address
+
+      if content_address
+        assert_equal content_address, actual, "#{uri} for #{locked_uri}"
+      else
+        assert_nil actual, "#{uri} for #{locked_uri}"
+      end
+    end
   end
 
   def test_prefers_compatible_content_addressed_gem_over_more_specific_platform
