@@ -451,20 +451,20 @@ RSpec.describe Bundler::LockfileParser do
       let(:lockfile_contents) { "hello world\nlorem ipsum\n" }
 
       it "does not raise, is not valid, and deprecates" do
-        expect(Bundler::SharedHelpers).to receive(:feature_deprecated!).with(
-          /does not appear to be a valid lockfile.*future version of Bundler/m
-        )
-        parser = described_class.new(lockfile_contents)
+        parser = nil
+        ui = record_ui { parser = described_class.new(lockfile_contents) }
+        expect(ui.calls(:warn).map(&:size)).to eq([1])
+        expect(ui.calls(:warn)[0][0]).to match(/does not appear to be a valid lockfile.*future version of Bundler/m)
         expect(parser.valid?).to be(false)
         expect(parser.specs).to eq([])
         expect(parser.dependencies).to eq({})
       end
 
       it "does not raise when strict: true, and still deprecates" do
-        expect(Bundler::SharedHelpers).to receive(:feature_deprecated!).with(
-          /does not appear to be a valid lockfile.*future version of Bundler/m
-        )
-        parser = described_class.new(lockfile_contents, strict: true)
+        parser = nil
+        ui = record_ui { parser = described_class.new(lockfile_contents, strict: true) }
+        expect(ui.calls(:warn).map(&:size)).to eq([1])
+        expect(ui.calls(:warn)[0][0]).to match(/does not appear to be a valid lockfile.*future version of Bundler/m)
         expect(parser.valid?).to be(false)
         expect(parser.specs).to eq([])
         expect(parser.dependencies).to eq({})
@@ -478,20 +478,20 @@ RSpec.describe Bundler::LockfileParser do
       G
 
       it "does not raise, is not valid, and deprecates" do
-        expect(Bundler::SharedHelpers).to receive(:feature_deprecated!).with(
-          /does not appear to be a valid lockfile.*future version of Bundler/m
-        )
-        parser = described_class.new(lockfile_contents)
+        parser = nil
+        ui = record_ui { parser = described_class.new(lockfile_contents) }
+        expect(ui.calls(:warn).map(&:size)).to eq([1])
+        expect(ui.calls(:warn)[0][0]).to match(/does not appear to be a valid lockfile.*future version of Bundler/m)
         expect(parser.valid?).to be(false)
         expect(parser.specs).to eq([])
         expect(parser.dependencies).to eq({})
       end
 
       it "does not raise when strict: true, and still deprecates" do
-        expect(Bundler::SharedHelpers).to receive(:feature_deprecated!).with(
-          /does not appear to be a valid lockfile.*future version of Bundler/m
-        )
-        parser = described_class.new(lockfile_contents, strict: true)
+        parser = nil
+        ui = record_ui { parser = described_class.new(lockfile_contents, strict: true) }
+        expect(ui.calls(:warn).map(&:size)).to eq([1])
+        expect(ui.calls(:warn)[0][0]).to match(/does not appear to be a valid lockfile.*future version of Bundler/m)
         expect(parser.valid?).to be(false)
         expect(parser.specs).to eq([])
         expect(parser.dependencies).to eq({})
@@ -530,16 +530,21 @@ RSpec.describe Bundler::LockfileParser do
 
     context "when lockfile_path is given" do
       it "uses the provided path in error messages instead of looking up Bundler.default_lockfile" do
-        expect(Bundler::SharedHelpers).not_to receive(:relative_lockfile_path)
+        # There is no Gemfile to look the default lockfile up with
+        ENV["BUNDLE_GEMFILE"] = nil
         parser = described_class.new(lockfile_contents, lockfile_path: "custom/path.lock")
         expect(parser.valid?).to be(true)
         rake_spec = parser.specs.last
-        checksums = parser.sources.last.checksum_store.to_lock(rake_spec)
+        checksum_store = parser.sources.last.checksum_store
         expected_checksum = Bundler::Checksum.from_lock(
           "sha256=814828c34f1315d7e7b7e8295184577cc4e969bad6156ac069d02d63f58d82e8",
           "custom/path.lock:20:17"
         )
-        expect(checksums).to eq("#{rake_spec.lock_name} #{expected_checksum.to_lock}")
+        expect(checksum_store.to_lock(rake_spec)).to eq("#{rake_spec.lock_name} #{expected_checksum.to_lock}")
+
+        other_checksum = Bundler::Checksum.from_lock("sha256=#{"c0ffee11" * 8}", "other.lock:1:1")
+        expect { checksum_store.register(rake_spec, other_checksum) }.
+          to raise_error(Bundler::SecurityError, %r{from the lockfile CHECKSUMS at custom/path\.lock:20:17$})
       end
 
       it "raises with the provided path when the lockfile contains merge conflicts" do
