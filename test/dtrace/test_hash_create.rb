@@ -39,6 +39,15 @@ module DTrace
       }
     end
 
+    def test_hash_lit_splat
+      trap_probe(probe, "h = { :foo => :bar }\n{ :bar => :baz, **h }") { |_,rbfile,saw|
+        saw = saw.map(&:split).find_all { |num, file, line|
+          file == rbfile && num == '4' && line == '2'
+        }
+        assert_operator saw.length, :>, 0
+      }
+    end
+
     private
     def probe
       <<-eoprobe
