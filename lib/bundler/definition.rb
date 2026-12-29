@@ -1278,12 +1278,17 @@ module Bundler
       @changed_dependencies = []
 
       @dependencies.each do |dep|
+        name = dep.name
+
         if dep.source
           dep.source = sources.get(dep.source)
+
+          # Otherwise #find_source_requirements prefers the locked source to the one in the Gemfile
+          if @gems_to_unlock.include?(name) && @originally_locked_specs[name].any? {|s| s.source != dep.source }
+            @changed_dependencies << name
+          end
         end
         next unless relevant_deps?(dep)
-
-        name = dep.name
 
         dep_changed = @locked_deps[name].nil?
 
