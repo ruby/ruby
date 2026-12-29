@@ -2212,6 +2212,26 @@ class TestHashOnly < Test::Unit::TestCase
     assert_no_memory_leak([], prepare, code, bug9187)
   end
 
+  def test_memory_size_after_key_collisions
+    require 'objspace'
+    h = 1000.times.to_h {|i| [i, i % 10]}
+    big = ObjectSpace.memsize_of(h)
+    mapping = h.dup
+    {
+      invert: [->{h.invert}, (0...10).to_h {|i| [i, 990 + i]}],
+      transform_keys: [->{h.transform_keys {|k| k % 10}}, (0...10).to_h {|i| [i, i]}],
+      transform_keys_with_hash: [->{h.transform_keys(mapping)}, (0...10).to_h {|i| [i, i]}],
+      to_h: [->{h.to_h {|k, v| [v, k]}}, (0...10).to_h {|i| [i, 990 + i]}],
+    }.each do |name, (build, expected)|
+      result = build.call
+      assert_equal expected.to_a, result.to_a, name
+      assert_operator ObjectSpace.memsize_of(result), :<, big/10, name
+      1000.times {|i| result[i] = -i}
+      assert_equal 1000, result.size, name
+      assert_equal(-500, result[500], name)
+    end
+  end
+
   def test_memory_size_after_delete
     require 'objspace'
     h = {}

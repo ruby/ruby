@@ -3629,6 +3629,7 @@ rb_hash_transform_keys(int argc, VALUE *argv, VALUE hash)
         else {
             rb_hash_foreach(hash, transform_keys_i, result);
         }
+        compact_after_delete(result);
     }
 
     return result;
@@ -4051,6 +4052,7 @@ rb_hash_to_h_block(VALUE hash)
 {
     VALUE h = rb_hash_new_capa(RHASH_SIZE(hash));
     rb_hash_foreach(hash, to_h_i, h);
+    compact_after_delete(h);
     return h;
 }
 
@@ -4447,6 +4449,7 @@ rb_hash_invert(VALUE hash)
     VALUE h = rb_hash_new_capa(RHASH_SIZE(hash));
 
     rb_hash_foreach(hash, rb_hash_invert_i, h);
+    compact_after_delete(h);
     return h;
 }
 
