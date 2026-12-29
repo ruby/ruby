@@ -26,6 +26,7 @@
 # include <sys/types.h>                    /* ssize_t */
 #endif
 
+#include "ruby/internal/attr/access.h"
 #include "ruby/internal/attr/noalias.h"
 #include "ruby/internal/attr/nodiscard.h"
 #include "ruby/internal/attr/nonnull.h"
@@ -309,6 +310,7 @@ double ruby_scan_float(const char *str, ssize_t len, size_t *retlen);
 #define RUBY_FLOAT_FORMAT_MAXLEN \
     (1 + RBIMPL_FLOAT_DECIMAL_DIG + 1 + 2 + RBIMPL_FLOAT_EXP_DIGITS)
 
+RBIMPL_ATTR_ACCESS((__write_only__, 2, 3))
 RBIMPL_ATTR_NONNULL((2))
 /**
  * Formats `value` the same way as  `Float#to_s`: the shortest digits that scan

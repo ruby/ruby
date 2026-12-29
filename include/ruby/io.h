@@ -48,6 +48,7 @@
 #endif
 /** @endcond */
 
+#include "ruby/internal/attr/access.h"
 #include "ruby/internal/attr/const.h"
 #include "ruby/internal/attr/packed_struct.h"
 #include "ruby/internal/attr/pure.h"
@@ -892,6 +893,7 @@ int rb_io_extract_encoding_option(VALUE opt, rb_encoding **enc_p, rb_encoding **
 void rb_io_extract_modeenc(VALUE *vmode_p, VALUE *vperm_p, VALUE opthash, int *oflags_p, enum rb_io_mode *fmode_p, rb_io_enc_t *convconfig_p);
 
 /* :TODO: can this function be __attribute__((warn_unused_result)) or not? */
+RBIMPL_ATTR_ACCESS((__read_only__, 2, 3))
 /**
  * Buffered write to the passed IO.
  *

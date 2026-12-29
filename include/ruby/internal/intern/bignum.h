@@ -30,6 +30,7 @@
 # include <sys/types.h>         /* for ssize_t (note: on Windows ssize_t is */
 #endif                          /* `#define`d in ruby/config.h) */
 
+#include "ruby/internal/attr/access.h"
 #include "ruby/internal/attr/nonnull.h"
 #include "ruby/internal/dllexport.h"
 #include "ruby/internal/value.h"
@@ -269,6 +270,7 @@ unsigned LONG_LONG rb_big2ull(VALUE);
 
 #endif  /* HAVE_LONG_LONG */
 
+RBIMPL_ATTR_ACCESS((__write_only__, 2, 3))
 RBIMPL_ATTR_NONNULL(())
 /**
  * Converts a bignum into a series of its parts.
@@ -284,6 +286,7 @@ RBIMPL_ATTR_NONNULL(())
  */
 void rb_big_pack(VALUE val, unsigned long *buf, long num_longs);
 
+RBIMPL_ATTR_ACCESS((__read_only__, 1, 2))
 RBIMPL_ATTR_NONNULL(())
 /**
  * Constructs a (possibly very big) bignum from a series of integers.  `buf[0]`

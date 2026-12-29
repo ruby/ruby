@@ -20,6 +20,7 @@
  *             extension libraries.  They could be written in C++98.
  * @brief      Public APIs related to ::rb_cRange.
  */
+#include "ruby/internal/attr/access.h"
 #include "ruby/internal/attr/nonnull.h"
 #include "ruby/internal/dllexport.h"
 #include "ruby/internal/value.h"
@@ -68,6 +69,9 @@ RBIMPL_ATTR_NONNULL(())
  */
 VALUE rb_range_beg_len(VALUE range, rb_len_t *begp, rb_len_t *lenp, rb_len_t len, int err);
 
+RBIMPL_ATTR_ACCESS((__write_only__, 2))
+RBIMPL_ATTR_ACCESS((__write_only__, 3))
+RBIMPL_ATTR_ACCESS((__write_only__, 4))
 RBIMPL_ATTR_NONNULL(())
 /**
  * Deconstructs a range into its components.

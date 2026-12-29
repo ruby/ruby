@@ -20,6 +20,7 @@
  *             extension libraries.  They could be written in C++98.
  * @brief      Public APIs related to ::rb_cIO.
  */
+#include "ruby/internal/attr/access.h"
 #include "ruby/internal/dllexport.h"
 #include "ruby/internal/value.h"
 
@@ -496,6 +497,7 @@ RBIMPL_ATTR_NONNULL(())
  */
 void rb_write_error(const char *str);
 
+RBIMPL_ATTR_ACCESS((__read_only__, 1, 2))
 /**
  * Identical to  rb_write_error(), except  it additionally takes  the message's
  * length.  Necessary when you want to handle wide characters.

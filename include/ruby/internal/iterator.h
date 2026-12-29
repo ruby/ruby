@@ -20,6 +20,7 @@
  *             extension libraries.  They could be written in C++98.
  * @brief      Block related APIs.
  */
+#include "ruby/internal/attr/access.h"
 #include "ruby/internal/attr/deprecated.h"
 #include "ruby/internal/attr/noreturn.h"
 #include "ruby/internal/dllexport.h"
@@ -146,6 +147,7 @@ VALUE rb_yield(VALUE val);
  */
 VALUE rb_yield_values(int n, ...);
 
+RBIMPL_ATTR_ACCESS((__read_only__, 2, 1))
 /**
  * Identical to rb_yield_values(),  except it takes the parameters as a C array
  * instead of variadic arguments.
@@ -265,6 +267,7 @@ int rb_block_given_p(void);
  */
 void rb_need_block(void);
 
+RBIMPL_ATTR_ACCESS((__read_only__, 4, 3))
 /**
  * Identical to  rb_funcallv(), except it  additionally passes a function  as a
  * block.  When the  method yields, `proc` is called with  the yielded value as

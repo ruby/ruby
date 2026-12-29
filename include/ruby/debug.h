@@ -10,6 +10,7 @@
  *             modify this file, provided that  the conditions mentioned in the
  *             file COPYING are met.  Consult the file for details.
  */
+#include "ruby/internal/attr/access.h"
 #include "ruby/internal/attr/deprecated.h"
 #include "ruby/internal/attr/nonnull.h"
 #include "ruby/internal/attr/returns_nonnull.h"
@@ -28,6 +29,7 @@ RBIMPL_SYMBOL_EXPORT_BEGIN()
  * @{
  */
 
+RBIMPL_ATTR_ACCESS((__write_only__, 3, 2))
 RBIMPL_ATTR_NONNULL((3))
 /**
  * Queries mysterious "frame"s of the given range.
@@ -51,6 +53,7 @@ RBIMPL_ATTR_NONNULL((3))
  */
 int rb_profile_frames(int start, int limit, VALUE *buff, int *lines);
 
+RBIMPL_ATTR_ACCESS((__write_only__, 4, 3))
 /**
  * Queries mysterious "frame"s of the given range.
  *

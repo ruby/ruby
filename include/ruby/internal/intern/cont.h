@@ -20,6 +20,7 @@
  *             extension libraries.  They could be written in C++98.
  * @brief      Public APIs related to rb_cFiber.
  */
+#include "ruby/internal/attr/access.h"
 #include "ruby/internal/dllexport.h"
 #include "ruby/internal/value.h"
 #include "ruby/internal/iterator.h"
@@ -156,6 +157,7 @@ VALUE rb_fiber_resume(VALUE fiber, int argc, const VALUE *argv);
  */
 VALUE rb_fiber_resume_kw(VALUE fiber, int argc, const VALUE *argv, int kw_splat);
 
+RBIMPL_ATTR_ACCESS((__read_only__, 2, 1))
 /**
  * Yields the  control back to the  point where the current  fiber was resumed.
  * The passed  objects would  be the return  value of  rb_fiber_resume().  This
@@ -184,6 +186,7 @@ VALUE rb_fiber_resume_kw(VALUE fiber, int argc, const VALUE *argv, int kw_splat)
  */
 VALUE rb_fiber_yield(int argc, const VALUE *argv);
 
+RBIMPL_ATTR_ACCESS((__read_only__, 2, 1))
 /**
  * Identical to rb_fiber_yield(), except you can specify how to handle the last
  * element of the given array.
