@@ -3056,6 +3056,10 @@ courier_capture(struct courier_build *b, VALUE obj)
         uint32_t *elems = len ? ALLOC_N(uint32_t, len) : NULL;
         for (rb_len_t i = 0; i < len; i++) {
             elems[i] = courier_capture(b, RARRAY_AREF(obj, i));
+            /* A dump hook can run any Ruby code, so obj may not have len elements anymore. */
+            if (RARRAY_LEN(obj) != len) {
+                rb_raise(rb_eRuntimeError, "array modified during copy");
+            }
         }
         b->c->nodes[id].kind = COURIER_KIND_ARRAY;
         b->c->nodes[id].u.ary.klass = courier_klass(b, obj);
