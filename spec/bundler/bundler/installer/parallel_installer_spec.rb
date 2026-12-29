@@ -125,6 +125,9 @@ Bundler::TestCase.describe Bundler::ParallelInstaller do
 
   describe "connect to make jobserver" do
     before do
+      # The `after` hook needs this for skipped examples too.
+      require "support/artifice/compact_index"
+
       unless Gem::Installer.private_method_defined?(:build_jobs)
         skip "This example is runnable when RubyGems::Installer implements `build_jobs`"
       end
@@ -143,7 +146,6 @@ Bundler::TestCase.describe Bundler::ParallelInstaller do
         skip "This example does not work under a parent make jobserver"
       end
 
-      require "support/artifice/compact_index"
       Artifice.activate_with(CompactIndexAPI)
 
       @previous_client = Gem::Request::ConnectionPools.client
