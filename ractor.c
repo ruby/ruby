@@ -3076,7 +3076,15 @@ courier_capture(struct courier_build *b, VALUE obj)
         long size = RHASH_SIZE(obj);
         uint32_t *kv = size ? ALLOC_N(uint32_t, size * 2) : NULL;
         struct courier_hash_ctx hc = { b, kv, 0 };
-        rb_hash_stlike_foreach(obj, courier_capture_hash_i, (st_data_t)&hc);
+        if (b->copy) {
+            rb_hash_foreach(obj, courier_capture_hash_i, (VALUE)&hc);
+            if ((long)RHASH_SIZE(obj) != size) {
+                rb_raise(rb_eRuntimeError, "hash modified during copy");
+            }
+        }
+        else {
+            rb_hash_stlike_foreach(obj, courier_capture_hash_i, (st_data_t)&hc);
+        }
         b->c->nodes[id].kind = COURIER_KIND_HASH;
         b->c->nodes[id].u.hash.klass = courier_klass(b, obj);
         b->c->nodes[id].u.hash.size = size;
