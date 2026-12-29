@@ -35,9 +35,11 @@ if ok
 end
 
 # use miniruby to reduce the amount of trace data we don't care about
-rubybin = "miniruby#{RbConfig::CONFIG["EXEEXT"]}"
-rubybin = File.join(File.dirname(EnvUtil.rubybin), rubybin)
-rubybin = EnvUtil.rubybin unless File.executable?(rubybin)
+miniruby = "miniruby#{RbConfig::CONFIG["EXEEXT"]}"
+rubydir = File.dirname(EnvUtil.rubybin)
+runner_builddir = File.dirname(rubydir)
+rubybin = [rubydir, runner_builddir].map {|dir| File.join(dir, miniruby)}.find {|path| File.executable?(path)}
+rubybin ||= EnvUtil.rubybin
 
 # make sure ruby was built with --enable-dtrace and we can run
 # dtrace(1) or stap(1):
