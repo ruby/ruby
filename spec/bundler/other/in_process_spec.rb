@@ -73,13 +73,13 @@ RSpec.describe Spec::InProcess do
   end
 
   it "stops the threads that a failed command leaves" do
-    gemfile "Thread.new { sleep }; raise 'broken'"
-    threads = Thread.list
+    gemfile "Thread.new { sleep }.name = 'left over'; raise 'broken'"
 
     bundle "install", raise_on_error: false
 
     expect(last_command.command).to end_with("(in process)")
-    expect(Thread.list - threads).to be_empty
+    expect(err).to include("broken")
+    expect(Thread.list.map(&:name)).not_to include("left over")
   end
 
   it "uses a subprocess for another locale, a man page or a stub" do
