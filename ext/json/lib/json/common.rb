@@ -347,7 +347,7 @@ module JSON
   #
   # See method #parse.
   def load_file(filespec, **options)
-    parse(File.read(filespec, encoding: Encoding::UTF_8), **options)
+    parse(File.binread(filespec).force_encoding(Encoding::UTF_8), **options)
   end
 
   # :call-seq:
@@ -358,7 +358,7 @@ module JSON
   #
   # See method #parse!
   def load_file!(filespec, **options)
-    parse!(File.read(filespec, encoding: Encoding::UTF_8), **options)
+    parse!(File.binread(filespec).force_encoding(Encoding::UTF_8), **options)
   end
 
   # :call-seq:
@@ -903,7 +903,7 @@ module JSON
     #
     # Read the \JSON document in the file at +path+ and return an equivalent Ruby object.
     def load_file(path)
-      load(File.read(path, encoding: Encoding::UTF_8))
+      load(File.binread(path).force_encoding(Encoding::UTF_8))
     end
   end
 
