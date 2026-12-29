@@ -11,13 +11,13 @@ end
 
 class String
   #  call-seq:
-  #    unpack(template, offset: 0) {|o| .... } -> object
+  #    unpack(template, offset: 0) {|o| ... } -> nil
   #    unpack(template, offset: 0) -> array
   #
   #  Extracts data from +self+ to form new objects;
   #  see {Packed Data}[rdoc-ref:language/packed_data.md].
   #
-  #  With a block given, calls the block with each unpacked object.
+  #  With a block given, calls the block with each unpacked object and returns +nil+.
   #
   #  With no block given, returns an array containing the unpacked objects.
   #
@@ -31,6 +31,7 @@ class String
   #   unpack1(template, offset: 0) -> object
   #
   #  Like String#unpack with no block, but unpacks and returns only the first extracted object.
+  #  Ignores any given block.
   #  See {Packed Data}[rdoc-ref:language/packed_data.md].
   #
   #  Related: see {Converting to Non-String}[rdoc-ref:String@Converting+to+Non--5CString].

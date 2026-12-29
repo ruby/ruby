@@ -87,7 +87,7 @@ These tables summarize the directives for packing and unpacking.
 | Directive | Meaning                                             |
 |-----------|-----------------------------------------------------|
 | `@`       | moves to absolute position                          |
-| `@!`      | align to given byte boundary or directory alignment |
+| `@!`      | align to given byte boundary or directive alignment |
 | `X`       | back up a byte                                      |
 | `x`       | null byte                                           |
 | `x!`      | align to given byte boundary or directive alignment |
@@ -98,7 +98,7 @@ These tables summarize the directives for packing and unpacking.
 | Directive | Meaning                                             |
 |-----------|-----------------------------------------------------|
 | `@`       | skip to the offset given by the length argument     |
-| `@!`      | align to given byte boundary or directory alignment |
+| `@!`      | align to given byte boundary or directive alignment |
 | `X`       | skip backward one byte                              |
 | `x`       | skip forward one byte                               |
 | `x!`      | align to given byte boundary or directive alignment |
@@ -202,27 +202,30 @@ The method can accept a block:
 
 ## Unpacking Methods
 
-Methods String#unpack and String#unpack1 each accept
-an optional keyword argument `offset` that specifies an offset
-into the string:
+Methods String#unpack and String#unpack1 each accept the optional keyword
+argument `offset:`, which specifies where to start unpacking.
+The default is 0 (the beginning of the string).
+A negative offset counts bytes back from the end of the string:
 
 ```ruby
-'ABC'.unpack('C*', offset: 1)  # => [66, 67]
-'ABC'.unpack1('C*', offset: 1) # => 66
+'ABC'.unpack('C*', offset: 1)   # => [66, 67]
+'ABC'.unpack1('C*', offset: 1)  # => 66
+'ABC'.unpack('C*', offset: -1)  # => [67]
+'ABC'.unpack1('C*', offset: -1) # => 67
 ```
 
-Both methods can accept a block:
+Both methods raise ArgumentError if the offset is less than
+`-self.bytesize` or greater than `self.bytesize`.
+
+With a block, String#unpack yields each unpacked object and returns `nil`.
+String#unpack1 ignores the block and returns the first unpacked object:
 
 ```ruby
-# Each unpacked object is passed to the block.
 ret = []
-"ABCD".unpack("C*") {|c| ret << c }
+"ABCD".unpack("C*") {|c| ret << c } # => nil
 ret # => [65, 66, 67, 68]
-```
 
-```ruby
-# The single unpacked object is passed to the block.
-'AB'.unpack1('C*') {|ele| p ele } # => 65
+'AB'.unpack1('C*') { raise } # => 65
 ```
 
 ## \Integer Directives
