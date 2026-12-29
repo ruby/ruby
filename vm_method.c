@@ -3234,9 +3234,10 @@ rb_alias(VALUE klass, ID alias_name, ID original_name)
  *     end
  *     Greeter.new.hello #=> "hello, world"
  *
- *  In a module, <i>old_name</i> must be a method of the module or its
- *  ancestors. Aliasing a method found only through the fallback to
- *  Object is deprecated, and will raise a NameError in Ruby 4.3.
+ *  Two lookup rules are deprecated. In Ruby 4.3, falling back to Object
+ *  in a module will raise NameError, and lookup will skip modules
+ *  prepended to the receiver. See the
+ *  {alias keyword}[rdoc-ref:syntax/miscellaneous.rdoc@alias] for details.
  */
 
 static VALUE

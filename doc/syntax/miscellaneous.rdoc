@@ -26,6 +26,32 @@ method, you can use either its name or a symbol:
 
 For methods, Module#alias_method can often be used instead of +alias+.
 
+Since Ruby 4.1, both forms warn about two deprecated ways of finding
+the original method:
+
+* If a module finds the method only by falling back to Object, the alias
+  will raise NameError in Ruby 4.3.
+* If the method comes from a prepended module, Ruby 4.3 will instead start
+  the search at the class or module defining the alias.
+
+For example, +heading+ currently aliases the method in +Prefix+.
+In Ruby 4.3 it will alias the method in +Report+. To keep calling
+the prepended method, use a forwarding method such as +caption+:
+
+  module Prefix
+    def title = "Draft"
+  end
+
+  class Report
+    prepend Prefix
+    def title = "Sales"
+    alias heading title
+    def caption(...) = title(...)
+  end
+
+  Report.new.heading # => "Draft" in Ruby 4.1
+  Report.new.caption # => "Draft"
+
 You can also use +alias+ to alias global variables:
 
   $old = 0
