@@ -1727,38 +1727,32 @@ yes-test-bundler-prepare: yes-test-bundler-precheck
 		spec/bin/bundle install --quiet --gemfile=tool/bundler/dev_gems.rb
 	$(ACTIONS_ENDGROUP)
 
-RSPECOPTS = -r formatter_overrides
 BUNDLER_SPECS =
+BUNDLER_SPECOPTS =
 PREPARE_BUNDLER = $(TEST_RUNNABLE)-test-bundler-prepare
 test-bundler: $(TEST_RUNNABLE)-test-bundler
 yes-test-bundler: $(PREPARE_BUNDLER)
 	$(gnumake_recursive)$(XRUBY) --enable-gems \
 		-r./$(arch)-fake \
 		-r$(tooldir)/lib/_tmpdir \
-		-I$(srcdir)/spec/bundler -I$(srcdir)/spec/lib \
-		-e "Dir.chdir(ARGV.shift); load('spec/bin/rspec')" \
+		-e "Dir.chdir(ARGV.shift)" \
+		-e "load(%w[rspec test-unit].map {|n| 'spec/bin/' + n}.find {|f| File.exist?(f)})" \
 		-s -- -no-report-tmpdir -- "$(srcdir)" \
-		-r spec_helper $(RSPECOPTS) spec/bundler/$(BUNDLER_SPECS)
+		--no-parallel $(BUNDLER_SPECOPTS) spec/bundler/$(BUNDLER_SPECS)
 no-test-bundler:
 
-PARALLELRSPECOPTS = --runtime-log $(srcdir)/tmp/parallel_runtime_rspec.log
+BUNDLER_PARALLEL_SPECOPTS =
 test-bundler-parallel: $(TEST_RUNNABLE)-test-bundler-parallel
 yes-test-bundler-parallel: $(PREPARE_BUNDLER)
-	$(gnumake_recursive)$(XRUBY) \
+	$(gnumake_recursive)$(XRUBY) --enable-gems \
 		-r./$(arch)-fake \
 		-r$(tooldir)/lib/_tmpdir \
-		-r$(tooldir)/lib/bundler_runtime_grouping \
-		-I$(srcdir)/spec/bundler \
-		-e "ruby = ENV['RUBY']" \
 		-e "ARGV[-1] = File.expand_path(ARGV[-1])" \
-		-e "ENV['RSPEC_EXECUTABLE'] = ruby + ARGV.shift" \
-		-e "require 'support/setup'" \
-		-e "BundlerRuntimeGrouping.install!" \
-		-e "load ARGV.shift" \
+		-e "bin = ARGV.shift" \
+		-e "load(%w[parallel_rspec test-unit].map {|n| bin + n}.find {|f| File.exist?(f)})" \
 		-s -- -no-report-tmpdir -- \
-		" -C $(srcdir) -Ispec/bundler -Ispec/lib .bundle/bin/rspec -r spec_helper" \
-		$(srcdir)/spec/bin/parallel_rspec $(RSPECOPTS) \
-		$(PARALLELRSPECOPTS) $(srcdir)/spec/bundler/$(BUNDLER_SPECS)
+		$(srcdir)/spec/bin/ $(BUNDLER_SPECOPTS) \
+		$(BUNDLER_PARALLEL_SPECOPTS) $(srcdir)/spec/bundler/$(BUNDLER_SPECS)
 no-test-bundler-parallel:
 
 # The annocheck supports ELF format binaries compiled for any OS and for any
