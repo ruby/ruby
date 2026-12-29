@@ -3330,6 +3330,7 @@ warn_unused_block(struct rb_calling_info *calling, const rb_callable_method_entr
         VALUE m_loc = rb_method_entry_location((const rb_method_entry_t *)cme);
         VALUE name = rb_gen_method_name(cme->defined_class, rb_iseq_base_label(iseq));
 
+        const struct rb_callcache *cc = calling->cc;
         vm_calling_keep_cme(calling);
         if (!NIL_P(m_loc)) {
             rb_warn("the block passed to '%"PRIsVALUE"' defined at %"PRIsVALUE":%"PRIsVALUE" may be ignored",
@@ -3337,6 +3338,9 @@ warn_unused_block(struct rb_calling_info *calling, const rb_callable_method_entr
         }
         else {
             rb_warn("the block may be ignored because '%"PRIsVALUE"' does not use a block", name);
+        }
+        if (!vm_cc_invalidated_p(cc)) {
+            calling->cc = cc; /* so that later calls get the fastpath and don't warn again */
         }
     }
 }
