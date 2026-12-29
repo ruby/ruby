@@ -19,17 +19,12 @@ ENV["VISUAL"] = nil
 ENV["BUNDLER_EDITOR"] = nil
 require "bundler"
 
-# If we use shared GEM_HOME and install multiple versions, it may cause
-# unexpected test failures.
-gem "diff-lcs", "< 2.0"
-
 require "rspec/core"
-require "rspec/expectations"
-require "rspec/support/differ"
 
 require_relative "support/builders"
 require_relative "support/checksums"
 require_relative "support/content_addressable"
+require_relative "support/expect"
 require_relative "support/fake_server"
 require_relative "support/filters"
 require_relative "support/helpers"
@@ -117,13 +112,9 @@ RSpec.configure do |config|
 
   config.bisect_runner = :shell
 
-  config.expect_with :rspec do |c|
-    c.syntax = :expect
-
-    c.max_formatted_output_length = 1000
-  end
-
-  # Without this, RSpec loads rspec-mocks when it is installed.
+  # Without these, RSpec loads rspec-expectations and rspec-mocks when they are
+  # installed.
+  config.expect_with Spec::Expect
   config.mock_with :nothing
 
   config.before :suite do

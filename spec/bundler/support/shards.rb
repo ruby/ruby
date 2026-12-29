@@ -208,6 +208,7 @@ module Spec
         "spec/update/security_policy_spec.rb",
         "spec/other/in_process_spec.rb",
         "spec/other/stubs_spec.rb",
+        "spec/other/expect_spec.rb",
         "spec/bundler/definition/overrides_spec.rb",
         "spec/bundler/definition/platforms_spec.rb",
         "spec/bundler/definition/to_lock_spec.rb",

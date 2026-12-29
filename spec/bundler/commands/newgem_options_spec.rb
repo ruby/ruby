@@ -219,8 +219,6 @@ RSpec.describe "bundle gem" do
   end
 
   shared_examples_for "--no-linter flag" do
-    define_negated_matcher :exclude, :include
-
     before do
       bundle "gem #{gem_name} --no-linter"
     end

@@ -1,106 +1,29 @@
 # frozen_string_literal: true
 
-require "forwardable"
+require_relative "expect"
 require_relative "the_bundle"
 
 module Spec
   module Matchers
-    extend RSpec::Matchers
-
-    class Precondition
-      include RSpec::Matchers::Composable
-      extend Forwardable
-      def_delegators :failing_matcher,
-        :failure_message,
-        :actual,
-        :description,
-        :diffable?,
-        :expected,
-        :failure_message_when_negated
-
-      def initialize(matcher, preconditions)
-        @matcher = with_matchers_cloned(matcher)
-        @preconditions = with_matchers_cloned(preconditions)
-        @failure_index = nil
+    class IncludeGems < Expect::Matcher
+      def initialize(example, names, source: nil, groups: [], **options)
+        super("include gems", names)
+        @example = example
+        @source = source
+        @groups = Array(groups).map(&:inspect).join(", ")
+        @options = options.merge(raise_on_error: false)
       end
 
-      def matches?(target, &blk)
-        return false if @failure_index = @preconditions.index {|pc| !pc.matches?(target, &blk) }
-        @matcher.matches?(target, &blk)
-      end
-
-      def does_not_match?(target, &blk)
-        return false if @failure_index = @preconditions.index {|pc| !pc.matches?(target, &blk) }
-        if @matcher.respond_to?(:does_not_match?)
-          @matcher.does_not_match?(target, &blk)
-        else
-          !@matcher.matches?(target, &blk)
-        end
-      end
-
-      def expects_call_stack_jump?
-        @matcher.expects_call_stack_jump? || @preconditions.any?(&:expects_call_stack_jump)
-      end
-
-      def supports_block_expectations?
-        @matcher.supports_block_expectations? || @preconditions.any?(&:supports_block_expectations)
-      end
-
-      def failing_matcher
-        @failure_index ? @preconditions[@failure_index] : @matcher
-      end
-    end
-
-    def self.define_compound_matcher(matcher, preconditions, &declarations)
-      raise ArgumentError, "Must have preconditions to define a compound matcher" if preconditions.empty?
-      define_method(matcher) do |*expected, &block_arg|
-        Precondition.new(
-          RSpec::Matchers::DSL::Matcher.new(matcher, declarations, self, *expected, &block_arg),
-          preconditions
-        )
-      end
-    end
-
-    RSpec::Matchers.define :have_dep do |*args|
-      dep = Bundler::Dependency.new(*args)
-
-      match do |actual|
-        actual.length == 1 && actual.all? {|d| d == dep }
-      end
-    end
-
-    RSpec::Matchers.define :have_gem do |*args|
-      match do |actual|
-        actual.length == args.length && actual.all? {|a| args.include?(a.full_name) }
-      end
-    end
-
-    define_compound_matcher :read_as, [exist] do |file_contents|
-      diffable
-
-      match do |actual|
-        @actual = Bundler.read_file(actual)
-        values_match?(file_contents, @actual)
-      end
-    end
-
-    def indent(string, padding = 4, indent_character = " ")
-      string.to_s.gsub(/^/, indent_character * padding).gsub("\t", "    ")
-    end
-
-    define_compound_matcher :include_gems, [be_an_instance_of(Spec::TheBundle)] do |*names|
-      match do
-        opts = names.last.is_a?(Hash) ? names.pop : {}
-        source = opts.delete(:source)
-        groups = Array(opts.delete(:groups)).map(&:inspect).join(", ")
-        opts[:raise_on_error] = false
-        @errors = names.filter_map do |full_name|
+      def matches?(actual)
+        @actual = actual
+        check_the_bundle
+        @errors = @expected.filter_map do |full_name|
           name, version, platform = full_name.split(/\s+/)
           platform ||= "ruby"
           require_path = name.tr("-", "/")
           version_const = name == "bundler" ? "Bundler::VERSION" : Spec::Builders.constantize(name)
           source_const = "#{Spec::Builders.constantize(name)}_SOURCE"
-          ruby <<~R, opts
+          ruby <<~R
             require 'bundler'
             Bundler.setup(#{groups})
 
@@ -142,14 +65,13 @@ module Spec
         @errors.empty?
       end
 
-      match_when_negated do
-        opts = names.last.is_a?(Hash) ? names.pop : {}
-        groups = Array(opts.delete(:groups)).map(&:inspect).join(", ")
-        opts[:raise_on_error] = false
-        @errors = names.filter_map do |name|
+      def does_not_match?(actual)
+        @actual = actual
+        check_the_bundle
+        @errors = @expected.filter_map do |name|
           name, version = name.split(/\s+/, 2)
           require_path = name.tr("-", "/")
-          ruby <<-R, opts
+          ruby <<-R
             begin
               require 'bundler'
               Bundler.setup(#{groups})
@@ -178,16 +100,66 @@ module Spec
         @errors.empty?
       end
 
-      failure_message do
-        super() + " but:\n" + @errors.map {|e| indent(e) }.join("\n")
+      def failure_message
+        "#{super} but:\n#{@errors.join("\n").gsub(/^/, "    ")}"
       end
 
-      failure_message_when_negated do
-        super() + " but:\n" + @errors.map {|e| indent(e) }.join("\n")
+      def failure_message_when_negated
+        "#{super} but:\n#{@errors.join("\n").gsub(/^/, "    ")}"
+      end
+
+      private
+
+      attr_reader :source, :groups
+
+      def check_the_bundle
+        raise ArgumentError, "`include_gems` needs `the_bundle`" unless @actual.is_a?(TheBundle)
+      end
+
+      def ruby(code)
+        @example.ruby(code, @options.dup)
+      end
+
+      def out
+        @example.out
+      end
+
+      def exitstatus
+        @example.exitstatus
       end
     end
-    RSpec::Matchers.define_negated_matcher :not_include_gems, :include_gems
-    RSpec::Matchers.alias_matcher :include_gem, :include_gems
+
+    class ReadAs < Expect::Equal
+      def initialize(contents)
+        super("read as", [contents]) {|actual| Expect.match_value?(contents, actual) }
+      end
+
+      def matches?(path)
+        super(Bundler.read_file(path))
+      end
+    end
+
+    def include_gems(*names, **options)
+      IncludeGems.new(self, names, **options)
+    end
+    alias_method :include_gem, :include_gems
+
+    def not_include_gems(...)
+      Expect::Negated.new(include_gems(...))
+    end
+
+    def read_as(contents)
+      ReadAs.new(contents)
+    end
+
+    def have_dep(*args)
+      dep = Bundler::Dependency.new(*args)
+      Expect::Matcher.new("have dep", args) {|deps| deps == [dep] }
+    end
+
+    def have_gem(*names)
+      Expect::Matcher.new("have gem", names) {|specs| specs.map(&:full_name).sort == names.sort }
+    end
 
     def plugin_should_be_installed(*names)
       in_app_plugins do
