@@ -130,7 +130,7 @@ Bundler::TestCase.describe "bundler plugin install" do
     expect(err).to include("You cannot specify `--branch` and `--ref` at the same time.")
   end
 
-  it "works with different load paths" do
+  it "works with different load paths", :subprocess do
     build_repo2 do
       build_plugin "testing" do |s|
         s.write "plugins.rb", <<-RUBY

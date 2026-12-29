@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-# This classifies test files into 4 shards by running `bin/rspec --profile 10000`
+# This classifies test files into 4 shards by the times that `bin/rspec --verbose=verbose` shows,
 # to ensure balanced execution times. When adding new test files, it is recommended to
 # re-aggregate and adjust the shards to keep them balanced.
 # For now, please add new files to shard 'shard_d'.
@@ -209,11 +209,17 @@ module Spec
         "spec/other/in_process_spec.rb",
         "spec/other/stubs_spec.rb",
         "spec/other/expect_spec.rb",
+        "spec/other/example_group_spec.rb",
         "spec/bundler/definition/overrides_spec.rb",
         "spec/bundler/definition/platforms_spec.rb",
         "spec/bundler/definition/to_lock_spec.rb",
         "spec/bundler/definition/unlock_spec.rb",
       ],
     }.freeze
+
+    # The tags for `--tag shard_a` and so on.
+    def self.tags(path)
+      EXAMPLE_MAPPINGS.filter_map {|tag, files| [tag, true] if path.end_with?(*files) }.to_h
+    end
   end
 end
