@@ -22,10 +22,10 @@ RSpec.describe Bundler::Settings do
 
   it "keeps the config file when the new settings cannot be dumped" do
     settings.set_local("jobs", "2")
+    settings.set_local("テスト", "3")
     config = bundled_app("config")
-    allow(Bundler::SharedHelpers).to receive(:dump_yaml).and_raise(Encoding::CompatibilityError)
 
-    expect { settings.set_local("retry", "3") }.to raise_error(Encoding::CompatibilityError)
+    expect { settings.set_local("without", "invalid\xE9".b) }.to raise_error(Encoding::CompatibilityError)
     expect(config.read).to include("BUNDLE_JOBS")
   end
 

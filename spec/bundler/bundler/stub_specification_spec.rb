@@ -91,7 +91,7 @@ RSpec.describe Bundler::StubSpecification do
         s.name = "bar"
         s.version = "1.0.0"
         s.require_paths = ["lib"]
-      }.to_ruby
+      }.to_ruby + "\nraise 'the full gemspec was loaded'\n"
       FileUtils.mkdir_p File.join(base_dir, "gems", "bar-1.0.0", "lib")
       File.write File.join(base_dir, "gems", "bar-1.0.0", "lib", "bar.rb"), ""
 
@@ -101,8 +101,6 @@ RSpec.describe Bundler::StubSpecification do
     after { FileUtils.rm_rf base_dir }
 
     it "answers from the stub without loading the full gemspec" do
-      expect(stub).not_to receive(:_remote_specification)
-
       expect(stub.contains_requirable_file?("bar")).to be true
       expect(stub.contains_requirable_file?("missing")).to be false
     end

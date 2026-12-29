@@ -22,7 +22,7 @@ RSpec.describe Bundler::RubyDsl do
       engine: engine,
       engine_version: engine_version }
   end
-  let(:project_root) { Pathname.new("/path/to/project") }
+  let(:project_root) { bundled_app }
   let(:gemfile) { project_root.join("Gemfile") }
   before { ENV["BUNDLE_GEMFILE"] = project_root.join("Gemfile").to_s }
 
@@ -123,14 +123,8 @@ RSpec.describe Bundler::RubyDsl do
       let(:file_content) { "#{version}\n" }
 
       before do
-        allow(Bundler).to receive(:read_file) do |path|
-          raise Errno::ENOENT, <<~ERROR unless path == ruby_version_file_path
-            #{file} not found in specs:
-              expected: #{ruby_version_file_path}
-              received: #{path}
-          ERROR
-          file_content
-        end
+        gemfile.dirname.mkpath
+        ruby_version_file_path&.write(file_content)
       end
 
       it_behaves_like "it stores the ruby version"
@@ -144,7 +138,7 @@ RSpec.describe Bundler::RubyDsl do
       end
 
       context "with bundler root in a subdir of the project" do
-        let(:project_root) { Pathname.new("/path/to/project/subdir") }
+        let(:project_root) { bundled_app("subdir") }
         let(:gemfile) { project_root.parent.join("Gemfile") }
 
         it_behaves_like "it stores the ruby version"

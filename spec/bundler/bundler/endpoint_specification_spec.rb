@@ -30,15 +30,9 @@ RSpec.describe Bundler::EndpointSpecification do
     end
 
     context "when an ArgumentError occurs" do
-      before do
-        allow(Gem::Dependency).to receive(:new).with(name, [requirement1, requirement2]) {
-          raise ArgumentError.new("Some error occurred")
-        }
-      end
-
       it "should raise the original error" do
-        expect { subject.send(:build_dependency, name, [requirement1, requirement2]) }.to raise_error(
-          ArgumentError, "Some error occurred"
+        expect { subject.send(:build_dependency, name, ["not a requirement"]) }.to raise_error(
+          ArgumentError, /Illformed requirement/
         )
       end
     end
@@ -181,10 +175,9 @@ RSpec.describe Bundler::EndpointSpecification do
     end
 
     context "when the metadata has no created_at" do
-      let(:metadata) { { "checksum" => ["abc"] } }
+      let(:metadata) { { "checksum" => ["a" * 64] } }
 
       it "leaves created_at as nil" do
-        allow(Bundler::Checksum).to receive(:from_api).and_return(nil)
         expect(subject.created_at).to be_nil
       end
     end

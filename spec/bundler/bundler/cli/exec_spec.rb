@@ -10,7 +10,7 @@ RSpec.describe Bundler::CLI::Exec do
 
   before do
     allow(Bundler.current_ruby).to receive(:jruby?).and_return(false)
-    allow(Bundler::SharedHelpers).to receive(:set_bundle_environment)
+    ENV["BUNDLE_GEMFILE"] = bundled_app_gemfile.to_s
     Bundler.settings.temporary(disable_exec_load: true)
   end
 

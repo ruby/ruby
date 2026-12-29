@@ -180,10 +180,7 @@ RSpec.describe "Bundler::RubyVersion and its subclasses" do
       end
 
       it "memoizes the info string with the host cpu, vendor, and os" do
-        expect(RbConfig::CONFIG).to receive(:[]).with("host_cpu").once.and_call_original
-        expect(RbConfig::CONFIG).to receive(:[]).with("host_vendor").once.and_call_original
-        expect(RbConfig::CONFIG).to receive(:[]).with("host_os").once.and_call_original
-        2.times { ruby_version.host }
+        expect(ruby_version.host).to equal(ruby_version.host)
       end
     end
 
@@ -422,8 +419,7 @@ RSpec.describe "Bundler::RubyVersion and its subclasses" do
       end
 
       it "memoizes the instance of Bundler::RubyVersion" do
-        expect(Bundler::RubyVersion).to receive(:new).once.and_call_original
-        2.times { subject }
+        expect(Bundler::RubyVersion.system).to equal(Bundler::RubyVersion.system)
       end
 
       describe "#version" do

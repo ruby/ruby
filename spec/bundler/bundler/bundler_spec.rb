@@ -191,8 +191,7 @@ RSpec.describe Bundler do
             end
           GEMSPEC
         end
-        expect(Bundler.rubygems).to receive(:validate).with have_attributes(name: "validated")
-        subject
+        expect { subject }.to raise_error(Gem::InvalidSpecificationException, /\AThe gemspec at #{Regexp.escape(app_gemspec_path.to_s)} is not valid.*missing value for attribute version/m)
       end
     end
 
@@ -252,7 +251,9 @@ RSpec.describe Bundler do
   describe "configuration" do
     context "disable_shared_gems" do
       it "should unset GEM_PATH with empty string" do
-        expect(Bundler).to receive(:use_system_gems?).and_return(false)
+        ENV["BUNDLE_GEMFILE"] = bundled_app_gemfile.to_s
+        ENV["BUNDLE_PATH"] = "vendor"
+        ENV["GEM_PATH"] = system_gem_path.to_s
         Bundler.send(:configure_gem_path)
         expect(ENV["GEM_PATH"]).to eq ""
       end
@@ -272,9 +273,9 @@ RSpec.describe Bundler do
       ENV["BUNDLE_GEMFILE"] = bundled_app_gemfile.to_s
       Bundler.reset_paths!
 
-      expect(Bundler).not_to receive(:mkdir_p)
-
+      entries = bundled_app.glob("**/*")
       Bundler.bin_path
+      expect(bundled_app.glob("**/*")).to eq(entries)
     end
   end
 

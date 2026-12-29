@@ -154,7 +154,6 @@ RSpec.describe Bundler::Source::Git do
 
     before do
       ENV["BUNDLE_GEMFILE"] = tmp("Gemfile").to_s
-      allow(subject).to receive(:install_path).and_return(tmp("install/bar-123abc"))
 
       create_file(tmp("bar/bar.gemspec"), <<~GEMSPEC)
         Gem::Specification.new do |s|

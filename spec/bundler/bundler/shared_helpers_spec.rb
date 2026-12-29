@@ -265,14 +265,6 @@ RSpec.describe Bundler::SharedHelpers do
       end
     end
 
-    it "calls the appropriate set methods" do
-      expect(subject).to receive(:set_bundle_variables)
-      expect(subject).to receive(:set_path)
-      expect(subject).to receive(:set_rubyopt)
-      expect(subject).to receive(:set_rubylib)
-      subject.set_bundle_environment
-    end
-
     it "ignores if bundler_ruby_lib is same as rubylibdir" do
       allow(subject).to receive(:bundler_ruby_lib).and_return(RbConfig::CONFIG["rubylibdir"])
 
@@ -282,19 +274,16 @@ RSpec.describe Bundler::SharedHelpers do
     end
 
     it "exits if bundle path contains the unix-like path separator" do
-      if Gem.respond_to?(:path_separator)
-        allow(Gem).to receive(:path_separator).and_return(":")
-      else
-        stub_const("File::PATH_SEPARATOR", ":")
-      end
-      allow(Bundler).to receive(:bundle_path) { Pathname.new("so:me/dir/bin") }
+      ENV["BUNDLE_GEMFILE"] = bundled_app_gemfile.to_s
+      ENV["BUNDLE_PATH"] = "so#{File::PATH_SEPARATOR}me/dir/bin"
+      separator = Gem.path_separator.inspect
       expect { subject.send(:validate_bundle_path) }.to raise_error(
         Bundler::PathError,
-        "Your bundle path contains text matching \":\", which is the " \
+        "Your bundle path contains text matching #{separator}, which is the " \
         "path separator for your system. Bundler cannot " \
         "function correctly when the Bundle path contains the " \
         "system's PATH separator. Please change your " \
-        "bundle path to not match \":\".\nYour current bundle " \
+        "bundle path to not match #{separator}.\nYour current bundle " \
         "path is '#{Bundler.bundle_path}'."
       )
     end
