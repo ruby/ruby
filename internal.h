@@ -72,6 +72,9 @@ void rb_w32_init_long_paths(void);
 
 /* MRI debug support */
 
+/* ruby.c */
+bool rb_setid_p(void);
+
 /* gc.c */
 void rb_obj_info_dump(VALUE obj);
 void rb_obj_info_dump_loc(VALUE obj, const char *file, int line, const char *func);
