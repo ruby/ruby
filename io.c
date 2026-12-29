@@ -889,11 +889,16 @@ rb_io_timeout(VALUE self)
  *  applies to all blocking operations where possible.
  *
  *  When the operation performs longer than the timeout set, IO::TimeoutError
- *  is raised.
+ *  is raised, except in the wait methods described below.
  *
- *  This affects the following methods (but is not limited to): #gets, #puts,
- *  #read, #write, #wait_readable and #wait_writable. This also affects
- *  blocking socket operations like Socket#accept and Socket#connect.
+ *  This affects methods including #gets, #puts, #read and #write. This also
+ *  affects blocking socket operations like Socket#accept and Socket#connect.
+ *
+ *  Unless called in a non-blocking fiber with a fiber scheduler set, #wait,
+ *  #wait_readable, #wait_writable and #wait_priority use this timeout when
+ *  their own +timeout+ is +nil+ or omitted, as each method describes. When
+ *  this timeout expires, they return a falsy value instead of raising
+ *  IO::TimeoutError.
  *
  *  Some operations like File#open and IO#close are not affected by the
  *  timeout. A timeout during a write operation may leave the IO in an
@@ -10171,12 +10176,28 @@ io_wait_event(VALUE io, int event, VALUE timeout, int return_io)
 
 /*
  * call-seq:
- *   io.wait_readable          -> truthy or falsy
- *   io.wait_readable(timeout) -> truthy or falsy
+ *   wait_readable          -> truthy or falsy
+ *   wait_readable(timeout) -> truthy or falsy
  *
- * Waits until IO is readable and returns a truthy value, or a falsy
- * value when times out.  Returns a truthy value immediately when
- * buffered data is available.
+ * Waits until +self+ is readable and returns a truthy value,
+ * or returns a falsy value if the wait times out.
+ * Returns a truthy value immediately when buffered data is available.
+ *
+ * +timeout+ is the number of seconds to wait, such as +1+ or <tt>0.5</tt>.
+ * If +timeout+ is +nil+ or omitted, uses #timeout instead, and waits
+ * indefinitely if #timeout is also +nil+.  Does not raise IO::TimeoutError
+ * when the wait times out, unlike #read.
+ *
+ * In a non-blocking fiber with a fiber scheduler set, +timeout+ (+nil+ if
+ * omitted) is instead passed unchanged to Fiber::Scheduler#io_wait, and the
+ * result depends on that method.
+ *
+ * For example:
+ *
+ *   r, w = IO.pipe
+ *   r.timeout = 1
+ *   r.wait_readable      # => nil, after 1 second
+ *   r.wait_readable(0.1) # => nil, after 0.1 seconds
  */
 
 static VALUE
@@ -10197,11 +10218,20 @@ io_wait_readable(int argc, VALUE *argv, VALUE io)
 
 /*
  * call-seq:
- *   io.wait_writable          -> truthy or falsy
- *   io.wait_writable(timeout) -> truthy or falsy
+ *   wait_writable          -> truthy or falsy
+ *   wait_writable(timeout) -> truthy or falsy
  *
- * Waits until IO is writable and returns a truthy value or a falsy
- * value when times out.
+ * Waits until +self+ is writable and returns a truthy value,
+ * or returns a falsy value if the wait times out.
+ *
+ * +timeout+ is the number of seconds to wait, such as +1+ or <tt>0.5</tt>.
+ * If +timeout+ is +nil+ or omitted, uses #timeout instead, and waits
+ * indefinitely if #timeout is also +nil+.  Does not raise IO::TimeoutError
+ * when the wait times out, unlike #read.
+ *
+ * In a non-blocking fiber with a fiber scheduler set, +timeout+ (+nil+ if
+ * omitted) is instead passed unchanged to Fiber::Scheduler#io_wait, and the
+ * result depends on that method.
  */
 static VALUE
 io_wait_writable(int argc, VALUE *argv, VALUE io)
@@ -10219,12 +10249,23 @@ io_wait_writable(int argc, VALUE *argv, VALUE io)
 
 /*
  * call-seq:
- *   io.wait_priority          -> truthy or falsy
- *   io.wait_priority(timeout) -> truthy or falsy
+ *   wait_priority          -> truthy or falsy
+ *   wait_priority(timeout) -> truthy or falsy
  *
- * Waits until IO is priority and returns a truthy value or a falsy
- * value when times out. Priority data is sent and received using
- * the Socket::MSG_OOB flag and is typically limited to streams.
+ * Waits until +self+ has priority data to read and returns a truthy value,
+ * or returns a falsy value if the wait times out.
+ * Returns a truthy value immediately when buffered data is available.
+ * Priority data is sent and received using the Socket::MSG_OOB flag
+ * and is typically limited to streams.
+ *
+ * +timeout+ is the number of seconds to wait, such as +1+ or <tt>0.5</tt>.
+ * If +timeout+ is +nil+ or omitted, uses #timeout instead, and waits
+ * indefinitely if #timeout is also +nil+.  Does not raise IO::TimeoutError
+ * when the wait times out, unlike #read.
+ *
+ * In a non-blocking fiber with a fiber scheduler set, +timeout+ (+nil+ if
+ * omitted) is instead passed unchanged to Fiber::Scheduler#io_wait, and the
+ * result depends on that method.
  */
 static VALUE
 io_wait_priority(int argc, VALUE *argv, VALUE io)
@@ -10288,23 +10329,35 @@ io_event_from_value(VALUE value)
 
 /*
  * call-seq:
- *   io.wait(events, timeout) -> event mask, false or nil
- *   io.wait(*event_symbols[, timeout]) -> self, true, or false
+ *   wait(events, timeout)         -> event mask, false, or nil
+ *   wait(*event_symbols)          -> self, true, false, or nil
+ *   wait(*event_symbols, timeout) -> self, true, false, or nil
  *
- * Waits until the IO becomes ready for the specified events and returns the
- * subset of events that become ready, or a falsy value when times out.
+ * Waits until +self+ becomes ready for the specified events and returns a
+ * truthy value, or returns a falsy value if the wait times out.
+ * When the events include reading and buffered data is available,
+ * returns a truthy value immediately.
  *
- * The events can be a bit mask of +IO::READABLE+, +IO::WRITABLE+ or
- * +IO::PRIORITY+.
+ * In the bit-mask form, +events+ is a bit mask of one or more of
+ * +IO::READABLE+, +IO::WRITABLE+ and +IO::PRIORITY+, and the method returns
+ * the subset of those events that became ready.  Pass both arguments in
+ * this form.  A single integer is taken as +timeout+, not +events+:
+ * <tt>wait(IO::WRITABLE)</tt> waits up to 4 seconds for +self+ to become
+ * readable.
  *
- * Returns an event mask (truthy value) immediately when buffered data is
- * available.
+ * In the symbol form, the method waits for the events the symbols name
+ * (+:read+, +:write+ or +:read_write+), and returns +self+ when any of
+ * them is ready.  The arguments can be in any order, and +timeout+, if
+ * given, must be a number.
  *
- * The second form: if one or more event symbols (+:read+, +:write+, or
- * +:read_write+) are passed, the event mask is the bit OR of the bitmask
- * corresponding to those symbols.  In this form, +timeout+ is optional, the
- * order of the arguments is arbitrary, and returns +io+ if any of the
- * events is ready.
+ * +timeout+ is the number of seconds to wait, such as +1+ or <tt>0.5</tt>.
+ * If +timeout+ is +nil+ (bit-mask form) or omitted (symbol form), uses
+ * #timeout instead, and waits indefinitely if #timeout is also +nil+.
+ * Does not raise IO::TimeoutError when the wait times out, unlike #read.
+ *
+ * In a non-blocking fiber with a fiber scheduler set, +timeout+ (+nil+ if
+ * omitted) is instead passed unchanged to Fiber::Scheduler#io_wait, and the
+ * result depends on that method.
  */
 
 static VALUE
