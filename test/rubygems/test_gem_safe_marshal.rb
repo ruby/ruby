@@ -533,6 +533,41 @@ class TestGemSafeMarshal < Gem::TestCase
     end
   end
 
+  def test_nesting_too_deep
+    {
+      "array" => ["[\x06", "0", ""],
+      "hash key" => ["{\x06", "0", "0"],
+      "hash value" => ["{\x060", "0", ""],
+      "hash default value" => ["}\x00", "0", ""],
+      "ivars" => ["I", "\"\x00", "\x00"],
+      "user marshal" => ["U:\x11Gem::Version", "0", ""],
+      "user class" => ["C:\tHash", "0", ""],
+    }.each do |type, (open, leaf, close)|
+      data = "\x04\x08#{open * 10_000}#{leaf}#{close * 10_000}"
+
+      e = assert_raise(Gem::SafeMarshal::Reader::NestingTooDeepError, type) do
+        # A thread has a smaller stack than the main thread
+        Thread.new do
+          Thread.current.report_on_exception = false
+          Gem::SafeMarshal.safe_load(data)
+        end.join
+      end
+      assert_equal "exceeded maximum nesting depth (100)", e.message
+    end
+  end
+
+  def test_nesting_up_to_the_limit
+    assert_safe_load_marshal "\x04\x08#{"[\x06" * 99}0"
+
+    assert_raise(Gem::SafeMarshal::Reader::NestingTooDeepError) do
+      Gem::SafeMarshal.safe_load("\x04\x08#{"[\x06" * 100}0")
+    end
+  end
+
+  def test_siblings_do_not_count_as_nesting
+    assert_safe_load_as Array.new(200) { [nil] }
+  end
+
   def test_length_too_long
     huge_length = "\x04#{[2_000_000_000].pack("V")}".b
 
