@@ -37,9 +37,6 @@ GEM
       kramdown-parser-gfm (~> 1, >= 1.0.1)
       mustache (~> 1)
       nokogiri (~> 1, >= 1.14.3)
-    rspec-core (3.13.6)
-      rspec-support (~> 3.13.0)
-    rspec-support (3.13.7)
     simplecov (1.1.1)
     test-unit (3.7.7)
       power_assert
@@ -64,7 +61,6 @@ DEPENDENCIES
   rake (~> 13.1)
   rb_sys (>= 0.9.128)
   ronn-ng (~> 0.10.1)
-  rspec-core (~> 3.12)
   simplecov (~> 1.1)
   test-unit (~> 3.0)
   test-unit-ruby-core
@@ -90,8 +86,6 @@ CHECKSUMS
   rb_sys (0.9.128) sha256=9ab81f4d6d4e1895de18762232362d1264475aa7035756b50441e442130538fd
   rexml (3.4.4) sha256=19e0a2c3425dfbf2d4fc1189747bdb2f849b6c5e74180401b15734bc97b5d142
   ronn-ng (0.10.1) sha256=4eeb0185c0fbfa889efed923b5b50e949cd869e7d82ac74138acd0c9c7165ec0
-  rspec-core (3.13.6) sha256=a8823c6411667b60a8bca135364351dda34cd55e44ff94c4be4633b37d828b2d
-  rspec-support (3.13.7) sha256=0640e5570872aafefd79867901deeeeb40b0c9875a36b983d85f54fb7381c47c
   simplecov (1.1.1) sha256=25825ef13f0b2e74694d769817dad6ab8e90131dabdaa666e522fea105521e78
   test-unit (3.7.7) sha256=3c89d5ff0690a16bef9946156c4624390402b9d54dfcf4ce9cbd5b06bead1e45
   test-unit-ruby-core (1.0.14) sha256=d2e997796c9c5c5e8e31ac014f83a473ff5c2523a67cfa491b08893e12d43d22
