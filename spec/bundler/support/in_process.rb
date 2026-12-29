@@ -178,7 +178,10 @@ module Spec
       end
 
       def isolate(requires)
-        threads = Thread.list
+        # Threads that the command starts join this group. Threads of the runtime
+        # do not, such as the finalizer thread of Java, which never ends.
+        original_group = Thread.current.group
+        command_group = ThreadGroup.new.add(Thread.current)
         restores = [keep_globals]
         $VERBOSE = false
         load_shared_libraries
@@ -194,7 +197,8 @@ module Spec
         yield
       ensure
         # Bundler leaves the workers of a failed command running.
-        (Thread.list - threads).each(&:kill).each(&:join)
+        original_group.add(Thread.current)
+        command_group.list.each(&:kill).each(&:join)
         @pid = nil
         Bundler.reset_rubygems!
         restores.reverse_each(&:call)
