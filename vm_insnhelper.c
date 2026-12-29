@@ -2061,6 +2061,7 @@ vm_ccs_create(VALUE klass, VALUE cc_tbl, ID mid, const rb_callable_method_entry_
     ccs->len = 0;
     ccs->cme = cme;
     METHOD_ENTRY_CACHED_SET((rb_callable_method_entry_t *)cme);
+    rb_vm_cached_mid_add(mid);
 
     rb_managed_id_table_insert(cc_tbl, mid, (VALUE)ccs);
     RB_OBJ_WRITTEN(cc_tbl, Qundef, cme);
