@@ -10,6 +10,19 @@ class JSONCoderTest < Test::Unit::TestCase
     assert_equal %(["[Object object]"]), coder.dump([Object.new])
   end
 
+  def test_json_coder_with_custom_to_json_at_root
+    value = Object.new
+    def value.to_json(*)
+      '42'
+    end
+
+    coder = JSON::Coder.new { |object| 'converted' }
+    assert_equal '"converted"', coder.dump(value)
+    assert_equal '["converted"]', coder.dump([value])
+    assert_raise(JSON::GeneratorError) { JSON::Coder.new.dump(value) }
+    assert_equal '42', JSON.generate(value)
+  end
+
   def test_json_coder_with_as_json_option
     callback = ->(object, is_key) { 42 }
     [callback, callback.method(:call)].each do |as_json|
