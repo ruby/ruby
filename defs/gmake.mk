@@ -137,7 +137,7 @@ sudo-precheck: test yes-test-testframework no-test-testframework
 install-prereq: sudo-precheck
 yes-test-all no-test-all: install
 endif
-yes-test-bundler-parallel: PARALLELRSPECOPTS += $(if $(nproc),-n$(shell expr $(nproc) + $(nproc) / 2))
+yes-test-bundler-parallel: BUNDLER_PARALLEL_SPECOPTS += $(if $(nproc),--n-workers=$(shell expr $(nproc) + $(nproc) / 2))
 
 # Cross reference needs to parse all files at once
 love install reinstall: RDOCFLAGS = --force-update
@@ -452,7 +452,8 @@ test_%.rb test/%: programs PHONY
 	$(Q)$(exec) $(RUNRUBY) "$(TESTSDIR)/runner.rb" --ruby="$(RUNRUBY)" $(TEST_EXCLUDES) $(TESTOPTS) -- $(patsubst test/%,%,$@)
 
 spec/bundler/%: PHONY
-	$(Q)$(exec) $(XRUBY) -C $(srcdir) -Ispec/bundler .bundle/bin/rspec --require spec_helper $(RSPECOPTS) $@
+	$(Q)$(exec) $(XRUBY) --enable-gems -r$(abspath $(arch)-fake) -C $(srcdir) \
+		spec/bin/$(if $(wildcard $(srcdir)/spec/bin/rspec),rspec,test-unit) $(BUNDLER_SPECOPTS) $@
 
 spec/bundler: test-bundler-parallel
 	$(Q)$(NULLCMD)

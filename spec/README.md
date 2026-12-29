@@ -1,16 +1,16 @@
 # spec/bundler
 
-spec/bundler is rspec examples for bundler library (`lib/bundler.rb`, `lib/bundler/*`).
+spec/bundler is the specs of the bundler library (`lib/bundler.rb`, `lib/bundler/*`). They run on test-unit.
 
 ## Running spec/bundler
 
-To run rspec for bundler:
+To run the specs for bundler:
 
 ```bash
 make test-bundler
 ```
 
-or run rspec with parallel execution:
+or run them with parallel execution:
 
 ```bash
 make test-bundler-parallel
