@@ -297,6 +297,19 @@ Multiple arguments are separated by a comma:
 When called, the arguments must be provided in the exact order.  In other
 words, the arguments are positional.
 
+Since Ruby 4.1, you can end the parameter list with a comma:
+
+  def add_values(a, b,)
+    a + b
+  end
+
+  add_values(1, 2) # => 3
+
+In a multiline parameter list, a trailing comma lets you add a parameter
+without editing the preceding line.
+
+A trailing comma is not allowed after a block parameter or <code>...</code>.
+
 === Default Values
 
 Arguments may have default values:
@@ -545,6 +558,16 @@ in this section:
   def my_method
     yield self
   end
+
+Even if a method has no block parameter, the caller can still pass a block.
+Since Ruby 4.1, you can use <code>&nil</code> to reject a block:
+
+  def double(number, &nil)
+    number * 2
+  end
+
+  double(3) # => 6
+  double(3) { |n| n + 1 } # Raises ArgumentError: no block accepted
 
 === Argument Forwarding
 
