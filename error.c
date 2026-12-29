@@ -3495,11 +3495,11 @@ syserr_eqq(VALUE self, VALUE exc)
  *  Document-class: ScriptError
  *
  *  ScriptError is the superclass for errors raised when a script
- *  can not be executed because of a +LoadError+,
- *  +NotImplementedError+ or a +SyntaxError+. Note these type of
- *  +ScriptErrors+ are not +StandardError+ and will not be
- *  rescued unless it is specified explicitly (or its ancestor
- *  +Exception+).
+ *  cannot be executed because of an AbstractMethodError, a LoadError,
+ *  a NotImplementedError, or a SyntaxError.
+ *
+ *  ScriptError is not a subclass of StandardError, so a bare +rescue+
+ *  does not catch these exceptions.
  */
 
 /*
@@ -3537,13 +3537,30 @@ syserr_eqq(VALUE self, VALUE exc)
  *
  *  Note that if +fork+ raises a +NotImplementedError+, then
  *  <code>respond_to?(:fork)</code> returns +false+.
+ *
+ *  To signal that a subclass must implement an abstract method, raise
+ *  AbstractMethodError instead of NotImplementedError.
  */
 
 /*
  *  Document-class: AbstractMethodError
  *
- *  Raised when an abstract method is called without being implemented
- *  by a subclass.
+ *  Raise AbstractMethodError when a subclass is expected to implement
+ *  a method but has not done so:
+ *
+ *    class Report
+ *      def render
+ *        raise AbstractMethodError, "subclasses must implement render"
+ *      end
+ *    end
+ *
+ *    class TextReport < Report
+ *    end
+ *
+ *    TextReport.new.render # Raises AbstractMethodError
+ *
+ *  AbstractMethodError is a subclass of ScriptError, so a bare +rescue+
+ *  does not catch it.
  */
 
 /*
@@ -3696,6 +3713,7 @@ syserr_eqq(VALUE self, VALUE exc)
  *
  *  * NoMemoryError
  *  * ScriptError
+ *    * AbstractMethodError
  *    * LoadError
  *    * NotImplementedError
  *    * SyntaxError
@@ -3836,6 +3854,9 @@ Init_Exception(void)
     rb_attr(rb_eLoadError, path, TRUE, FALSE, FALSE);
 
     rb_eNotImpError = rb_define_class("NotImplementedError", rb_eScriptError);
+    /* RDoc requires an assignment to recognize this class:
+     * rb_eAbstractMethodError = rb_define_class("AbstractMethodError", rb_eScriptError);
+     */
     rb_define_class("AbstractMethodError", rb_eScriptError);
 
     rb_eNameError     = rb_define_class("NameError", rb_eStandardError);
