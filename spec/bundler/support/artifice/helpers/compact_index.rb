@@ -7,6 +7,9 @@ require "digest"
 require "fileutils"
 
 class CompactIndexAPI < Endpoint
+  # `skip_during` leaves the deprecations off when two threads overlap in it.
+  SKIP_DEPRECATIONS = Mutex.new
+
   helpers do
     include Spec::Path
 
@@ -60,10 +63,14 @@ class CompactIndexAPI < Endpoint
       value ? value.split(/, ?/).select {|s| s.sub!(/"(.*)"/, '\1') } : []
     end
 
+    def skip_deprecations(&block)
+      SKIP_DEPRECATIONS.synchronize { Bundler::Deprecate.skip_during(&block) }
+    end
+
     def gems(gem_repo = default_gem_repo)
       @gems ||= {}
       @gems[gem_repo] ||= begin
-        specs = Bundler::Deprecate.skip_during do
+        specs = skip_deprecations do
           %w[specs.4.8 prerelease_specs.4.8].flat_map do |filename|
             spec_index = gem_repo.join(filename)
             next [] unless File.exist?(spec_index)
