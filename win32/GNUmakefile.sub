@@ -544,8 +544,10 @@ guard = INCLUDE_RUBY_CONFIG_H
 mswin64 = $(filter mswin64,$(TARGET_OS))
 
 # configure.ac finds these on clang.  The headers test them directly
-# instead of through __has_builtin.
+# instead of through __has_builtin.  cl can use this config.h for
+# extensions too.
 define CLANG_CONFIG_H_CONTENT
+$(sharp)ifdef __clang__
 $(sharp)define HAVE_STMT_AND_DECL_IN_EXPR 1
 $(sharp)define HAVE_VA_ARGS_MACRO 1
 $(sharp)define HAVE_BUILTIN___BUILTIN_CONSTANT_P 1
@@ -556,6 +558,7 @@ $(sharp)define HAVE_BUILTIN___BUILTIN_ASSUME_ALIGNED 1
 $(sharp)define HAVE_BUILTIN___BUILTIN_POPCOUNT 1
 $(sharp)define HAVE_BUILTIN___BUILTIN_CLZLL 1
 $(sharp)define HAVE_BUILTIN___BUILTIN_TRAP 1
+$(sharp)endif
 endef
 
 define CONFIG_H_CONTENT
