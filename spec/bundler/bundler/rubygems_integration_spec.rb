@@ -20,7 +20,7 @@ RSpec.describe Bundler::RubygemsIntegration do
     let(:default_stub) { stub.new("not-in-bundle", default_spec, loaded) }
 
     before do
-      allow(Bundler.rubygems).to receive(:default_stubs).and_return([bundled_stub, default_stub])
+      stub!(Bundler.rubygems, :default_stubs, [bundled_stub, default_stub])
     end
 
     it "keeps the bundle's spec and adds default gems the bundle does not have" do

@@ -25,7 +25,6 @@ gem "diff-lcs", "< 2.0"
 
 require "rspec/core"
 require "rspec/expectations"
-require "rspec/mocks"
 require "rspec/support/differ"
 
 require_relative "support/builders"
@@ -42,6 +41,7 @@ require_relative "support/permissions"
 require_relative "support/platforms"
 require_relative "support/recording_ui"
 require_relative "support/shards"
+require_relative "support/stubs"
 
 begin
   raise LoadError if File.exist?(File.expand_path("../../lib/bundler/bundler.gemspec", __dir__))
@@ -93,6 +93,7 @@ RSpec.configure do |config|
   config.include Spec::Platforms
   config.include Spec::Permissions
   config.include Spec::Shards
+  config.include Spec::Stubs
 
   # Enable flags like --only-failures and --next-failure
   config.example_status_persistence_file_path = ".rspec_status"
@@ -122,9 +123,8 @@ RSpec.configure do |config|
     c.max_formatted_output_length = 1000
   end
 
-  config.mock_with :rspec do |mocks|
-    mocks.allow_message_expectations_on_nil = false
-  end
+  # Without this, RSpec loads rspec-mocks when it is installed.
+  config.mock_with :nothing
 
   config.before :suite do
     Gem.ruby = ENV["RUBY"] if ENV["RUBY"]
@@ -186,6 +186,9 @@ RSpec.configure do |config|
   end
 
   config.before(:each, :subprocess) { @subprocess = true }
+
+  # Runs after the hooks of the example groups, which can rely on the stubs.
+  config.after(:each) { Spec::Stubs.restore }
 
   config.around :each do |example|
     default_system_gems

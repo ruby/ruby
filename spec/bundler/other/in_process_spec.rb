@@ -91,7 +91,7 @@ RSpec.describe Spec::InProcess do
     with_path_as("") { bundle "install --help" }
     expect(last_command.command).not_to end_with("(in process)")
 
-    allow(Bundler).to receive(:root)
+    stub!(Bundler, :root)
     bundle "install"
     expect(last_command.command).not_to end_with("(in process)")
   end

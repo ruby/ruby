@@ -27,7 +27,7 @@ RSpec.describe "process lock spec" do
 
       # The warning printed while blocking on the lock is the only observable
       # sign that a contender has opened the lock file and is waiting on it
-      allow(Gem).to receive(:warn) do |message|
+      stub!(Gem, :warn) do |message|
         events << [Thread.current.name, :waiting] if message.include?("Waiting for another process")
       end
 
@@ -68,7 +68,7 @@ RSpec.describe "process lock spec" do
     end
 
     context "when creating a lock raises Errno::ENOTSUP" do
-      before { allow(File).to receive(:open).and_raise(Errno::ENOTSUP) }
+      before { stub!(File, :open) { raise Errno::ENOTSUP } }
 
       it "skips creating the lockfile and yields" do
         processed = false
@@ -79,7 +79,7 @@ RSpec.describe "process lock spec" do
     end
 
     context "when creating a lock raises Errno::EPERM" do
-      before { allow(File).to receive(:open).and_raise(Errno::EPERM) }
+      before { stub!(File, :open) { raise Errno::EPERM } }
 
       it "skips creating the lockfile and yields" do
         processed = false
@@ -90,7 +90,7 @@ RSpec.describe "process lock spec" do
     end
 
     context "when creating a lock raises Errno::EROFS" do
-      before { allow(File).to receive(:open).and_raise(Errno::EROFS) }
+      before { stub!(File, :open) { raise Errno::EROFS } }
 
       it "skips creating the lockfile and yields" do
         processed = false

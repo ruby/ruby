@@ -56,7 +56,7 @@ RSpec.describe Bundler::Source do
 
           context "with color", :no_color_tty do
             before do
-              allow($stdout).to receive(:tty?).and_return(true)
+              stub!($stdout, :tty?, true)
             end
 
             it "should return a string with the spec name and version and locked spec version" do
@@ -83,7 +83,7 @@ RSpec.describe Bundler::Source do
 
           context "with color", :no_color_tty do
             before do
-              allow($stdout).to receive(:tty?).and_return(true)
+              stub!($stdout, :tty?, true)
             end
 
             it "should return a string with the locked spec version in yellow" do
@@ -110,7 +110,7 @@ RSpec.describe Bundler::Source do
 
           context "with color", :no_color_tty do
             before do
-              allow($stdout).to receive(:tty?).and_return(true)
+              stub!($stdout, :tty?, true)
             end
 
             it "should return a string with the locked spec version in green" do

@@ -345,7 +345,7 @@ RSpec.describe Bundler::ParallelInstaller do
 
       old_make = ENV["MAKE"]
       ENV.delete("MAKE")
-      allow(Gem).to receive(:freebsd_platform?).and_return(true)
+      stub!(Gem, :freebsd_platform?, true)
       begin
         parallel_installer.send(:with_jobserver) do
           makeflags_during = ENV["MAKEFLAGS"]
@@ -366,7 +366,7 @@ RSpec.describe Bundler::ParallelInstaller do
 
       old_make = ENV["MAKE"]
       ENV["MAKE"] = "gmake"
-      allow(Gem).to receive(:freebsd_platform?).and_return(true)
+      stub!(Gem, :freebsd_platform?, true)
       begin
         parallel_installer.send(:with_jobserver) do
           makeflags_during = ENV["MAKEFLAGS"]

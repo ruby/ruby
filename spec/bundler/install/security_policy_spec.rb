@@ -171,7 +171,7 @@ RSpec.describe "bundle install with signed gems and a trusted CA" do
     # gem can be built here while the ML-DSA key stays unloadable. Verification
     # at build time is bypassed, matching the way the gem reaches a client whose
     # OpenSSL cannot load the ML-DSA certificate.
-    allow(Gem::Security::SigningPolicy).to receive(:verify).and_return(true)
+    stub!(Gem::Security::SigningPolicy, :verify, true)
     build_security_repo signing_key: Gem::PEMUtilities::PRIVATE_KEY_FILE,
                         cert_chain: Gem::PEMUtilities::ML_DSA_65_PUBLIC_CERT_FILE
 

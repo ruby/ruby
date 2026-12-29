@@ -102,9 +102,7 @@ RSpec.describe Bundler::Retry do
       attempts = 0
       sleep_times = []
 
-      allow_any_instance_of(Bundler::Retry).to receive(:sleep) do |_instance, delay|
-        sleep_times << delay
-      end
+      stub!(Kernel, :sleep) {|delay| sleep_times << delay }
 
       expect do
         Bundler::Retry.new("test", [], 2, jitter: 0).attempt do
@@ -127,9 +125,7 @@ RSpec.describe Bundler::Retry do
       attempts = 0
       sleep_times = []
 
-      allow_any_instance_of(Bundler::Retry).to receive(:sleep) do |_instance, delay|
-        sleep_times << delay
-      end
+      stub!(Kernel, :sleep) {|delay| sleep_times << delay }
 
       expect do
         Bundler::Retry.new("test", [], 2, base_delay: 1.0, jitter: 0).attempt do
@@ -149,9 +145,7 @@ RSpec.describe Bundler::Retry do
     it "respects max_delay" do
       sleep_times = []
 
-      allow_any_instance_of(Bundler::Retry).to receive(:sleep) do |_instance, delay|
-        sleep_times << delay
-      end
+      stub!(Kernel, :sleep) {|delay| sleep_times << delay }
 
       expect do
         Bundler::Retry.new("test", [], 3, base_delay: 10.0, max_delay: 15.0, jitter: 0).attempt do
@@ -170,9 +164,7 @@ RSpec.describe Bundler::Retry do
     it "adds jitter to delay" do
       sleep_times = []
 
-      allow_any_instance_of(Bundler::Retry).to receive(:sleep) do |_instance, delay|
-        sleep_times << delay
-      end
+      stub!(Kernel, :sleep) {|delay| sleep_times << delay }
 
       expect do
         Bundler::Retry.new("test", [], 2, base_delay: 1.0, jitter: 0.5).attempt do

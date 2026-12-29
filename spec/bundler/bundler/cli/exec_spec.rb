@@ -9,15 +9,17 @@ RSpec.describe Bundler::CLI::Exec do
   let(:options) { Struct.new(:keep_file_descriptors?).new(false) }
 
   before do
-    allow(Bundler.current_ruby).to receive(:jruby?).and_return(false)
+    stub!(Bundler.current_ruby, :jruby?, false)
     ENV["BUNDLE_GEMFILE"] = bundled_app_gemfile.to_s
     Bundler.settings.temporary(disable_exec_load: true)
   end
 
   def expect_exec_path(path, expected_path)
-    allow(Bundler).to receive(:which).with("script").and_return(path)
-    expect(command).to receive(:kernel_exec).with([expected_path, expected_path], kind_of(Hash))
+    names = stub!(Bundler, :which, path)
+    commands = stub!(command, :kernel_exec)
     command.run
+    expect(names).to eq([["script"]])
+    expect(commands).to match([[[expected_path, expected_path], a_kind_of(Hash)]])
   end
 
   it "preserves explicit relative paths using the primary path separator" do

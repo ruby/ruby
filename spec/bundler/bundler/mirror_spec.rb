@@ -383,7 +383,9 @@ RSpec.describe Bundler::Settings::TCPSocketProbe do
     let(:mirror) { Bundler::Settings::Mirror.new("http://127.0.0.1:9292", 1) }
 
     it "probes falsey instead of raising" do
-      allow_any_instance_of(Socket).to receive(:connect_nonblock).and_raise(Errno::EHOSTUNREACH)
+      socket = Socket.new(:INET, :STREAM)
+      stub!(socket, :connect_nonblock) { raise Errno::EHOSTUNREACH }
+      stub!(Socket, :new, socket)
       expect(probe.replies?(mirror)).to be_falsey
     end
   end
@@ -392,7 +394,7 @@ RSpec.describe Bundler::Settings::TCPSocketProbe do
     let(:mirror) { Bundler::Settings::Mirror.new("http://mirror.example:9292", 1) }
 
     it "probes falsey instead of raising" do
-      allow(Socket).to receive(:getaddrinfo).and_raise(SocketError, "getaddrinfo: nodename nor servname provided, or not known")
+      stub!(Socket, :getaddrinfo) { raise SocketError, "getaddrinfo: nodename nor servname provided, or not known" }
       expect(probe.replies?(mirror)).to be_falsey
     end
   end

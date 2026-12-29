@@ -170,9 +170,8 @@ RSpec.describe "Bundler::RubyVersion and its subclasses" do
 
     describe "#host" do
       before do
-        allow(RbConfig::CONFIG).to receive(:[]).with("host_cpu").and_return("x86_64")
-        allow(RbConfig::CONFIG).to receive(:[]).with("host_vendor").and_return("apple")
-        allow(RbConfig::CONFIG).to receive(:[]).with("host_os").and_return("darwin14.5.0")
+        config = { "host_cpu" => "x86_64", "host_vendor" => "apple", "host_os" => "darwin14.5.0" }
+        stub!(RbConfig::CONFIG, :[]) {|key| config.fetch(key) }
       end
 
       it "should return an info string with the host cpu, vendor, and os" do
@@ -441,7 +440,7 @@ RSpec.describe "Bundler::RubyVersion and its subclasses" do
       describe "#engine_version" do
         context "engine is ruby" do
           before do
-            allow(Gem).to receive(:ruby_version).and_return(Gem::Version.new("2.2.4"))
+            stub!(Gem, :ruby_version, Gem::Version.new("2.2.4"))
             stub_const("RUBY_ENGINE", "ruby")
           end
 

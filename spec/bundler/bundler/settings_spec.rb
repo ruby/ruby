@@ -32,8 +32,8 @@ RSpec.describe Bundler::Settings do
   it "round-trips values when RubyGems replaces the serializer" do
     require "rubygems/yaml_serializer"
     # What RubyGems < 4.1 does when it reads a gemrc.
-    allow(Gem::YAMLSerializer).to receive(:load).and_raise("replaced")
-    allow(Gem::YAMLSerializer).to receive(:dump).and_raise("replaced")
+    stub!(Gem::YAMLSerializer, :load) { raise "replaced" }
+    stub!(Gem::YAMLSerializer, :dump) { raise "replaced" }
 
     settings.set_local("build.foo", "--with-a\n--with-b")
     settings.set_local("mirror.http://[::1]:8080/", "http://[::1]:9292/")
@@ -117,9 +117,10 @@ that would suck --ehhh=oh geez it looks like i might have broken bundler somehow
   describe "#global_config_file" do
     context "when $HOME is not accessible" do
       it "does not raise" do
-        expect(Bundler.rubygems).to receive(:user_home).twice.and_return(nil)
+        calls = stub!(Bundler.rubygems, :user_home, nil)
 
         expect(subject.send(:global_config_file)).to be_nil
+        expect(calls.size).to eq(2)
       end
     end
   end
@@ -262,7 +263,7 @@ that would suck --ehhh=oh geez it looks like i might have broken bundler somehow
       it "reads a value that Gem::ConfigFile#[] cannot look up" do
         # RubyGems 3.4 behaves this way. See Settings#gemrc_cooldown.
         gemrc ":cooldown: 7"
-        allow(Gem.configuration).to receive(:[]).with(:cooldown).and_return(nil)
+        stub!(Gem.configuration, :[], nil)
 
         expect(settings.rubygems_cooldown).to be 7
       end
@@ -820,16 +821,16 @@ that would suck --ehhh=oh geez it looks like i might have broken bundler somehow
       before { settings.set_local "credential_store", "false" }
 
       it "does not consult a credential store" do
-        expect(Gem::CredentialStore).not_to receive(:for)
+        lookups = stub!(Gem::CredentialStore, :for)
         expect(settings.credentials_for(uri)).to be_nil
+        expect(lookups).to be_empty
       end
     end
 
     context "when the paired RubyGems has no credential store" do
       before do
         settings.set_local "credential_store", "true"
-        allow(settings).to receive(:require).and_call_original
-        allow(settings).to receive(:require).with("rubygems/credential_store").and_raise(LoadError)
+        stub!(settings, :require) {|path| path == "rubygems/credential_store" ? raise(LoadError) : require(path) }
       end
 
       it "warns once and falls back to the config file without raising" do

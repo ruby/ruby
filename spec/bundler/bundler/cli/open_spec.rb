@@ -11,7 +11,7 @@ RSpec.describe Bundler::CLI::Open do
     it "takes an editor path that names an existing file as a single word on Windows" do
       editor = File.join(Dir.mktmpdir, "editor.exe")
       FileUtils.touch editor
-      allow(Gem).to receive(:win_platform?).and_return(true)
+      stub!(Gem, :win_platform?, true)
 
       expect(subject.editor_command(editor)).to eq([editor])
     end
@@ -30,7 +30,7 @@ RSpec.describe Bundler::CLI::Open do
       FileUtils.mkdir_p File.join(dir, "editor dir")
       editor = File.join(dir, "editor dir", "editor")
       FileUtils.touch editor
-      allow(Gem).to receive(:win_platform?).and_return(false)
+      stub!(Gem, :win_platform?, false)
 
       expect(subject.editor_command(editor)).to eq(editor.split(" "))
     end

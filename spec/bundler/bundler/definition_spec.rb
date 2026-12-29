@@ -56,7 +56,7 @@ RSpec.describe Bundler::Definition do
           lock.synchronize { running[repo] -= 1 }
         end)
       end
-      allow(subject).to receive(:needed_git_sources).and_return(sources)
+      stub!(subject, :needed_git_sources, sources)
 
       subject.send(:preload_git_sources)
 
@@ -85,9 +85,11 @@ RSpec.describe Bundler::Definition do
     end
     context "when a temporary resource access issue occurs" do
       it "raises a TemporaryResourceError with explanation" do
-        allow(File).to receive(:open).and_call_original
-        expect(File).to receive(:open).with(bundled_app_lock, "wb").
-          and_raise(Errno::EAGAIN)
+        open = File.method(:open)
+        stub!(File, :open) do |*args, **options, &block|
+          raise Errno::EAGAIN if args == [bundled_app_lock, "wb"]
+          open.call(*args, **options, &block)
+        end
         expect { subject.lock }.
           to raise_error(Bundler::TemporaryResourceError, /temporarily unavailable/)
       end

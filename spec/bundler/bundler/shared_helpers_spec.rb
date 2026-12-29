@@ -256,7 +256,7 @@ RSpec.describe Bundler::SharedHelpers do
       let(:ruby_lib_path) { "stubbed_ruby_lib_dir" }
 
       before do
-        allow(subject).to receive(:bundler_ruby_lib).and_return(ruby_lib_path)
+        stub!(subject, :bundler_ruby_lib, ruby_lib_path)
       end
 
       it "ensures bundler's ruby version lib path is in ENV['RUBYLIB']" do
@@ -266,7 +266,7 @@ RSpec.describe Bundler::SharedHelpers do
     end
 
     it "ignores if bundler_ruby_lib is same as rubylibdir" do
-      allow(subject).to receive(:bundler_ruby_lib).and_return(RbConfig::CONFIG["rubylibdir"])
+      stub!(subject, :bundler_ruby_lib, RbConfig::CONFIG["rubylibdir"])
 
       subject.set_bundle_environment
 
@@ -292,16 +292,14 @@ RSpec.describe Bundler::SharedHelpers do
       # In versions of jruby that supported ruby 1.8, the path separator was the standard File::PATH_SEPARATOR
       let(:regex) { Regexp.new("(?<!jar:file|jar|file|classpath|uri:classloader|uri|http|https):") }
       it "does not exit if bundle path is the standard uri path" do
-        allow(Bundler.rubygems).to receive(:path_separator).and_return(regex)
-        allow(Bundler).to receive(:bundle_path) { Pathname.new("uri:classloader:/WEB-INF/gems") }
+        stub!(Bundler.rubygems, :path_separator, regex)
+        stub!(Bundler, :bundle_path, Pathname.new("uri:classloader:/WEB-INF/gems"))
         expect { subject.send(:validate_bundle_path) }.not_to raise_error
       end
 
       it "exits if bundle path contains another directory" do
-        allow(Bundler.rubygems).to receive(:path_separator).and_return(regex)
-        allow(Bundler).to receive(:bundle_path) {
-          Pathname.new("uri:classloader:/WEB-INF/gems:other/dir")
-        }
+        stub!(Bundler.rubygems, :path_separator, regex)
+        stub!(Bundler, :bundle_path, Pathname.new("uri:classloader:/WEB-INF/gems:other/dir"))
 
         expect { subject.send(:validate_bundle_path) }.to raise_error(
           Bundler::PathError,
