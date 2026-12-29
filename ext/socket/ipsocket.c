@@ -874,6 +874,9 @@ init_fast_fallback_inetsock_internal(VALUE v)
                 } else {
                     VALUE timeout = Qnil;
 
+                    /* Let the socket own the fd first, as computing the timeout may raise. */
+                    io = arg->io = rsock_init_sock(arg->self, fd);
+
                     if (!NIL_P(open_timeout)) {
                         VALUE elapsed = rb_funcall(current_clocktime(), '-', 1, starts_at);
                         timeout = rb_funcall(open_timeout, '-', 1, elapsed);
@@ -892,7 +895,6 @@ init_fast_fallback_inetsock_internal(VALUE v)
                           Qnil : tv_to_seconds(user_specified_connect_timeout_at);
                     }
 
-                    io = arg->io = rsock_init_sock(arg->self, fd);
                     status = rsock_connect(io, remote_ai->ai_addr, remote_ai->ai_addrlen, 0, timeout);
                 }
 
@@ -1282,7 +1284,11 @@ init_fast_fallback_inetsock_internal(VALUE v)
         arg->io = rsock_init_sock(arg->self, connected_fd);
     }
 
-    return arg->io;
+    // Don't close the socket in `fast_fallback_inetsock_cleanup` if we are returning it:
+    io = arg->io;
+    arg->io = Qnil;
+
+    return io;
 }
 
 static VALUE
@@ -1348,6 +1354,11 @@ fast_fallback_inetsock_cleanup(VALUE v)
             if (error == 0) shutdown(connection_attempt_fd, SHUT_RDWR);
             close(connection_attempt_fd);
         }
+    }
+
+    if (arg->io != Qnil) {
+        rb_io_close(arg->io);
+        arg->io = Qnil;
     }
 
     if (arg->readfds.fdset) rb_fd_term(&arg->readfds);
