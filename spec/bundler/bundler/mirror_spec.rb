@@ -2,7 +2,7 @@
 
 require "bundler/mirror"
 
-RSpec.describe Bundler::Settings::Mirror do
+Bundler::TestCase.describe Bundler::Settings::Mirror do
   let(:mirror) { Bundler::Settings::Mirror.new }
 
   # Stands in for Bundler::Settings::TCPSocketProbe, and keeps the mirrors that
@@ -147,7 +147,7 @@ RSpec.describe Bundler::Settings::Mirror do
   end
 end
 
-RSpec.describe Bundler::Settings::Mirrors do
+Bundler::TestCase.describe Bundler::Settings::Mirrors do
   let(:localhost_uri) { Gem::URI("http://localhost:9292") }
 
   # Stands in for Bundler::Settings::TCPSocketProbe.
@@ -345,7 +345,7 @@ RSpec.describe Bundler::Settings::Mirrors do
   end
 end
 
-RSpec.describe Bundler::Settings::TCPSocketProbe do
+Bundler::TestCase.describe Bundler::Settings::TCPSocketProbe do
   let(:probe) { Bundler::Settings::TCPSocketProbe.new }
 
   context "with a listening TCP Server" do
@@ -400,7 +400,7 @@ RSpec.describe Bundler::Settings::TCPSocketProbe do
   end
 end
 
-RSpec.describe Bundler::MirrorSockets do
+Bundler::TestCase.describe Bundler::MirrorSockets do
   def probed_addresses(uri)
     addresses = []
     Bundler::MirrorSockets.new(Bundler::Settings::Mirror.new(uri, 1)).any? do |_socket, address, _timeout|

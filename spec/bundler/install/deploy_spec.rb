@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-RSpec.describe "install in deployment or frozen mode" do
+Bundler::TestCase.describe "install in deployment or frozen mode" do
   before do
     gemfile <<-G
       source "https://gem.repo1"

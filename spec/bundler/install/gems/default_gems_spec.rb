@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-RSpec.describe "bundle install" do
+Bundler::TestCase.describe "bundle install" do
   let(:env) { { "BUNDLER_GEM_DEFAULT_DIR" => system_gem_path.to_s } }
 
   before do

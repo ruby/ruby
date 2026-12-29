@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-RSpec.describe "Bundler.require" do
+Bundler::TestCase.describe "Bundler.require" do
   before :each do
     build_lib "one", "1.0.0" do |s|
       s.write "lib/baz.rb", "puts 'baz'"
@@ -447,7 +447,7 @@ RSpec.describe "Bundler.require" do
   end
 end
 
-RSpec.describe "Bundler.require with platform specific dependencies" do
+Bundler::TestCase.describe "Bundler.require with platform specific dependencies" do
   it "does not require the gems that are pinned to other platforms" do
     install_gemfile <<-G
       source "https://gem.repo1"

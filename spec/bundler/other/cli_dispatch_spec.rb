@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-RSpec.describe "bundle command names" do
+Bundler::TestCase.describe "bundle command names" do
   it "work when given fully" do
     bundle "install", raise_on_error: false
     expect(err).to eq("Could not locate Gemfile")

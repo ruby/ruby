@@ -29,7 +29,7 @@ module Spec
         super
       end
 
-      # Ctrl-C has to reach RSpec, not only the running command.
+      # Ctrl-C has to reach the test process, not only the running command.
       def trap(signal, ...)
         return "DEFAULT" if InProcess.running? && signal.to_s.delete_prefix("SIG") == "INT"
         super

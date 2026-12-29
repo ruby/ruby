@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-RSpec.describe Bundler::SpecSet do
+Bundler::TestCase.describe Bundler::SpecSet do
   let(:specs) do
     [
       build_spec("a", "1.0"),

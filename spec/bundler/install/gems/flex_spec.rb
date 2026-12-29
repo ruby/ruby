@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-RSpec.describe "bundle flex_install" do
+Bundler::TestCase.describe "bundle flex_install" do
   it "installs the gems as expected" do
     install_gemfile <<-G
       source "https://gem.repo1"

@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-RSpec.describe "post bundle message" do
+Bundler::TestCase.describe "post bundle message" do
   before :each do
     gemfile <<-G
       source "https://gem.repo1"

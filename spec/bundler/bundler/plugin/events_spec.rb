@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-RSpec.describe Bundler::Plugin::Events do
+Bundler::TestCase.describe Bundler::Plugin::Events do
   context "plugin events" do
     before do
       @old_constants = Bundler::Plugin::Events.constants.map {|name| [name, Bundler::Plugin::Events.const_get(name)] }

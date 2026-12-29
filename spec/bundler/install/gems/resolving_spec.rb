@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-RSpec.describe "bundle install with install-time dependencies" do
+Bundler::TestCase.describe "bundle install with install-time dependencies" do
   before do
     build_repo2 do
       build_gem "with_implicit_rake_dep" do |s|

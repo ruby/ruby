@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-RSpec.describe "hook plugins" do
+Bundler::TestCase.describe "hook plugins" do
   context "before-install-all hook" do
     before do
       build_repo2 do

@@ -79,6 +79,22 @@ module Spec
       @spec_dir ||= source_root.join(ruby_core? ? "spec/bundler" : "spec")
     end
 
+    # Whether the file, which can have a line number, or the directory is a Bundler spec.
+    def spec?(path)
+      path = path.sub(/:\d+\z/, "")
+      path = File.exist?(path) ? File.realpath(path) : File.expand_path(path)
+      "#{path}/".start_with?("#{spec_dir}/")
+    end
+
+    # The command that a failure of the spec file is reported with.
+    def rerun_command(file)
+      if ruby_core?
+        "make test-bundler BUNDLER_SPECS=#{Pathname.new(file).relative_path_from(spec_dir)}"
+      else
+        "bin/test-unit #{Pathname.new(file).relative_path_from(source_root)}"
+      end
+    end
+
     def rubygems_test_dir
       @rubygems_test_dir ||= source_root.join("test/rubygems")
     end

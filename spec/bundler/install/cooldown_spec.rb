@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-RSpec.describe "bundle install with the cooldown setting" do
+Bundler::TestCase.describe "bundle install with the cooldown setting" do
   before do
     build_repo2
   end

@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-RSpec.describe "bundle install with specific platforms" do
+Bundler::TestCase.describe "bundle install with specific platforms" do
   let(:google_protobuf) { <<-G }
     source "https://gem.repo2"
     gem "google-protobuf"

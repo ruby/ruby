@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-RSpec.describe "bundle lock with git gems" do
+Bundler::TestCase.describe "bundle lock with git gems" do
   let(:install_gemfile_with_foo_as_a_git_dependency) do
     build_git "foo"
 

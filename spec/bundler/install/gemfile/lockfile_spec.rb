@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-RSpec.describe "bundle install with a lockfile present" do
+Bundler::TestCase.describe "bundle install with a lockfile present" do
   let(:gf) { <<-G }
     source "https://gem.repo1"
 

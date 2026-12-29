@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-RSpec.describe "bundle licenses" do
+Bundler::TestCase.describe "bundle licenses" do
   before :each do
     build_repo2 do
       build_gem "with_license" do |s|

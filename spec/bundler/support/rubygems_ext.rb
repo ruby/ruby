@@ -27,6 +27,12 @@ module Spec
       require entrypoint
     end
 
+    def gem_require_or_abort(gem_name, entrypoint)
+      gem_require(gem_name, entrypoint)
+    rescue Gem::LoadError => e
+      abort_with_setup_hint("#{gem_name} (#{e.requirement})")
+    end
+
     def abort_with_setup_hint(gem_description)
       setup_command = Path.ruby_core? ? "make test-bundler-prepare" : "bin/rake setup"
       abort "We couldn't activate #{gem_description}. Run `#{setup_command}` to install the development dependencies."

@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-RSpec.describe "bundler plugin uninstall" do
+Bundler::TestCase.describe "bundler plugin uninstall" do
   before do
     build_repo2 do
       build_plugin "foo"

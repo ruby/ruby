@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-RSpec.describe "Gem::Specification#installable_on_platform?" do
+Bundler::TestCase.describe "Gem::Specification#installable_on_platform?" do
   it "does not match platforms other than the gem platform" do
     darwin = gem "lol", "1.0", "platform_specific-1.0-x86-darwin-10"
     expect(darwin.installable_on_platform?(pl("java"))).to eq(false)
@@ -15,7 +15,7 @@ RSpec.describe "Gem::Specification#installable_on_platform?" do
   end
 end
 
-RSpec.describe "Gem::SourceIndex#refresh!" do
+Bundler::TestCase.describe "Gem::SourceIndex#refresh!" do
   before do
     install_gemfile <<-G
       source "https://gem.repo1"
@@ -29,7 +29,7 @@ RSpec.describe "Gem::SourceIndex#refresh!" do
   end
 end
 
-RSpec.describe "Gem::NameTuple" do
+Bundler::TestCase.describe "Gem::NameTuple" do
   describe "#initialize" do
     it "creates a Gem::NameTuple with equality regardless of platform type" do
       gem_platform = Gem::NameTuple.new "a", v("1"), pl("x86_64-linux")
@@ -54,7 +54,7 @@ RSpec.describe "Gem::NameTuple" do
   end
 end
 
-RSpec.describe Bundler::LazySpecification do
+Bundler::TestCase.describe Bundler::LazySpecification do
   describe "#to_lock" do
     it "locks a platform row with content addresses as an ordinary platform pin" do
       spec = Bundler::LazySpecification.new("mygem", v("1.0"), "x86_64-linux", nil, content_addresses: { "abcdef1234" => "3.4" })

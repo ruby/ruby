@@ -4,7 +4,7 @@ require "rubygems/remote_fetcher"
 require "bundler/fetcher/gem_remote_fetcher"
 require_relative "../../support/artifice/helpers/artifice"
 
-RSpec.describe Bundler::Fetcher::GemRemoteFetcher do
+Bundler::TestCase.describe Bundler::Fetcher::GemRemoteFetcher do
   describe "#initialize" do
     context "when ssl_ca_cert setting is not set" do
       it "does not append the setting to @cert_files" do

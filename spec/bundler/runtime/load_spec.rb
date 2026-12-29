@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-RSpec.describe "Bundler.load" do
+Bundler::TestCase.describe "Bundler.load" do
   def load_bundle
     Dir.chdir(bundled_app) { Bundler.load }
   end

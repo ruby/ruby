@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-RSpec.describe "bundle install with groups" do
+Bundler::TestCase.describe "bundle install with groups" do
   describe "installing with no options" do
     before :each do
       install_gemfile <<-G

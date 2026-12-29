@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-RSpec.describe "bundle install" do
+Bundler::TestCase.describe "bundle install" do
   before do
     build_repo2 do
       build_gem "not_released", "1.0.pre"

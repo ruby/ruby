@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-RSpec.describe "compact index api" do
+Bundler::TestCase.describe "compact index api" do
   let(:source_hostname) { "localgemserver.test" }
   let(:source_uri) { "http://#{source_hostname}" }
 

@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-RSpec.describe "the lockfile format" do
+Bundler::TestCase.describe "the lockfile format" do
   before do
     build_repo2
   end

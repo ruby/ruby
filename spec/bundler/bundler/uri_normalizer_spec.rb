@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-RSpec.describe Bundler::URINormalizer do
+Bundler::TestCase.describe Bundler::URINormalizer do
   describe ".normalize_suffix" do
     context "when trailing_slash is true" do
       it "adds a trailing slash when missing" do

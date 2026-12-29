@@ -4,7 +4,7 @@ require "bundler/cli"
 require "bundler/cli/doctor"
 require "bundler/cli/doctor/diagnose"
 
-RSpec.describe "bundle doctor" do
+Bundler::TestCase.describe "bundle doctor" do
   before(:each) do
     install_gemfile <<-G
       source "https://gem.repo1"

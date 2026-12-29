@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-RSpec.describe "bundle install" do
+Bundler::TestCase.describe "bundle install" do
   describe "when system_bindir is set" do
     it "overrides Gem.bindir" do
       skip_if_root

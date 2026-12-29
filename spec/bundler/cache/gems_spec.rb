@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-RSpec.describe "bundle cache" do
+Bundler::TestCase.describe "bundle cache" do
   shared_examples_for "when there are only gemsources" do
     before :each do
       gemfile <<-G

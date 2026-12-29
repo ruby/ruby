@@ -252,7 +252,7 @@ module SyncDefaultGems
       ["exe/bundler", "libexec/bundler"],
       ["bundler.gemspec", "lib/bundler/bundler.gemspec"],
       ["spec", "spec/bundler"],
-      *["bundle", "parallel_rspec", "rspec"].map {|binstub|
+      *["bundle", "test-unit"].map {|binstub|
         ["bin/#{binstub}", "spec/bin/#{binstub}"]
       },
       *%w[dev_gems test_gems rubocop_gems standard_gems].flat_map {|gemfile|
@@ -399,7 +399,7 @@ module SyncDefaultGems
       File.write(gemspec, gemspec_content)
     end
 
-    ["bundle", "parallel_rspec", "rspec"].each do |binstub|
+    ["bundle", "test-unit"].each do |binstub|
       path = "spec/bin/#{binstub}"
       next unless File.exist?(path)
       content = File.read(path).gsub("../spec", "../bundler")

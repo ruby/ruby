@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-RSpec.describe Bundler::Resolver do
+Bundler::TestCase.describe Bundler::Resolver do
   let(:resolver) { described_class.allocate }
 
   def remote(cooldown:)

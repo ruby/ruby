@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-RSpec.describe "bundle install with git sources and sparse_checkout" do
+Bundler::TestCase.describe "bundle install with git sources and sparse_checkout" do
   describe "with sparse_checkout option" do
     it "only checks out the specified directory" do
       build_lib "foo", "1.0", path: lib_path("monorepo/packages/foo")

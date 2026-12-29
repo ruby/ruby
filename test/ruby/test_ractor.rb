@@ -1735,6 +1735,24 @@ class TestRactor < Test::Unit::TestCase
     RUBY
   end
 
+  def test_copying_hash_modified_by_dump_hook
+    # [Bug #22845]
+    assert_ractor(<<~'RUBY')
+      class ModifyingRandom < Random
+        def marshal_dump = $modify.call
+      end
+
+      $hash = { random: ModifyingRandom.new }
+      100.times { |i| $hash[i] = i }
+
+      $modify = -> { 100.times { |i| $hash["new#{i}"] = i } }
+      assert_raise(RuntimeError) { Ractor.current.send($hash) }
+
+      $modify = -> { $hash.clear }
+      assert_raise(RuntimeError) { Ractor.current.send($hash) }
+    RUBY
+  end
+
   def test_sending_object_compacted_during_build
     # A source captured before a dump hook compacts the heap is still found when the
     # message references it again after.

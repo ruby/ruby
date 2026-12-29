@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-RSpec.describe "Resolving platform craziness" do
+Bundler::TestCase.describe "Resolving platform craziness" do
   describe "with cross-platform gems" do
     before :each do
       @index = an_awesome_index

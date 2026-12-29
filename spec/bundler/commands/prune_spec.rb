@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-RSpec.describe "the prune setting" do
+Bundler::TestCase.describe "the prune setting" do
   describe "with a rubygems source" do
     before do
       gemfile <<-G

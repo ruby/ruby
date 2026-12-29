@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-RSpec.describe "MatchMetadata override-aware checks" do
+Bundler::TestCase.describe "MatchMetadata override-aware checks" do
   let(:spec_class) do
     Class.new do
       include Bundler::MatchMetadata
@@ -34,7 +34,7 @@ RSpec.describe "MatchMetadata override-aware checks" do
   end
 end
 
-RSpec.describe "LazySpecification override propagation" do
+Bundler::TestCase.describe "LazySpecification override propagation" do
   let(:overrides) { [Bundler::Override.new("rails", :required_ruby_version, :ignore_upper)] }
 
   it "carries overrides forward from a source LazySpec via from_spec" do
@@ -62,7 +62,7 @@ RSpec.describe "LazySpecification override propagation" do
   end
 end
 
-RSpec.describe Bundler::Override do
+Bundler::TestCase.describe Bundler::Override do
   describe ".find_for" do
     it "returns the matching override by target and field" do
       a = described_class.new("rails", :version, ">= 8.0")

@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-RSpec.describe "bundle outdated" do
+Bundler::TestCase.describe "bundle outdated" do
   describe "with no arguments" do
     before do
       build_repo2 do

@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-RSpec.describe "env helpers" do
+Bundler::TestCase.describe "env helpers" do
   def bundle_exec_ruby(args, options = {})
     build_bundler_context options.dup
     bundle "exec '#{Gem.ruby}' #{args}", options

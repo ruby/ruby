@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-RSpec.describe "bundle update in more complicated situations" do
+Bundler::TestCase.describe "bundle update in more complicated situations" do
   before do
     build_repo2
   end
@@ -174,7 +174,7 @@ RSpec.describe "bundle update in more complicated situations" do
   end
 end
 
-RSpec.describe "bundle update without a Gemfile.lock" do
+Bundler::TestCase.describe "bundle update without a Gemfile.lock" do
   it "should not explode" do
     build_repo2
 
@@ -190,7 +190,7 @@ RSpec.describe "bundle update without a Gemfile.lock" do
   end
 end
 
-RSpec.describe "bundle update when a gem depends on a newer version of bundler" do
+Bundler::TestCase.describe "bundle update when a gem depends on a newer version of bundler" do
   before do
     build_repo2 do
       build_gem "rails", "3.0.1" do |s|
@@ -214,7 +214,7 @@ RSpec.describe "bundle update when a gem depends on a newer version of bundler" 
   end
 end
 
-RSpec.describe "bundle update --ruby" do
+Bundler::TestCase.describe "bundle update --ruby" do
   context "when the Gemfile removes the ruby" do
     before do
       install_gemfile <<-G
@@ -350,7 +350,7 @@ RSpec.describe "bundle update --ruby" do
   end
 end
 
-RSpec.describe "bundle update --bundler" do
+Bundler::TestCase.describe "bundle update --bundler" do
   it "updates the bundler version in the lockfile" do
     build_repo4 do
       build_gem "bundler", "2.5.9"
@@ -976,7 +976,7 @@ RSpec.describe "bundle update --bundler" do
 end
 
 # these specs are slow and focus on integration and therefore are not exhaustive. unit specs elsewhere handle that.
-RSpec.describe "bundle update conservative" do
+Bundler::TestCase.describe "bundle update conservative" do
   context "patch and minor options" do
     before do
       build_repo4 do

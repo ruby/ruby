@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-RSpec.describe Bundler::SharedHelpers do
+Bundler::TestCase.describe Bundler::SharedHelpers do
   around do |example|
     Dir.chdir(bundled_app) { example.run }
   end

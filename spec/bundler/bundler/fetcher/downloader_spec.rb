@@ -2,7 +2,7 @@
 
 require "rubygems/remote_fetcher"
 
-RSpec.describe Bundler::Fetcher::Downloader do
+Bundler::TestCase.describe Bundler::Fetcher::Downloader do
   let(:redirect_limit) { 5 }
   let(:uri)            { Gem::URI("http://www.uri-to-fetch.com/api/v2/endpoint") }
   let(:options)        { { "If-None-Match" => "some-etag" } }

@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-RSpec.describe "bundle fund" do
+Bundler::TestCase.describe "bundle fund" do
   before do
     build_repo2 do
       build_gem "has_funding_and_other_metadata" do |s|

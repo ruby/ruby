@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-RSpec.describe "bundle install with git sources" do
+Bundler::TestCase.describe "bundle install with git sources" do
   describe "when floating on main" do
     let(:base_gemfile) do
       <<-G

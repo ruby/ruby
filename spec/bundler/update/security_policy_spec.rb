@@ -3,7 +3,7 @@
 require "rubygems/security"
 require Spec::Path.rubygems_test_dir.join("pem_utilities")
 
-RSpec.describe "bundle update with signed gems and a trusted CA" do
+Bundler::TestCase.describe "bundle update with signed gems and a trusted CA" do
   before do
     # bundle update has no --trust-policy switch, so set it via config, read
     # by both bundle install and bundle update.

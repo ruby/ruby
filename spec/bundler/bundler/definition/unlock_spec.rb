@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-RSpec.describe Bundler::Definition, "#to_lock with unlocked gems" do
+Bundler::TestCase.describe Bundler::Definition, "#to_lock with unlocked gems" do
   it "updates specific gems using --update, even if that requires unlocking other top level gems" do
     index = build_index do
       gem "prism", "0.15.1"

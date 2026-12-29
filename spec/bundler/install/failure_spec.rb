@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-RSpec.describe "bundle install" do
+Bundler::TestCase.describe "bundle install" do
   context "installing a gem fails" do
     it "prints out why that gem was being installed and the underlying error" do
       build_repo2 do

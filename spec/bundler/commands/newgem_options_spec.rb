@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-RSpec.describe "bundle gem" do
+Bundler::TestCase.describe "bundle gem" do
   def gem_skeleton_assertions
     expect(bundled_app("#{gem_name}/#{gem_name}.gemspec")).to exist
     expect(bundled_app("#{gem_name}/README.md")).to exist

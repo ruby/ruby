@@ -2,7 +2,7 @@
 
 require "tmpdir"
 
-RSpec.describe "Bundler.setup" do
+Bundler::TestCase.describe "Bundler.setup" do
   it "should prepend gemspec require paths to $LOAD_PATH in order" do
     update_repo2 do
       build_gem("requirepaths") do |s|

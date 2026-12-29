@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-RSpec.describe "fetching dependencies with a mirrored source" do
+Bundler::TestCase.describe "fetching dependencies with a mirrored source" do
   let(:mirror) { "https://server.example.org" }
 
   before do

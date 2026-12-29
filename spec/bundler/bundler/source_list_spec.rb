@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-RSpec.describe Bundler::SourceList do
+Bundler::TestCase.describe Bundler::SourceList do
   before do
     ENV["BUNDLE_GEMFILE"] = bundled_app_gemfile.to_s
 

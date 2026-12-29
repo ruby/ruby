@@ -4,7 +4,7 @@ require "bundler/settings"
 require "rubygems/credential_store"
 require_relative "../support/fake_credential_backend"
 
-RSpec.describe Bundler::Settings do
+Bundler::TestCase.describe Bundler::Settings do
   subject(:settings) { described_class.new(bundled_app) }
 
   describe "#set_local" do

@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-RSpec.describe "bundle install with force_ruby_platform DSL option", :jruby do
+Bundler::TestCase.describe "bundle install with force_ruby_platform DSL option", :jruby do
   context "when no transitive deps" do
     before do
       build_repo4 do

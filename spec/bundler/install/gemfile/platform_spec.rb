@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-RSpec.describe "bundle install across platforms" do
+Bundler::TestCase.describe "bundle install across platforms" do
   it "maintains the same lockfile if all gems are compatible across platforms" do
     lockfile <<-G
       GEM
@@ -425,7 +425,7 @@ RSpec.describe "bundle install across platforms" do
   end
 end
 
-RSpec.describe "bundle install with platform conditionals" do
+Bundler::TestCase.describe "bundle install with platform conditionals" do
   it "installs gems tagged w/ the current platforms" do
     install_gemfile <<-G
       source "https://gem.repo1"
@@ -614,7 +614,7 @@ RSpec.describe "bundle install with platform conditionals" do
   end
 end
 
-RSpec.describe "when a gem has no architecture" do
+Bundler::TestCase.describe "when a gem has no architecture" do
   it "still installs correctly" do
     simulate_platform "x86-mswin32" do
       build_repo2 do

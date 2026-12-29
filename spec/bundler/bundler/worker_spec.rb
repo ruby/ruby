@@ -2,7 +2,7 @@
 
 require "bundler/worker"
 
-RSpec.describe Bundler::Worker do
+Bundler::TestCase.describe Bundler::Worker do
   let(:size) { 5 }
   let(:name) { "Spec Worker" }
   let(:function) { proc {|object, worker_number| [object, worker_number] } }

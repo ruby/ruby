@@ -144,7 +144,7 @@ module Spec
       libs = options.delete(:load_path) || []
       env["RUBYOPT"] = opt_add("-I#{libs.join(File::PATH_SEPARATOR)}", env["RUBYOPT"]) if libs.any?
 
-      current_example = RSpec.current_example
+      current_example = ExampleGroup.current_example
 
       main_source = @gemfile_source if defined?(@gemfile_source)
       compact_index_main_source = main_source&.start_with?("https://gem.repo", "https://gems.security")

@@ -2,7 +2,7 @@
 
 require_relative "../support/path"
 
-RSpec.describe "bundle version" do
+Bundler::TestCase.describe "bundle version" do
   if Spec::Path.git_repository?
     COMMIT_HASH = /[a-fA-F0-9]{7,}/
   else

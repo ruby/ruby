@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-RSpec.describe Bundler::Dependency do
+Bundler::TestCase.describe Bundler::Dependency do
   let(:options) do
     {}
   end

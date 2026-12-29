@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-RSpec.describe Bundler::Plugin do
+Bundler::TestCase.describe Bundler::Plugin do
   Plugin = Bundler::Plugin
 
   let(:index) { Plugin.index }

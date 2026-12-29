@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-RSpec.describe "bundle exec" do
+Bundler::TestCase.describe "bundle exec" do
   it "works with --gemfile flag" do
     system_gems(%w[myrack-1.0.0 myrack-0.9.1], path: default_bundle_path)
 

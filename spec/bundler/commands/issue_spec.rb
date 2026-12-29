@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-RSpec.describe "bundle issue" do
+Bundler::TestCase.describe "bundle issue" do
   it "exits with a message" do
     install_gemfile <<-G
       source "https://gem.repo1"

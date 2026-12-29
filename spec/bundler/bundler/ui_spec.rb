@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-RSpec.describe Bundler::UI do
+Bundler::TestCase.describe Bundler::UI do
   describe Bundler::UI::Silent do
     it "has the same instance methods as Shell" do
       shell = Bundler::UI::Shell

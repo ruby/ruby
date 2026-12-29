@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-RSpec.describe "Resolving" do
+Bundler::TestCase.describe "Resolving" do
   before :each do
     @index = an_awesome_index
   end

@@ -3,7 +3,7 @@
 require "bundler/settings"
 require "openssl"
 
-RSpec.describe Bundler::Env do
+Bundler::TestCase.describe Bundler::Env do
   describe "#report" do
     it "prints the environment" do
       out = described_class.report

@@ -5,7 +5,7 @@ require "bundler/cli/doctor"
 require "bundler/cli/doctor/ssl"
 require_relative "../support/artifice/helpers/artifice"
 
-RSpec.describe "bundle doctor ssl" do
+Bundler::TestCase.describe "bundle doctor ssl" do
   before(:each) do
     require_relative "../support/artifice/helpers/endpoint"
 

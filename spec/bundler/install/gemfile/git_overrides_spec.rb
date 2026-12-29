@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-RSpec.describe "bundle install with git sources" do
+Bundler::TestCase.describe "bundle install with git sources" do
   describe "when specifying local override" do
     it "uses the local repository instead of checking a new one out" do
       build_git "myrack", "0.8", path: lib_path("local-myrack") do |s|

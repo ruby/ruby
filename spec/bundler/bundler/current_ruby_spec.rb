@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-RSpec.describe Bundler::CurrentRuby do
+Bundler::TestCase.describe Bundler::CurrentRuby do
   describe "PLATFORM_MAP" do
     subject { described_class::PLATFORM_MAP }
 

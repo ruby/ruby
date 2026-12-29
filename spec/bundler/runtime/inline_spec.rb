@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-RSpec.describe "bundler/inline#gemfile" do
+Bundler::TestCase.describe "bundler/inline#gemfile" do
   def script(code, options = {})
     options[:artifice] ||= "compact_index"
     options[:env] ||= { "BUNDLER_SPEC_GEM_REPO" => gem_repo1.to_s }

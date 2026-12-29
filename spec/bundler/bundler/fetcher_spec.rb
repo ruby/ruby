@@ -3,7 +3,7 @@
 require "bundler/fetcher"
 require Spec::Path.rubygems_test_dir.join("pem_utilities")
 
-RSpec.describe Bundler::Fetcher do
+Bundler::TestCase.describe Bundler::Fetcher do
   let(:uri) { Gem::URI("https://example.com") }
   let(:remote) { Bundler::Source::Rubygems::Remote.new(uri) }
 

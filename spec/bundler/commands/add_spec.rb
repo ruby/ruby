@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-RSpec.describe "bundle add" do
+Bundler::TestCase.describe "bundle add" do
   before :each do
     build_repo2 do
       build_gem "foo", "1.1"

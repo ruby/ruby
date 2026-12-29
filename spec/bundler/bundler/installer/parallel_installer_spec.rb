@@ -5,7 +5,7 @@ require "bundler/rubygems_gem_installer"
 require "rubygems/remote_fetcher"
 require "bundler"
 
-RSpec.describe Bundler::ParallelInstaller do
+Bundler::TestCase.describe Bundler::ParallelInstaller do
   describe "priority queue" do
     before do
       require "support/artifice/compact_index"
@@ -125,6 +125,9 @@ RSpec.describe Bundler::ParallelInstaller do
 
   describe "connect to make jobserver" do
     before do
+      # The `after` hook needs this for skipped examples too.
+      require "support/artifice/compact_index"
+
       unless Gem::Installer.private_method_defined?(:build_jobs)
         skip "This example is runnable when RubyGems::Installer implements `build_jobs`"
       end
@@ -143,7 +146,6 @@ RSpec.describe Bundler::ParallelInstaller do
         skip "This example does not work under a parent make jobserver"
       end
 
-      require "support/artifice/compact_index"
       Artifice.activate_with(CompactIndexAPI)
 
       @previous_client = Gem::Request::ConnectionPools.client
