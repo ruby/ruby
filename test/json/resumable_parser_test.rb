@@ -1047,6 +1047,20 @@ class JSONResumageParserTest < Test::Unit::TestCase
     assert_raise(NoMethodError) { parser.clone }
   end
 
+  def test_use_before_initialize
+    parser = JSON::ResumableParser.allocate
+    assert_raise(TypeError) { parser << '[1]' }
+    assert_raise(TypeError) { parser.parse }
+    assert_raise(TypeError) { parser.eos? }
+  end
+
+  def test_use_after_failed_initialize
+    parser = JSON::ResumableParser.allocate
+    assert_raise(ArgumentError) { parser.send(:initialize, symbolize_names: true, unknown: 1) }
+    assert_raise(TypeError) { parser.parse }
+    assert_raise(TypeError) { parser.send(:initialize, symbolize_names: true) }
+  end
+
   def test_zero_mantissa_and_leading_zero_exponents
     assert_resumed_parsing('[0e2147483647, -0e2147483647, 0.0e9999999999, 1e00000000000000000001, 1e00000000000000000000, 1e-00000000000000000001, 1e-00000000000000000000]')
   end

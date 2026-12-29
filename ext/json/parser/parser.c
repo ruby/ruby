@@ -436,6 +436,7 @@ typedef struct JSON_ParserStruct {
     bool allow_invalid_escape;
     bool symbolize_names;
     bool freeze;
+    bool initialized;
 } JSON_ParserConfig;
 
 typedef struct JSON_ParserStateStruct {
@@ -2238,7 +2239,11 @@ static VALUE cParserConfig_initialize(VALUE self, VALUE opts)
     rb_check_frozen(self);
     GET_PARSER_CONFIG;
 
+    if (config->initialized) {
+        rb_raise(rb_eTypeError, "already initialized parser config");
+    }
     parser_config_init(config, opts, self, false);
+    config->initialized = true;
 
     return self;
 }
@@ -2248,6 +2253,9 @@ static VALUE cParserConfig_init_copy(VALUE self, VALUE orig)
     rb_check_frozen(self);
     if (self == orig) return self;
     GET_PARSER_CONFIG;
+    if (config->initialized) {
+        rb_raise(rb_eTypeError, "already initialized parser config");
+    }
     JSON_ParserConfig *orig_config;
     TypedData_Get_Struct(orig, JSON_ParserConfig, &JSON_ParserConfig_type, orig_config);
 
@@ -2340,6 +2348,9 @@ static VALUE cParser_parse(JSON_ParserConfig *config, VALUE src)
 static VALUE cParserConfig_parse(VALUE self, VALUE Vsource)
 {
     GET_PARSER_CONFIG;
+    if (!config->initialized) {
+        rb_raise(rb_eTypeError, "uninitialized parser config");
+    }
     VALUE result = cParser_parse(config, Vsource);
     RB_GC_GUARD(self);
     return result;
@@ -2494,6 +2505,9 @@ static inline JSON_ResumableParser *cResumableParser_get(VALUE self)
 {
     JSON_ResumableParser *parser;
     TypedData_Get_Struct(self, JSON_ResumableParser, &JSON_ResumableParser_type, parser);
+    if (!parser->config.initialized) {
+        rb_raise(rb_eTypeError, "uninitialized parser");
+    }
     return parser;
 }
 
@@ -2566,7 +2580,8 @@ static VALUE cResumableParser_initialize(int argc, VALUE *argv, VALUE self)
 {
     rb_check_frozen(self);
 
-    JSON_ResumableParser *parser = cResumableParser_get(self);
+    JSON_ResumableParser *parser;
+    TypedData_Get_Struct(self, JSON_ResumableParser, &JSON_ResumableParser_type, parser);
 
     if (parser->initialized) {
         rb_raise(rb_eTypeError, "already initialized parser");
@@ -2578,6 +2593,7 @@ static VALUE cResumableParser_initialize(int argc, VALUE *argv, VALUE self)
 
     opts = argc > 0 ? argv[0] : Qnil;
     parser_config_init(&parser->config, opts, self, true);
+    parser->config.initialized = true;
 
     return self;
 }
