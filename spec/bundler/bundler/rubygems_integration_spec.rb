@@ -64,6 +64,64 @@ Bundler::TestCase.describe Bundler::RubygemsIntegration do
     end
   end
 
+  describe "#spec_from_gem" do
+    let(:path) { tmp("foo.gem").to_s }
+
+    def write_gem(version)
+      spec = Gem::Specification.new("foo", version) do |s|
+        s.summary = "foo"
+        s.authors = ["foo"]
+      end
+      Gem::DefaultUserInteraction.use_ui(Gem::SilentUI.new) do
+        Gem::Package.build(spec, true, false, path)
+      end
+    end
+
+    before do
+      require "rubygems/package"
+      FileUtils.mkdir_p(File.dirname(path))
+      write_gem("1.0")
+    end
+
+    it "reads an unchanged file once and gives each caller a copy" do
+      expect(Gem::Package).to receive(:new).with(path).once.and_call_original
+
+      first = Bundler.rubygems.spec_from_gem(path)
+      first.source = Bundler::Source::Rubygems.new
+      first.loaded_from = "/elsewhere/foo.gemspec"
+      first.dependencies << Gem::Dependency.new("bar")
+      second = Bundler.rubygems.spec_from_gem(path)
+
+      expect(second.full_name).to eq("foo-1.0")
+      expect(second.source).not_to eq(first.source)
+      expect(second.loaded_from).to be_nil
+      expect(second.dependencies).to be_empty
+    end
+
+    it "reads the file again after it was replaced" do
+      Bundler.rubygems.spec_from_gem(path)
+      mtime = File.mtime(path)
+      write_gem("2.0")
+      File.utime(mtime + 10, mtime + 10, path)
+
+      expect(Bundler.rubygems.spec_from_gem(path).version).to eq(Gem::Version.new("2.0"))
+    end
+
+    it "fails with a format error when the file is gone" do
+      Bundler.rubygems.spec_from_gem(path)
+      File.delete(path)
+
+      expect { Bundler.rubygems.spec_from_gem(path) }.to raise_error(Gem::Package::FormatError)
+    end
+
+    it "verifies the file again after it was corrupted" do
+      Bundler.rubygems.spec_from_gem(path)
+      File.binwrite(path, "not a gem")
+
+      expect { Bundler.rubygems.spec_from_gem(path) }.to raise_error(Gem::Package::Error)
+    end
+  end
+
   describe "#download_gem" do
     let(:cache_dir) { "#{Gem.path.first}/cache" }
     let(:spec) do
