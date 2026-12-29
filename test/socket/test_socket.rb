@@ -89,6 +89,40 @@ class TestSocket < Test::Unit::TestCase
     }
   end
 
+  def test_reinitialize_open_socket
+    s = Socket.new(:INET, :STREAM)
+    assert_raise_with_message(RuntimeError, "reinitializing Socket") do
+      s.__send__(:initialize, :INET, :STREAM)
+    end
+    assert_not_predicate(s, :closed?)
+  ensure
+    s&.close
+  end
+
+  def test_reinitialize_closed_socket
+    s = Socket.new(:INET, :STREAM)
+    s.close
+    s.__send__(:initialize, :INET, :STREAM)
+    assert_not_predicate(s, :closed?)
+  ensure
+    s&.close
+  end
+
+  def test_reinitialize_while_iterating
+    a, b = Socket.pair(:UNIX, :STREAM)
+    b.write("abc")
+    b.close
+    bytes = []
+    a.each_byte do |byte|
+      bytes << byte
+      assert_raise(RuntimeError) { a.__send__(:initialize, :UNIX, :STREAM) }
+    end
+    assert_equal("abc".bytes, bytes)
+  ensure
+    a&.close
+    b&.close
+  end if Socket.respond_to?(:pair)
+
   def test_bind
     Socket.open(Socket::AF_INET, Socket::SOCK_STREAM, 0) {|bound|
       bound.bind(Socket.sockaddr_in(0, "127.0.0.1"))

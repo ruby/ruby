@@ -9,6 +9,57 @@ end
 
 
 class TestSocket_TCPSocket < Test::Unit::TestCase
+  def test_reinitialize_open_socket
+    TCPServer.open("127.0.0.1", 0) do |server|
+      port = server.addr[1]
+      TCPSocket.open("127.0.0.1", port) do |client|
+        assert_raise_with_message(RuntimeError, "reinitializing TCPSocket") do
+          client.__send__(:initialize, "127.0.0.1", port)
+        end
+        assert_not_predicate(client, :closed?)
+      end
+      assert_raise_with_message(RuntimeError, "reinitializing TCPServer") do
+        server.__send__(:initialize, "127.0.0.1", 0)
+      end
+      assert_equal(port, server.addr[1])
+    end
+  end
+
+  def test_reinitialize_from_host_conversion
+    server = TCPServer.allocate
+    host = Object.new
+    host.define_singleton_method(:to_str) do
+      server.__send__(:initialize, "127.0.0.1", 0)
+      "127.0.0.1"
+    end
+    assert_raise_with_message(RuntimeError, "reinitializing TCPServer") do
+      server.__send__(:initialize, host, 0)
+    end
+    assert_not_predicate(server, :closed?)
+  ensure
+    server&.close
+  end
+
+  def test_reinitialize_from_host_conversion_fast_fallback
+    TCPServer.open("127.0.0.1", 0) do |server|
+      port = server.addr[1]
+      client = TCPSocket.allocate
+      host = Object.new
+      host.define_singleton_method(:to_str) do
+        client.__send__(:initialize, "127.0.0.1", port)
+        "localhost"
+      end
+      begin
+        assert_raise_with_message(RuntimeError, "reinitializing TCPSocket") do
+          client.__send__(:initialize, host, port, fast_fallback: true)
+        end
+        assert_not_predicate(client, :closed?)
+      ensure
+        client.close unless client.closed?
+      end
+    end
+  end
+
   def test_inspect
     TCPServer.open("localhost", 0) {|server|
       assert_match(/AF_INET/, server.inspect)

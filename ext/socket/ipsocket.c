@@ -121,6 +121,7 @@ init_inetsock_internal(VALUE v)
                 lres = arg->local.res->ai;
             }
         }
+        rsock_check_not_initialized(arg->self);
         status = rsock_socket(res->ai_family,res->ai_socktype,res->ai_protocol);
         syscall = "socket(2)";
         if (status < 0) {
@@ -221,6 +222,8 @@ rsock_init_inetsock(
     if (!NIL_P(open_timeout) && (!NIL_P(resolv_timeout) || !NIL_P(connect_timeout))) {
         rb_raise(rb_eArgError, "Cannot specify open_timeout along with connect_timeout or resolv_timeout");
     }
+
+    rsock_check_not_initialized(self);
 
     struct inetsock_arg arg;
     arg.self = self;
@@ -801,6 +804,7 @@ init_fast_fallback_inetsock_internal(VALUE v)
                     }
                 }
 
+                rsock_check_not_initialized(arg->self);
                 status = rsock_socket(remote_ai->ai_family, remote_ai->ai_socktype, remote_ai->ai_protocol);
                 syscall = "socket(2)";
 
@@ -892,6 +896,8 @@ init_fast_fallback_inetsock_internal(VALUE v)
                           Qnil : tv_to_seconds(user_specified_connect_timeout_at);
                     }
 
+                    /* Converting connect_timeout above can call back into Ruby. */
+                    rsock_check_not_initialized_or_close(arg->self, fd);
                     io = arg->io = rsock_init_sock(arg->self, fd);
                     status = rsock_connect(io, remote_ai->ai_addr, remote_ai->ai_addrlen, 0, timeout);
                 }
@@ -1279,6 +1285,9 @@ init_fast_fallback_inetsock_internal(VALUE v)
 #endif
 
         /* create new instance */
+        /* Another thread may have initialized the socket while we waited
+         * for the attempts without the GVL. */
+        rsock_check_not_initialized_or_close(arg->self, connected_fd);
         arg->io = rsock_init_sock(arg->self, connected_fd);
     }
 
@@ -1372,6 +1381,8 @@ rsock_init_inetsock(
     if (!NIL_P(open_timeout) && (!NIL_P(resolv_timeout) || !NIL_P(connect_timeout))) {
         rb_raise(rb_eArgError, "Cannot specify open_timeout along with connect_timeout or resolv_timeout");
     }
+
+    rsock_check_not_initialized(self);
 
     if (type == INET_CLIENT && FAST_FALLBACK_INIT_INETSOCK_IMPL == 1 && RTEST(fast_fallback)) {
         struct rb_addrinfo *local_res = NULL;

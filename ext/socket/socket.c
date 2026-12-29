@@ -140,14 +140,16 @@ sock_initialize(int argc, VALUE *argv, VALUE sock)
 {
     VALUE domain, type, protocol;
     int fd;
-    int d, t;
+    int d, t, p;
 
     rb_scan_args(argc, argv, "21", &domain, &type, &protocol);
     if (NIL_P(protocol))
         protocol = INT2FIX(0);
 
     setup_domain_and_type(domain, &d, type, &t);
-    fd = rsock_socket(d, t, NUM2INT(protocol));
+    p = NUM2INT(protocol);
+    rsock_check_not_initialized(sock);
+    fd = rsock_socket(d, t, p);
     if (fd < 0) rb_sys_fail("socket(2)");
 
     return rsock_init_sock(sock, fd);

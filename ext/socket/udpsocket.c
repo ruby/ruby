@@ -35,6 +35,7 @@ udp_init(int argc, VALUE *argv, VALUE sock)
     if (rb_scan_args(argc, argv, "01", &arg) == 1) {
         family = rsock_family_arg(arg);
     }
+    rsock_check_not_initialized(sock);
     fd = rsock_socket(family, SOCK_DGRAM, 0);
     if (fd < 0) {
         rb_sys_fail("socket(2) - udp");

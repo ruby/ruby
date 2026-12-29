@@ -15,6 +15,15 @@ class TestSocket_UDPSocket < Test::Unit::TestCase
     assert_nothing_raised { UDPSocket.open(:AF_INET) {} }
   end
 
+  def test_reinitialize_open_socket
+    UDPSocket.open do |s|
+      assert_raise_with_message(RuntimeError, "reinitializing UDPSocket") do
+        s.__send__(:initialize)
+      end
+      assert_not_predicate(s, :closed?)
+    end
+  end
+
   def test_inspect
     UDPSocket.open() {|sock|
       assert_match(/AF_INET\b/, sock.inspect)

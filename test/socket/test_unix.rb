@@ -323,6 +323,21 @@ class TestSocket_UNIXSocket < Test::Unit::TestCase
     end
   end
 
+  def test_reinitialize_open_socket
+    bound_unix_socket(UNIXServer) do |server, path|
+      assert_raise_with_message(RuntimeError, "reinitializing UNIXServer") do
+        server.__send__(:initialize, path + "2")
+      end
+      assert_path_not_exist(path + "2")
+      UNIXSocket.open(path) do |client|
+        assert_raise_with_message(RuntimeError, "reinitializing UNIXSocket") do
+          client.__send__(:initialize, path)
+        end
+        assert_not_predicate(client, :closed?)
+      end
+    end
+  end
+
   def test_addr
     bound_unix_socket(UNIXServer) {|serv, path|
       UNIXSocket.open(path) {|c|
