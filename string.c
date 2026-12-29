@@ -9229,7 +9229,7 @@ rb_str_bitwise_not_bang(VALUE str)
  * Document-method: String#bitwise_and
  *
  * call-seq:
- *   bitwise_and -> new_string
+ *   bitwise_and(other) -> new_string
  *
  *  Returns a new string whose bytes are the bitwise AND of +self+ and +other+:
  *
@@ -9245,7 +9245,7 @@ rb_str_bitwise_not_bang(VALUE str)
  * Document-method: String#bitwise_and!
  *
  * call-seq:
- *   bitwise_and! -> self
+ *   bitwise_and!(other) -> self
  *
  *  Replaces each byte in +self+ with the bitwise AND of that byte and the
  *  corresponding byte in +other+; returns +self+:
@@ -9264,7 +9264,7 @@ rb_str_bitwise_not_bang(VALUE str)
  * Document-method: String#bitwise_or
  *
  * call-seq:
- *   bitwise_or -> new_string
+ *   bitwise_or(other) -> new_string
  *
  *  Returns a new string whose bytes are the bitwise OR of +self+ and +other+:
  *
@@ -9280,7 +9280,7 @@ rb_str_bitwise_not_bang(VALUE str)
  * Document-method: String#bitwise_or!
  *
  * call-seq:
- *   bitwise_or! -> self
+ *   bitwise_or!(other) -> self
  *
  *  Replaces each byte in +self+ with the bitwise OR of that byte and the
  *  corresponding byte in +other+; returns +self+:
@@ -9299,7 +9299,7 @@ rb_str_bitwise_not_bang(VALUE str)
  * Document-method: String#bitwise_xor
  *
  * call-seq:
- *   bitwise_xor -> new_string
+ *   bitwise_xor(other) -> new_string
  *
  *  Returns a new string whose bytes are the bitwise XOR of +self+ and +other+:
  *
@@ -9315,7 +9315,7 @@ rb_str_bitwise_not_bang(VALUE str)
  * Document-method: String#bitwise_xor!
  *
  * call-seq:
- *   bitwise_xor! -> self
+ *   bitwise_xor!(other) -> self
  *
  *  Replaces each byte in +self+ with the bitwise XOR of that byte and the
  *  corresponding byte in +other+; returns +self+:
