@@ -52,8 +52,8 @@ module Gem
       private_constant :MARSHAL_VERSION
 
       # Real specs nest about 10 levels. The limit must be reached before the
-      # stack runs out in a thread, a fiber or on JRuby, because callers do not
-      # rescue SystemStackError.
+      # default stack of a thread or a fiber runs out, also on JRuby, because
+      # callers do not rescue SystemStackError.
       MAX_NESTING_DEPTH = 100
       private_constant :MAX_NESTING_DEPTH
 

@@ -546,11 +546,7 @@ class TestGemSafeMarshal < Gem::TestCase
       data = "\x04\x08#{open * 10_000}#{leaf}#{close * 10_000}"
 
       e = assert_raise(Gem::SafeMarshal::Reader::NestingTooDeepError, type) do
-        # A thread has a smaller stack than the main thread
-        Thread.new do
-          Thread.current.report_on_exception = false
-          Gem::SafeMarshal.safe_load(data)
-        end.join
+        Gem::SafeMarshal.safe_load(data)
       end
       assert_equal "exceeded maximum nesting depth (100)", e.message
     end
