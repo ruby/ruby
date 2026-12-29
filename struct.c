@@ -1522,9 +1522,9 @@ struct_entry(VALUE s, rb_len_t n)
  *  returns an array containing the value for each index covered by the range:
  *
  *  ```
- *  joe.values_at(0..2)  # => ["Joe Smith", "123 Maple, Anytown NC", 12345]
- *  joe.values_at(-3..-1)  # => ["Joe Smith", "123 Maple, Anytown NC", 12345]
- *  joe.values_at(-4) # Raises IndexError: offset -4 too small for struct(size:3).
+ *  joe.values_at(0..2)   # => ["Joe Smith", "123 Maple, Anytown NC", 12345]
+ *  joe.values_at(-3..-1) # => ["Joe Smith", "123 Maple, Anytown NC", 12345]
+ *  joe.values_at(-4..-2) # Raises RangeError: -4..-2 out of range.
  *  ```
  *
  *  For positive indexes in the range, fills the array with `nil` values as needed:
