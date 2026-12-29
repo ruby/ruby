@@ -1,10 +1,10 @@
 # frozen_string_literal: true
 
 require_relative "path"
-require_relative "test_case"
 
 module Spec
-  # Starts test-unit for bin/rspec, with the options that it does not have.
+  # Starts test-unit for the Bundler specs, with the options that it does not have.
+  # One spec file runs in this process, and more than one in a process each.
   module Runner
     # Since failures cause us to keep a bunch of long strings in memory, stop
     # once we have a large number of failures (indicative of core pieces of
@@ -14,22 +14,39 @@ module Spec
 
     @failed = []
     @seed = rand(0xFFFF)
+    @tags = []
 
     class << self
+      # The arguments that are not options or their values.
+      def paths(argv)
+        paths = []
+        parser = Test::Unit::AutoRunner.new(true).options
+        define_options(parser)
+        parser.order(argv) {|path| paths << path }
+        paths
+      rescue OptionParser::ParseError => e
+        abort e.message
+      end
+
+      # The value of an option can be equal to a path, so this compares the objects.
+      def without(argv, paths)
+        argv.reject {|arg| paths.any? {|path| path.equal?(arg) } }
+      end
+
       def run(argv)
-        argv = argv.map do |arg|
-          path, line = arg.match(/\A(.+\.rb):(\d+)\z/)&.captures
-          Filters.add_line(path, line.to_i) if line
-          path || arg
+        require_relative "filters"
+
+        paths = paths(argv)
+        options = without(argv, paths)
+        paths = [Path.spec_dir.to_s] if paths.empty?
+        @tags.each {|tag| Filters.add_tag(tag) }
+
+        if parallel?(paths)
+          require_relative "parallel_runner"
+          ParallelRunner.run_files(paths, options)
+        else
+          run_in_process(paths, options)
         end
-
-        Test::Unit::AutoRunner.setup_option {|_, opts| define_options(opts) }
-        collector = Test::Unit::AutoRunner.collector(:load)
-        Test::Unit::AutoRunner.register_collector(:load) {|runner| collect(collector, runner) }
-        Test::Unit.at_exit { report }
-
-        defaults = ["--default-test-path=#{Path.spec_dir}", "--pattern=_spec\\.rb\\z"]
-        Test::Unit::AutoRunner.run(true, nil, [*defaults, *argv]) {|runner| runner.listeners << self }
       end
 
       def attach_to_mediator(mediator)
@@ -44,10 +61,39 @@ module Spec
       private
 
       def define_options(opts)
-        opts.on("--tag=TAG", "Runs only the examples with TAG.", "You can specify this option multiple times.") {|tag| Filters.add_tag(tag) }
+        opts.separator ""
+        opts.separator "Only for the Bundler specs:"
+        opts.on("--tag=TAG", "Runs only the examples with TAG.", "You can specify this option multiple times.") {|tag| @tags |= [tag] }
         opts.on("--seed=SEED", Integer, "Runs the examples in the same order as a run with SEED.") {|seed| @seed = seed }
+        opts.on("--[no-]parallel[=MODE]", "Runs a process for each spec file, whatever MODE is.", "(the default for more than one file)") {|parallel| @parallel = parallel != false }
         opts.on("--list-files", "Shows the files with examples to run, and runs nothing.") { @list_files = true }
-        opts.on("-r", "--require=FILE", "Ignored, only for the Makefile of ruby/ruby.") {}
+      end
+
+      def parallel?(paths)
+        # ParallelRunner sets TEST_ENV_NUMBER for the processes that it starts.
+        return false if @list_files || ENV["TEST_ENV_NUMBER"]
+        return @parallel unless @parallel.nil?
+
+        paths.any? {|path| File.directory?(path) } || paths.map {|path| path.sub(/:\d+\z/, "") }.uniq.size > 1
+      end
+
+      def run_in_process(paths, options)
+        $VERBOSE = true
+        $LOAD_PATH.unshift(Path.spec_dir.to_s)
+        require_relative "../spec_helper"
+
+        files = paths.map do |arg|
+          path, line = arg.match(/\A(.+\.rb):(\d+)\z/)&.captures
+          Filters.add_line(path, line.to_i) if line
+          path || arg
+        end
+
+        Test::Unit::AutoRunner.setup_option {|_, opts| define_options(opts) }
+        collector = Test::Unit::AutoRunner.collector(:load)
+        Test::Unit::AutoRunner.register_collector(:load) {|runner| collect(collector, runner) }
+        Test::Unit.at_exit { report }
+
+        Test::Unit::AutoRunner.run(true, nil, ["--pattern=_spec\\.rb\\z", *files, *options]) {|runner| runner.listeners << self }
       end
 
       def collect(collector, runner)
@@ -60,7 +106,7 @@ module Spec
           exit
         end
 
-        # bin/parallel_rspec also starts this for files without examples to run.
+        # ParallelRunner also starts this for files without examples to run.
         return suite unless suite.empty? && !ENV["TEST_ENV_NUMBER"]
 
         warn "No examples matched, so nothing was run."
@@ -78,8 +124,8 @@ module Spec
       def report
         puts "", "Failed examples:", "" if @failed.any?
         @failed.each do |example|
-          path = Pathname.new(example.location.path).relative_path_from(Path.source_root)
-          puts "bin/rspec #{path}:#{example.location.line} # #{example.full_description}"
+          location = example.location
+          puts "#{Path.rerun_command(location.path)}:#{location.line} # #{example.full_description}"
         end
         puts "", "Randomized with seed #{@seed}"
       end

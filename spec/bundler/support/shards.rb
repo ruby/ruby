@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-# This classifies test files into 4 shards by the times that `bin/rspec --verbose=verbose` shows,
+# This classifies test files into 4 shards by the times that `bin/test-unit <file> --verbose=verbose` shows,
 # to ensure balanced execution times. When adding new test files, it is recommended to
 # re-aggregate and adjust the shards to keep them balanced.
 # For now, please add new files to shard 'shard_d'.

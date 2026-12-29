@@ -33,6 +33,8 @@ module Spec
     @lines = Hash.new {|lines, path| lines[path] = [] }
 
     class << self
+      attr_reader :tags
+
       # Runs only the examples with one of the tags, even if it is an exclusion.
       def add_tag(tag)
         @tags << tag.to_sym

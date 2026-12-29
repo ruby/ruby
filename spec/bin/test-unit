@@ -1,8 +1,24 @@
 #!/usr/bin/env ruby
 # frozen_string_literal: true
 
+# Runs the Bundler specs for paths in spec/, and the RubyGems tests otherwise.
+# ruby/ruby copies this file to spec/bin, and runs only the Bundler specs with it.
+
 require_relative "../bundler/support/switch_rubygems"
 require_relative "../bundler/support/rubygems_ext"
+
+Spec::Rubygems.gem_require_or_abort("test-unit", "test/unit")
+require_relative "../bundler/support/runner"
+
+specs, tests = Spec::Runner.paths(ARGV).partition {|path| Spec::Path.spec?(path) }
+
+if specs.any? && tests.any?
+  # They set up RubyGems and the environment differently, so they need a process each.
+  results = [specs, tests].map {|others| system(RbConfig.ruby, __FILE__, *Spec::Runner.without(ARGV, others)) }
+  exit results.all?
+elsif specs.any? || Spec::Path.ruby_core?
+  exit Spec::Runner.run(ARGV)
+end
 
 $LOAD_PATH.unshift File.expand_path("../test", __dir__)
 
