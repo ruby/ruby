@@ -69,6 +69,25 @@ RSpec.describe Bundler::GemHelper do
       Digest::SHA512.file(path).hexdigest
     end
 
+    # Makes the helper run +code+ for `gem push`, and the real `gem` otherwise.
+    def fake_gem_push(code = "File.write(#{tmp("pushed").to_s.dump}, ARGV.join(\"\\n\"))")
+      fake_gem = tmp("fake_gem.rb")
+      fake_gem.write(<<~RUBY)
+        if ARGV.first == "push"
+          #{code}
+        else
+          require "rubygems/gem_runner"
+          Gem::GemRunner.new.run(ARGV)
+        end
+      RUBY
+      ENV["GEM_COMMAND"] = "#{Gem.ruby} #{fake_gem}"
+    end
+
+    # The arguments of the `gem push` that fake_gem_push has recorded.
+    def pushed
+      tmp("pushed").readlines(chomp: true)
+    end
+
     subject! { Bundler::GemHelper.new(app_path) }
     let(:app_version) { "0.1.0" }
     let(:app_gem_dir) { app_path.join("pkg") }
@@ -232,12 +251,9 @@ RSpec.describe Bundler::GemHelper do
       context "when installation fails" do
         it "raises an error with appropriate message" do
           # create empty gem file in order to simulate install failure
-          allow(subject).to receive(:build_gem) do
-            FileUtils.mkdir_p(app_gem_dir)
-            FileUtils.touch app_gem_path
-            app_gem_path
-          end
-          expect { subject.install_gem }.to raise_error(Exception, /Running `#{gem_bin} install #{app_gem_path}` failed/)
+          FileUtils.mkdir_p(app_gem_dir)
+          FileUtils.touch app_gem_path
+          expect { subject.install_gem(app_gem_path) }.to raise_error(Exception, /Running `#{gem_bin} install #{app_gem_path}` failed/)
         end
       end
     end
@@ -294,31 +310,25 @@ RSpec.describe Bundler::GemHelper do
               [build_message(app_name, app_version)],
               ["Tagged v#{app_version}."],
               ["Pushed git commits and release tag."],
+              ["Pushed #{app_name} #{app_version} to http://example.org"],
             ]
           end
+          let(:push_arguments) { ["push", app_gem_path.to_s, "--host", "http://example.org"] }
 
           before do
             git("push -u origin main", app_path)
           end
 
           it "calls rubygem_push with proper arguments" do
-            expect(subject).to receive(:rubygem_push).with(app_gem_path.to_s)
+            fake_gem_push
 
             ui = record_ui { Rake.application["release"].invoke }
             expect(ui.calls(:confirm)).to eq(release_messages)
+            expect(pushed).to eq(push_arguments)
           end
 
           it "uses Kernel.system" do
-            fake_gem = tmp("fake_gem.rb")
-            fake_gem.write(<<~RUBY)
-              if ARGV.first == "push"
-                puts ARGV
-              else
-                require "rubygems/gem_runner"
-                Gem::GemRunner.new.run(ARGV)
-              end
-            RUBY
-            ENV["GEM_COMMAND"] = "#{Gem.ruby} #{fake_gem}"
+            fake_gem_push "puts ARGV"
 
             # The output of `gem push` can be a prompt, so it must reach the
             # stdout of this process
@@ -331,8 +341,8 @@ RSpec.describe Bundler::GemHelper do
               $stdout.reopen(stdout)
             end
 
-            expect(ui.calls(:confirm)).to eq(release_messages + [["Pushed #{app_name} #{app_version} to http://example.org"]])
-            expect(tmp("stdout").readlines(chomp: true)).to eq(["push", app_gem_path.to_s, "--host", "http://example.org"])
+            expect(ui.calls(:confirm)).to eq(release_messages)
+            expect(tmp("stdout").readlines(chomp: true)).to eq(push_arguments)
           end
 
           it "also works when releasing from an ambiguous reference" do
@@ -340,19 +350,21 @@ RSpec.describe Bundler::GemHelper do
             git("checkout -b v#{app_version}", app_path)
             git("push -u origin v#{app_version}", app_path)
 
-            expect(subject).to receive(:rubygem_push).with(app_gem_path.to_s)
+            fake_gem_push
 
             ui = record_ui { Rake.application["release"].invoke }
             expect(ui.calls(:confirm)).to eq(release_messages)
+            expect(pushed).to eq(push_arguments)
           end
 
           it "also works with releasing from a branch not yet pushed" do
             git("checkout -b module_function", app_path)
 
-            expect(subject).to receive(:rubygem_push).with(app_gem_path.to_s)
+            fake_gem_push
 
             ui = record_ui { Rake.application["release"].invoke }
             expect(ui.calls(:confirm)).to eq(release_messages)
+            expect(pushed).to eq(push_arguments)
           end
         end
 
@@ -360,7 +372,7 @@ RSpec.describe Bundler::GemHelper do
           before do
             Bundler::GemHelper.tag_prefix = "foo-"
             git("push -u origin main", app_path)
-            expect(subject).to receive(:rubygem_push).with(app_gem_path.to_s)
+            fake_gem_push
           end
 
           it "prepends the custom prefix to the tag" do
@@ -369,12 +381,14 @@ RSpec.describe Bundler::GemHelper do
               [build_message(app_name, app_version)],
               ["Tagged foo-v#{app_version}."],
               ["Pushed git commits and release tag."],
+              ["Pushed #{app_name} #{app_version} to http://example.org"],
             ])
+            expect(pushed).to eq(["push", app_gem_path.to_s, "--host", "http://example.org"])
           end
         end
 
         it "even if tag already exists" do
-          expect(subject).to receive(:rubygem_push).with(app_gem_path.to_s)
+          fake_gem_push
 
           git("tag -a -m \"Version #{app_version}\" v#{app_version}", app_path)
 
@@ -382,7 +396,9 @@ RSpec.describe Bundler::GemHelper do
           expect(ui.calls(:confirm)).to eq([
             [build_message(app_name, app_version)],
             ["Tag v#{app_version} has already been created."],
+            ["Pushed #{app_name} #{app_version} to http://example.org"],
           ])
+          expect(pushed).to eq(["push", app_gem_path.to_s, "--host", "http://example.org"])
         end
       end
     end
@@ -393,7 +409,7 @@ RSpec.describe Bundler::GemHelper do
       before(:each) do
         Rake.application = Rake::Application.new
         subject.install
-        allow(subject).to receive(:sh_with_input)
+        fake_gem_push
       end
 
       after(:each) do
@@ -410,7 +426,7 @@ RSpec.describe Bundler::GemHelper do
       describe "success messaging" do
         context "No allowed_push_host set" do
           before do
-            allow(subject).to receive(:allowed_push_host).and_return(nil)
+            subject.gemspec.metadata = {}
           end
 
           around do |example|
@@ -452,7 +468,7 @@ RSpec.describe Bundler::GemHelper do
 
         context "allowed_push_host set in gemspec" do
           before do
-            allow(subject).to receive(:allowed_push_host).and_return("https://my.gemhost.com")
+            subject.gemspec.metadata = { "allowed_push_host" => "https://my.gemhost.com" }
           end
 
           it "should report successful push to the allowed gem host" do
