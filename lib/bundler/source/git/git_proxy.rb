@@ -95,6 +95,7 @@ module Bundler
           @revision = revision
           @git      = git
           @commit_ref = nil
+          @cloned = false
           @sparse_checkout = options["sparse_checkout"]
         end
 
@@ -162,17 +163,17 @@ module Bundler
 
           setup_sparse_checkout(destination)
 
-          ref = @commit_ref || (locked_to_full_sha? && @revision)
-          if ref
-            git "config", "uploadpack.allowAnySHA1InWant", "true", dir: path.to_s if @commit_ref.nil? && needs_allow_any_sha1_in_want?
-
-            git "fetch", "--force", "--quiet", *extra_fetch_args(ref), dir: destination
-          end
-
           # A checkout that already had a working tree may be a local override, which
           # is the user's own working copy, so a failure only discards one that had none.
           checked_out = installed_to?(destination)
           begin
+            ref = @commit_ref || (locked_to_full_sha? && @revision)
+            if ref
+              git "config", "uploadpack.allowAnySHA1InWant", "true", dir: path.to_s if @commit_ref.nil? && needs_allow_any_sha1_in_want?
+
+              git "fetch", "--force", "--quiet", *extra_fetch_args(ref), dir: destination
+            end
+
             verify_commit_id(revision, dir: destination) if commit_id?(revision)
             git "reset", "--hard", revision, dir: destination
 
@@ -188,6 +189,7 @@ module Bundler
                 FileUtils.rm_rf(p)
               end
             end
+            discard_clone_in_other_format
             raise
           end
         end
@@ -240,7 +242,10 @@ module Bundler
 
           Bundler::Retry.new("`#{command_with_no_credentials}`", [MissingGitRevisionError]).attempts do
             _, err, status = capture(command, nil)
-            return extra_ref if status.success?
+            if status.success?
+              @cloned = true
+              return extra_ref
+            end
 
             if err.include?("Could not find remote branch") || # git up to 2.49
                err.include?("Remote branch #{branch_option} not found") # git 2.49 or higher
@@ -425,6 +430,22 @@ module Bundler
           false
         end
 
+        # A clone in another object format can't be fetched into once the remote is
+        # put back. One that was already there may be in use by another project.
+        def discard_clone_in_other_format
+          id = [@revision, ref].find {|r| commit_id?(r) }
+          return unless id && @cloned && path.exist?
+
+          sha256 = path.join("config").binread.match?(/^\s*objectformat\s*=\s*sha256\s*$/i)
+          return if id.size == (sha256 ? 64 : 40)
+
+          # Renamed first, since git would look for a repository in the parent
+          # directories if the removal stopped halfway.
+          stale = "#{path}.#{Process.pid}.stale"
+          SharedHelpers.filesystem_access(path) {|p| File.rename(p, stale) }
+          FileUtils.rm_rf(stale)
+        end
+
         def find_local_revision
           return head_revision if explicit_ref.nil?
 
@@ -438,6 +459,7 @@ module Bundler
         def find_revision_for(reference)
           commit_id?(ref) ? verify_commit_id(reference) : verify(reference)
         rescue GitCommandError => e
+          discard_clone_in_other_format
           raise MissingGitRevisionError.new(e.command, path, reference, credential_filtered_uri)
         end
 

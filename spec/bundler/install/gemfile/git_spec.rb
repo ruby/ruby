@@ -484,23 +484,35 @@ Bundler::TestCase.describe "bundle install with git sources" do
           ENV.delete("GIT_DEFAULT_HASH")
         end
 
-        it "installs nothing from a branch named like the revision" do
-          gemfile <<-G
-            source "https://gem.repo1"
-            gem "bar", :git => "#{file_uri_for(repo)}"
-          G
-          bundle "lock"
-          original_lockfile = lockfile
-          expect(original_lockfile).to include(@revision)
-          FileUtils.rm_rf(default_bundle_path("bundler"))
-          FileUtils.rm_rf(Dir[default_bundle_path("cache/bundler/git/bar-*")])
-          build_remote(served_format, @revision, "REPLACED")
+        { "branch named like the revision" => true, "remote without the revision" => false }.each do |description, same_name|
+          it "installs nothing from a #{description}, and recovers with the remote" do
+            gemfile <<-G
+              source "https://gem.repo1"
+              gem "bar", :git => "#{file_uri_for(repo)}"
+            G
+            bundle "lock"
+            original_lockfile = lockfile
+            expect(original_lockfile).to include(@revision)
+            FileUtils.cp_r(repo, tmp("original"))
+            FileUtils.rm_rf(default_bundle_path("bundler"))
+            cache = Dir[default_bundle_path("cache/bundler/git/bar-*")].first
+            FileUtils.rm_rf(cache)
+            build_remote(served_format, same_name ? @revision : "main", "REPLACED")
 
-          bundle "install", raise_on_error: false
+            bundle "install", raise_on_error: false
 
-          expect(exitstatus).not_to eq(0)
-          expect(Dir[default_bundle_path("bundler/gems/bar-*")]).to be_empty
-          expect(lockfile).to eq(original_lockfile)
+            expect(exitstatus).not_to eq(0)
+            expect(Dir[default_bundle_path("bundler/gems/bar-*")]).to be_empty
+            expect(lockfile).to eq(original_lockfile)
+            expect(File.exist?(cache)).to be false
+
+            FileUtils.rm_rf(repo)
+            FileUtils.mv(tmp("original"), repo)
+            bundle "install"
+
+            run "require 'bar'"
+            expect(out).to eq("ORIGINAL")
+          end
         end
 
         it "does not install the branch in place of the ref" do
@@ -514,6 +526,22 @@ Bundler::TestCase.describe "bundle install with git sources" do
           expect(exitstatus).not_to eq(0)
           expect(err).to include("Revision #{@revision} does not exist in the repository")
           expect(Dir[default_bundle_path("bundler/gems/bar-*")]).to be_empty
+        end
+
+        it "keeps a cache that was already there when the ref is refused" do
+          install_gemfile <<-G
+            source "https://gem.repo1"
+            gem "bar", :git => "#{repo}"
+          G
+          cache = Dir[default_bundle_path("cache/bundler/git/bar-*")].first
+
+          install_gemfile <<-G, raise_on_error: false
+            source "https://gem.repo1"
+            gem "bar", :git => "#{repo}", :ref => "#{"a" * (served_format == "sha256" ? 64 : 40)}"
+          G
+
+          expect(exitstatus).not_to eq(0)
+          expect(git("cat-file -t #{@revision}", cache).strip).to eq("commit")
         end
 
         %w[branch tag].each do |type|
