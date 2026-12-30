@@ -1323,8 +1323,11 @@ pack_unpack_internal(VALUE str, VALUE fmt, VALUE ofs, enum unpack_mode mode)
                 int bits;
                 rb_len_t i;
 
-                if (p[-1] == '*' || len > (send - s) * 8)
+                if (p[-1] == '*' || len / 8 >= send - s) {
+                    if (send - s > RB_LEN_MAX / 8)
+                        rb_raise(rb_eRangeError, "pack length too big");
                     len = (send - s) * 8;
+                }
                 bits = 0;
                 bitstr = rb_usascii_str_new(0, len);
                 t = RSTRING_PTR(bitstr);
@@ -1344,8 +1347,11 @@ pack_unpack_internal(VALUE str, VALUE fmt, VALUE ofs, enum unpack_mode mode)
                 int bits;
                 rb_len_t i;
 
-                if (p[-1] == '*' || len > (send - s) * 8)
+                if (p[-1] == '*' || len / 8 >= send - s) {
+                    if (send - s > RB_LEN_MAX / 8)
+                        rb_raise(rb_eRangeError, "pack length too big");
                     len = (send - s) * 8;
+                }
                 bits = 0;
                 bitstr = rb_usascii_str_new(0, len);
                 t = RSTRING_PTR(bitstr);
@@ -1365,8 +1371,11 @@ pack_unpack_internal(VALUE str, VALUE fmt, VALUE ofs, enum unpack_mode mode)
                 int bits;
                 rb_len_t i;
 
-                if (p[-1] == '*' || len > (send - s) * 2)
+                if (p[-1] == '*' || len / 2 >= send - s) {
+                    if (send - s > RB_LEN_MAX / 2)
+                        rb_raise(rb_eRangeError, "pack length too big");
                     len = (send - s) * 2;
+                }
                 bits = 0;
                 bitstr = rb_usascii_str_new(0, len);
                 t = RSTRING_PTR(bitstr);
@@ -1388,8 +1397,11 @@ pack_unpack_internal(VALUE str, VALUE fmt, VALUE ofs, enum unpack_mode mode)
                 int bits;
                 rb_len_t i;
 
-                if (p[-1] == '*' || len > (send - s) * 2)
+                if (p[-1] == '*' || len / 2 >= send - s) {
+                    if (send - s > RB_LEN_MAX / 2)
+                        rb_raise(rb_eRangeError, "pack length too big");
                     len = (send - s) * 2;
+                }
                 bits = 0;
                 bitstr = rb_usascii_str_new(0, len);
                 t = RSTRING_PTR(bitstr);
