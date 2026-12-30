@@ -1214,6 +1214,12 @@ class TestRegexp < Test::Unit::TestCase
     $_ = nil; assert_nil(~/./)
   end
 
+  def test_match_pos_overflow
+    require "rbconfig/sizeof"
+    max = 2 ** (RbConfig::SIZEOF['rb_len_t'] * 8 - 1) - 1
+    assert_equal(3, /\z/.match("abc", max).begin(0))
+  end
+
   def test_match_end_anchor_start_position
     s = "text\n\n\n"
     assert_nil(s.match(/\r?\n\r?\n\Z/, 6))

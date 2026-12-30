@@ -3347,7 +3347,12 @@ str_nth_len(const char *p, const char *e, rb_len_t *nthp, rb_encoding *enc)
 {
     rb_len_t nth = *nthp;
     if (rb_enc_mbmaxlen(enc) == 1) {
-        p += nth;
+        if (nth > e - p) {
+            p = e;
+        }
+        else {
+            p += nth;
+        }
     }
     else if (rb_enc_mbmaxlen(enc) == rb_enc_mbminlen(enc)) {
         int char_sz = rb_enc_mbmaxlen(enc);
@@ -3406,8 +3411,14 @@ rb_enc_nth(const char *p, const char *e, rb_len_t nth, rb_encoding *enc)
 static char*
 str_nth(const char *p, const char *e, rb_len_t nth, rb_encoding *enc, int singlebyte)
 {
-    if (singlebyte)
-        p += nth;
+    if (singlebyte) {
+        if (nth > e - p) {
+            p = e;
+        }
+        else {
+            p += nth;
+        }
+    }
     else {
         p = str_nth_len(p, e, &nth, enc);
     }
