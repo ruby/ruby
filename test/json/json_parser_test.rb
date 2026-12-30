@@ -209,6 +209,12 @@ class JSONParserTest < Test::Unit::TestCase
     assert_equal Rational(10000000000000001, 100000000000000000), value
   end
 
+  def test_custom_decimal_class_can_keep_each_number
+    decimal = Struct.new(:text)
+    values = JSON.parse('[12.30,4.5]', decimal_class: decimal)
+    assert_equal ['12.30', '4.5'], values.map(&:text)
+  end
+
   def test_parse_bigdecimals
     assert_equal(BigDecimal,                             JSON.parse('{"foo": 9.01234567890123456789}', decimal_class: BigDecimal)["foo"].class)
     assert_equal(BigDecimal("0.901234567890123456789E1"),JSON.parse('{"foo": 9.01234567890123456789}', decimal_class: BigDecimal)["foo"]      )
