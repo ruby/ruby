@@ -227,7 +227,7 @@ Removed directory #{removed[1]}
     FileUtils.rm b.spec_file
 
     env = { "GEM_HOME" => @gemhome, "GEM_PATH" => @gemhome }
-    script = 'require "rubygems/doctor"; Gem::Doctor.new(Gem.dir).doctor'
+    script = "require 'rubygems/doctor'; Gem::Doctor.new(Gem.dir).doctor"
     output = IO.popen(env, [*ruby_with_rubygems_in_load_path, "-e", script], err: [:child, :out], &:read)
 
     assert Process.last_status.success?, output
