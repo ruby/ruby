@@ -1328,6 +1328,21 @@ class TestRubyOptimization < Test::Unit::TestCase
     end;
   end
 
+  def test_unconditional_branch_over_rescue
+    [
+      "(nil && (raise || (raise rescue 1))) || raise",
+      "(true || (raise && (raise rescue 1))) && raise",
+      "(nil && (raise || begin; raise; ensure; p; end)) || raise",
+    ].each do |expr|
+      [:compile_prism, :compile_parsey].each do |compile|
+        assert_separately([], <<~RUBY)
+          iseq = RubyVM::InstructionSequence.#{compile}("[1, begin; #{expr}; rescue; 2; end, 3]")
+          assert_equal([1, 2, 3], iseq.eval, #{"#{compile}: #{expr}".dump})
+        RUBY
+      end
+    end
+  end
+
   def test_jump_elimination_with_optimized_out_block
     x = Object.new
     def x.bug(obj)

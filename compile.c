@@ -3991,10 +3991,6 @@ iseq_peephole_optimize(rb_iseq_t *iseq, struct unreachable_unref *unref, LINK_EL
                         ELEM_INSERT_PREV(&iobj->link, &pobj->link);
                     }
                     if (cond) {
-                        if (prev_dup) {
-                            pobj = new_insn_core(iseq, pobj->insn_info.line_no, pobj->insn_info.node_id, BIN(putnil), 0, NULL);
-                            ELEM_INSERT_NEXT(&iobj->link, &pobj->link);
-                        }
                         iobj->insn_id = BIN(jump);
                         goto again;
                     }
