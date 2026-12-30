@@ -4775,11 +4775,25 @@ m_core_hash_merge_bang_ptr(int argc, VALUE *argv, VALUE recv)
 }
 
 static VALUE
+core_hash_resurrect(VALUE hash)
+{
+    RUBY_DTRACE_CREATE_HOOK(HASH, RHASH_SIZE(hash) << 1);
+    return rb_hash_resurrect(hash);
+}
+
+static VALUE
+core_hash_new(void)
+{
+    RUBY_DTRACE_CREATE_HOOK(HASH, 0);
+    return rb_hash_new();
+}
+
+static VALUE
 core_hash_merge_kwd(VALUE hash, VALUE kw, bool dup)
 {
     kw = rb_to_hash_type(kw);
     if (NIL_P(hash)) {
-        return dup ? rb_hash_resurrect(kw) : kw;
+        return dup ? core_hash_resurrect(kw) : kw;
     }
     else {
         hash = rb_to_hash_type(hash);
@@ -4796,10 +4810,10 @@ m_core_hash_merge_kwd(VALUE recv, VALUE hash, VALUE kw)
         if (NIL_P(hash)) {
             // If we knew that we're dealing with keyword arguments, and not a hash literal,
             // we could return nil here.
-            return rb_hash_new();
+            return core_hash_new();
         }
 
-        hash = rb_hash_resurrect(hash);
+        hash = core_hash_resurrect(hash);
     }
     else {
         REWIND_CFP(hash = core_hash_merge_kwd(hash, kw, true));
