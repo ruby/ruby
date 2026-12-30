@@ -725,13 +725,12 @@ rb_coverage_running(VALUE klass)
  *   #          [:then, 4, 5, 4, 5, 5] => 55,
  *   #          [:else, 5, 7, 4, 7, 39] => 88}}}}
  *
- * Each entry within the branches hash is a conditional, the value of which is
- * another hash where each entry is a branch in that conditional. The keys are
- * arrays containing information about the branch and the values are the number
- * of times the branch was executed.
+ * The branches hash maps each conditional to a hash of its branches.
+ * Each branch maps to the number of times it was executed.
+ * Both hashes use frozen arrays as keys.
  *
- * The information that makes up the array that are the keys for conditional or
- * branches are the following, from left to right:
+ * Each key identifies a conditional or branch and contains the following
+ * information, from left to right:
  *
  * 1. A label for the type of branch or conditional (e.g. +:if+, +:then+, +:else+).
  * 2. A unique identifier.
@@ -749,12 +748,9 @@ rb_coverage_running(VALUE klass)
  *   require "fib"
  *   p Coverage.result #=> {"fib.rb" => {methods: {[Object, :fibonacci, 1, 0, 9, 3] => 177}}}
  *
- * Each entry within the methods hash represents a method. The keys are arrays
- * containing hash are the number of times the method was executed, and the keys are
- * identifying information about the method.
- *
- * The information that makes up each key identifying a method is the following,
- * from left to right:
+ * The methods hash maps each method to the number of times it was executed.
+ * Each key is a frozen array identifying the method. It contains the
+ * following information, from left to right:
  *
  * 1. Class that the method was defined in.
  * 2. Method name as a Symbol.
