@@ -533,7 +533,7 @@ vm_calling_keep_cme(struct rb_calling_info *calling)
     const struct rb_callcache *cc = calling->cc;
 
     if (cc && vm_cc_markable(cc)) {
-        calling->cc = vm_cc_new(cc->klass, vm_cc_cme(cc), vm_cc_call(cc), cc_type_super);
+        calling->cc = vm_cc_new(CLASS_OF(calling->recv), vm_cc_cme(cc), vm_cc_call(cc), cc_type_super);
     }
 }
 
@@ -968,6 +968,9 @@ setup_parameters_complex(rb_execution_context_t * const ec, const rb_iseq_t * co
             if (flags.has_kwrest) {
                 keyword_hash = check_kwrestarg(keyword_hash, &kw_flag);
                 remove_hash_value = true;
+            }
+            if (!BASIC_OP_UNREDEFINED_P(BOP_EQ, ANY_REDEFINED_OP_FLAG)) {
+                vm_calling_keep_cme(calling);
             }
             args_setup_kw_parameters_from_kwsplat(ec, iseq, cme, keyword_hash, klocals, remove_hash_value);
         }
