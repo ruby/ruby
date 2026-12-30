@@ -57,7 +57,7 @@ NEEDED_ENVS = [RbConfig::CONFIG["LIBPATHENV"], "RUBY", "RUBYOPT"].compact
 if cmd and ok
   sudocmd = []
   if sudo
-    sudocmd << sudo
+    sudocmd << sudo << "env"
     NEEDED_ENVS.each {|name| val = ENV[name] and sudocmd << "#{name}=#{val}"}
   end
   ok = system(*sudocmd, *cmd, err: IO::NULL, out: IO::NULL)
@@ -151,7 +151,7 @@ module DTrace
             cmd.unshift("#{name}=#{val}")
           end
         end
-        cmd.unshift(sudo)
+        cmd.unshift(sudo, "env")
       end
       probes = READ_PROBES.(cmd)
       d.close(true)
