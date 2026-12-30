@@ -3176,6 +3176,29 @@ class TestRegexp < Test::Unit::TestCase
     end
   end
 
+  def test_match_cache_with_empty_iteration
+    # A loop ends after an iteration that matches nothing.  Matching an
+    # iteration that started earlier must not use the result cached in such
+    # an iteration.
+    assert_equal(11, /\w+(?!(?:\w*|\.)*@)/ =~ "first.last@example.com")
+    assert_equal(6, /(?!(?:a*|b)*c)/ =~ "aaaabc")
+    assert_equal(0, /.*(?:a*(?=b)|b){3}c/ =~ "babc")
+    assert_nil(/.*(?>(?:a*|b)*(?:c|a))b/ =~ "aba")
+    assert_nil(/\A.*(?>(?:(?:a|b)*|c){2,}b)c/ =~ "abbbbcbbcccbab")
+    assert_nil(/\A.*?(?=(?:b|a*(?=b)){2,}d)bd/ =~ "a" * 30 + "bd")
+
+    pre = ->(n) {"aab" * n + "xcd"}
+    assert_linear_performance([10, 29], pre: pre) do |s|
+      assert_no_match(/\A.*(?=(?:a*|b)*c)d/, s)
+    end
+    assert_linear_performance([10, 29], pre: pre) do |s|
+      assert_match(/(?>(?:a*|b)*c)d/, s)
+    end
+    assert_linear_performance([10, 29], pre: pre) do |s|
+      assert_no_match(/\A(?:a*|b){5,}c/, s)
+    end
+  end
+
   def test_cache_opcodes_initialize
     str = 'test1-test2-test3-test4-test_5'
     re = '^([0-9a-zA-Z\-/]*){1,256}$'

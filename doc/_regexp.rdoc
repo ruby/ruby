@@ -1280,6 +1280,8 @@ This optimization is applied if the pattern meets these criteria:
 - No nested lookaround anchors or atomic groups.
 - No nested quantifiers with counting (i.e. no nested <tt>{n}</tt>,
   <tt>{min,}</tt>, <tt>{,max}</tt>, or <tt>{min,max}</tt> style quantifiers)
+- No quantifiers with counting that can repeat an empty match
+  inside lookaround anchors or atomic groups.
 
 You can use method Regexp.linear_time? to determine whether a pattern meets these criteria:
 

@@ -887,6 +887,7 @@ typedef struct _OnigStackType {
 #ifdef USE_MATCH_CACHE
     struct {
       OnigPosition bit;   /* of the match cache table */
+      int void_on_null_check; /* not memoized if an empty loop check fires */
     } match_cache_point;
 #endif
   } u;
