@@ -20,7 +20,6 @@
  *             extension libraries.  They could be written in C++98.
  * @brief      Public APIs related to ::rb_cObject.
  */
-#include "ruby/internal/attr/access.h"
 #include "ruby/internal/attr/const.h"
 #include "ruby/internal/attr/deprecated.h"
 #include "ruby/internal/attr/nonnull.h"
@@ -57,7 +56,6 @@ RBIMPL_SYMBOL_EXPORT_BEGIN()
  */
 VALUE rb_class_new_instance_pass_kw(int argc, const VALUE *argv, VALUE klass);
 
-RBIMPL_ATTR_ACCESS((__read_only__, 2, 1))
 /**
  * Allocates, then initialises an instance of  the given class.  It first calls
  * the passed  class' allocator to  obtain an uninitialised object,  then calls

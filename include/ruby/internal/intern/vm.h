@@ -20,7 +20,6 @@
  *             extension libraries.  They could be written in C++98.
  * @brief      Public APIs related to rb_cRubyVM.
  */
-#include "ruby/internal/attr/access.h"
 #include "ruby/internal/attr/nonnull.h"
 #include "ruby/internal/attr/noreturn.h"
 #include "ruby/internal/dllexport.h"
@@ -64,7 +63,6 @@ int rb_frame_method_id_and_class(ID *idp, VALUE *klassp);
 
 /* vm_eval.c */
 
-RBIMPL_ATTR_ACCESS((__read_only__, 4, 3))
 /**
  * Identical  to  rb_funcallv(), except  it  returns  ::RUBY_Qundef instead  of
  * raising ::rb_eNoMethodError.

@@ -21,7 +21,6 @@
  * @brief      Declares ::rb_eval_string().
  */
 #include "ruby/internal/dllexport.h"
-#include "ruby/internal/attr/access.h"
 #include "ruby/internal/attr/nonnull.h"
 #include "ruby/internal/value.h"
 
@@ -131,7 +130,6 @@ VALUE rb_eval_string_wrap(const char *str, int *state);
  */
 VALUE rb_funcall(VALUE recv, ID mid, int n, ...);
 
-RBIMPL_ATTR_ACCESS((__read_only__, 4, 3))
 /**
  * Identical  to rb_funcall(),  except it  takes the  method arguments  as a  C
  * array.
@@ -165,7 +163,6 @@ VALUE rb_funcallv(VALUE recv, ID mid, int argc, const VALUE *argv);
  */
 VALUE rb_funcallv_kw(VALUE recv, ID mid, int argc, const VALUE *argv, int kw_splat);
 
-RBIMPL_ATTR_ACCESS((__read_only__, 4, 3))
 /**
  * Identical  to  rb_funcallv(),  except  it only  takes  public  methods  into
  * account.  This is roughly Ruby's `Object#public_send`.
@@ -322,7 +319,6 @@ VALUE rb_funcall_with_block(VALUE recv, ID mid, int argc, const VALUE *argv, VAL
  */
 VALUE rb_funcall_with_block_kw(VALUE recv, ID mid, int argc, const VALUE *argv, VALUE procval, int kw_splat);
 
-RBIMPL_ATTR_ACCESS((__read_only__, 2, 1))
 /**
  * This resembles ruby's `super`.
  *
