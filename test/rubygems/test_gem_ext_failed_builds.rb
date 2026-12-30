@@ -158,6 +158,27 @@ class TestGemExtFailedBuilds < Gem::TestCase
     assert_path_exist @log_dir
   end
 
+  def test_prune_ignores_log_with_broken_name
+    FileUtils.mkdir_p @log_dir
+    begin
+      File.write File.join(@log_dir, "\xFF.gem_make.out"), ""
+    rescue SystemCallError, ArgumentError
+      pend "the filesystem rejects broken file names"
+    end
+
+    assert_equal %w[b-1], prune_all_but_newest("b-1")
+  end
+
+  def test_prune_does_not_raise
+    failed_build "a-1", 50
+    failed_build "a-2", 10
+    Gem.configuration.failed_extension_limit = 1
+
+    Dir.stub :glob, proc { raise ArgumentError } do
+      assert_empty prune
+    end
+  end
+
   def test_prune_ignores_symlinked_gem
     pend "symlinks not supported" unless symlink_supported?
 

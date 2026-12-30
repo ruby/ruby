@@ -260,8 +260,9 @@ module Bundler
 
     def handle_error
       # Workers that are still running may add more failures after this
-      @reported_failures = failed_specs.map(&:full_name)
-      errors = failed_specs.map(&:error)
+      failures = failed_specs
+      @reported_failures = failures.map(&:full_name)
+      errors = failures.map(&:error)
       if exception = errors.find {|e| e.is_a?(Bundler::BundlerError) }
         raise exception
       end

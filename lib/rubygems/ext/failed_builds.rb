@@ -22,12 +22,12 @@ class Gem::Ext::FailedBuilds # :nodoc:
   # Removes all but the newest failed builds in +gem_home+ and returns the full
   # names of the removed gems. +reported+ names the gems whose failure the user
   # is about to read, which are kept even when other builds failed after them.
-  # This runs while that error is being raised, so a filesystem failure is
-  # swallowed.
+  # This runs while that error is being raised, so nothing that goes wrong here
+  # may replace it.
 
   def self.prune(gem_home, reported)
     new(gem_home).prune(Gem.configuration.failed_extension_limit, reported)
-  rescue SystemCallError
+  rescue StandardError
     []
   end
 
@@ -72,7 +72,7 @@ class Gem::Ext::FailedBuilds # :nodoc:
   def logged_names
     Dir.glob("*#{LOG_SUFFIX}", base: File.join(@gem_home, "build_info")).
       map {|log| log.delete_suffix(LOG_SUFFIX) }.
-      grep(Gem::Specification::VALID_NAME_PATTERN)
+      select {|name| name.valid_encoding? && Gem::Specification::VALID_NAME_PATTERN.match?(name) }
   end
 
   ##
