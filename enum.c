@@ -1016,7 +1016,7 @@ ary_inject_op(VALUE ary, VALUE init, VALUE op)
  *
  *      s = [ "cat", " ", "dog" ].inject("", :concat)
  *      s #=> "cat dog"
- *      s = [ "cat", " ", "dog" ].inject("The result is:", :+)
+ *      s = [ "cat", " ", "dog" ].inject("The result is: ", :+)
  *      s #=> "The result is: cat dog"
  *
  *  Here's a more complex example when the result object maintains
