@@ -3756,6 +3756,10 @@ AS_CASE([$rb_cv_dtrace_available],
     AS_CASE("${target_os}", [freebsd*], [dnl
         # FreeBSD's dtrace requires libelf
         LIBS="-lelf $LIBS"
+    ], [darwin*], [dnl
+        # clang's machine outliner moves USDT probe calls into shared
+        # stubs, where the probes no longer fire or crash when enabled
+        RUBY_TRY_CFLAGS(-mno-outline, [RUBY_APPEND_OPTION(XCFLAGS, -mno-outline)])
     ])
     DTRACE_EXT=d
 ], [dnl
