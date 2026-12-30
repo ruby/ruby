@@ -148,7 +148,7 @@ VALUE rb_cSymbol;
 } while (0)
 #define RESIZE_CAPA_TERM(str,capacity,termlen) do {\
     if (STR_EMBED_P(str)) {\
-        if (str_embed_capa(str) < capacity + termlen) {\
+        if (str_embed_capa(str) - (termlen) < (capacity)) {\
             char *const tmp = str_heap_alloc_buffer(capacity, termlen);\
             const rb_len_t tlen = RSTRING_LEN(str);\
             memcpy(tmp, RSTRING_PTR(str), str_embed_capa(str));\
