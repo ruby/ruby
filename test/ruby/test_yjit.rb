@@ -2592,6 +2592,52 @@ class TestYJIT < Test::Unit::TestCase
     assert_equal 2, stats[:invalidate_no_singleton_class]
   end
 
+  def test_str_setbyte_heap_return_value
+    assert_compiles(<<~'RUBY', result: ["1267650600228229401496703205376", "coerced", 66, "1267650600228229401496703205475"], exits: :any)
+      class Box
+        attr_accessor :v
+      end
+
+      class Coercible
+        def to_int = 65
+        def to_s = "coerced"
+      end
+
+      def set_and_to_s(s, v)
+        s.setbyte(0, v).to_s
+      end
+
+      def set_and_add(s)
+        s.setbyte(0, 65) + 1
+      end
+
+      def store_setbyte(box, s, v)
+        box.v = s.setbyte(0, v)
+      end
+
+      s = +"a"
+      big = 1 << 100
+      r1 = set_and_to_s(s, big)
+      r1 = set_and_to_s(s, big)
+
+      c = Coercible.new
+      r2 = set_and_to_s(s, c)
+      r2 = set_and_to_s(s, c)
+
+      r3 = set_and_add(s)
+      r3 = set_and_add(s)
+
+      box = Box.new
+      4.times { GC.start } # promote box to oldgen
+      100.times do |i|
+        store_setbyte(box, s, (1 << 100) + i)
+        GC.start(full_mark: false)
+      end
+      GC.start(full_mark: false)
+      [r1, r2, r3, box.v.to_s]
+    RUBY
+  end
+
   private
 
   # entry(false) compiles `str + ...` to rb_str_plus() without a class guard by assuming
