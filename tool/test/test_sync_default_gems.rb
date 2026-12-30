@@ -453,6 +453,29 @@ module Test_SyncDefaultGems
       assert_include(File.read("src/lib/common.rb"), "# Next change\n", out)
     end
 
+    def test_sync_all_after_commit_without_upstream_trailer
+      File.write("#@target/lib/common.rb", "# First change\n", mode: "a")
+      git(*%W"commit -q -m", "First change", "lib/common.rb", chdir: @target)
+      synced = top_commit(@target)
+
+      File.write("src/lib/common.rb", "# First change\n", mode: "a")
+      git(*%W"commit -q -m", <<~LOG, "lib/common.rb", chdir: "src")
+        [ruby/#@target] First change
+
+        https://github.com/ruby/#@target/commit/#{synced[0, 10]}
+
+        Co-Authored-By: one <one@example.com>
+        Co-Authored-By: two <two@example.com>
+      LOG
+
+      File.write("#@target/lib/common.rb", "# Next change\n", mode: "a")
+      git(*%W"commit -q -m", "Next change", "lib/common.rb", chdir: @target)
+
+      out = assert_sync(true)
+      assert_include(out, "Looking for commits in range #{synced[0, 10]}..")
+      assert_equal(":ok\n# First change\n# Next change\n", File.read("src/lib/common.rb"), out)
+    end
+
     def test_no_upstream_file
       group = SyncDefaultGems::Repository.group(%w[
           lib/un.rb

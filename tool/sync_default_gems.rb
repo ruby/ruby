@@ -901,7 +901,7 @@ module SyncDefaultGems
     end
 
     log = log_format('%B', ["--grep=#{pattern}$", *%W"-E -i -n1 --"], &:read)
-    log && log[%r[#{pattern}([0-9a-f]+)\n\s*(?i:co-authored-by:.*\n)*\s*\Z], 1]
+    log && log[%r[#{pattern}\n\s*(?i:co-authored-by:.*\n)*\s*\Z], 1]
   end
 
   # @param gem [String] A gem name, also used as a git remote name. REPOSITORIES converts it to the appropriate GitHub repository.
