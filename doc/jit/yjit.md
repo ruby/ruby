@@ -371,7 +371,7 @@ The YJIT source code is divided between:
 - `yjit.rb`: `YJIT` Ruby module that is exposed to Ruby
 - `yjit/src/asm/*`: in-memory assembler we use to generate machine code
 - `yjit/src/codegen.rs`: logic for translating Ruby bytecode to machine code
-- `yjit/src/core.rb`: basic block versioning logic, core structure of YJIT
+- `yjit/src/core.rs`: basic block versioning logic, core structure of YJIT
 - `yjit/src/stats.rs`: gathering of run-time statistics
 - `yjit/src/options.rs`: handling of command-line options
 - `yjit/src/cruby.rs`: C bindings manually exposed to the Rust codebase
@@ -395,7 +395,7 @@ make -j yjit-bindgen
 This uses the bindgen tools to generate/update `yjit/src/cruby_bindings.inc.rs` based on the
 bindings listed in `yjit/bindgen/src/main.rs`. Avoid manually editing this file
 as it could be automatically regenerated at a later time. If you need to manually add C bindings,
-add them to `yjit/cruby.rs` instead.
+add them to `yjit/src/cruby.rs` instead.
 
 ### Coding & Debugging Protips
 
