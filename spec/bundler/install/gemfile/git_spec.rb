@@ -463,6 +463,75 @@ Bundler::TestCase.describe "bundle install with git sources" do
 
       expect(out).not_to include("refs/bundler/1")
     end
+
+    { "sha1" => "sha256", "sha256" => "sha1" }.each do |locked_format, served_format|
+      context "when a #{locked_format} remote became a #{served_format} one" do
+        let(:repo) { lib_path("bar-1.0") }
+
+        before do
+          skip "git does not support SHA-256 repositories" if Gem::Version.new(git("--version")[/\d+(\.\d+)+/]) < Gem::Version.new("2.29")
+
+          build_remote(locked_format, "main", "ORIGINAL")
+          @revision = revision_for(repo)
+        end
+
+        def build_remote(format, branch, output)
+          FileUtils.rm_rf(repo)
+          ENV["GIT_DEFAULT_HASH"] = format
+          build_git("bar", default_branch: branch) {|s| s.write "lib/bar.rb", "puts '#{output}'" }
+          expect(revision_for(repo).size).to eq(format == "sha256" ? 64 : 40)
+        ensure
+          ENV.delete("GIT_DEFAULT_HASH")
+        end
+
+        it "installs nothing from a branch named like the revision" do
+          gemfile <<-G
+            source "https://gem.repo1"
+            gem "bar", :git => "#{file_uri_for(repo)}"
+          G
+          bundle "lock"
+          original_lockfile = lockfile
+          expect(original_lockfile).to include(@revision)
+          FileUtils.rm_rf(default_bundle_path("bundler"))
+          FileUtils.rm_rf(Dir[default_bundle_path("cache/bundler/git/bar-*")])
+          build_remote(served_format, @revision, "REPLACED")
+
+          bundle "install", raise_on_error: false
+
+          expect(exitstatus).not_to eq(0)
+          expect(Dir[default_bundle_path("bundler/gems/bar-*")]).to be_empty
+          expect(lockfile).to eq(original_lockfile)
+        end
+
+        it "does not install the branch in place of the ref" do
+          build_remote(served_format, @revision, "REPLACED")
+
+          install_gemfile <<-G, raise_on_error: false
+            source "https://gem.repo1"
+            gem "bar", :git => "#{repo}", :ref => "#{@revision}"
+          G
+
+          expect(exitstatus).not_to eq(0)
+          expect(err).to include("Revision #{@revision} does not exist in the repository")
+          expect(Dir[default_bundle_path("bundler/gems/bar-*")]).to be_empty
+        end
+
+        %w[branch tag].each do |type|
+          it "installs a #{type} named like the revision" do
+            build_remote(served_format, "main", "REPLACED")
+            git("#{type} #{@revision}", repo)
+
+            install_gemfile <<-G
+              source "https://gem.repo1"
+              gem "bar", :git => "#{repo}", :#{type} => "#{@revision}"
+            G
+
+            run "require 'bar'"
+            expect(out).to eq("REPLACED")
+          end
+        end
+      end
+    end
   end
 
   describe "when specifying a branch" do

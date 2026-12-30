@@ -173,6 +173,7 @@ module Bundler
           # is the user's own working copy, so a failure only discards one that had none.
           checked_out = installed_to?(destination)
           begin
+            verify_commit_id(revision, dir: destination) if commit_id?(revision)
             git "reset", "--hard", revision, dir: destination
 
             if submodules
@@ -386,6 +387,10 @@ module Bundler
           ref&.match?(/\A\h{40}\z/)
         end
 
+        def commit_id?(ref)
+          ref&.match?(/\A(?:\h{40}|\h{64})\z/)
+        end
+
         def git_null(*command, dir: nil)
           check_allowed(command)
 
@@ -431,13 +436,22 @@ module Bundler
         end
 
         def find_revision_for(reference)
-          verify(reference)
+          commit_id?(ref) ? verify_commit_id(reference) : verify(reference)
         rescue GitCommandError => e
           raise MissingGitRevisionError.new(e.command, path, reference, credential_filtered_uri)
         end
 
         def verify(reference)
           git("rev-parse", "--verify", reference, dir: path).strip
+        end
+
+        # A commit id is only an object name in a repository of the same object
+        # format. In any other, git looks for a ref of that name instead.
+        def verify_commit_id(id, dir: path)
+          out, status = git_null("rev-parse", "--verify", id, dir: dir)
+          return out.strip if status.success? && out.strip.casecmp?(id)
+
+          raise MissingGitRevisionError.new("git rev-parse --verify #{id}", dir, id, credential_filtered_uri)
         end
 
         # Adds credentials to the URI. This is the URI given to git, so it's
