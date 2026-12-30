@@ -3364,11 +3364,11 @@ str_nth_len(const char *p, const char *e, rb_len_t *nthp, rb_encoding *enc)
         int n;
 
         while (p < e && 0 < nth) {
-            e2 = p + nth;
-            if (e < e2) {
+            if (e - p < nth) {
                 *nthp = nth;
                 return (char *)e;
             }
+            e2 = p + nth;
             p2 = search_nonascii(p, e2);
             if (!p2) {
                 nth -= e2 - p;

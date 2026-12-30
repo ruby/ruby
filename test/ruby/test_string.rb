@@ -181,6 +181,12 @@ class TestString < Test::Unit::TestCase
     assert_equal(nil, S("\u{3042 3044 3046}")[RbConfig::LIMITS["LONG_MIN"], 1])
   end
 
+  def test_AREF_len_overflow
+    require "rbconfig/sizeof"
+    max = 2 ** (RbConfig::SIZEOF['rb_len_t'] * 8 - 1) - 1
+    assert_equal(S("\xff"), S("\xff")[0, max])
+  end
+
   def test_range_with_len_max_end
     require "rbconfig/sizeof"
     max = 2 ** (RbConfig::SIZEOF['rb_len_t'] * 8 - 1) - 1
