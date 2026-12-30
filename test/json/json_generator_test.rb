@@ -354,6 +354,18 @@ class JSONGeneratorTest < Test::Unit::TestCase
     assert_raise(JSON::NestingError) {  generate(a, s) }
   end
 
+  def test_pretty_generate_rejects_non_string_spacing
+    assert_raise(TypeError) { JSON.pretty_generate({ 'units' => 1 }, space: 2) }
+  end
+
+  def test_state_rejects_non_string_formatting_options
+    state = JSON::State.new
+    %i[space space_before indent object_nl array_nl].each do |option|
+      assert_raise(TypeError, option.to_s) { state.configure(option => 2) }
+      assert_raise(TypeError, option.to_s) { state.public_send("#{option}=", 2) }
+    end
+  end
+
   def test_falsy_state
     object = { foo: [1, 2], bar: { egg: :spam }}
     expected_json = JSON.generate(
