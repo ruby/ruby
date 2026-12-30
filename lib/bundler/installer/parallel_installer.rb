@@ -99,9 +99,23 @@ module Bundler
     ensure
       @worker_pool&.stop
       @download_worker_pool&.stop
+      # Bundler does not take the lock that RubyGems holds while it installs a
+      # gem, so wait until none of the workers is installing one.
+      remove_old_failed_builds if @reported_failures
     end
 
     private
+
+    def remove_old_failed_builds
+      require "rubygems/ext/failed_builds"
+
+      gem_home = Bundler.rubygems.gem_dir
+      Gem::Ext::FailedBuilds.prune(gem_home, @reported_failures).each do |full_name|
+        Bundler.ui.info "Removed the files that an earlier failed build of #{full_name} left in #{gem_home}"
+      end
+    rescue LoadError
+      # RubyGems older than 4.2 keeps the files of every failed build
+    end
 
     def failed_specs
       @specs.select(&:failed?)
@@ -245,6 +259,8 @@ module Bundler
     end
 
     def handle_error
+      # Workers that are still running may add more failures after this
+      @reported_failures = failed_specs.map(&:full_name)
       errors = failed_specs.map(&:error)
       if exception = errors.find {|e| e.is_a?(Bundler::BundlerError) }
         raise exception
