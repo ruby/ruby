@@ -96,6 +96,19 @@ class TestGemConfigFile < Gem::TestCase
     ENV.delete("IPV4_FALLBACK_ENABLED")
   end
 
+  def test_initialize_failed_extension_limit
+    util_config_file %W[--config-file #{@temp_conf}]
+
+    assert_equal 3, @cfg.failed_extension_limit
+
+    [":failed_extension_limit: 0", "failed_extension_limit: 0"].each do |line|
+      File.write @temp_conf, "#{line}\n"
+      util_config_file %W[--config-file #{@temp_conf}]
+
+      assert_equal 0, @cfg.failed_extension_limit
+    end
+  end
+
   def test_initialize_global_gem_cache_default
     util_config_file %W[--config-file #{@temp_conf}]
 

@@ -225,9 +225,11 @@ class Gem::Ext::Builder
 ERROR: Failed to build gem native extension.
 
     #{output}
-
-Gem files will remain installed in #{@gem_dir} for inspection.
 EOF
+
+    unless Gem.configuration.failed_extension_limit.to_s == "0"
+      message += "\nGem files will remain installed in #{@gem_dir} for inspection.\n"
+    end
 
     # Losing the log must not cost the user the build error itself.
     message += "Results logged to #{gem_make_out}\n" if gem_make_out

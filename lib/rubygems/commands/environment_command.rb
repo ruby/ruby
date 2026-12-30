@@ -39,6 +39,8 @@ keys:
             levels
   :update_sources: Enable/disable automatic updating of repository metadata
   :concurrent_downloads: The number of gem downloads to perform concurrently
+  :failed_extension_limit: The number of gems to keep unpacked after their
+            extensions failed to build. Defaults to 3, 0 keeps none
   :backtrace: Print backtrace when RubyGems encounters an error
   :gempath: The paths in which to look for gems
   :disable_default_gem_server: Force specification of gem server host on push

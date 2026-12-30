@@ -323,6 +323,9 @@ class Gem::Installer
     run_post_install_hooks
 
     spec
+  rescue Gem::Ext::BuildError
+    remove_old_failed_builds
+    raise
   rescue Errno::EACCES => e
     # Permission denied - /path/to/foo
     raise Gem::FilePermissionError, e.message.split(" - ").last
@@ -848,6 +851,14 @@ class Gem::Installer
     builder = Gem::Ext::Builder.new spec, build_args, Gem.target_rbconfig, build_jobs
 
     builder.build_extensions
+  end
+
+  def remove_old_failed_builds # :nodoc:
+    require_relative "ext/failed_builds"
+
+    Gem::Ext::FailedBuilds.prune(gem_home, [spec.full_name]).each do |full_name|
+      say "Removed the files that an earlier failed build of #{full_name} left in #{gem_home}"
+    end
   end
 
   def warn_skipped_extensions # :nodoc:

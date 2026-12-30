@@ -32,6 +32,7 @@ require "rbconfig"
 # +:update_sources+:: See #update_sources
 # +:concurrent_downloads+:: See #concurrent_downloads
 # +:cert_expiration_length_days+:: See #cert_expiration_length_days
+# +:failed_extension_limit+:: See #failed_extension_limit
 # +:install_extension_in_lib+:: See #install_extension_in_lib
 # +:ipv4_fallback_enabled+:: See #ipv4_fallback_enabled
 # +:global_gem_cache+:: See #global_gem_cache
@@ -62,6 +63,7 @@ class Gem::ConfigFile
   DEFAULT_UPDATE_SOURCES = true
   DEFAULT_CONCURRENT_DOWNLOADS = 8
   DEFAULT_CERT_EXPIRATION_LENGTH_DAYS = 365
+  DEFAULT_FAILED_EXTENSION_LIMIT = 3
   DEFAULT_IPV4_FALLBACK_ENABLED = false
   DEFAULT_INSTALL_EXTENSION_IN_LIB = true
   DEFAULT_GLOBAL_GEM_CACHE = false
@@ -184,6 +186,13 @@ class Gem::ConfigFile
   attr_accessor :cert_expiration_length_days
 
   ##
+  # Number of gems left unpacked in a gem home after their extensions failed to
+  # build. When another build fails, the oldest ones over this number are
+  # removed. 0 keeps none of them.
+
+  attr_accessor :failed_extension_limit
+
+  ##
   # Install extensions into lib as well as into the extension directory.
 
   attr_accessor :install_extension_in_lib
@@ -257,6 +266,7 @@ class Gem::ConfigFile
     @update_sources = DEFAULT_UPDATE_SOURCES
     @concurrent_downloads = DEFAULT_CONCURRENT_DOWNLOADS
     @cert_expiration_length_days = DEFAULT_CERT_EXPIRATION_LENGTH_DAYS
+    @failed_extension_limit = DEFAULT_FAILED_EXTENSION_LIMIT
     @install_extension_in_lib = DEFAULT_INSTALL_EXTENSION_IN_LIB
     @ipv4_fallback_enabled = ENV["IPV4_FALLBACK_ENABLED"] == "true" || DEFAULT_IPV4_FALLBACK_ENABLED
     @global_gem_cache = ENV["RUBYGEMS_GLOBAL_GEM_CACHE"] == "true" || DEFAULT_GLOBAL_GEM_CACHE
@@ -283,7 +293,7 @@ class Gem::ConfigFile
     @hash.transform_keys! do |k|
       # gemhome and gempath are not working with symbol keys
       if %w[backtrace bulk_threshold cooldown verbose update_sources cert_expiration_length_days
-            concurrent_downloads install_extension_in_lib ipv4_fallback_enabled
+            concurrent_downloads failed_extension_limit install_extension_in_lib ipv4_fallback_enabled
             global_gem_cache use_psych credential_store sources
             disable_default_gem_server ssl_verify_mode ssl_ca_cert ssl_client_cert].include?(k)
         k.to_sym
@@ -300,6 +310,7 @@ class Gem::ConfigFile
     @update_sources              = @hash[:update_sources]              if @hash.key? :update_sources
     @concurrent_downloads        = @hash[:concurrent_downloads]        if @hash.key? :concurrent_downloads
     @cert_expiration_length_days = @hash[:cert_expiration_length_days] if @hash.key? :cert_expiration_length_days
+    @failed_extension_limit      = @hash[:failed_extension_limit]      if @hash.key? :failed_extension_limit
     @install_extension_in_lib    = @hash[:install_extension_in_lib]    if @hash.key? :install_extension_in_lib
     @ipv4_fallback_enabled       = @hash[:ipv4_fallback_enabled]       if @hash.key? :ipv4_fallback_enabled
     @global_gem_cache            = @hash[:global_gem_cache]            if @hash.key? :global_gem_cache
