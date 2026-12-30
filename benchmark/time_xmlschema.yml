@@ -19,6 +19,7 @@ prelude: |
 benchmark:
   - time.xmlschema
   - utc_time.xmlschema
+  - utc_time.xmlschema(3)
   - time.xmlschema(6)
   - utc_time.xmlschema(6)
   - time.xmlschema(9)
