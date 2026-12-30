@@ -132,9 +132,9 @@ class Gem::Doctor
       next if sub_directory == "gems" && File.fnmatch?(".*.lock", ent) && File.file?(child)
       next if /^rubygems-\d/.match?(basename)
       next if sub_directory == "specifications" && basename == "default"
-      next if sub_directory == "plugins" && Gem.plugin_suffix_regexp =~ basename
+      next if sub_directory.start_with?("plugins") && Gem.plugin_suffix_regexp =~ basename
 
-      if sub_directory == "specifications" && File.directory?(child) &&
+      if ["specifications", "plugins"].include?(sub_directory) && File.directory?(child) &&
          Gem::ContentAddress.valid_ruby_abi?(ent)
         doctor_child(File.join(sub_directory, ent), *extensions) if ent == Gem.ruby_abi && !File.symlink?(child)
         next

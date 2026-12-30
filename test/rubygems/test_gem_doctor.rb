@@ -235,6 +235,33 @@ Removed directory #{removed[1]}
     assert_path_not_exist b.gem_dir
   end
 
+  def test_doctor_keeps_abi_scoped_plugins
+    gem "a"
+
+    Gem.use_paths @userhome, @gemhome
+
+    kept = [Gem.ruby_abi, "9.9"].map do |ruby_abi|
+      File.join Gem.plugindir(@gemhome), ruby_abi, "ca_gem_plugin.rb"
+    end
+    stale = File.join Gem.plugindir(@gemhome), Gem.ruby_abi, "badly_named.rb"
+
+    (kept + [stale]).each do |path|
+      FileUtils.mkdir_p File.dirname(path)
+      FileUtils.touch path
+    end
+
+    doctor = Gem::Doctor.new @gemhome
+
+    capture_output do
+      use_ui @ui do
+        doctor.doctor
+      end
+    end
+
+    kept.each {|path| assert_path_exist path }
+    assert_path_not_exist stale
+  end
+
   def test_doctor_non_gem_home
     other_dir = File.join @tempdir, "other", "dir"
 
