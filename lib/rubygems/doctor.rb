@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require "fileutils"
 require_relative "../rubygems"
 require_relative "user_interaction"
 
@@ -93,8 +94,25 @@ class Gem::Doctor
 
   def doctor_children # :nodoc:
     REPOSITORY_EXTENSION_MAP.each do |sub_directory, *extensions|
-      doctor_child sub_directory, *extensions
+      if sub_directory == "extensions"
+        doctor_extensions
+      else
+        doctor_child sub_directory, *extensions
+      end
     end
+  end
+
+  ##
+  # Cleans up built extensions, which are installed for each gem in
+  # <tt>extensions/&lt;platform&gt;/&lt;extension API version&gt;</tt>
+
+  def doctor_extensions # :nodoc:
+    return if File.symlink?(File.join(@gem_repository, "extensions"))
+
+    platform_dirs = real_directories("extensions")
+    api_version_dirs = platform_dirs.flat_map {|dir| real_directories(dir) }
+
+    api_version_dirs.each {|dir| doctor_child dir, "" }
   end
 
   ##
@@ -135,6 +153,17 @@ class Gem::Doctor
     end
   rescue Errno::ENOENT
     # ignore
+  end
+
+  ##
+  # Directories in +sub_directory+, relative to the gem repository.  Symlinks
+  # are left out, as they may lead outside of the repository.
+
+  def real_directories(sub_directory) # :nodoc:
+    Dir.glob(File.join(sub_directory, "*"), base: @gem_repository).select do |dir|
+      path = File.join(@gem_repository, dir)
+      File.directory?(path) && !File.symlink?(path)
+    end
   end
 
   ##
