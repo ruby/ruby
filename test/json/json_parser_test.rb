@@ -197,6 +197,18 @@ class JSONParserTest < Test::Unit::TestCase
     assert_equal(bignum_float, EnvUtil.suppress_warning { JSON.parse(bignum.to_s + ".0") })
   end
 
+  def test_parse_explicit_float
+    value = JSON.parse('2.75', decimal_class: Float)
+    assert_instance_of Float, value
+    assert_equal 2.75, value
+  end
+
+  def test_parse_rational
+    value = JSON.parse('0.10000000000000001', decimal_class: Rational)
+    assert_instance_of Rational, value
+    assert_equal Rational(10000000000000001, 100000000000000000), value
+  end
+
   def test_parse_bigdecimals
     assert_equal(BigDecimal,                             JSON.parse('{"foo": 9.01234567890123456789}', decimal_class: BigDecimal)["foo"].class)
     assert_equal(BigDecimal("0.901234567890123456789E1"),JSON.parse('{"foo": 9.01234567890123456789}', decimal_class: BigDecimal)["foo"]      )
