@@ -34,6 +34,7 @@
 #include "id.h"
 #include "internal.h"
 #include "internal/array.h"
+#include "internal/bignum.h"
 #include "internal/hash.h"
 #include "internal/compar.h"
 #include "internal/error.h"
@@ -5377,30 +5378,33 @@ time_xmlschema(int argc, VALUE *argv, VALUE time)
     GetTimeval(time, tobj);
     MAKE_TM(time, tobj);
 
-    const long size_after_year = sizeof("-MM-DDTHH:MM:SS+ZH:ZM") + fraction_digits
-        + (fraction_digits > 0);
+    const rb_len_t suffix = rb_strlen_lit("-MM-DDTHH:MM:SS+HH:MM");
+    const rb_len_t overhead = suffix + DECIMAL_SIZE_OF(long) + 3; /* sign, point, NUL */
+    if (ADD_OVERFLOW_LEN_P((rb_len_t)fraction_digits, overhead)) {
+        rb_raise(rb_eArgError, "precision too big");
+    }
+    const rb_len_t size_after_year = suffix + (fraction_digits > 0) + fraction_digits;
     VALUE str;
     char *ptr;
 
-# define fill_digits_long(len, prec, n) \
-    for (int fill_it = 1, written = snprintf(ptr, len, "%0*ld", prec, n); \
-         fill_it; ptr += written, fill_it = 0)
-
+    const char (*pairs)[2] = ruby_decimal_digit_pairs;
     if (FIXNUM_P(tobj->vtm.year)) {
         long year = FIX2LONG(tobj->vtm.year);
-        int year_width = (year < 0) + rb_strlen_lit("YYYY");
-        int w = (year >= -9999 && year <= 9999 ? year_width : (year < 0) + (int)DECIMAL_SIZE_OF(year));
-        str = rb_usascii_str_new(0, w + size_after_year);
+        unsigned long magnitude = year < 0 ? -year : year;
+        int width = 4;
+        for (uint64_t limit = 10000; magnitude >= limit; limit *= 10) width++;
+        str = rb_usascii_str_new(0, (year < 0) + width + size_after_year);
         ptr = RSTRING_PTR(str);
-        fill_digits_long(w + 1, year_width, year) {
-            if (year >= -9999 && year <= 9999) {
-                RUBY_ASSERT(written == year_width);
-            }
-            else {
-                RUBY_ASSERT(written >= year_width);
-                RUBY_ASSERT(written <= w);
-            }
+        if (year < 0) *ptr++ = '-';
+        if (width == 4) {
+            unsigned int y = (unsigned int)magnitude;
+            memcpy(ptr, pairs[y / 100], 2);
+            memcpy(ptr + 2, pairs[y % 100], 2);
         }
+        else {
+            ruby_convert_to_decimals(ptr + width, magnitude);
+        }
+        ptr += width;
     }
     else {
         str = rb_int2str(tobj->vtm.year, 10);
@@ -5408,7 +5412,7 @@ time_xmlschema(int argc, VALUE *argv, VALUE time)
         ptr = RSTRING_END(str);
     }
 
-# define fill_2(c, n) (*ptr++ = c, *ptr++ = '0' + (n) / 10, *ptr++ = '0' + (n) % 10)
+# define fill_2(c, n) (*ptr++ = (c), memcpy(ptr, pairs[(n)], 2), ptr += 2)
     fill_2('-', tobj->vtm.mon);
     fill_2('-', tobj->vtm.mday);
     fill_2('T', tobj->vtm.hour);
@@ -5417,11 +5421,22 @@ time_xmlschema(int argc, VALUE *argv, VALUE time)
 
     if (fraction_digits > 0) {
         VALUE subsecx = tobj->vtm.subsecx;
-        long subsec;
-        int digits = -1;
         *ptr++ = '.';
         if (fraction_digits <= TIME_SCALE_NUMDIGITS) {
-            digits = TIME_SCALE_NUMDIGITS - (int)fraction_digits;
+            STATIC_ASSERT(time_scale_is_nsec, TIME_SCALE == 1000000000);
+            unsigned int nsec = (unsigned int)NUM2LONG(subsecx);
+            /* dN is the first N digits of the nine-digit fraction. */
+            const unsigned int d1 = nsec / 100000000;
+            const unsigned int d3 = nsec / 1000000;
+            const unsigned int d5 = nsec / 10000;
+            const unsigned int d7 = nsec / 100;
+
+            /* At 2, 4, 6 or 8 digits the zone overwrites the extra digit. */
+            ptr[0] = '0' + d1;
+            if (fraction_digits >= 2) memcpy(ptr + 1, pairs[d3 - d1 * 100], 2);
+            if (fraction_digits >= 4) memcpy(ptr + 3, pairs[d5 - d3 * 100], 2);
+            if (fraction_digits >= 6) memcpy(ptr + 5, pairs[d7 - d5 * 100], 2);
+            if (fraction_digits >= 8) memcpy(ptr + 7, pairs[nsec - d7 * 100], 2);
         }
         else {
             long w = fraction_digits - TIME_SCALE_NUMDIGITS; /* > 0 */
@@ -5429,27 +5444,21 @@ time_xmlschema(int argc, VALUE *argv, VALUE time)
             if (!RB_INTEGER_TYPE_P(subsecx)) { /* maybe Rational */
                 subsecx = rb_Integer(subsecx);
             }
-            if (FIXNUM_P(subsecx)) digits = 0;
-        }
-        if (digits >= 0 && fraction_digits < INT_MAX) {
-            subsec = NUM2LONG(subsecx);
-            if (digits > 0) subsec /= (long)pow(10, digits);
-            fill_digits_long(fraction_digits + 1, (int)fraction_digits, subsec) {
-                RUBY_ASSERT(written == (int)fraction_digits);
+            rb_len_t len;
+            if (FIXNUM_P(subsecx)) {
+                len = ruby_convert_to_decimals(ptr + fraction_digits, FIX2LONG(subsecx));
             }
-        }
-        else {
-            subsecx = rb_int2str(subsecx, 10);
-            rb_len_t len = RSTRING_LEN(subsecx);
+            else {
+                subsecx = rb_int2str(subsecx, 10);
+                len = RSTRING_LEN(subsecx);
+                if (len > fraction_digits) len = fraction_digits;
+                memcpy(ptr + fraction_digits - len, RSTRING_PTR(subsecx), len);
+            }
             if (fraction_digits > len) {
                 memset(ptr, '0', fraction_digits - len);
             }
-            else {
-                len = fraction_digits;
-            }
-            ptr += fraction_digits;
-            memcpy(ptr - len, RSTRING_PTR(subsecx), len);
         }
+        ptr += fraction_digits;
     }
 
     if (TZMODE_UTC_P(tobj)) {
@@ -5459,11 +5468,11 @@ time_xmlschema(int argc, VALUE *argv, VALUE time)
     else {
         long offset = NUM2LONG(rb_time_utc_offset(time));
         char sign = offset < 0 ? '-' : '+';
-        if (offset < 0) offset = -offset;
-        offset /= 60;
-        fill_2(sign, offset / 60);
+        offset = labs(offset / 60);
+        fill_2(sign, offset / 60 % 100);
         fill_2(':', offset % 60);
     }
+# undef fill_2
     const char *const start = RSTRING_PTR(str);
     rb_str_set_len(str, ptr - start); // We could skip coderange scanning as we know it's full ASCII.
     return str;
