@@ -9180,9 +9180,8 @@ mod hir_opt_tests {
         bb3(v11:BasicObject, v12:BasicObject):
           v35:NilClass = Const Value(nil)
           v17:ArrayExact = NewArray
-          v23:ArrayExact = ToArray v17
           PatchPoint NoEPEscape(test)
-          v27:BasicObject = Send v12, :call, v23 # SendFallbackReason: Complex argument passing
+          v27:BasicObject = Send v12, :call, v17 # SendFallbackReason: Complex argument passing
           PatchPoint NoEPEscape(test)
           CheckInterrupts
           Return v27
@@ -20082,25 +20081,64 @@ mod hir_opt_tests {
         bb3(v8:BasicObject):
           v77:NilClass = Const Value(nil)
           v13:ArrayExact = NewArray
-          v19:ArrayExact = ToArray v13
           PatchPoint NoEPEscape(test)
           PatchPoint MethodRedefined(#<Class:#<Object>>@0x1000, foo@0x1008, cme:0x1010)
           PatchPoint MethodRedefined(#<Class:#<Object>>@0x1000, itself@0x1038, cme:0x1040)
-          v57:CInt64 = ArrayLength v19
+          v57:CInt64 = ArrayLength v13
           v58:CInt64[0] = GuardBitEquals v57, CInt64(0) recompile
           v60:ObjectSubclass[class_exact:#<Class:#<Object>>] = GuardType v8, ObjectSubclass[class_exact:#<Class:#<Object>>] recompile
           v29:StringExact[VALUE(0x1068)] = Const Value(VALUE(0x1068))
           v30:StringExact = StringCopy v29
-          v33:ArrayExact = ToArray v13
           PatchPoint NoEPEscape(test)
-          v37:BasicObject = Send v30, :display, v33 # SendFallbackReason: Complex argument passing
+          v37:BasicObject = Send v30, :display, v13 # SendFallbackReason: Complex argument passing
           PatchPoint NoEPEscape(test)
-          v45:ArrayExact = ToArray v13
-          PatchPoint NoEPEscape(test)
-          v49:BasicObject = Send v60, :itself, v45 # SendFallbackReason: Complex argument passing
+          v49:BasicObject = Send v60, :itself, v13 # SendFallbackReason: Complex argument passing
           PatchPoint NoEPEscape(test)
           CheckInterrupts
           Return v49
+        ");
+    }
+
+    #[test]
+    fn test_fold_to_array_for_known_array() {
+        eval("
+            def target(x) = x
+            def invoke(*args) = target(*args)
+            def test(x) = invoke(x)
+            test(1)
+            test(2)
+        ");
+        assert_snapshot!(hir_string("test"), @"
+        fn test@<compiled>:4:
+        bb1():
+          EntryPoint interpreter
+          v1:BasicObject = LoadSelf
+          v2:CPtr = LoadSP
+          v3:BasicObject = LoadField v2, :x@0x1000
+          Jump bb3(v1, v3)
+        bb2():
+          EntryPoint JIT(0)
+          v6:BasicObject = LoadArg :self@0
+          v7:BasicObject = LoadArg :x@1
+          Jump bb3(v6, v7)
+        bb3(v9:BasicObject, v10:BasicObject):
+          PatchPoint MethodRedefined(#<Class:#<Object>>@0x1008, invoke@0x1010, cme:0x1018)
+          v25:ObjectSubclass[class_exact:#<Class:#<Object>>] = GuardType v9, ObjectSubclass[class_exact:#<Class:#<Object>>] recompile
+          v26:ArrayExact = NewArray v10
+          PatchPoint NoEPEscape(invoke)
+          PushInlineFrame :invoke, v25 (0x1040), num_args=1
+          v51:CInt64 = ArrayLength v26
+          v52:CInt64[1] = GuardBitEquals v51, CInt64(1) recompile
+          v53:CInt64 = CCall v26, :rb_jit_ruby2_keywords_splat_p@0x1060
+          v54:CInt64[0] = GuardBitEquals v53, CInt64(0)
+          PatchPoint MethodRedefined(#<Class:#<Object>>@0x1008, target@0x1061, cme:0x1068)
+          PatchPoint NoEPEscape(invoke)
+          PatchPoint NoEPEscape(test)
+          v57:CInt64[0] = Const CInt64(0)
+          v58:BasicObject = ArrayAref v26, v57
+          PopInlineFrame
+          CheckInterrupts
+          Return v58
         ");
     }
 
