@@ -243,7 +243,7 @@ class TestGemExtFailedBuilds < Gem::TestCase
   # download fails.
   def test_load_without_installer
     code = "require 'rubygems/ext/failed_builds'; print Gem::Ext::FailedBuilds"
-    output, status = Open3.capture2e(*ruby_with_rubygems_in_load_path, "-e", code)
+    output, _, status = Open3.capture3(*ruby_with_rubygems_in_load_path, "-e", code)
 
     assert_equal "Gem::Ext::FailedBuilds", output
     assert_predicate status, :success?

@@ -100,7 +100,7 @@ class Gem::Ext::FailedBuilds # :nodoc:
   # A gem whose extconf.rb chose not to create a Makefile has a log as well,
   # but its installation carries on.
   def skipped?(log)
-    File.foreach(log, mode: "rb").any? {|line| line.start_with?("Skipping make for ") }
+    File.open(log, "rb") {|io| io.each_line.any? {|line| line.start_with?("Skipping make for ") } }
   end
 
   # False when any part of +path+ below the gem home is a symlink.
