@@ -2536,6 +2536,13 @@ flo_round(int argc, VALUE *argv, VALUE num)
             return rb_flo_round_by_rational(num, ndigits, mode);
         }
         f = pow(10, ndigits);
+        x = fabs(number) * f;
+        /* From 2**53, num is the nearest double to the rounded value. */
+        if (x >= 2 / DBL_EPSILON) return num;
+        /* From 2**51, a double has at most one bit for the fraction of x. */
+        if (x >= 0.5 / DBL_EPSILON) {
+            return rb_flo_round_by_rational(num, ndigits, mode);
+        }
         x = ROUND_CALL(mode, round, (number, f));
         return DBL2NUM(x / f);
     }

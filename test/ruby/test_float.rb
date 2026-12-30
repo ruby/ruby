@@ -500,6 +500,17 @@ class TestFloat < Test::Unit::TestCase
     end
   end
 
+  def test_round_with_precision_near_mantissa_limit
+    [[50.0, 14], [84.0, 14], [500.0, 13], [5000.5, 12], [45.1, 14], [317.1, 13], [4485.1, 12], [383972336704645.1, 1], [548215475406840.8, 1], [7393377.5226668855, 10]].each do |x, ndigits|
+      [:up, :down, :even].each do |half|
+        assert_equal(x, x.round(ndigits, half: half), "#{x}.round(#{ndigits}, half: #{half.inspect})")
+        assert_equal(-x, (-x).round(ndigits, half: half), "#{-x}.round(#{ndigits}, half: #{half.inspect})")
+      end
+    end
+    assert_equal(50.12345678901234, 50.123456789012344.round(14))
+    assert_equal(50.12345678901237, 50.123456789012366.round(14))
+  end
+
   def test_round_with_precision_min
     (0..3).each do |n|
       n -= Float::MIN_10_EXP
