@@ -93,18 +93,33 @@ module URI
       url.start_with?(?/.freeze) ? url : ?/ + url
     end
 
+    # :markup: markdown
     #
-    # == Description
+    # call-seq:
+    #   authority -> string or nil
     #
-    # Returns the authority for an HTTP uri, as defined in
-    # https://www.rfc-editor.org/rfc/rfc3986#section-3.2.
+    # Returns the authority string for a \URI::HTTP object;
+    # see [RFC 3986, "Authority"](https://www.rfc-editor.org/rfc/rfc3986#section-3.2).
     #
+    # The authority string includes the host and port, if present:
     #
-    # Example:
+    # ```ruby
+    # URI::HTTP.build(host: 'example.com', port: 8080).authority # => "example.com:8080"
+    # URI::HTTP.build(host: 'example.com').authority             # => "example.com"
+    # URI::HTTP.build(port: 8080).authority                      # => ":8080"
+    # ```
     #
-    #     URI::HTTP.build(host: 'www.example.com', path: '/foo/bar').authority #=> "www.example.com"
-    #     URI::HTTP.build(host: 'www.example.com', port: 8000, path: '/foo/bar').authority #=> "www.example.com:8000"
-    #     URI::HTTP.build(host: 'www.example.com', port: 80, path: '/foo/bar').authority #=> "www.example.com"
+    # Omits the default port (`80` for \URI::HTTP, `443` for \URI::HTTPS):
+    #
+    # ```ruby
+    # URI::HTTP.build(host: 'example.com', port: 80).authority  # => "example.com"
+    # ```
+    #
+    # Returns `nil` if neither host nor port present:
+    #
+    # ```ruby
+    # URI::HTTP.build(fragment: 'foo').authority                 # => nil
+    # ```
     #
     def authority
       if port == default_port

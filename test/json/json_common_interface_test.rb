@@ -355,6 +355,23 @@ class JSONCommonInterfaceTest < Test::Unit::TestCase
     end
   end
 
+  def test_load_file_ignores_default_internal_encoding
+    data = { "currency" => "€" }
+    temp_file_containing(JSON.dump(data)) do |path|
+      verbose = $VERBOSE
+      previous = Encoding.default_internal
+      $VERBOSE = nil
+      Encoding.default_internal = Encoding::ISO_8859_1
+
+      assert_equal data, JSON.load_file(path)
+      assert_equal data, JSON.load_file!(path)
+      assert_equal data, JSON::Coder.new.load_file(path)
+    ensure
+      Encoding.default_internal = previous
+      $VERBOSE = verbose
+    end
+  end
+
   private
 
   def with_external_encoding(encoding)
