@@ -48,6 +48,7 @@ class Gem::Doctor
     @dry_run        = dry_run
 
     @installed_specs = nil
+    @other_ruby_gems = nil
   end
 
   ##
@@ -55,6 +56,22 @@ class Gem::Doctor
 
   def installed_specs # :nodoc:
     @installed_specs ||= Gem::Specification.map(&:full_name)
+  end
+
+  ##
+  # Full names of the gems that other Rubies keep in this gem repository, which
+  # are their default gems and the content-addressed gems for their ABI.  The
+  # current Ruby does not load these specs.
+
+  def other_ruby_gems # :nodoc:
+    @other_ruby_gems ||=
+      Dir.glob("specifications/*/*.gemspec", base: @gem_repository).filter_map do |path|
+        directory = File.basename(File.dirname(path))
+        next if directory == Gem.ruby_abi
+        next unless directory == "default" || Gem::ContentAddress.valid_ruby_abi?(directory)
+
+        File.basename(path, ".gemspec")
+      end
   end
 
   ##
@@ -129,6 +146,7 @@ class Gem::Doctor
 
       basename = strip_extension File.basename(child), extensions
       next if installed_specs.include? basename
+      next if other_ruby_gems.include? basename
       next if sub_directory == "gems" && File.fnmatch?(".*.lock", ent) && File.file?(child)
       next if /^rubygems-\d/.match?(basename)
       next if sub_directory == "specifications" && basename == "default"

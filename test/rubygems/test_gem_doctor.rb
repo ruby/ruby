@@ -262,6 +262,64 @@ Removed directory #{removed[1]}
     assert_path_not_exist stale
   end
 
+  def test_doctor_keeps_gems_of_other_rubies
+    a = gem "a"
+
+    Gem.use_paths @userhome, @gemhome
+
+    name = "ca_gem-1-deadbeef"
+    kept = [
+      File.join(@gemhome, "specifications", "9.9", "#{name}.gemspec"),
+      File.join(@gemhome, "cache", "#{name}.gem"),
+      File.join(@gemhome, "gems", name, "lib", "ca_gem.rb"),
+      File.join(@gemhome, "extensions", Gem::Platform.local.to_s, "9.9.0", name, "gem.build_complete"),
+    ]
+    stale = File.join @gemhome, "gems", "ca_gem-1-aabbccdd", "lib", "ca_gem.rb"
+
+    (kept + [stale]).each do |path|
+      FileUtils.mkdir_p File.dirname(path)
+      FileUtils.touch path
+    end
+
+    doctor = Gem::Doctor.new @gemhome
+
+    capture_output do
+      use_ui @ui do
+        doctor.doctor
+      end
+    end
+
+    assert_path_exist a.gem_dir
+    kept.each {|path| assert_path_exist path }
+    assert_path_not_exist File.dirname(stale, 2)
+  end
+
+  def test_doctor_keeps_default_gems_of_other_rubies
+    other_home = File.join @tempdir, "other_ruby"
+    kept = [
+      File.join(other_home, "specifications", "default", "default-1.gemspec"),
+      File.join(other_home, "gems", "default-1", "exe", "default"),
+      File.join(other_home, "extensions", Gem::Platform.local.to_s, "9.9.0", "default-1", "gem.build_complete"),
+    ]
+
+    kept.each do |path|
+      FileUtils.mkdir_p File.dirname(path)
+      FileUtils.touch path
+    end
+
+    install_default_gems new_default_spec("mine", "1")
+
+    doctor = Gem::Doctor.new other_home
+
+    capture_output do
+      use_ui @ui do
+        doctor.doctor
+      end
+    end
+
+    kept.each {|path| assert_path_exist path }
+  end
+
   def test_doctor_non_gem_home
     other_dir = File.join @tempdir, "other", "dir"
 
