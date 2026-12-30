@@ -320,6 +320,25 @@ Removed directory #{removed[1]}
     kept.each {|path| assert_path_exist path }
   end
 
+  def test_doctor_keeps_git_cache
+    gem "a"
+
+    Gem.use_paths @userhome, @gemhome
+
+    git_cache = File.join @gemhome, "cache", "bundler", "git", "a-0123456789"
+    FileUtils.mkdir_p git_cache
+
+    doctor = Gem::Doctor.new @gemhome
+
+    capture_output do
+      use_ui @ui do
+        doctor.doctor
+      end
+    end
+
+    assert_path_exist git_cache
+  end
+
   def test_doctor_non_gem_home
     other_dir = File.join @tempdir, "other", "dir"
 
