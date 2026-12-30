@@ -75,10 +75,11 @@ class Gem::Doctor
   end
 
   ##
-  # Are we doctoring a gem repository?
+  # Are we doctoring a gem repository?  The installed specs do not tell, as
+  # they include the default gems of the current Ruby for any directory.
 
   def gem_repository?
-    !installed_specs.empty?
+    Dir.glob("specifications/{,*/}*.gemspec", base: @gem_repository).any?
   end
 
   ##

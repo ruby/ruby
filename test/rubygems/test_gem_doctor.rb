@@ -339,6 +339,29 @@ Removed directory #{removed[1]}
     assert_path_exist git_cache
   end
 
+  def test_doctor_non_gem_home_with_default_gems
+    install_default_gems new_default_spec("default", "1")
+
+    other_dir = File.join @tempdir, "other"
+    paths = [File.join(other_dir, "doc", "manual.md"), File.join(other_dir, "gems", "mine", "a.rb")]
+
+    paths.each do |path|
+      FileUtils.mkdir_p File.dirname(path)
+      FileUtils.touch path
+    end
+
+    doctor = Gem::Doctor.new other_dir
+
+    capture_output do
+      use_ui @ui do
+        doctor.doctor
+      end
+    end
+
+    paths.each {|path| assert_path_exist path }
+    assert_match "does not appear to be a RubyGems repository", @ui.output
+  end
+
   def test_doctor_non_gem_home
     other_dir = File.join @tempdir, "other", "dir"
 
