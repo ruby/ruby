@@ -4736,6 +4736,26 @@ __END__
     }
   end
 
+  def test_pread_pwrite_pos_in_append_mode
+    mkcdtmpdir {
+      %w[a+ a+b].each do |mode|
+        File.binwrite("log", "abcdef")
+        File.open("log", mode) do |f|
+          f.sync = true
+          f.pos = 2
+          assert_equal("a", f.pread(1, 0), mode)
+          assert_equal(2, f.pos, mode)
+          assert_equal(1, f.pwrite("X", 0), mode)
+          assert_equal(2, f.pos, mode)
+          assert_equal("cdef", f.read(4), mode)
+          f.pos = 2
+          f.write("Z")
+        end
+        assert_send([File.binread("log"), :end_with?, "Z"], mode)
+      end
+    }
+  end
+
   def test_pwrite
     make_tempfile { |t|
       open(t.path, IO::RDWR) do |f|

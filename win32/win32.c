@@ -7608,7 +7608,7 @@ setup_overlapped(OVERLAPPED *ol, int fd, int iswrite, rb_off_t *_offset)
 
         // Update _offset with the current offset:
         LARGE_INTEGER seek_offset = {0}, current_offset = {0};
-        if (!SetFilePointerEx((HANDLE)_osfhnd(fd), seek_offset, &current_offset, seek_method)) {
+        if (!SetFilePointerEx((HANDLE)_osfhnd(fd), seek_offset, &current_offset, FILE_CURRENT)) {
             DWORD last_error = GetLastError();
             if (last_error != NO_ERROR) {
                 errno = map_errno(last_error);
@@ -7650,14 +7650,9 @@ finish_overlapped(OVERLAPPED *ol, int fd, DWORD size, rb_off_t *_offset)
 
     if (_offset) {
         // If we were doing a `pread`/`pwrite`, we need to restore the current that was saved in setup_overlapped:
-        DWORD seek_method = (_osfile(fd) & FAPPEND) ? FILE_END : FILE_BEGIN;
-
-        LARGE_INTEGER seek_offset = {0};
-        if (seek_method == FILE_BEGIN) {
-            seek_offset.QuadPart = *_offset;
-        }
-
-        SetFilePointerEx((HANDLE)_osfhnd(fd), seek_offset, NULL, seek_method);
+        LARGE_INTEGER seek_offset;
+        seek_offset.QuadPart = *_offset;
+        SetFilePointerEx((HANDLE)_osfhnd(fd), seek_offset, NULL, FILE_BEGIN);
     }
     else if (!(_osfile(fd) & (FDEV | FPIPE))) {
         LONG high = ol->OffsetHigh;
