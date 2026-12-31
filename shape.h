@@ -280,6 +280,11 @@ RBASIC_SET_SHAPE_ID(VALUE obj, shape_id_t shape_id)
 #if RBASIC_SHAPE_ID_FIELD
 #define RBASIC_SET_SHAPE_ID_ATOMIC(obj, shape_id) RBASIC_SET_SHAPE_ID((obj), (shape_id))
 #define RBASIC_SET_FULL_SHAPE_ID_ATOMIC(obj, shape_id) RBASIC_SET_FULL_SHAPE_ID((obj), (shape_id))
+#define RBASIC_SET_FROZEN_ATOMIC(obj, clear) do { \
+    VALUE rbimpl_obj = (obj); \
+    rb_obj_flags_update_atomic(rbimpl_obj, RUBY_FL_FREEZE, (clear)); \
+    RBASIC_SET_SHAPE_ID(rbimpl_obj, rb_obj_shape_transition_frozen(rbimpl_obj)); \
+} while (0)
 #else
 #define RBASIC_SET_SHAPE_ID_ATOMIC(obj, shape_id) do { \
     VALUE rbimpl_set_shape_obj = (obj); \
@@ -300,6 +305,20 @@ RBASIC_SET_SHAPE_ID(VALUE obj, shape_id_t shape_id)
         (VALUE)rbimpl_set_shape_id << SHAPE_FLAG_SHIFT, \
         ~(VALUE)SHAPE_FLAG_MASK); \
     RUBY_ASSERT(rb_shape_verify_consistency(rbimpl_set_shape_obj, rbimpl_set_shape_id)); \
+} while (0)
+#define RBASIC_SET_FROZEN_ATOMIC(obj, clear) do { \
+    VALUE rbimpl_obj = (obj); \
+    VALUE rbimpl_clear = (clear); \
+    VALUE rbimpl_flags = RUBY_FL_FREEZE | ((VALUE)SHAPE_ID_FL_FROZEN << SHAPE_FLAG_SHIFT); \
+    if (rbimpl_clear) { \
+        rb_obj_flags_update_atomic(rbimpl_obj, rbimpl_flags, rbimpl_clear); \
+    } \
+    else { \
+        rb_obj_flags_or_atomic(rbimpl_obj, rbimpl_flags); \
+    } \
+    RUBY_ASSERT(RB_OBJ_FROZEN(rbimpl_obj)); \
+    RUBY_ASSERT(rb_shape_frozen_p(RBASIC_SHAPE_ID(rbimpl_obj))); \
+    RUBY_ASSERT(rb_shape_verify_consistency(rbimpl_obj, RBASIC_SHAPE_ID(rbimpl_obj))); \
 } while (0)
 #endif
 
