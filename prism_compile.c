@@ -1921,9 +1921,9 @@ pm_setup_args_core(const pm_arguments_node_t *arguments_node, const pm_node_t *b
                         *kw_arg = rb_xmalloc_mul_add(size, sizeof(VALUE), sizeof(struct rb_callinfo_kwarg));
                         *flags |= VM_CALL_KWARG;
 
-                        VALUE *keywords = (*kw_arg)->keywords;
                         (*kw_arg)->references = 0;
                         (*kw_arg)->keyword_len = (int) size;
+                        VALUE *keywords = (*kw_arg)->keywords;
 
                         uint32_t keyword_index = 0;
                         for (uint32_t element_index = 0; element_index < elements->size; element_index++) {

@@ -654,6 +654,8 @@ static struct nt_stack_chunk_header {
     uint16_t uninitialized_stack_count;
 
     uint16_t free_stack_pos;
+
+    RBIMPL_ATTR_COUNTED_BY(stack_count)
     uint16_t free_stack[];
 } *nt_stack_chunks = NULL,
   *nt_free_stack_chunks = NULL;

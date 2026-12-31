@@ -18,6 +18,8 @@ struct rb_const_path_node {
 struct rb_const_path_tree {
     rb_const_path_node_offset_t size;
     rb_const_path_node_offset_t capa;
+
+    RBIMPL_ATTR_COUNTED_BY(capa)
     struct rb_const_path_node nodes[FLEX_ARY_LEN];
 };
 

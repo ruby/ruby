@@ -3603,6 +3603,8 @@ rb_ary_rotate_m(int argc, VALUE *argv, VALUE ary)
 /* Buffer for rb_ary_merge_sort that does not fit in the machine stack. */
 struct ary_sort_buffer {
     size_t len;
+
+    RBIMPL_ATTR_COUNTED_BY(len)
     VALUE values[FLEX_ARY_LEN];
 };
 

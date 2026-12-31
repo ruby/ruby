@@ -2075,8 +2075,9 @@ vm_ccs_push(VALUE cc_tbl, ID mid, struct rb_class_cc_entries *ccs, const struct 
     }
 
     if (UNLIKELY(ccs->len == ccs->capa)) {
-        ccs->capa = ccs->capa ? ccs->capa * 2 : 1;
-        ccs = ruby_xrealloc(ccs, vm_ccs_alloc_size(ccs->capa));
+        const int new_capa = ccs->capa ? ccs->capa * 2 : 1;
+        ccs = ruby_xrealloc(ccs, vm_ccs_alloc_size(new_capa));
+        ccs->capa = new_capa;
 #if VM_CHECK_MODE > 0
         ccs->debug_sig = ~(VALUE)ccs;
 #endif

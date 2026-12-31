@@ -10738,6 +10738,8 @@ typedef struct mapping_buffer {
     size_t capa;
     size_t used;
     struct mapping_buffer *next;
+
+    RBIMPL_ATTR_COUNTED_BY(capa)
     OnigUChar space[FLEX_ARY_LEN];
 } mapping_buffer;
 
