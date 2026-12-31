@@ -94,7 +94,7 @@ arguments, keyword (or named) arguments and the block argument.  Each message
 sent may use one, two or all types of arguments, but the arguments must be
 supplied in this order.
 
-All arguments in ruby are passed by reference and are not lazily evaluated.
+All arguments in ruby are passed by sharing a reference to the object and are not lazily evaluated.
 
 Each argument is separated by a <code>,</code>:
 
