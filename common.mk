@@ -176,6 +176,7 @@ COMMONOBJS    = \
 		node.$(OBJEXT) \
 		node_dump.$(OBJEXT) \
 		numeric.$(OBJEXT) \
+		numsort.$(OBJEXT) \
 		object.$(OBJEXT) \
 		pack.$(OBJEXT) \
 		pathname.$(OBJEXT) \
