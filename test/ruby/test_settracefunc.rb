@@ -1816,6 +1816,46 @@ class TestSetTraceFunc < Test::Unit::TestCase
     end
   end
 
+  def method_test_call_with_retry
+    attempts ||= 1
+    raise if attempts == 1
+  rescue
+    attempts += 1
+    retry
+  end
+
+  def test_call_with_retry
+    events = []
+    tp = TracePoint.new(:call, :return) do |t|
+      events << t.event if t.method_id == :method_test_call_with_retry
+    end
+    tp.enable do
+      method_test_call_with_retry
+    end
+    assert_equal([:call, :return], events)
+  end
+
+  def test_b_call_with_retry
+    events = []
+    block = proc do
+      attempts ||= 1
+      raise if attempts == 1
+    rescue
+      attempts += 1
+      retry
+    end
+    tp = TracePoint.new(:b_call, :b_return) do |t|
+      events << t.event
+    end
+    tp.enable
+    begin
+      block.call
+    ensure
+      tp.disable
+    end
+    assert_equal([:b_call, :b_return], events)
+  end
+
   def test_no_duplicate_line_events
     lines = []
     dummy = []
