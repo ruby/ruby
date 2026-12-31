@@ -12,6 +12,10 @@ class TestGemExtFailedBuilds < Gem::TestCase
     @log_dir = File.join @gemhome, "build_info"
     @ui = Gem::MockGemUi.new
     @limit = Gem.configuration.failed_extension_limit
+
+    # File.umask is not atomic across threads there, so tests that download gems can
+    # leave the umask at 0, and nothing is removed from world-writable directories.
+    pend "the umask is unreliable on TruffleRuby" if RUBY_ENGINE == "truffleruby"
   end
 
   def teardown
