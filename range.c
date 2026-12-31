@@ -237,6 +237,12 @@ static int
 r_less(VALUE a, VALUE b)
 {
     VALUE r;
+    /* Float#<=> answers nil for NaN, which OPTIMIZED_CMP's Float path would
+     * raise on: a NaN is non-comparable here as well */
+    if (RB_FLOAT_TYPE_P(a) && RB_FLOAT_TYPE_P(b) && CMP_OPTIMIZABLE(FLOAT) &&
+        (isnan(RFLOAT_VALUE(a)) || isnan(RFLOAT_VALUE(b)))) {
+        return INT_MAX;
+    }
 #define rb_cmpint(cmp, a, b) (NIL_P(r = (cmp)) ? INT_MAX : rb_cmpint(r, (a), (b)))
     return OPTIMIZED_CMP(a, b);
 #undef rb_cmpint
