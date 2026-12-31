@@ -422,6 +422,20 @@ class TestTime < Test::Unit::TestCase
     assert_equal(100000, Time.utc(2007,1,1,0,0,Rational(11,10)).usec)
   end
 
+  def test_subsec_reduction
+    assert_same(0, Time.at(-1).subsec)
+    assert_equal(Rational(1, 8), Time.at(2**65, 125, :millisecond).subsec)
+
+    0.upto(10) do |i|
+      [2**i, 5**i, 10**i].each do |n|
+        t = Time.at(0, -n, :nanosecond)
+        r = Rational(-n, 1_000_000_000)
+        assert_equal(r % 1, t.subsec)
+        assert_equal(r, t.to_r)
+      end
+    end
+  end
+
   def test_eq_nsec
     assert_equal(Time.at(0, 0.123), Time.at(0, 0.123))
     assert_not_equal(Time.at(0, 0.123), Time.at(0, 0.124))
@@ -1526,6 +1540,7 @@ class TestTime < Test::Unit::TestCase
         hour: 14, min: 1, sec: 30, subsec: 1/2000r, dst: false, zone: 'JST'},
       t.deconstruct_keys(nil)
     )
+    assert_equal({subsec: 1/2000r}, t.deconstruct_keys([:subsec]))
 
     assert_equal(
       {year: 2022, month: 10, sec: 30},
