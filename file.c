@@ -1602,14 +1602,17 @@ no_gvl_stat(void * data)
 }
 
 static int
-stat_without_gvl(const char *path, struct stat *st)
+stat_without_gvl(VALUE path, struct stat *st)
 {
     no_gvl_stat_data data;
+    VALUE tmp = rb_str_no_gvl_safe_acquire(path);
 
-    data.file.path = path;
+    data.file.path = RSTRING_PTR(tmp);
     data.st = st;
 
-    return IO_WITHOUT_GVL_INT(no_gvl_stat, &data);
+    int ret = IO_WITHOUT_GVL_INT(no_gvl_stat, &data);
+    rb_str_no_gvl_safe_release(path, tmp);
+    return ret;
 }
 
 #if !defined(HAVE_STRUCT_STAT_ST_BIRTHTIMESPEC) && \
@@ -1656,21 +1659,27 @@ no_gvl_statx(void *data)
 }
 
 static int
-statx_without_gvl(const char *path, rb_io_stat_data *stx, unsigned int mask)
+statx_without_gvl(VALUE path, rb_io_stat_data *stx, unsigned int mask)
 {
-    no_gvl_rb_io_stat_data data = {stx, AT_FDCWD, path, 0, mask};
+    VALUE tmp = rb_str_no_gvl_safe_acquire(path);
+    no_gvl_rb_io_stat_data data = {stx, AT_FDCWD, RSTRING_PTR(tmp), 0, mask};
 
     /* call statx(2) with pathname */
-    return IO_WITHOUT_GVL_INT(no_gvl_statx, &data);
+    int ret = IO_WITHOUT_GVL_INT(no_gvl_statx, &data);
+    rb_str_no_gvl_safe_release(path, tmp);
+    return ret;
 }
 
 static int
-lstatx_without_gvl(const char *path, rb_io_stat_data *stx, unsigned int mask)
+lstatx_without_gvl(VALUE path, rb_io_stat_data *stx, unsigned int mask)
 {
-    no_gvl_rb_io_stat_data data = {stx, AT_FDCWD, path, AT_SYMLINK_NOFOLLOW, mask};
+    VALUE tmp = rb_str_no_gvl_safe_acquire(path);
+    no_gvl_rb_io_stat_data data = {stx, AT_FDCWD, RSTRING_PTR(tmp), AT_SYMLINK_NOFOLLOW, mask};
 
     /* call statx(2) with pathname */
-    return IO_WITHOUT_GVL_INT(no_gvl_statx, &data);
+    int ret = IO_WITHOUT_GVL_INT(no_gvl_statx, &data);
+    rb_str_no_gvl_safe_release(path, tmp);
+    return ret;
 }
 
 static int
@@ -1701,7 +1710,7 @@ rb_statx(VALUE file, struct statx *stx, unsigned int mask)
     else {
         FilePathValue(file);
         file = rb_str_encode_ospath(file);
-        result = statx_without_gvl(RSTRING_PTR(file), stx, mask);
+        result = statx_without_gvl(file, stx, mask);
     }
     RB_GC_GUARD(file);
     return result;
@@ -1769,7 +1778,7 @@ rb_stat(VALUE file, struct stat *st)
     else {
         FilePathValue(file);
         file = rb_str_encode_ospath(file);
-        result = stat_without_gvl(RSTRING_PTR(file), st);
+        result = stat_without_gvl(file, st);
     }
     RB_GC_GUARD(file);
     return result;
@@ -1808,7 +1817,7 @@ rb_file_s_stat(VALUE klass, VALUE fname)
 
     FilePathValue(fname);
     fname = rb_str_encode_ospath(fname);
-    if (statx_without_gvl(RSTRING_PTR(fname), &st, STATX_ALL) < 0) {
+    if (statx_without_gvl(fname, &st, STATX_ALL) < 0) {
         rb_sys_fail_path(fname);
     }
     return rb_statx_new(&st);
@@ -1864,14 +1873,17 @@ no_gvl_lstat(void *ptr)
 }
 
 static int
-lstat_without_gvl(const char *path, struct stat *st)
+lstat_without_gvl(VALUE path, struct stat *st)
 {
     no_gvl_stat_data data;
+    VALUE tmp = rb_str_no_gvl_safe_acquire(path);
 
-    data.file.path = path;
+    data.file.path = RSTRING_PTR(tmp);
     data.st = st;
 
-    return IO_WITHOUT_GVL_INT(no_gvl_lstat, &data);
+    int ret = IO_WITHOUT_GVL_INT(no_gvl_lstat, &data);
+    rb_str_no_gvl_safe_release(path, tmp);
+    return ret;
 }
 #endif /* HAVE_LSTAT */
 
@@ -1909,7 +1921,8 @@ rb_file_s_lstat(VALUE klass, VALUE fname)
 
     FilePathValue(fname);
     fname = rb_str_encode_ospath(fname);
-    if (lstatx_without_gvl(StringValueCStr(fname), &st, STATX_ALL) == -1) {
+    StringValueCStr(fname);
+    if (lstatx_without_gvl(fname, &st, STATX_ALL) == -1) {
         rb_sys_fail_path(fname);
     }
     return rb_statx_new(&st);
@@ -1957,7 +1970,7 @@ rb_file_lstat(VALUE obj)
     GetOpenFile(obj, fptr);
     if (NIL_P(fptr->pathv)) return Qnil;
     path = rb_str_encode_ospath(fptr->pathv);
-    if (lstatx_without_gvl(RSTRING_PTR(path), &st, STATX_ALL) == -1) {
+    if (lstatx_without_gvl(path, &st, STATX_ALL) == -1) {
         rb_sys_fail_path(fptr->pathv);
     }
     return rb_statx_new(&st);
@@ -2069,10 +2082,14 @@ rb_eaccess(VALUE fname, int mode)
 
     FilePathValue(fname);
     fname = rb_str_encode_ospath(fname);
-    aa.path = StringValueCStr(fname);
+    StringValueCStr(fname);
+    VALUE tmp = rb_str_no_gvl_safe_acquire(fname);
+    aa.path = RSTRING_PTR(tmp);
     aa.mode = mode;
 
-    return IO_WITHOUT_GVL_INT(nogvl_eaccess, &aa);
+    int ret = IO_WITHOUT_GVL_INT(nogvl_eaccess, &aa);
+    rb_str_no_gvl_safe_release(fname, tmp);
+    return ret;
 }
 
 static void *
@@ -2090,10 +2107,14 @@ rb_access(VALUE fname, int mode)
 
     FilePathValue(fname);
     fname = rb_str_encode_ospath(fname);
-    aa.path = StringValueCStr(fname);
+    StringValueCStr(fname);
+    VALUE tmp = rb_str_no_gvl_safe_acquire(fname);
+    aa.path = RSTRING_PTR(tmp);
     aa.mode = mode;
 
-    return IO_WITHOUT_GVL_INT(nogvl_access, &aa);
+    int ret = IO_WITHOUT_GVL_INT(nogvl_access, &aa);
+    rb_str_no_gvl_safe_release(fname, tmp);
+    return ret;
 }
 
 /*
@@ -2218,7 +2239,8 @@ rb_file_symlink_p(VALUE obj, VALUE fname)
 
     FilePathValue(fname);
     fname = rb_str_encode_ospath(fname);
-    if (lstat_without_gvl(StringValueCStr(fname), &st) < 0) return Qfalse;
+    StringValueCStr(fname);
+    if (lstat_without_gvl(fname, &st) < 0) return Qfalse;
     if (S_ISLNK(st.st_mode)) return Qtrue;
 #endif
 
@@ -3105,7 +3127,8 @@ rb_file_s_ftype(VALUE klass, VALUE fname)
 
     FilePathValue(fname);
     fname = rb_str_encode_ospath(fname);
-    if (lstat_without_gvl(StringValueCStr(fname), &st) == -1) {
+    StringValueCStr(fname);
+    if (lstat_without_gvl(fname, &st) == -1) {
         rb_sys_fail_path(fname);
     }
 
@@ -3637,8 +3660,12 @@ rb_file_chmod(VALUE obj, VALUE vmode)
 #if !defined HAVE_FCHMOD || !HAVE_FCHMOD
     if (NIL_P(fptr->pathv)) return Qnil;
     path = rb_str_encode_ospath(fptr->pathv);
-    if (rb_chmod(RSTRING_PTR(path), mode) == -1)
-        rb_sys_fail_path(fptr->pathv);
+    VALUE tmp = rb_str_no_gvl_safe_acquire(path);
+    int r = rb_chmod(RSTRING_PTR(tmp), mode);
+    int e = errno;
+    rb_str_no_gvl_safe_release(path, tmp);
+    if (r == -1)
+        rb_syserr_fail_path(e, fptr->pathv);
 #endif
 
     return INT2FIX(0);
@@ -3854,8 +3881,12 @@ rb_file_chown(VALUE obj, VALUE owner, VALUE group)
 #ifndef HAVE_FCHOWN
     if (NIL_P(fptr->pathv)) return Qnil;
     path = rb_str_encode_ospath(fptr->pathv);
-    if (rb_chown(RSTRING_PTR(path), o, g) == -1)
-        rb_sys_fail_path(fptr->pathv);
+    VALUE tmp = rb_str_no_gvl_safe_acquire(path);
+    int r = rb_chown(RSTRING_PTR(tmp), o, g);
+    int e = errno;
+    rb_str_no_gvl_safe_release(path, tmp);
+    if (r == -1)
+        rb_syserr_fail_path(e, fptr->pathv);
 #else
     if (rb_fchown(fptr->fd, o, g) == -1)
         rb_sys_fail_path(fptr->pathv);
@@ -4405,12 +4436,13 @@ rb_readlink(VALUE path, rb_encoding *enc)
 {
     int size = 100;
     ssize_t rv;
-    VALUE v;
+    VALUE v, tmp;
 
     FilePathValue(path);
     path = rb_str_encode_ospath(path);
     v = rb_enc_str_new(0, size, enc);
-    while ((rv = readlink_without_gvl(path, v, size)) == size
+    tmp = rb_str_no_gvl_safe_acquire(path);
+    while ((rv = readlink_without_gvl(tmp, v, size)) == size
 #ifdef _AIX
             || (rv < 0 && errno == ERANGE) /* quirky behavior of GPFS */
 #endif
@@ -4421,9 +4453,11 @@ rb_readlink(VALUE path, rb_encoding *enc)
     }
     if (rv < 0) {
         int e = errno;
+        rb_str_no_gvl_safe_release(path, tmp);
         rb_str_resize(v, 0);
         rb_syserr_fail_path(e, path);
     }
+    rb_str_no_gvl_safe_release(path, tmp);
     rb_str_resize(v, rv);
 
     return v;
@@ -5235,8 +5269,12 @@ rb_file_s_rename(VALUE klass, VALUE from, VALUE to)
     FilePathValue(to);
     f = rb_str_encode_ospath(from);
     t = rb_str_encode_ospath(to);
-    ra.src = StringValueCStr(f);
-    ra.dst = StringValueCStr(t);
+    StringValueCStr(f);
+    StringValueCStr(t);
+    VALUE ftmp = rb_str_no_gvl_safe_acquire(f);
+    VALUE ttmp = rb_str_no_gvl_safe_acquire(t);
+    ra.src = RSTRING_PTR(ftmp);
+    ra.dst = RSTRING_PTR(ttmp);
 #if defined __CYGWIN__
     errno = 0;
 #endif
@@ -5247,12 +5285,19 @@ rb_file_s_rename(VALUE klass, VALUE from, VALUE to)
           case EEXIST:
             if (chmod(ra.dst, 0666) == 0 &&
                 unlink(ra.dst) == 0 &&
-                rename(ra.src, ra.dst) == 0)
+                rename(ra.src, ra.dst) == 0) {
+                rb_str_no_gvl_safe_release(t, ttmp);
+                rb_str_no_gvl_safe_release(f, ftmp);
                 return INT2FIX(0);
+            }
         }
 #endif
+        rb_str_no_gvl_safe_release(t, ttmp);
+        rb_str_no_gvl_safe_release(f, ftmp);
         syserr_fail2(e, from, to);
     }
+    rb_str_no_gvl_safe_release(t, ttmp);
+    rb_str_no_gvl_safe_release(f, ftmp);
 
     return INT2FIX(0);
 }
@@ -6327,11 +6372,11 @@ realpath_rec(rb_len_t *prefixlenp, VALUE *resolvedp, const char *unresolved, VAL
             else {
                 struct stat sbuf;
                 int ret;
-                ret = lstat_without_gvl(RSTRING_PTR(testpath), &sbuf);
+                ret = lstat_without_gvl(testpath, &sbuf);
                 if (ret == -1) {
                     int e = errno;
                     if (e == ENOENT && !NIL_P(fallback)) {
-                        if (stat_without_gvl(RSTRING_PTR(fallback), &sbuf) == 0) {
+                        if (stat_without_gvl(fallback, &sbuf) == 0) {
                             rb_str_replace(*resolvedp, fallback);
                             return 0;
                         }
@@ -6576,7 +6621,7 @@ rb_check_realpath_internal(VALUE basedir, VALUE path, rb_encoding *origenc, enum
     /* As `resolved` is a String in the filesystem encoding, no
      * conversion is needed */
     struct stat st;
-    if (stat_without_gvl(RSTRING_PTR(resolved), &st) < 0) {
+    if (stat_without_gvl(resolved, &st) < 0) {
         if (mode == RB_REALPATH_CHECK) {
             return Qnil;
         }
@@ -7359,11 +7404,15 @@ rb_file_s_truncate(VALUE klass, VALUE path, VALUE len)
     ta.pos = NUM2OFFT(len);
     FilePathValue(path);
     path = rb_str_encode_ospath(path);
-    ta.path = StringValueCStr(path);
+    StringValueCStr(path);
+    VALUE tmp = rb_str_no_gvl_safe_acquire(path);
+    ta.path = RSTRING_PTR(tmp);
 
     r = IO_WITHOUT_GVL_INT(nogvl_truncate, &ta);
+    int e = errno;
+    rb_str_no_gvl_safe_release(path, tmp);
     if (r < 0)
-        rb_sys_fail_path(path);
+        rb_syserr_fail_path(e, path);
     return INT2FIX(0);
 }
 #else
@@ -8776,9 +8825,13 @@ rb_file_s_mkfifo(int argc, VALUE *argv, VALUE _)
     path = argv[0];
     FilePathValue(path);
     path = rb_str_encode_ospath(path);
-    ma.path = RSTRING_PTR(path);
-    if (IO_WITHOUT_GVL(nogvl_mkfifo, &ma)) {
-        rb_sys_fail_path(path);
+    VALUE tmp = rb_str_no_gvl_safe_acquire(path);
+    ma.path = RSTRING_PTR(tmp);
+    int r = (int)(VALUE)IO_WITHOUT_GVL(nogvl_mkfifo, &ma);
+    int e = errno;
+    rb_str_no_gvl_safe_release(path, tmp);
+    if (r) {
+        rb_syserr_fail_path(e, path);
     }
     return INT2FIX(0);
 }
