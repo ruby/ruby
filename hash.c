@@ -5557,7 +5557,6 @@ extern char **environ;
 #endif
 #ifdef ENV_IGNORECASE
 #define ENVMATCH(s1, s2) (STRCASECMP((s1), (s2)) == 0)
-#define ENVNMATCH(s1, s2, n) (STRNCASECMP((s1), (s2), (n)) == 0)
 #else
 #define ENVMATCH(n1, n2) (strcmp((n1), (n2)) == 0)
 #define ENVNMATCH(s1, s2, n) (memcmp((s1), (s2), (n)) == 0)
@@ -7154,20 +7153,40 @@ env_invert(VALUE _)
     return rb_hash_invert(env_to_hash());
 }
 
+static bool
+env_name_equal(VALUE name1, VALUE name2)
+{
+    rb_len_t len1, len2;
+    const char *ptr1, *ptr2;
+    RSTRING_GETMEM(name1, ptr1, len1);
+    RSTRING_GETMEM(name2, ptr2, len2);
+#ifdef _WIN32
+    /* Windows ignores the case of non-ASCII characters too, and the UTF-8
+     * lengths of such names may differ. */
+    VALUE buf;
+    WCHAR *wname1 = ALLOCV_N(WCHAR, buf, len1 + len2);
+    WCHAR *wname2 = wname1 + len1;
+    int wlen1 = MultiByteToWideChar(CP_UTF8, 0, ptr1, rb_len2int(len1), wname1, rb_len2int(len1));
+    int wlen2 = MultiByteToWideChar(CP_UTF8, 0, ptr2, rb_len2int(len2), wname2, rb_len2int(len2));
+    bool equal = CompareStringOrdinal(wname1, wlen1, wname2, wlen2, TRUE) == CSTR_EQUAL;
+    ALLOCV_END(buf);
+    RB_GC_GUARD(name1);
+    RB_GC_GUARD(name2);
+    return equal;
+#else
+    return len1 == len2 && ENVNMATCH(ptr1, ptr2, len1);
+#endif
+}
+
 static void
 keylist_delete(VALUE keys, VALUE key)
 {
-    rb_len_t keylen, elen;
-    const char *keyptr, *eptr;
-    RSTRING_GETMEM(key, keyptr, keylen);
     /* Don't stop at first key, as it is possible to have
        multiple environment values with the same key.
     */
     for (rb_len_t i=0; i<RARRAY_LEN(keys); i++) {
         VALUE e = RARRAY_AREF(keys, i);
-        RSTRING_GETMEM(e, eptr, elen);
-        if (elen != keylen) continue;
-        if (!ENVNMATCH(keyptr, eptr, elen)) continue;
+        if (!env_name_equal(key, e)) continue;
         rb_ary_delete_at(keys, i);
         i--;
     }
