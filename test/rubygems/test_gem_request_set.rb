@@ -309,6 +309,7 @@ DEPENDENCIES
 
   def test_resolve_lockfile_uses_content_addressed_build_of_locked_gem
     util_set_arch "x86_64-linux"
+    util_pin_ruby_to_abi Gem.ruby_abi
 
     _, _, content_address = util_setup_content_addressable_compact_index_gem "a", 1
 
@@ -326,6 +327,8 @@ DEPENDENCIES
     rs = util_locked_gemdeps 'gem "a"', format(sections, "https://other.example/"), ["a"]
 
     assert_kind_of Gem::Resolver::LockSpecification, rs.resolve.first.spec
+  ensure
+    util_restore_RUBY_VERSION
   end
 
   def test_install_from_gemdeps_complex_dependencies

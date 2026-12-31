@@ -525,6 +525,7 @@ class TestGemResolver < Gem::TestCase
 
   def test_locked_gem_uses_content_addressed_build_from_the_locked_source
     util_set_arch "x86_64-linux"
+    util_pin_ruby_to_abi Gem.ruby_abi
 
     {
       %w[https://rubygems.org/ https://index.rubygems.org/] => "abc1234567",
@@ -550,6 +551,8 @@ class TestGemResolver < Gem::TestCase
         assert_nil actual, "#{uri} for #{locked_uri}"
       end
     end
+  ensure
+    util_restore_RUBY_VERSION
   end
 
   def test_prefers_compatible_content_addressed_gem_over_more_specific_platform
