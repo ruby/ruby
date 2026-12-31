@@ -656,6 +656,38 @@ static void cursor_position(JSON_ParserState *state, size_t *line_out, rb_len_t 
 
 #define PARSE_ERROR_FRAGMENT_LEN 32
 
+// Appends source text to a parse error fragment, escaping control characters as
+// JSON.generate would.
+static void json_fragment_cat(VALUE fragment, const char *ptr, size_t len)
+{
+    static const char hexdig[] = "0123456789abcdef";
+    const char *start = ptr;
+    const char *end = ptr + len;
+
+    for (; ptr < end; ptr++) {
+        unsigned char ch = (unsigned char)*ptr;
+        if (RB_LIKELY(ch >= 0x20)) {
+            continue;
+        }
+
+        rb_str_cat(fragment, start, ptr - start);
+        switch (ch) {
+            case '\b': rb_str_cat(fragment, "\\b", 2); break;
+            case '\t': rb_str_cat(fragment, "\\t", 2); break;
+            case '\n': rb_str_cat(fragment, "\\n", 2); break;
+            case '\f': rb_str_cat(fragment, "\\f", 2); break;
+            case '\r': rb_str_cat(fragment, "\\r", 2); break;
+            default: {
+                char escaped[6] = {'\\', 'u', '0', '0', hexdig[ch >> 4], hexdig[ch & 0xf]};
+                rb_str_cat(fragment, escaped, sizeof(escaped));
+                break;
+            }
+        }
+        start = ptr + 1;
+    }
+    rb_str_cat(fragment, start, end - start);
+}
+
 // Formats a parse error message, filling the format's %s with the source text
 // at the cursor, quoted, or with EOF. The quoted text is always valid UTF-8:
 // each invalid byte sequence is replaced with U+FFFD.
@@ -674,24 +706,25 @@ static VALUE build_parse_error_message(const char *format, JSON_ParserState *sta
             len++;
         }
 
-        if (len) {
-            if (len == PARSE_ERROR_FRAGMENT_LEN) {
-                // Don't split a multibyte character at the byte limit; one has
-                // at most 3 continuation bytes.
-                size_t min_len = len - 3;
-                while (len > min_len && (unsigned char)cursor[len] >= 0x80 && (unsigned char)cursor[len] < 0xC0) {
-                    len--;
-                }
+        if (len == 0) {
+            // The cursor is on the byte that ends a fragment, e.g. a raw tab in a string.
+            len = 1;
+        } else if (len == PARSE_ERROR_FRAGMENT_LEN) {
+            // Don't split a multibyte character at the byte limit; one has
+            // at most 3 continuation bytes.
+            size_t min_len = len - 3;
+            while (len > min_len && (unsigned char)cursor[len] >= 0x80 && (unsigned char)cursor[len] < 0xC0) {
+                len--;
             }
-
-            fragment = rb_utf8_str_new_cstr("'");
-            rb_str_cat(fragment, cursor, len);
-            rb_str_cat_cstr(fragment, "'");
-            if (RB_UNLIKELY(rb_enc_str_coderange(fragment) == ENC_CODERANGE_BROKEN)) {
-                fragment = json_str_scrub(fragment);
-            }
-            ptr = StringValueCStr(fragment);
         }
+
+        fragment = rb_utf8_str_new_cstr("'");
+        json_fragment_cat(fragment, cursor, len);
+        rb_str_cat_cstr(fragment, "'");
+        if (RB_UNLIKELY(rb_enc_str_coderange(fragment) == ENC_CODERANGE_BROKEN)) {
+            fragment = json_str_scrub(fragment);
+        }
+        ptr = StringValueCStr(fragment);
     }
 
     VALUE message = rb_enc_sprintf(enc_utf8, format, ptr);

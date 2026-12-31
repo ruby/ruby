@@ -919,8 +919,6 @@ class JSONParserTest < Test::Unit::TestCase
   end
 
   def test_parse_error_snippet
-    omit "JRuby errors don't contain positions" if RUBY_ENGINE == "jruby"
-
     error = assert_raise(JSON::ParserError) { JSON.parse("あああああああああああああああああああああああ") }
     assert_equal "unexpected character: 'ああああああああああ' at line 1 column 1", error.message
 
@@ -950,8 +948,6 @@ class JSONParserTest < Test::Unit::TestCase
   end
 
   def test_parse_error_snippet_multibyte_boundaries
-    omit "JRuby errors don't contain positions" if RUBY_ENGINE == "jruby"
-
     ['é', '日', '😀'].each do |char|
       ['', ' ', "\n", "\t", "\r"].each do |suffix|
         error = assert_raise(JSON::ParserError) { JSON.parse(char + suffix) }
@@ -978,9 +974,7 @@ class JSONParserTest < Test::Unit::TestCase
     }.each do |json, message|
       error = assert_raise(JSON::ParserError) { JSON.parse(json) }
       assert_predicate error.message, :valid_encoding?, json.inspect
-      if RUBY_ENGINE != "jruby" # JRuby's parser words its messages differently
-        assert_equal message, error.message, json.inspect
-      end
+      assert_equal message, error.message, json.inspect
     end
 
     omit "JSON::ResumableParser not available" unless defined?(JSON::ResumableParser)
@@ -989,6 +983,25 @@ class JSONParserTest < Test::Unit::TestCase
     parser << "[\xff]"
     error = assert_raise(JSON::ParserError) { parser.parse }
     assert_equal "unexpected character: '\u{FFFD}]'", error.message
+  end
+
+  def test_parse_error_snippet_control_characters
+    assert_raise_with_message(JSON::ParserError, "invalid ASCII control character in string: '\\t' at line 1 column 3") { JSON.parse("\"a\tb\"") }
+    assert_raise_with_message(JSON::ParserError, "invalid ASCII control character in string: '\\n' at line 1 column 3") { JSON.parse("\"a\nb\"") }
+    assert_raise_with_message(JSON::ParserError, "invalid ASCII control character in string: '\\r' at line 1 column 3") { JSON.parse("\"a\rb\"") }
+    assert_raise_with_message(JSON::ParserError, "invalid ASCII control character in string: '\\u0000' at line 1 column 3") { JSON.parse("\"a\0b\"") }
+    assert_raise_with_message(JSON::ParserError, "invalid ASCII control character in string: '\\u0001b\"' at line 1 column 3") { JSON.parse("\"a\x01b\"") }
+    assert_raise_with_message(JSON::ParserError, "invalid ASCII control character in string: '\\u001fb\"' at line 1 column 3") { JSON.parse("\"a\x1fb\"") }
+    assert_raise_with_message(JSON::ParserError, "unexpected NULL byte: '\\u0000' at line 1 column 2") { JSON.parse("[\0]") }
+    assert_raise_with_message(JSON::ParserError, "unexpected character: '\\u0001\\b\\f]' at line 1 column 4") { JSON.parse("[1,\x01\b\f]") }
+    assert_raise_with_message(JSON::ParserError, "expected object key, got '\\u0000' at line 1 column 2") { JSON.parse("{\0}") }
+    assert_raise_with_message(JSON::ParserError, "expected object key, got: '\\u0001}' at line 1 column 9") { JSON.parse("{\"a\":1,\t\x01}") }
+
+    omit "JSON::ResumableParser not available" unless defined?(JSON::ResumableParser)
+
+    parser = JSON::ResumableParser.new
+    parser << "[\"a\tb\"]"
+    assert_raise_with_message(JSON::ParserError, "invalid ASCII control character in string: '\\t'") { parser.parse }
   end
 
   def test_parse_error_json_path
@@ -1023,8 +1036,6 @@ class JSONParserTest < Test::Unit::TestCase
   end
 
   def test_parse_error_position_at_newline
-    omit "JRuby string decoding errors don't contain positions" if RUBY_ENGINE == "jruby"
-
     ["[1,\n\"ab\ncd\"]", "[1,\n\"日本\ncd\"]"].each do |json|
       error = assert_raise(JSON::ParserError) { JSON.parse(json) }
       assert_equal 2, error.line
