@@ -7724,7 +7724,7 @@ rb_w32_read_internal(int fd, void *buf, size_t size, rb_off_t *offset)
             return -1;
         }
         else if (err != ERROR_IO_PENDING) {
-            CloseHandle(ol.hEvent);
+            finish_overlapped(&ol, fd, 0, offset);
             if (err == ERROR_ACCESS_DENIED)
                 errno = EBADF;
             else if (err == ERROR_BROKEN_PIPE || err == ERROR_HANDLE_EOF) {
@@ -7749,7 +7749,7 @@ rb_w32_read_internal(int fd, void *buf, size_t size, rb_off_t *offset)
              * writes ol and buf until it ends either way */
             GetOverlappedResult((HANDLE)_osfhnd(fd), &ol, &read, TRUE);
             if (!read) {
-                CloseHandle(ol.hEvent);
+                finish_overlapped(&ol, fd, 0, offset);
                 rb_acrt_lowio_unlock_fh(fd);
                 return -1;
             }
@@ -7761,7 +7761,7 @@ rb_w32_read_internal(int fd, void *buf, size_t size, rb_off_t *offset)
                 errno = map_errno(err);
                 ret = -1;
             }
-            CloseHandle(ol.hEvent);
+            finish_overlapped(&ol, fd, 0, offset);
             CancelIo((HANDLE)_osfhnd(fd));
             rb_acrt_lowio_unlock_fh(fd);
             return ret;
@@ -7845,7 +7845,7 @@ rb_w32_write_internal(int fd, const void *buf, size_t size, rb_off_t *offset)
     if (!WriteFile((HANDLE)_osfhnd(fd), buf, len, &written, &ol)) {
         err = GetLastError();
         if (err != ERROR_IO_PENDING) {
-            CloseHandle(ol.hEvent);
+            finish_overlapped(&ol, fd, 0, offset);
             if (err == ERROR_ACCESS_DENIED)
                 errno = EBADF;
             else
@@ -7864,14 +7864,14 @@ rb_w32_write_internal(int fd, const void *buf, size_t size, rb_off_t *offset)
             CancelIo((HANDLE)_osfhnd(fd));
             GetOverlappedResult((HANDLE)_osfhnd(fd), &ol, &written, TRUE);
             if (!written) {
-                CloseHandle(ol.hEvent);
+                finish_overlapped(&ol, fd, 0, offset);
                 rb_acrt_lowio_unlock_fh(fd);
                 return -1;
             }
         }
         else if (!GetOverlappedResult((HANDLE)_osfhnd(fd), &ol, &written, TRUE)) {
             errno = map_errno(GetLastError());
-            CloseHandle(ol.hEvent);
+            finish_overlapped(&ol, fd, 0, offset);
             CancelIo((HANDLE)_osfhnd(fd));
             rb_acrt_lowio_unlock_fh(fd);
             return -1;
