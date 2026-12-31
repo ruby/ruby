@@ -31,11 +31,13 @@
 #endif
 
 #include "ruby/internal/attr/alloc_size.h"
+#include "ruby/internal/attr/dealloc.h"
 #include "ruby/internal/attr/nodiscard.h"
 #include "ruby/internal/attr/noexcept.h"
 #include "ruby/internal/attr/restrict.h"
 #include "ruby/internal/attr/returns_nonnull.h"
 #include "ruby/internal/dllexport.h"
+#include "ruby/internal/warning_push.h"
 
 /**
  * @private
@@ -435,5 +437,46 @@ RBIMPL_ATTR_NOEXCEPT(free(ptr))
 
 
 RBIMPL_SYMBOL_EXPORT_END()
+
+/* Only the interpreter can resize a buffer with rb_xrealloc_mul_add. */
+#ifdef RUBY_EXPORT
+void *rb_xrealloc_mul_add(const void *, size_t, size_t, size_t);
+# define RBIMPL_ATTR_XFREE_INTERNAL() RBIMPL_ATTR_DEALLOC(rb_xrealloc_mul_add)
+#else
+# define RBIMPL_ATTR_XFREE_INTERNAL() /* void */
+#endif
+
+#define RBIMPL_ATTR_XFREE()                    \
+    RBIMPL_ATTR_DEALLOC(ruby_xfree)            \
+    RBIMPL_ATTR_DEALLOC(ruby_xfree_sized)      \
+    RBIMPL_ATTR_DEALLOC(ruby_xrealloc)         \
+    RBIMPL_ATTR_DEALLOC(ruby_xrealloc_sized)   \
+    RBIMPL_ATTR_DEALLOC(ruby_xrealloc2)        \
+    RBIMPL_ATTR_DEALLOC(ruby_xrealloc2_sized)  \
+    RBIMPL_ATTR_XFREE_INTERNAL()
+
+#if RBIMPL_COMPILER_SINCE(GCC, 11, 1, 0)
+/*
+ * GCC must see every deallocator before it can pair them with the allocators.
+ * Each realloc function is also its own deallocator.  Reuse the declarations
+ * above so that their types (including C++ exception specifications) agree.
+ */
+RBIMPL_WARNING_PUSH()
+RBIMPL_WARNING_IGNORED(-Wredundant-decls)
+# define RBIMPL_XMALLOC_PAIR(func) extern __typeof__(func) func RBIMPL_ATTR_XFREE()
+RBIMPL_XMALLOC_PAIR(ruby_xmalloc);
+RBIMPL_XMALLOC_PAIR(ruby_xmalloc2);
+RBIMPL_XMALLOC_PAIR(ruby_xcalloc);
+RBIMPL_XMALLOC_PAIR(ruby_xrealloc);
+RBIMPL_XMALLOC_PAIR(ruby_xrealloc_sized);
+RBIMPL_XMALLOC_PAIR(ruby_xrealloc2);
+RBIMPL_XMALLOC_PAIR(ruby_xrealloc2_sized);
+# ifdef RUBY_EXPORT
+RBIMPL_XMALLOC_PAIR(rb_xrealloc_mul_add);
+# endif
+# undef RBIMPL_XMALLOC_PAIR
+RBIMPL_WARNING_POP()
+#endif
+
 
 #endif /* RBIMPL_XMALLOC_H */

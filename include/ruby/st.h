@@ -15,6 +15,7 @@ extern "C" {
 #endif
 
 #include "ruby/defines.h"
+#include "ruby/internal/attr/dealloc.h"
 
 RUBY_SYMBOL_EXPORT_BEGIN
 
@@ -102,20 +103,30 @@ enum st_retval {ST_CONTINUE, ST_STOP, ST_DELETE, ST_CHECK, ST_REPLACE};
 
 size_t rb_st_table_size(const struct st_table *tbl);
 #define st_table_size rb_st_table_size
+void rb_st_free_table(st_table *);
+#define st_free_table rb_st_free_table
+RBIMPL_ATTR_DEALLOC(rb_st_free_table)
 st_table *rb_st_init_table(const struct st_hash_type *);
 #define st_init_table rb_st_init_table
+RBIMPL_ATTR_DEALLOC(rb_st_free_table)
 st_table *rb_st_init_table_with_size(const struct st_hash_type *, st_index_t);
 #define st_init_table_with_size rb_st_init_table_with_size
+RBIMPL_ATTR_DEALLOC(rb_st_free_table)
 st_table *rb_st_init_numtable(void);
 #define st_init_numtable rb_st_init_numtable
+RBIMPL_ATTR_DEALLOC(rb_st_free_table)
 st_table *rb_st_init_numtable_with_size(st_index_t);
 #define st_init_numtable_with_size rb_st_init_numtable_with_size
+RBIMPL_ATTR_DEALLOC(rb_st_free_table)
 st_table *rb_st_init_strtable(void);
 #define st_init_strtable rb_st_init_strtable
+RBIMPL_ATTR_DEALLOC(rb_st_free_table)
 st_table *rb_st_init_strtable_with_size(st_index_t);
 #define st_init_strtable_with_size rb_st_init_strtable_with_size
+RBIMPL_ATTR_DEALLOC(rb_st_free_table)
 st_table *rb_st_init_strcasetable(void);
 #define st_init_strcasetable rb_st_init_strcasetable
+RBIMPL_ATTR_DEALLOC(rb_st_free_table)
 st_table *rb_st_init_strcasetable_with_size(st_index_t);
 #define st_init_strcasetable_with_size rb_st_init_strcasetable_with_size
 int rb_st_delete(st_table *, st_data_t *, st_data_t *); /* returns 0:notfound 1:deleted */
@@ -156,12 +167,11 @@ st_index_t rb_st_values_check(st_table *table, st_data_t *values, st_index_t siz
 #define st_values_check rb_st_values_check
 void rb_st_add_direct(st_table *, st_data_t, st_data_t);
 #define st_add_direct rb_st_add_direct
-void rb_st_free_table(st_table *);
-#define st_free_table rb_st_free_table
 void rb_st_cleanup_safe(st_table *, st_data_t);
 #define st_cleanup_safe rb_st_cleanup_safe
 void rb_st_clear(st_table *);
 #define st_clear rb_st_clear
+RBIMPL_ATTR_DEALLOC(rb_st_free_table)
 st_table *rb_st_copy(st_table *);
 #define st_copy rb_st_copy
 CONSTFUNC(int rb_st_numcmp(st_data_t, st_data_t));

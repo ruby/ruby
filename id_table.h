@@ -2,6 +2,7 @@
 #define RUBY_ID_TABLE_H 1
 #include "ruby/internal/config.h"
 #include <stddef.h>
+#include "ruby/internal/attr/dealloc.h"
 #include "ruby/ruby.h"
 
 struct rb_id_table {
@@ -25,10 +26,12 @@ enum rb_id_table_iterator_result {
     ID_TABLE_ITERATOR_RESULT_END
 };
 
+void rb_id_table_free(struct rb_id_table *tbl);
+
+RBIMPL_ATTR_DEALLOC(rb_id_table_free)
 struct rb_id_table *rb_id_table_create(size_t size);
 struct rb_id_table *rb_id_table_init(struct rb_id_table *tbl, size_t capa);
 
-void rb_id_table_free(struct rb_id_table *tbl);
 void rb_id_table_free_items(struct rb_id_table *tbl);
 void rb_id_table_clear(struct rb_id_table *tbl);
 

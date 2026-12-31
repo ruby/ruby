@@ -21,6 +21,7 @@
  * @brief      econv stuff
  */
 
+#include "ruby/internal/attr/dealloc.h"
 #include "ruby/internal/dllexport.h"
 #include "ruby/internal/value.h"
 
@@ -150,6 +151,16 @@ int rb_econv_prepare_options(VALUE opthash, VALUE *ecopts, int ecflags);
 int rb_econv_prepare_opts(VALUE opthash, VALUE *ecopts);
 
 /**
+ * Destructs a converter.  Note that a converter  can have a buffer, and can be
+ * non-empty.  Calling this would lose your data then.
+ *
+ * @param[out]  ec The converter to destroy.
+ * @post        `ec` is no longer a valid pointer.
+ */
+void rb_econv_close(rb_econv_t *ec);
+
+RBIMPL_ATTR_DEALLOC(rb_econv_close)
+/**
  * Creates a new instance of struct ::rb_econv_t.
  *
  * @param[in]  source_encoding       Name of an encoding.
@@ -162,6 +173,7 @@ int rb_econv_prepare_opts(VALUE opthash, VALUE *ecopts);
  */
 rb_econv_t *rb_econv_open(const char *source_encoding, const char *destination_encoding, int ecflags);
 
+RBIMPL_ATTR_DEALLOC(rb_econv_close)
 /**
  * Identical  to  rb_econv_open(),  except  it additionally  takes  a  hash  of
  * optional strings.
@@ -198,15 +210,6 @@ rb_econv_result_t rb_econv_convert(rb_econv_t *ec,
     const unsigned char **source_buffer_ptr, const unsigned char *source_buffer_end,
     unsigned char **destination_buffer_ptr, unsigned char *destination_buffer_end,
     int flags);
-
-/**
- * Destructs a converter.  Note that a converter  can have a buffer, and can be
- * non-empty.  Calling this would lose your data then.
- *
- * @param[out]  ec The converter to destroy.
- * @post        `ec` is no longer a valid pointer.
- */
-void rb_econv_close(rb_econv_t *ec);
 
 /**
  * Assigns  the replacement  string.  The  string passed  here would  appear in
