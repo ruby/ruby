@@ -165,4 +165,14 @@ rb_obj_flags_update_atomic(VALUE obj, VALUE set, VALUE clear)
     }
 }
 
+static inline void
+rb_obj_flags_or_atomic(VALUE obj, VALUE flags)
+{
+#if defined(HAVE_GCC_ATOMIC_BUILTINS)
+    __atomic_or_fetch(&RBASIC(obj)->flags, flags, RBIMPL_ATOMIC_RELAXED);
+#else
+    rb_obj_flags_update_atomic(obj, flags, 0);
+#endif
+}
+
 #endif /* INTERNAL_OBJECT_H */

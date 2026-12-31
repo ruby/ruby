@@ -2445,13 +2445,7 @@ rb_obj_freeze_inline(VALUE x)
         bool locked = RB_OBJ_SHAREABLE_P(x) && rb_multi_ractor_p();
         if (locked) RB_VM_LOCK_ENTER_LEV(&lev);
 
-        rb_obj_flags_update_atomic(x, RUBY_FL_FREEZE, 0);
-        if (TYPE(x) == T_STRING) {
-            RB_FL_UNSET_RAW(x, FL_USER2); // STR_CHILLED
-        }
-
-        // rb_obj_freeze_inline(String)
-        shape_id_t shape_id = rb_obj_shape_transition_frozen(x);
+        VALUE clear = 0;
         switch (BUILTIN_TYPE(x)) {
           case T_CLASS:
           case T_MODULE:
@@ -2467,12 +2461,12 @@ rb_obj_freeze_inline(VALUE x)
                 }
             }
             // FIXME: How to do multi-shape?
-            RBASIC_SET_SHAPE_ID_ATOMIC(x, shape_id);
             break;
           default:
-            RBASIC_SET_SHAPE_ID_ATOMIC(x, shape_id);
+            if (CHILLED_STRING_P(x)) clear = STR_CHILLED;
             break;
         }
+        RBASIC_SET_FROZEN_ATOMIC(x, clear);
 
         if (locked) RB_VM_LOCK_LEAVE_LEV(&lev);
 
