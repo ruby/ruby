@@ -304,6 +304,12 @@ class TestStringIO < Test::Unit::TestCase
     assert_nil(stringio.getc)
   end
 
+  def test_getc_external_encoding
+    stringio = StringIO.new("\u00e9".freeze)
+    stringio.set_encoding(Encoding::ISO_8859_1)
+    assert_equal("\xC3".dup.force_encoding(Encoding::ISO_8859_1), stringio.getc)
+  end
+
   def test_readchar_at_truncated_char
     stringio = StringIO.new("\xE3\x81".dup.force_encoding(Encoding::UTF_8))
     assert_equal("\xE3\x81".dup.force_encoding(Encoding::UTF_8), stringio.readchar)
