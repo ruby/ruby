@@ -7919,15 +7919,36 @@ rb_w32_write(int fd, const void *buf, size_t size)
     return rb_w32_write_internal(fd, buf, size, NULL);
 }
 
+/* License: Ruby's */
+static int
+check_explicit_offset(int fd, rb_off_t offset)
+{
+    SOCKET sock = TO_SOCKET(fd);
+
+    /* ReadFile and WriteFile take -2 as the current position, and WriteFile
+     * takes -1 as the end of the file. */
+    if (offset < 0) {
+        errno = EINVAL;
+        return -1;
+    }
+    if (is_socket(sock) || is_pipe(sock)) {
+        errno = ESPIPE;
+        return -1;
+    }
+    return 0;
+}
+
 ssize_t
 rb_w32_pread(int descriptor, void *base, size_t size, rb_off_t offset)
 {
+    if (check_explicit_offset(descriptor, offset)) return -1;
     return rb_w32_read_internal(descriptor, base, size, &offset);
 }
 
 ssize_t
 rb_w32_pwrite(int descriptor, const void *base, size_t size, rb_off_t offset)
 {
+    if (check_explicit_offset(descriptor, offset)) return -1;
     return rb_w32_write_internal(descriptor, base, size, &offset);
 }
 

@@ -4745,6 +4745,41 @@ __END__
     }
   end
 
+  def test_pread_pwrite_negative_offset
+    make_tempfile { |t|
+      content = File.binread(t.path)
+      open(t.path, "r+b") do |f|
+        f.pos = 2
+        [-1, -2, -3].each do |offset|
+          assert_raise(Errno::EINVAL, "pread at #{offset}") { f.pread(1, offset) }
+          assert_raise(Errno::EINVAL, "pwrite at #{offset}") { f.pwrite("X", offset) }
+        end
+        assert_equal(2, f.pos)
+      end
+      assert_equal(content, File.binread(t.path))
+    }
+  end
+
+  def test_pread_pwrite_pipe
+    with_pipe { |r, w|
+      w.syswrite("ab")
+      assert_raise(Errno::ESPIPE) { r.pread(1, 0) }
+      assert_raise(Errno::ESPIPE) { w.pwrite("X", 0) }
+      w.close
+      assert_equal("ab", r.read)
+    }
+  end
+
+  def test_pread_pwrite_socket
+    with_socketpair { |s1, s2|
+      s1.syswrite("ab")
+      assert_raise(Errno::ESPIPE) { s2.pread(1, 0) }
+      assert_raise(Errno::ESPIPE) { s1.pwrite("X", 0) }
+      s1.close
+      assert_equal("ab", s2.read)
+    }
+  end if defined? UNIXSocket
+
   def test_select_exceptfds
     if Etc.uname[:sysname] == 'SunOS'
       str = 'h'.freeze #(???) Only 1 byte with MSG_OOB on Solaris
