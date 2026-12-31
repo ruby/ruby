@@ -1555,6 +1555,16 @@ class TestTime < Test::Unit::TestCase
       assert_equal("2001-04-17T19:23:17.1Z", t.__send__(method, 1))
       assert_equal("2001-04-17T19:23:17.1Z", t.__send__(method, 1.9), bug6100)
 
+      max = RbConfig::LIMITS["RB_LEN_MAX"]
+      if max <= RbConfig::LIMITS["LONG_MAX"]
+        assert_raise_with_message(ArgumentError, "precision too big") { t.__send__(method, max) }
+      end
+
+      t = Time.at(1, 123456789, :nanosecond).getlocal(-1)
+      (1..9).each do |digits|
+        assert_equal("1970-01-01T00:00:00.#{'123456789'[0, digits]}-00:00", t.__send__(method, digits))
+      end
+
       t = Time.at(2.quo(3)).getlocal("+09:00")
       assert_equal("1970-01-01T09:00:00.666+09:00", t.__send__(method, 3))
       assert_equal("1970-01-01T09:00:00.6666666666+09:00", t.__send__(method, 10))
@@ -1585,6 +1595,8 @@ class TestTime < Test::Unit::TestCase
       t = get_t2000.getlocal("-09:30") # Pacific/Marquesas
       assert_equal("1999-12-31T14:30:00-09:30", t.__send__(method))
 
+      year = RbConfig::LIMITS["FIXNUM_MIN"]
+      assert_equal("#{year}-01-01T00:00:00Z", Time.utc(year).__send__(method))
       assert_equal("10000-01-01T00:00:00Z", Time.utc(10000).__send__(method))
       assert_equal("9999-01-01T00:00:00Z", Time.utc(9999).__send__(method))
       assert_equal("0001-01-01T00:00:00Z", Time.utc(1).__send__(method)) # 1 AD

@@ -838,6 +838,125 @@ Bundler::TestCase.describe "bundle update" do
     expect(exitstatus).to eq(22)
   end
 
+  context "when a locked gem moves to a source block that is already in the lockfile" do
+    it "takes the gem and its dependencies from that source" do
+      build_repo2 do
+        build_gem "foo", "1.0" do |s|
+          s.add_dependency "baz"
+        end
+        build_gem "baz", "1.0"
+      end
+
+      build_repo4 do
+        build_gem "foo", "0.5" do |s|
+          s.add_dependency "baz"
+        end
+        build_gem "baz", "0.5"
+        build_gem "bar", "1.0"
+      end
+
+      install_gemfile <<~G, artifice: "compact_index"
+        source "https://gem.repo2"
+
+        gem "foo"
+
+        source "https://gem.repo4" do
+          gem "bar"
+        end
+      G
+
+      gemfile <<~G
+        source "https://gem.repo2"
+
+        source "https://gem.repo4" do
+          gem "foo"
+          gem "bar"
+        end
+      G
+
+      bundle "update foo", artifice: "compact_index"
+
+      expect(the_bundle).to include_gems "foo 0.5", "bar 1.0", "baz 0.5", source: "remote4"
+
+      checksums = checksums_section_when_enabled do |c|
+        c.checksum gem_repo4, "bar", "1.0"
+        c.checksum gem_repo4, "baz", "0.5"
+        c.checksum gem_repo4, "foo", "0.5"
+      end
+
+      expect(lockfile).to eq <<~L
+        GEM
+          remote: https://gem.repo2/
+          specs:
+
+        GEM
+          remote: https://gem.repo4/
+          specs:
+            bar (1.0)
+            baz (0.5)
+            foo (0.5)
+              baz
+
+        PLATFORMS
+          #{lockfile_platforms}
+
+        DEPENDENCIES
+          bar!
+          foo!
+        #{checksums}
+        BUNDLED WITH
+          #{Bundler::VERSION}
+      L
+    end
+
+    it "takes a gem for another platform from that source" do
+      build_repo2 do
+        build_gem "foo", "1.0"
+      end
+
+      build_repo4 do
+        build_gem "foo", "0.5"
+        build_gem "bar", "1.0"
+      end
+
+      gemfile <<~G
+        source "https://gem.repo2"
+
+        gem "foo", platforms: :jruby
+
+        source "https://gem.repo4" do
+          gem "bar"
+        end
+      G
+
+      bundle "lock --add-platform java", artifice: "compact_index"
+      expect(lockfile).to include("foo (1.0)")
+
+      gemfile <<~G
+        source "https://gem.repo2"
+
+        source "https://gem.repo4" do
+          gem "foo", platforms: :jruby
+          gem "bar"
+        end
+      G
+
+      bundle "update foo", artifice: "compact_index"
+
+      expect(lockfile).to include <<~L
+        GEM
+          remote: https://gem.repo2/
+          specs:
+
+        GEM
+          remote: https://gem.repo4/
+          specs:
+            bar (1.0)
+            foo (0.5)
+      L
+    end
+  end
+
   context "with multiple sources and caching enabled" do
     before do
       build_repo2 do

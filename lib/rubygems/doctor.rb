@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require "fileutils"
 require_relative "../rubygems"
 require_relative "user_interaction"
 
@@ -47,6 +48,7 @@ class Gem::Doctor
     @dry_run        = dry_run
 
     @installed_specs = nil
+    @other_ruby_gems = nil
   end
 
   ##
@@ -57,10 +59,27 @@ class Gem::Doctor
   end
 
   ##
-  # Are we doctoring a gem repository?
+  # Full names of the gems that other Rubies keep in this gem repository, which
+  # are their default gems and the content-addressed gems for their ABI.  The
+  # current Ruby does not load these specs.
+
+  def other_ruby_gems # :nodoc:
+    @other_ruby_gems ||=
+      Dir.glob("specifications/*/*.gemspec", base: @gem_repository).filter_map do |path|
+        directory = File.basename(File.dirname(path))
+        next if directory == Gem.ruby_abi
+        next unless directory == "default" || Gem::ContentAddress.valid_ruby_abi?(directory)
+
+        File.basename(path, ".gemspec")
+      end
+  end
+
+  ##
+  # Are we doctoring a gem repository?  The installed specs do not tell, as
+  # they include the default gems of the current Ruby for any directory.
 
   def gem_repository?
-    !installed_specs.empty?
+    Dir.glob("specifications/{,*/}*.gemspec", base: @gem_repository).any?
   end
 
   ##
@@ -93,8 +112,25 @@ class Gem::Doctor
 
   def doctor_children # :nodoc:
     REPOSITORY_EXTENSION_MAP.each do |sub_directory, *extensions|
-      doctor_child sub_directory, *extensions
+      if sub_directory == "extensions"
+        doctor_extensions
+      else
+        doctor_child sub_directory, *extensions
+      end
     end
+  end
+
+  ##
+  # Cleans up built extensions, which are installed for each gem in
+  # <tt>extensions/&lt;platform&gt;/&lt;extension API version&gt;</tt>
+
+  def doctor_extensions # :nodoc:
+    return if File.symlink?(File.join(@gem_repository, "extensions"))
+
+    platform_dirs = real_directories("extensions")
+    api_version_dirs = platform_dirs.flat_map {|dir| real_directories(dir) }
+
+    api_version_dirs.each {|dir| doctor_child dir, "" }
   end
 
   ##
@@ -111,12 +147,14 @@ class Gem::Doctor
 
       basename = strip_extension File.basename(child), extensions
       next if installed_specs.include? basename
+      next if other_ruby_gems.include? basename
+      next if sub_directory == "cache" && basename == "bundler"
       next if sub_directory == "gems" && File.fnmatch?(".*.lock", ent) && File.file?(child)
       next if /^rubygems-\d/.match?(basename)
       next if sub_directory == "specifications" && basename == "default"
-      next if sub_directory == "plugins" && Gem.plugin_suffix_regexp =~ basename
+      next if sub_directory.start_with?("plugins") && Gem.plugin_suffix_regexp =~ basename
 
-      if sub_directory == "specifications" && File.directory?(child) &&
+      if ["specifications", "plugins"].include?(sub_directory) && File.directory?(child) &&
          Gem::ContentAddress.valid_ruby_abi?(ent)
         doctor_child(File.join(sub_directory, ent), *extensions) if ent == Gem.ruby_abi && !File.symlink?(child)
         next
@@ -135,6 +173,17 @@ class Gem::Doctor
     end
   rescue Errno::ENOENT
     # ignore
+  end
+
+  ##
+  # Directories in +sub_directory+, relative to the gem repository.  Symlinks
+  # are left out, as they may lead outside of the repository.
+
+  def real_directories(sub_directory) # :nodoc:
+    Dir.glob(File.join(sub_directory, "*"), base: @gem_repository).select do |dir|
+      path = File.join(@gem_repository, dir)
+      File.directory?(path) && !File.symlink?(path)
+    end
   end
 
   ##

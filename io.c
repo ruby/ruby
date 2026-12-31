@@ -9957,7 +9957,12 @@ io_initialize(VALUE io, VALUE fnum, VALUE vmode, VALUE opt)
     else if (fileno(stderr) == fd)
         fp->stdio_file = stderr;
 
-    if (fmode & FMODE_SETENC_BY_BOM) io_set_encoding_by_bom(fp);
+    if (fmode & FMODE_SETENC_BY_BOM) {
+        /* Reading the BOM may raise, and then the fd still belongs to the caller. */
+        fp->mode |= FMODE_EXTERNAL;
+        io_set_encoding_by_bom(fp);
+        if (!(fmode & FMODE_EXTERNAL)) fp->mode &= ~FMODE_EXTERNAL;
+    }
     return io;
 }
 

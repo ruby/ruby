@@ -54,6 +54,12 @@ class Gem::Resolver
   attr_accessor :skip_gems
 
   ##
+  # Sets loaded from a lockfile.  Their versions, and their specs among those
+  # of the same version, are preferred over the ones from other sets.
+
+  attr_accessor :locked_sets # :nodoc:
+
+  ##
   #
 
   attr_accessor :soft_missing
@@ -112,6 +118,7 @@ class Gem::Resolver
     @development_shallow = false
     @ignore_dependencies = false
     @skip_gems           = {}
+    @locked_sets         = []
     @soft_missing        = false
 
     @root_package = RootPackage.new
@@ -199,6 +206,11 @@ class Gem::Resolver
   def all_versions_for(package)
     versions = @sorted_versions[package].reverse # highest first
     name = package.to_s
+
+    # Prefer locked versions, so that a newer release does not replace them.
+    # Like the preferences below, this does not restrict availability.
+    locked_versions = select_locked(@all_specs[name]).map(&:version)
+    versions = versions.partition {|v| locked_versions.include?(v) }.flatten(1)
 
     if (skip_dep_gems = skip_gems[name]) && !skip_dep_gems.empty?
       # Conservative mode: float the already-installed (skip) versions to the
@@ -556,6 +568,14 @@ class Gem::Resolver
       next installed.first if installed.length == 1
       candidates = installed if installed.any?
 
+      # A locked spec wins over a more specific platform from another set.
+      # A LockSpecification has no content address, so the build of the locked
+      # gem for the running Ruby stays a candidate next to it.
+      locked = select_locked(candidates)
+      if locked.any?
+        candidates = locked + candidates.select {|s| content_addressed_build_of_any?(locked, s) }
+      end
+
       # Among remaining candidates, prefer a content-addressed candidate
       # built for the running Ruby, then the most specific platform, then the
       # earlier-supplied source. The Ruby ABI ranks before platform
@@ -568,6 +588,37 @@ class Gem::Resolver
          source_rank[s.source]]
       end
     end
+  end
+
+  def select_locked(specs)
+    return [] if @locked_sets.empty?
+
+    specs.select do |s|
+      Gem::Resolver::Specification === s && @locked_sets.include?(s.set)
+    end
+  end
+
+  ##
+  # Whether +spec+ is a content-addressed build for the running Ruby of one of
+  # the +locked+ specs, from a source that the lockfile records for it.
+
+  def content_addressed_build_of_any?(locked, spec)
+    return false unless Gem::ContentAddress.ruby_abi_specificity_match(spec) == 0
+
+    locked.any? do |l|
+      Gem::Resolver::LockSpecification === l &&
+        l.platform == spec.platform &&
+        l.sources.any? {|source| source_location(source) == source_location(spec.source) }
+    end
+  end
+
+  # A lockfile records neither the credentials of a source nor the host that
+  # serves the compact index of rubygems.org.
+  def source_location(source)
+    uri = source.uri
+    host = uri.host == "index.rubygems.org" ? "rubygems.org" : uri.host
+
+    [uri.scheme, host, uri.port, uri.path.chomp("/")]
   end
 
   def compute_dependencies(package, version)

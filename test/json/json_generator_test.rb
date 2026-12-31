@@ -354,6 +354,18 @@ class JSONGeneratorTest < Test::Unit::TestCase
     assert_raise(JSON::NestingError) {  generate(a, s) }
   end
 
+  def test_pretty_generate_rejects_non_string_spacing
+    assert_raise(TypeError) { JSON.pretty_generate({ 'units' => 1 }, space: 2) }
+  end
+
+  def test_state_rejects_non_string_formatting_options
+    state = JSON::State.new
+    %i[space space_before indent object_nl array_nl].each do |option|
+      assert_raise(TypeError, option.to_s) { state.configure(option => 2) }
+      assert_raise(TypeError, option.to_s) { state.public_send("#{option}=", 2) }
+    end
+  end
+
   def test_falsy_state
     object = { foo: [1, 2], bar: { egg: :spam }}
     expected_json = JSON.generate(
@@ -1453,6 +1465,15 @@ class JSONGeneratorTest < Test::Unit::TestCase
     end
 
     assert_duplicate_key({ fake_string.new("a") => 1, fake_string.new("a") => 2 })
+
+    string_subclass = Class.new(String) do
+      def to_s
+        "a"
+      end
+    end
+    hash = { string_subclass.new("z") => 1, "a" => 2 }
+    error = assert_raise(JSON::GeneratorError) { JSON.generate(hash) }
+    assert_equal %(detected duplicate key "a" in #{hash.inspect}), error.message
   end
 
   def assert_duplicate_key(hash)
@@ -1474,8 +1495,16 @@ class JSONGeneratorTest < Test::Unit::TestCase
     setters = state.methods.grep(/\w=$/)
     assert_not_empty setters
     setters.each do |setter|
-      assert_raise(FrozenError) do
-        state.send(setter, 1)
+      getter = setter.to_s.chomp("=")
+      value = if setter == :as_json=
+        ->(obj) { obj }
+      elsif state.respond_to?(getter)
+        state.public_send(getter)
+      else
+        1
+      end
+      assert_raise(FrozenError, setter.to_s) do
+        state.send(setter, value)
       end
     end
   end

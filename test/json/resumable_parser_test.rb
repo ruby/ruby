@@ -1040,6 +1040,25 @@ class JSONResumageParserTest < Test::Unit::TestCase
     end
   end
 
+  def test_symbolize_names_invalid_utf8_key
+    [%({"a\xff": 1}), %({"\\n\xff": 1}), %([{"a\xff": 1}])].each do |json|
+      parser = new_parser(symbolize_names: true)
+      parser << json
+      assert_raise(JSON::ParserError, "expected a parse error for #{json.inspect}") { parser.parse }
+    end
+
+    json = %({"\\n\xff": 1})
+    (1...json.bytesize).each do |split|
+      parser = new_parser(symbolize_names: true)
+      parser << json.byteslice(0, split)
+      assert_raise(JSON::ParserError, "expected a parse error with the document split at byte #{split}") do
+        parser.parse
+        parser << json.byteslice(split..)
+        parser.parse
+      end
+    end
+  end
+
   def test_dup_and_clone_are_not_supported
     parser = new_parser(symbolize_names: true)
     parser << '{"a":1'

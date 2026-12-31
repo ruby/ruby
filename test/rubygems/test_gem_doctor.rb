@@ -152,6 +152,216 @@ Extra directory gems/c-2
     assert_path_not_exist stale
   end
 
+  def test_doctor_removes_only_extensions_of_uninstalled_gems
+    a = gem "a"
+
+    Gem.use_paths @userhome, @gemhome
+
+    other_ruby_dir = File.join @gemhome, "extensions", "other-platform", "9.9.0"
+
+    kept = [a.extension_dir, File.join(other_ruby_dir, a.full_name)]
+    stale = [File.join(a.extensions_dir, "b-2"), File.join(other_ruby_dir, "b-2")]
+
+    (kept + stale).each do |dir|
+      FileUtils.mkdir_p dir
+      FileUtils.touch File.join(dir, "gem.build_complete")
+    end
+
+    doctor = Gem::Doctor.new @gemhome
+
+    capture_output do
+      use_ui @ui do
+        doctor.doctor
+      end
+    end
+
+    kept.each {|dir| assert_path_exist File.join(dir, "gem.build_complete") }
+    stale.each {|dir| assert_path_not_exist dir }
+
+    removed = stale.map {|dir| dir.delete_prefix("#{@gemhome}/") }.sort
+    expected = <<-OUTPUT
+Checking #{@gemhome}
+Removed directory #{removed[0]}
+Removed directory #{removed[1]}
+
+    OUTPUT
+
+    assert_equal expected, @ui.output
+  end
+
+  def test_doctor_does_not_follow_symlinks_in_extensions
+    pend "symlinks not supported" unless symlink_supported?
+
+    a = gem "a"
+
+    Gem.use_paths @userhome, @gemhome
+
+    platform_dir = File.dirname a.extensions_dir
+    outside_dir = File.join @tempdir, "outside_repository"
+
+    [platform_dir, File.dirname(platform_dir)].each do |link|
+      outside_path = File.join outside_dir, a.extensions_dir.delete_prefix(link), "b-2"
+      FileUtils.mkdir_p outside_path
+
+      FileUtils.rm_rf link
+      FileUtils.mkdir_p File.dirname(link)
+      File.symlink outside_dir, link
+
+      doctor = Gem::Doctor.new @gemhome
+
+      capture_output do
+        use_ui @ui do
+          doctor.doctor
+        end
+      end
+
+      assert File.symlink?(link)
+      assert_path_exist outside_path
+    end
+  end
+
+  def test_doctor_loads_fileutils
+    a = gem "a"
+    b = gem "b"
+
+    FileUtils.rm b.spec_file
+
+    env = { "GEM_HOME" => @gemhome, "GEM_PATH" => @gemhome }
+    script = "require 'rubygems/doctor'; Gem::Doctor.new(Gem.dir).doctor"
+    output = IO.popen(env, [*ruby_with_rubygems_in_load_path, "-e", script], err: [:child, :out], &:read)
+
+    assert Process.last_status.success?, output
+    assert_path_exist a.gem_dir
+    assert_path_not_exist b.gem_dir
+  end
+
+  def test_doctor_keeps_abi_scoped_plugins
+    gem "a"
+
+    Gem.use_paths @userhome, @gemhome
+
+    kept = [Gem.ruby_abi, "9.9"].map do |ruby_abi|
+      File.join Gem.plugindir(@gemhome), ruby_abi, "ca_gem_plugin.rb"
+    end
+    stale = File.join Gem.plugindir(@gemhome), Gem.ruby_abi, "badly_named.rb"
+
+    (kept + [stale]).each do |path|
+      FileUtils.mkdir_p File.dirname(path)
+      FileUtils.touch path
+    end
+
+    doctor = Gem::Doctor.new @gemhome
+
+    capture_output do
+      use_ui @ui do
+        doctor.doctor
+      end
+    end
+
+    kept.each {|path| assert_path_exist path }
+    assert_path_not_exist stale
+  end
+
+  def test_doctor_keeps_gems_of_other_rubies
+    a = gem "a"
+
+    Gem.use_paths @userhome, @gemhome
+
+    name = "ca_gem-1-deadbeef"
+    kept = [
+      File.join(@gemhome, "specifications", "9.9", "#{name}.gemspec"),
+      File.join(@gemhome, "cache", "#{name}.gem"),
+      File.join(@gemhome, "gems", name, "lib", "ca_gem.rb"),
+      File.join(@gemhome, "extensions", Gem::Platform.local.to_s, "9.9.0", name, "gem.build_complete"),
+    ]
+    stale = File.join @gemhome, "gems", "ca_gem-1-aabbccdd", "lib", "ca_gem.rb"
+
+    (kept + [stale]).each do |path|
+      FileUtils.mkdir_p File.dirname(path)
+      FileUtils.touch path
+    end
+
+    doctor = Gem::Doctor.new @gemhome
+
+    capture_output do
+      use_ui @ui do
+        doctor.doctor
+      end
+    end
+
+    assert_path_exist a.gem_dir
+    kept.each {|path| assert_path_exist path }
+    assert_path_not_exist File.dirname(stale, 2)
+  end
+
+  def test_doctor_keeps_default_gems_of_other_rubies
+    other_home = File.join @tempdir, "other_ruby"
+    kept = [
+      File.join(other_home, "specifications", "default", "default-1.gemspec"),
+      File.join(other_home, "gems", "default-1", "exe", "default"),
+      File.join(other_home, "extensions", Gem::Platform.local.to_s, "9.9.0", "default-1", "gem.build_complete"),
+    ]
+
+    kept.each do |path|
+      FileUtils.mkdir_p File.dirname(path)
+      FileUtils.touch path
+    end
+
+    install_default_gems new_default_spec("mine", "1")
+
+    doctor = Gem::Doctor.new other_home
+
+    capture_output do
+      use_ui @ui do
+        doctor.doctor
+      end
+    end
+
+    kept.each {|path| assert_path_exist path }
+  end
+
+  def test_doctor_keeps_git_cache
+    gem "a"
+
+    Gem.use_paths @userhome, @gemhome
+
+    git_cache = File.join @gemhome, "cache", "bundler", "git", "a-0123456789"
+    FileUtils.mkdir_p git_cache
+
+    doctor = Gem::Doctor.new @gemhome
+
+    capture_output do
+      use_ui @ui do
+        doctor.doctor
+      end
+    end
+
+    assert_path_exist git_cache
+  end
+
+  def test_doctor_non_gem_home_with_default_gems
+    install_default_gems new_default_spec("default", "1")
+
+    other_dir = File.join @tempdir, "other"
+    paths = [File.join(other_dir, "doc", "manual.md"), File.join(other_dir, "gems", "mine", "a.rb")]
+
+    paths.each do |path|
+      FileUtils.mkdir_p File.dirname(path)
+      FileUtils.touch path
+    end
+
+    doctor = Gem::Doctor.new other_dir
+
+    capture_output do
+      use_ui @ui do
+        doctor.doctor
+      end
+    end
+
+    paths.each {|path| assert_path_exist path }
+    assert_match "does not appear to be a RubyGems repository", @ui.output
+  end
+
   def test_doctor_non_gem_home
     other_dir = File.join @tempdir, "other", "dir"
 

@@ -895,10 +895,11 @@ static inline bool valid_json_string_p(VALUE str)
     return false;
 }
 
-NOINLINE(static) VALUE convert_invalid_encoding(struct generate_json_data *data, VALUE str, bool as_json_called, bool is_key)
+NOINLINE(static) VALUE convert_invalid_encoding(struct generate_json_data *data, VALUE str, bool *as_json_called, bool is_key)
 {
-    if (!as_json_called && data->state->strict && RTEST(data->state->as_json)) {
+    if (!*as_json_called && data->state->strict && RTEST(data->state->as_json)) {
         VALUE coerced_str = json_call_as_json(data->state, str, is_key ? Qtrue : Qfalse);
+        *as_json_called = true;
         if (coerced_str != str) {
             if (RB_TYPE_P(coerced_str, T_STRING)) {
                 if (!valid_json_string_p(coerced_str)) {
@@ -923,7 +924,7 @@ NOINLINE(static) VALUE convert_invalid_encoding(struct generate_json_data *data,
     return str;
 }
 
-ALWAYS_INLINE(static) VALUE ensure_valid_encoding(struct generate_json_data *data, VALUE str, bool as_json_called, bool is_key)
+ALWAYS_INLINE(static) VALUE ensure_valid_encoding(struct generate_json_data *data, VALUE str, bool *as_json_called, bool is_key)
 {
     if (RB_LIKELY(valid_json_string_p(str))) {
         return str;
@@ -978,23 +979,25 @@ static void raw_generate_json_string(FBuffer *buffer, struct generate_json_data 
 struct hash_foreach_arg {
     VALUE hash;
     struct generate_json_data *data;
+    // Written names of the keys converted by user code, by key identity, so the duplicate key check
+    // doesn't run that code again.
+    VALUE converted_keys;
     int first_key_type;
     bool first;
-    bool mixed_keys_encountered;
+    bool check_keys;
 };
 
 NOINLINE(static) void
-json_inspect_hash_with_mixed_keys(struct hash_foreach_arg *arg)
+json_record_converted_key(struct hash_foreach_arg *arg, VALUE key, VALUE key_to_s)
 {
-    if (arg->mixed_keys_encountered) {
+    arg->check_keys = true;
+    if (arg->data->state->allow_duplicate_key) {
         return;
     }
-    arg->mixed_keys_encountered = true;
-
-    JSON_Generator_State *state = arg->data->state;
-    if (!state->allow_duplicate_key) {
-        rb_funcall(mJSON, rb_intern("on_mixed_keys_hash"), 1, arg->hash);
+    if (!arg->converted_keys) {
+        arg->converted_keys = rb_funcall(rb_hash_new(), rb_intern("compare_by_identity"), 0);
     }
+    rb_hash_aset(arg->converted_keys, key, key_to_s);
 }
 
 static int
@@ -1024,25 +1027,28 @@ json_object_i(VALUE key, VALUE val, VALUE _arg)
         }
     }
 
+    VALUE original_key = key;
     VALUE key_to_s;
     bool as_json_called = false;
+    bool converted = false;
 
   start:
     switch (key_type) {
         case T_STRING:
             if (RB_UNLIKELY(arg->first_key_type != T_STRING)) {
-                json_inspect_hash_with_mixed_keys(arg);
+                arg->check_keys = true;
             }
 
             if (RB_LIKELY(RBASIC_CLASS(key) == rb_cString)) {
                 key_to_s = key;
             } else {
                 key_to_s = convert_string_subclass(key);
+                converted = true;
             }
             break;
         case T_SYMBOL:
             if (RB_UNLIKELY(arg->first_key_type != T_SYMBOL)) {
-                json_inspect_hash_with_mixed_keys(arg);
+                arg->check_keys = true;
             }
 
             key_to_s = rb_sym2str(key);
@@ -1059,13 +1065,16 @@ json_object_i(VALUE key, VALUE val, VALUE _arg)
                 }
             }
 
-            json_inspect_hash_with_mixed_keys(arg);
-
             key_to_s = rb_convert_type(key, T_STRING, "String", "to_s");
+            converted = true;
             break;
     }
 
-    key_to_s = ensure_valid_encoding(data, key_to_s, as_json_called, true);
+    key_to_s = ensure_valid_encoding(data, key_to_s, &as_json_called, true);
+
+    if (RB_UNLIKELY(converted || as_json_called)) {
+        json_record_converted_key(arg, original_key, key_to_s);
+    }
 
     if (RB_LIKELY(RBASIC_CLASS(key_to_s) == rb_cString)) {
         raw_generate_json_string(buffer, data, key_to_s);
@@ -1132,6 +1141,10 @@ static void generate_json_object(FBuffer *buffer, struct generate_json_data *dat
         .first = true,
     };
     rb_hash_foreach(obj, json_object_i, (VALUE)&arg);
+
+    if (RB_UNLIKELY(arg.check_keys) && !data->state->allow_duplicate_key) {
+        rb_funcall(mJSON, rb_intern("on_mixed_keys_hash"), 2, obj, arg.converted_keys ? arg.converted_keys : Qnil);
+    }
 
     depth = --data->depth;
     if (RB_UNLIKELY(data->state->object_nl)) {
@@ -1328,7 +1341,7 @@ start:
                 } else if (as_json_called) {
                     raise_generator_error(obj, "source sequence is illegal/malformed utf-8");
                 } else {
-                    obj = ensure_valid_encoding(data, obj, false, false);
+                    obj = ensure_valid_encoding(data, obj, &as_json_called, false);
                     as_json_called = true;
                     goto start;
                 }

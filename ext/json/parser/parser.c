@@ -103,9 +103,12 @@ static inline VALUE build_interned_string(const char *str, const size_t length)
 # endif
 }
 
-static inline VALUE build_symbol(const char *str, const size_t length)
+struct JSON_ParserStateStruct;
+static VALUE json_symbolize_key(struct JSON_ParserStateStruct *state, const char *start, VALUE str);
+
+static inline VALUE build_symbol(struct JSON_ParserStateStruct *state, const char *str, const size_t length)
 {
-    return rb_str_intern(build_interned_string(str, length));
+    return json_symbolize_key(state, str, build_interned_string(str, length));
 }
 
 static void rvalue_cache_insert_at(rvalue_cache *cache, int index, VALUE rstring)
@@ -190,7 +193,7 @@ ALWAYS_INLINE(static) VALUE rstring_cache_fetch(rvalue_cache *cache, const char 
     return rstring;
 }
 
-static VALUE rsymbol_cache_fetch(rvalue_cache *cache, const char *str, const size_t length)
+static VALUE rsymbol_cache_fetch(struct JSON_ParserStateStruct *state, rvalue_cache *cache, const char *str, const size_t length)
 {
     int low = 0;
     int high = cache->length - 1;
@@ -209,7 +212,7 @@ static VALUE rsymbol_cache_fetch(rvalue_cache *cache, const char *str, const siz
         }
     }
 
-    VALUE rsymbol = build_symbol(str, length);
+    VALUE rsymbol = build_symbol(state, str, length);
 
     if (cache->length < JSON_RVALUE_CACHE_CAPA) {
         rvalue_cache_insert_at(cache, low, rsymbol);
@@ -656,6 +659,38 @@ static void cursor_position(JSON_ParserState *state, size_t *line_out, rb_len_t 
 
 #define PARSE_ERROR_FRAGMENT_LEN 32
 
+// Appends source text to a parse error fragment, escaping control characters as
+// JSON.generate would.
+static void json_fragment_cat(VALUE fragment, const char *ptr, size_t len)
+{
+    static const char hexdig[] = "0123456789abcdef";
+    const char *start = ptr;
+    const char *end = ptr + len;
+
+    for (; ptr < end; ptr++) {
+        unsigned char ch = (unsigned char)*ptr;
+        if (RB_LIKELY(ch >= 0x20)) {
+            continue;
+        }
+
+        rb_str_cat(fragment, start, ptr - start);
+        switch (ch) {
+            case '\b': rb_str_cat(fragment, "\\b", 2); break;
+            case '\t': rb_str_cat(fragment, "\\t", 2); break;
+            case '\n': rb_str_cat(fragment, "\\n", 2); break;
+            case '\f': rb_str_cat(fragment, "\\f", 2); break;
+            case '\r': rb_str_cat(fragment, "\\r", 2); break;
+            default: {
+                char escaped[6] = {'\\', 'u', '0', '0', hexdig[ch >> 4], hexdig[ch & 0xf]};
+                rb_str_cat(fragment, escaped, sizeof(escaped));
+                break;
+            }
+        }
+        start = ptr + 1;
+    }
+    rb_str_cat(fragment, start, end - start);
+}
+
 // Formats a parse error message, filling the format's %s with the source text
 // at the cursor, quoted, or with EOF. The quoted text is always valid UTF-8:
 // each invalid byte sequence is replaced with U+FFFD.
@@ -674,24 +709,25 @@ static VALUE build_parse_error_message(const char *format, JSON_ParserState *sta
             len++;
         }
 
-        if (len) {
-            if (len == PARSE_ERROR_FRAGMENT_LEN) {
-                // Don't split a multibyte character at the byte limit; one has
-                // at most 3 continuation bytes.
-                size_t min_len = len - 3;
-                while (len > min_len && (unsigned char)cursor[len] >= 0x80 && (unsigned char)cursor[len] < 0xC0) {
-                    len--;
-                }
+        if (len == 0) {
+            // The cursor is on the byte that ends a fragment, e.g. a raw tab in a string.
+            len = 1;
+        } else if (len == PARSE_ERROR_FRAGMENT_LEN) {
+            // Don't split a multibyte character at the byte limit; one has
+            // at most 3 continuation bytes.
+            size_t min_len = len - 3;
+            while (len > min_len && (unsigned char)cursor[len] >= 0x80 && (unsigned char)cursor[len] < 0xC0) {
+                len--;
             }
-
-            fragment = rb_utf8_str_new_cstr("'");
-            rb_str_cat(fragment, cursor, len);
-            rb_str_cat_cstr(fragment, "'");
-            if (RB_UNLIKELY(rb_enc_str_coderange(fragment) == ENC_CODERANGE_BROKEN)) {
-                fragment = json_str_scrub(fragment);
-            }
-            ptr = StringValueCStr(fragment);
         }
+
+        fragment = rb_utf8_str_new_cstr("'");
+        json_fragment_cat(fragment, cursor, len);
+        rb_str_cat_cstr(fragment, "'");
+        if (RB_UNLIKELY(rb_enc_str_coderange(fragment) == ENC_CODERANGE_BROKEN)) {
+            fragment = json_str_scrub(fragment);
+        }
+        ptr = StringValueCStr(fragment);
     }
 
     VALUE message = rb_enc_sprintf(enc_utf8, format, ptr);
@@ -783,6 +819,15 @@ NORETURN(static) void raise_eos_error_at(const char *format, JSON_ParserState *s
 NORETURN(static) void raise_syntax_error_at(const char *format, JSON_ParserState *state, const char *at)
 {
     raise_parse_error_at(format, state, at, false);
+}
+
+static VALUE json_symbolize_key(JSON_ParserState *state, const char *start, VALUE str)
+{
+    // rb_str_intern would raise EncodingError.
+    if (RB_UNLIKELY(rb_enc_str_coderange(str) == ENC_CODERANGE_BROKEN)) {
+        raise_syntax_error_at("invalid UTF-8 in object key: %s", state, start - 1);
+    }
+    return rb_str_intern(str);
 }
 
 /* unicode */
@@ -941,7 +986,7 @@ json_eat_whitespace(JSON_ParserState *state, JSON_ParserConfig *config, bool inc
     json_eat_whitespace_resume_at(state, config, include_comments, NULL);
 }
 
-static inline VALUE build_string(const char *start, const char *end, bool intern, bool symbolize)
+static inline VALUE build_string(JSON_ParserState *state, const char *start, const char *end, bool intern, bool symbolize)
 {
     if (symbolize) {
         intern = true;
@@ -961,7 +1006,7 @@ static inline VALUE build_string(const char *start, const char *end, bool intern
 # endif
 
     if (symbolize) {
-      result = rb_str_intern(result);
+      result = json_symbolize_key(state, start, result);
     }
 
     return result;
@@ -985,7 +1030,7 @@ static inline VALUE json_string_fastpath(JSON_ParserState *state, JSON_ParserCon
     if (is_name && state->in_array && RB_LIKELY(json_string_cacheable_p(string, bufferSize))) {
         VALUE cached_key;
         if (RB_UNLIKELY(symbolize)) {
-            cached_key = rsymbol_cache_fetch(&state->name_cache, string, bufferSize);
+            cached_key = rsymbol_cache_fetch(state, &state->name_cache, string, bufferSize);
         } else {
             cached_key = rstring_cache_fetch(&state->name_cache, string, bufferSize);
         }
@@ -995,7 +1040,7 @@ static inline VALUE json_string_fastpath(JSON_ParserState *state, JSON_ParserCon
         }
     }
 
-    return build_string(string, stringEnd, intern, symbolize);
+    return build_string(state, string, stringEnd, intern, symbolize);
 }
 
 #define JSON_MAX_UNESCAPE_POSITIONS 16
@@ -1134,7 +1179,7 @@ NOINLINE(static) VALUE json_string_unescape(JSON_ParserState *state, JSON_Parser
     rb_str_set_len(result, buffer - bufferStart);
 
     if (symbolize) {
-        result = rb_str_intern(result);
+        result = json_symbolize_key(state, string, result);
     } else if (intern) {
         result = rb_str_to_interned_str(result);
     }

@@ -103,6 +103,11 @@ options and the extension's build options:
   some_extension_gem (1.0)
   $
 
+RubyGems keeps the files of the 3 gems that failed most recently.  When
+another gem fails, the files of the older ones are removed.  Set
+:failed_extension_limit: in your gemrc to keep a different number, or to 0 to
+keep none.
+
 If you correct the compilation errors by editing the gem files you will need
 to write the specification by hand.  For example:
 

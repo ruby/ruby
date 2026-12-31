@@ -10,6 +10,19 @@ class JSONCoderTest < Test::Unit::TestCase
     assert_equal %(["[Object object]"]), coder.dump([Object.new])
   end
 
+  def test_json_coder_with_custom_to_json_at_root
+    value = Object.new
+    def value.to_json(*)
+      '42'
+    end
+
+    coder = JSON::Coder.new { |object| 'converted' }
+    assert_equal '"converted"', coder.dump(value)
+    assert_equal '["converted"]', coder.dump([value])
+    assert_raise(JSON::GeneratorError) { JSON::Coder.new.dump(value) }
+    assert_equal '42', JSON.generate(value)
+  end
+
   def test_json_coder_with_as_json_option
     callback = ->(object, is_key) { 42 }
     [callback, callback.method(:call)].each do |as_json|
@@ -62,6 +75,38 @@ class JSONCoderTest < Test::Unit::TestCase
       coder.dump({ obj => 1 })
     end
     assert_equal "Integer not allowed as object key in JSON", error.message
+  end
+
+  def test_json_coder_converted_key_collision
+    coder = JSON::Coder.new { |object, _is_key| "n#{object}" }
+
+    [{ 1 => 1, "n1" => 2 }, { "n1" => 1, 1 => 2 }, { 1 => 1, n1: 2 }].each do |hash|
+      error = assert_raise(JSON::GeneratorError) { coder.dump(hash) }
+      assert_equal %(detected duplicate key "n1" in #{hash.inspect}), error.message
+    end
+
+    assert_equal %({"n1":1,"1":2}), coder.dump({ 1 => 1, "1" => 2 })
+
+    coder = JSON::Coder.new(allow_duplicate_key: true) { "a" }
+    assert_equal %({"a":1,"a":2}), coder.dump({ 1 => 1, 2 => 2 })
+  end
+
+  def test_json_coder_converts_each_key_once
+    calls = 0
+    coder = JSON::Coder.new { |_object, _is_key| "k#{calls += 1}" }
+    assert_equal %({"a":1,"k1":2,"k2":3}), coder.dump({ "a" => 1, 1 => 2, 2 => 3 })
+    assert_equal 2, calls
+
+    calls = 0
+    coder = JSON::Coder.new { |_object, _is_key| (calls += 1) == 1 ? "a" : "b" }
+    assert_raise(JSON::GeneratorError) { coder.dump({ 1 => 1, "a" => 2 }) }
+  end
+
+  def test_json_coder_renamed_invalid_key_collision
+    coder = JSON::Coder.new { |_object, _is_key| "x" }
+    hash = { "\xFF" => 1, "x" => 2 }
+    error = assert_raise(JSON::GeneratorError) { coder.dump(hash) }
+    assert_equal %(detected duplicate key "x" in #{hash.inspect}), error.message
   end
 
   def test_json_coder_ascii_only_binary_key

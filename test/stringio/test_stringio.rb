@@ -187,6 +187,10 @@ class TestStringIO < Test::Unit::TestCase
     assert_not_predicate(f.read, :valid_encoding?)
   end
 
+  def test_gets_8bit_separator
+    assert_equal("a\xFF".b, StringIO.new("a\xFFb".b).gets("\xFF".b))
+  end
+
   def test_gets_separator_inside_a_character
     # U+3042 is E3 81 82 in UTF-8, so "\x81" matches its second byte.
     str = "\u3042\u3042"
@@ -298,6 +302,12 @@ class TestStringIO < Test::Unit::TestCase
     assert_equal("a", stringio.getc)
     assert_equal("\xE3\x81".dup.force_encoding(Encoding::UTF_8), stringio.getc)
     assert_nil(stringio.getc)
+  end
+
+  def test_getc_external_encoding
+    stringio = StringIO.new("\u00e9".freeze)
+    stringio.set_encoding(Encoding::ISO_8859_1)
+    assert_equal("\xC3".dup.force_encoding(Encoding::ISO_8859_1), stringio.getc)
   end
 
   def test_readchar_at_truncated_char

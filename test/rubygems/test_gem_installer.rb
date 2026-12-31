@@ -9,9 +9,12 @@ class TestGemInstaller < Gem::InstallerTestCase
     common_installer_setup
 
     @config = Gem.configuration
+    @failed_extension_limit = @config.failed_extension_limit
   end
 
   def teardown
+    @config.failed_extension_limit = @failed_extension_limit if @failed_extension_limit
+
     common_installer_teardown
 
     super
@@ -2066,6 +2069,44 @@ class TestGemInstaller < Gem::InstallerTestCase
     assert_path_exist expected_makefile
   end
 
+  def test_install_removes_old_failed_builds
+    good = install_failing_gem("good", fail: false)
+    Gem.configuration.failed_extension_limit = 2
+
+    installed = %w[a b c].map {|name| install_failing_gem name }
+
+    assert_path_not_exist installed[0].gem_dir
+    assert_path_not_exist installed[0].extension_dir
+    assert_path_exist installed[1].gem_dir
+    assert_path_exist installed[2].gem_dir
+    assert_path_exist good.gem_dir
+    assert_path_exist good.gem_build_complete_path
+
+    assert_match "Removed the files that an earlier failed build of a-1 left in #{@gemhome}", @ui.output
+  end
+
+  def test_install_keeps_no_failed_build
+    Gem.configuration.failed_extension_limit = 0
+
+    spec = install_failing_gem "a"
+
+    assert_path_not_exist spec.gem_dir
+    assert_path_exist File.join(spec.build_info_dir, "a-1.gem_make.out")
+    refute_match(/will remain installed/, @build_error.message)
+  end
+
+  def test_install_failed_build_ignores_other_gem_home
+    Gem.configuration.failed_extension_limit = 1
+
+    a = install_failing_gem "a"
+    install_failing_gem "b", install_dir: "#{@gemhome}2"
+    install_failing_gem "c", install_dir: "#{@gemhome}2"
+
+    assert_path_exist a.gem_dir
+    assert_path_not_exist File.join("#{@gemhome}2", "gems", "b-1")
+    assert_path_exist File.join("#{@gemhome}2", "gems", "c-1")
+  end
+
   def test_install_extension_dir_is_removed_on_reinstall
     @spec = setup_base_spec
 
@@ -3301,6 +3342,25 @@ class TestGemInstaller < Gem::InstallerTestCase
   end
 
   private
+
+  def install_failing_gem(name, fail: true, install_dir: @gemhome)
+    spec = util_spec name, "1" do |s|
+      s.extensions << "extconf.rb"
+      s.files = %w[extconf.rb]
+    end
+    write_dummy_extconf(name) {|io| io.puts "abort 'broken'" if fail }
+
+    use_ui @ui do
+      installer = Gem::Installer.at Gem::Package.build(spec), install_dir: install_dir
+      if fail
+        @build_error = assert_raise(Gem::Ext::BuildError) { installer.install }
+      else
+        installer.install
+      end
+    end
+
+    spec
+  end
 
   def util_execless
     @spec = util_spec "z"

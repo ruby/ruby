@@ -2826,6 +2826,14 @@ class TestIO < Test::Unit::TestCase
     end
   end
 
+  def test_for_fd_bom_error_does_not_close
+    omit "cannot open a directory" if /mswin|mingw/ =~ RUBY_PLATFORM
+    fd = IO.sysopen(Dir.tmpdir)
+    10.times { assert_raise(Errno::EISDIR) { IO.for_fd(fd, "rb:BOM|utf-8") } }
+    GC.start
+    assert_nothing_raised { IO.for_fd(fd).close }
+  end
+
   def test_autoclose
     feature2250 = '[ruby-core:26222]'
     pre = 'ft2250'

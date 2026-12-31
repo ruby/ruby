@@ -210,6 +210,127 @@ DEPENDENCIES
     assert_path_exist File.join @gemhome, "specifications", "b-1.gemspec"
   end
 
+  def util_locked_gemdeps(gemdeps, sections, dependencies)
+    File.write "gem.deps.rb", gemdeps
+    File.write "gem.deps.rb.lock", <<~LOCKFILE
+      #{sections.strip}
+
+      PLATFORMS
+        #{Gem::Platform::RUBY}
+
+      DEPENDENCIES
+      #{dependencies.map {|dep| "  #{dep}" }.join("\n")}
+    LOCKFILE
+
+    rs = Gem::RequestSet.new
+    rs.load_gemdeps "gem.deps.rb"
+    rs
+  end
+
+  def test_resolve_lockfile_prefers_locked_version
+    spec_fetcher do |fetcher|
+      fetcher.spec "a", 1
+      fetcher.spec "a", 2
+      fetcher.spec "b", 1, "a" => ">= 0"
+      fetcher.spec "b", 2, "a" => ">= 0"
+    end
+
+    rs = util_locked_gemdeps 'gem "b"', <<~SECTIONS, ["b"]
+      GEM
+        remote: #{@gem_repo}
+        specs:
+          a (1)
+          b (1)
+            a
+    SECTIONS
+
+    assert_equal %w[a-1 b-1], rs.resolve.map(&:full_name).sort
+  end
+
+  def test_resolve_lockfile_updates_locked_version_that_gemdeps_excludes
+    spec_fetcher do |fetcher|
+      fetcher.spec "a", 1
+      fetcher.spec "a", 2
+      fetcher.spec "b", 1, "a" => ">= 0"
+      fetcher.spec "b", 2, "a" => ">= 0"
+    end
+
+    rs = util_locked_gemdeps 'gem "b", ">= 2"', <<~SECTIONS, ["b"]
+      GEM
+        remote: #{@gem_repo}
+        specs:
+          a (1)
+          b (1)
+            a
+    SECTIONS
+
+    assert_equal %w[a-1 b-2], rs.resolve.map(&:full_name).sort
+  end
+
+  def test_resolve_lockfile_prefers_locked_platform
+    spec_fetcher do |fetcher|
+      fetcher.spec "a", 1
+      fetcher.spec "a", 1 do |s|
+        s.platform = Gem::Platform.local
+      end
+    end
+
+    rs = util_locked_gemdeps 'gem "a"', <<~SECTIONS, ["a"]
+      GEM
+        remote: https://other.example/
+        specs:
+          a (1)
+    SECTIONS
+
+    request = rs.resolve.first
+
+    assert_equal "a-1", request.full_name
+    assert_equal "https://other.example/", request.spec.source.uri.to_s
+  end
+
+  def test_resolve_lockfile_prefers_locked_path
+    _, _, directory = vendor_gem "a", 1
+
+    spec_fetcher do |fetcher|
+      fetcher.spec "a", 1 do |s|
+        s.platform = Gem::Platform.local
+      end
+    end
+
+    rs = util_locked_gemdeps "gem \"a\", path: #{directory.inspect}", <<~SECTIONS, ["a!"]
+      PATH
+        remote: #{directory}
+        specs:
+          a (1)
+    SECTIONS
+
+    assert_kind_of Gem::Resolver::VendorSpecification, rs.resolve.first.spec
+  end
+
+  def test_resolve_lockfile_uses_content_addressed_build_of_locked_gem
+    util_set_arch "x86_64-linux"
+    util_pin_ruby_to_abi Gem.ruby_abi
+
+    _, _, content_address = util_setup_content_addressable_compact_index_gem "a", 1
+
+    sections = <<~SECTIONS
+      GEM
+        remote: %s
+        specs:
+          a (1-x86_64-linux)
+    SECTIONS
+
+    rs = util_locked_gemdeps 'gem "a"', format(sections, @gem_repo), ["a"]
+
+    assert_equal content_address, rs.resolve.first.spec.content_address
+
+    rs = util_locked_gemdeps 'gem "a"', format(sections, "https://other.example/"), ["a"]
+
+    assert_kind_of Gem::Resolver::LockSpecification, rs.resolve.first.spec
+  ensure
+    util_restore_RUBY_VERSION
+  end
+
   def test_install_from_gemdeps_complex_dependencies
     quick_gem("z", 1)
     quick_gem("z", "1.0.1")
