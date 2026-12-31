@@ -199,11 +199,11 @@ rb_memsearch_qs(const unsigned char *xs, rb_len_t m, const unsigned char *ys, rb
     for (; x < xe; ++x)
         qstable[*x] = xe - x;
     /* Searching */
-    for (; y + m < ys + n; y += *(qstable + y[m])) {
+    for (; y - ys < n - m; y += *(qstable + y[m])) {
         if (*xs == *y && memcmp(xs, y, m) == 0)
             return y - ys;
     }
-    if (y + m != ys + n) return -1;
+    if (y - ys != n - m) return -1;
     if (!!memcmp(xs, y, m)) return -1;
     return y - ys;
 }
@@ -258,11 +258,11 @@ rb_memsearch_qs_utf8(const unsigned char *xs, rb_len_t m, const unsigned char *y
         qstable[rb_memsearch_qs_utf8_hash(x, xe)] = xe - x;
     }
     /* Searching */
-    for (; y + m < ys + n; y += qstable[rb_memsearch_qs_utf8_hash(y+m, ys+n)]) {
+    for (; y - ys < n - m; y += qstable[rb_memsearch_qs_utf8_hash(y+m, ys+n)]) {
         if (*xs == *y && memcmp(xs, y, m) == 0)
             return y - ys;
     }
-    if (y + m != ys + n) return -1;
+    if (y - ys != n - m) return -1;
     if (!!memcmp(xs, y, m)) return -1;
     return y - ys;
 }
