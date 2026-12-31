@@ -103,19 +103,12 @@ static inline VALUE build_interned_string(const char *str, const size_t length)
 # endif
 }
 
-// Returns the Symbol for an object key, or Qundef when the key is not valid
-// UTF-8, for which rb_str_intern would raise EncodingError.
-static inline VALUE json_symbolize_key(VALUE str)
-{
-    if (RB_UNLIKELY(rb_enc_str_coderange(str) == ENC_CODERANGE_BROKEN)) {
-        return Qundef;
-    }
-    return rb_str_intern(str);
-}
+struct JSON_ParserStateStruct;
+static VALUE json_symbolize_key(struct JSON_ParserStateStruct *state, const char *start, VALUE str);
 
-static inline VALUE build_symbol(const char *str, const size_t length)
+static inline VALUE build_symbol(struct JSON_ParserStateStruct *state, const char *str, const size_t length)
 {
-    return json_symbolize_key(build_interned_string(str, length));
+    return json_symbolize_key(state, str, build_interned_string(str, length));
 }
 
 static void rvalue_cache_insert_at(rvalue_cache *cache, int index, VALUE rstring)
@@ -200,9 +193,7 @@ ALWAYS_INLINE(static) VALUE rstring_cache_fetch(rvalue_cache *cache, const char 
     return rstring;
 }
 
-// Returns the Symbol for an object key from the cache, building and caching it
-// on a miss. Returns Qundef, and caches nothing, when the key is not valid UTF-8.
-static VALUE rsymbol_cache_fetch(rvalue_cache *cache, const char *str, const size_t length)
+static VALUE rsymbol_cache_fetch(struct JSON_ParserStateStruct *state, rvalue_cache *cache, const char *str, const size_t length)
 {
     int low = 0;
     int high = cache->length - 1;
@@ -221,9 +212,9 @@ static VALUE rsymbol_cache_fetch(rvalue_cache *cache, const char *str, const siz
         }
     }
 
-    VALUE rsymbol = build_symbol(str, length);
+    VALUE rsymbol = build_symbol(state, str, length);
 
-    if (RB_LIKELY(!UNDEF_P(rsymbol)) && cache->length < JSON_RVALUE_CACHE_CAPA) {
+    if (cache->length < JSON_RVALUE_CACHE_CAPA) {
         rvalue_cache_insert_at(cache, low, rsymbol);
     }
     return rsymbol;
@@ -830,6 +821,15 @@ NORETURN(static) void raise_syntax_error_at(const char *format, JSON_ParserState
     raise_parse_error_at(format, state, at, false);
 }
 
+static VALUE json_symbolize_key(JSON_ParserState *state, const char *start, VALUE str)
+{
+    // rb_str_intern would raise EncodingError.
+    if (RB_UNLIKELY(rb_enc_str_coderange(str) == ENC_CODERANGE_BROKEN)) {
+        raise_syntax_error_at("invalid UTF-8 in object key: %s", state, start - 1);
+    }
+    return rb_str_intern(str);
+}
+
 /* unicode */
 
 static const signed char digit_values[256] = {
@@ -986,9 +986,7 @@ json_eat_whitespace(JSON_ParserState *state, JSON_ParserConfig *config, bool inc
     json_eat_whitespace_resume_at(state, config, include_comments, NULL);
 }
 
-// Builds the value for a parsed string that has no escapes. Returns Qundef when
-// symbolize is set and the bytes are not valid UTF-8.
-static inline VALUE build_string(const char *start, const char *end, bool intern, bool symbolize)
+static inline VALUE build_string(JSON_ParserState *state, const char *start, const char *end, bool intern, bool symbolize)
 {
     if (symbolize) {
         intern = true;
@@ -1008,7 +1006,7 @@ static inline VALUE build_string(const char *start, const char *end, bool intern
 # endif
 
     if (symbolize) {
-      result = json_symbolize_key(result);
+      result = json_symbolize_key(state, start, result);
     }
 
     return result;
@@ -1023,34 +1021,26 @@ static inline bool json_string_cacheable_p(const char *string, size_t length)
     return length <= JSON_RVALUE_CACHE_MAX_ENTRY_LENGTH && rb_isalpha(string[0]);
 }
 
-// Raises the JSON::ParserError for a symbolized object key that is not valid
-// UTF-8, positioned at key_start, the key's opening quote.
-NORETURN(static) void raise_invalid_symbol_key(JSON_ParserState *state, const char *key_start)
-{
-    raise_syntax_error_at("invalid UTF-8 in object key: %s", state, key_start);
-}
-
 static inline VALUE json_string_fastpath(JSON_ParserState *state, JSON_ParserConfig *config, const char *string, const char *stringEnd, bool is_name)
 {
     bool intern = is_name || config->freeze;
     bool symbolize = is_name && config->symbolize_names;
     size_t bufferSize = stringEnd - string;
-    VALUE result;
 
     if (is_name && state->in_array && RB_LIKELY(json_string_cacheable_p(string, bufferSize))) {
+        VALUE cached_key;
         if (RB_UNLIKELY(symbolize)) {
-            result = rsymbol_cache_fetch(&state->name_cache, string, bufferSize);
+            cached_key = rsymbol_cache_fetch(state, &state->name_cache, string, bufferSize);
         } else {
-            result = rstring_cache_fetch(&state->name_cache, string, bufferSize);
+            cached_key = rstring_cache_fetch(&state->name_cache, string, bufferSize);
         }
-    } else {
-        result = build_string(string, stringEnd, intern, symbolize);
+
+        if (RB_LIKELY(cached_key)) {
+            return cached_key;
+        }
     }
 
-    if (RB_UNLIKELY(UNDEF_P(result))) {
-        raise_invalid_symbol_key(state, string - 1);
-    }
-    return result;
+    return build_string(state, string, stringEnd, intern, symbolize);
 }
 
 #define JSON_MAX_UNESCAPE_POSITIONS 16
@@ -1189,10 +1179,7 @@ NOINLINE(static) VALUE json_string_unescape(JSON_ParserState *state, JSON_Parser
     rb_str_set_len(result, buffer - bufferStart);
 
     if (symbolize) {
-        result = json_symbolize_key(result);
-        if (RB_UNLIKELY(UNDEF_P(result))) {
-            raise_invalid_symbol_key(state, string - 1);
-        }
+        result = json_symbolize_key(state, string, result);
     } else if (intern) {
         result = rb_str_to_interned_str(result);
     }
