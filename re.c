@@ -5895,7 +5895,7 @@ rb_reg_s_timeout_get(VALUE dummy)
  *  each Regexp, use +timeout+ keyword for <code>Regexp.new</code>.
  *
  *     Regexp.timeout = 1
- *     /^a*b?a*$/ =~ "a" * 100000 + "x" #=> regexp match timeout (RuntimeError)
+ *     /^(a*)\1b?a*$/ =~ "a" * 100000 + "x" #=> regexp match timeout (Regexp::TimeoutError)
  */
 
 static VALUE
@@ -5918,9 +5918,9 @@ rb_reg_s_timeout_set(VALUE dummy, VALUE timeout)
  *  This configuration is per-object. The global configuration set by
  *  Regexp.timeout= is ignored if per-object configuration is set.
  *
- *     re = Regexp.new("^a*b?a*$", timeout: 1)
+ *     re = Regexp.new("^(a*)\\1b?a*$", timeout: 1)
  *     re.timeout               #=> 1.0
- *     re =~ "a" * 100000 + "x" #=> regexp match timeout (RuntimeError)
+ *     re =~ "a" * 100000 + "x" #=> regexp match timeout (Regexp::TimeoutError)
  */
 
 static VALUE
