@@ -4456,15 +4456,25 @@ __END__
     rescue NotImplementedError
     else
       assert_separately([], <<-'EOS')
+        # Each side keeps its end open until the other has finished with
+        # it: a signal that interrupts a blocking open(2) of a FIFO makes
+        # the kernel drop that side's count, and the retried open would
+        # otherwise wait for a partner that has already read EOF and left.
+        opened = Thread::Queue.new
+        written = Thread::Queue.new
         t1 = Thread.new {
           open("fifo", "r") {|r|
+            opened.push(true)
+            written.pop
             r.read
           }
         }
         t2 = Thread.new {
           open("fifo", "w") {|w|
+            opened.pop
             w.write "foo"
           }
+          written.push(true)
         }
         t1_value, _ = assert_join_threads([t1, t2])
         assert_equal("foo", t1_value)
