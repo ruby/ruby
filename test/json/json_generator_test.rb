@@ -1474,8 +1474,16 @@ class JSONGeneratorTest < Test::Unit::TestCase
     setters = state.methods.grep(/\w=$/)
     assert_not_empty setters
     setters.each do |setter|
-      assert_raise(FrozenError) do
-        state.send(setter, 1)
+      getter = setter.to_s.chomp("=")
+      value = if setter == :as_json=
+        ->(obj) { obj }
+      elsif state.respond_to?(getter)
+        state.public_send(getter)
+      else
+        1
+      end
+      assert_raise(FrozenError, setter.to_s) do
+        state.send(setter, value)
       end
     end
   end
