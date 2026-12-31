@@ -16,8 +16,9 @@ module Bundler
         @output_stream = :stdout
         @thread_safe_logger_key = "logger_level_#{object_id}"
         @shell = nil
-        # The CLI's --no-color must reach Thor::Base.shell before Thor prints.
-        shell unless options.empty?
+        # The CLI's --no-color must reach Thor::Base.shell before Thor prints, and
+        # the INT trap in exe/bundle prints with DEBUG, where Thor can't be loaded.
+        shell if ENV["DEBUG"] || !options.empty?
       end
 
       def add_color(string, *color)

@@ -89,6 +89,17 @@ Bundler::TestCase.describe Bundler::UI::Shell do
         expect { subject.debug("debug") }.to output("debug\n").to_stderr
       end
     end
+
+    it "prints from a signal handler even when it is the first thing printed" do
+      ruby <<~R, env: { "DEBUG" => "1" }
+        require "bundler"
+        ui = Bundler::UI::Shell.new
+        Signal.trap("INT") { ui.debug("interrupted") }
+        Process.kill("INT", Process.pid)
+      R
+
+      expect(out).to eq("interrupted")
+    end
   end
 
   describe "#error" do
