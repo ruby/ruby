@@ -187,6 +187,10 @@ class TestStringIO < Test::Unit::TestCase
     assert_not_predicate(f.read, :valid_encoding?)
   end
 
+  def test_gets_8bit_separator
+    assert_equal("a\xFF".b, StringIO.new("a\xFFb".b).gets("\xFF".b))
+  end
+
   def test_gets_separator_inside_a_character
     # U+3042 is E3 81 82 in UTF-8, so "\x81" matches its second byte.
     str = "\u3042\u3042"
