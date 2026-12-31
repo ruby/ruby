@@ -11529,6 +11529,108 @@ fn test_is_a_normal_case() {
 }
 
 #[test]
+fn test_instance_of_class_and_superclass() {
+    eval(r#"
+        class Base; end
+        class Sub < Base; end
+        def is_sub(x) = x.instance_of?(Sub)
+        def is_base(x) = x.instance_of?(Base)
+        s = Sub.new
+        is_sub(s)
+        is_base(s)
+    "#);
+    assert_snapshot!(assert_compiles("s = Sub.new; [is_sub(s), is_base(s)]"), @"[true, false]");
+}
+
+#[test]
+fn test_instance_of_module() {
+    eval(r#"
+        module MyMod; end
+        class MyClass; include MyMod; end
+        def test(x) = x.instance_of?(MyMod)
+        test(MyClass.new)
+    "#);
+    assert_snapshot!(assert_compiles("test(MyClass.new)"), @"false");
+}
+
+#[test]
+fn test_instance_of_singleton_class() {
+    eval(r#"
+        class MyClass; end
+        def test(x) = x.instance_of?(MyClass)
+        o = MyClass.new
+        def o.extra = 1
+        test(o)
+    "#);
+    assert_snapshot!(assert_compiles("o = MyClass.new; def o.extra = 1; test(o)"), @"true");
+}
+
+#[test]
+fn test_instance_of_immediates() {
+    eval(r#"
+        def test_int(x) = x.instance_of?(Integer)
+        def test_float(x) = x.instance_of?(Float)
+        def test_sym(x) = x.instance_of?(Symbol)
+        def test_nil(x) = x.instance_of?(NilClass)
+        def test_true(x) = x.instance_of?(TrueClass)
+        def test_false(x) = x.instance_of?(FalseClass)
+        test_int(1)
+        test_float(1.5)
+        test_sym(:a)
+        test_nil(nil)
+        test_true(true)
+        test_false(false)
+    "#);
+    assert_snapshot!(assert_compiles("[
+        test_int(1),
+        test_float(1.5),
+        test_sym(:a),
+        test_nil(nil),
+        test_true(true),
+        test_false(false),
+    ]"), @"[true, true, true, true, true, true]");
+}
+
+#[test]
+fn test_instance_of_dynamic_class() {
+    eval(r#"
+        def test(x, flag)
+          c = flag ? String : Integer
+          x.instance_of?(c)
+        end
+        test("a", true)
+        test("a", false)
+    "#);
+    assert_snapshot!(assert_compiles(r#"[test("a", true), test("a", false)]"#), @"[true, false]");
+}
+
+#[test]
+fn test_instance_of_invalid_arg_type_error() {
+    assert_snapshot!(inspect(r#"
+        def test(x, c)
+          x.instance_of?(c)
+        rescue TypeError
+          :type_error
+        end
+        test("a", String)
+        [test("a", String), test("a", 123)]
+    "#), @"[true, :type_error]");
+}
+
+#[test]
+fn test_instance_of_redefined() {
+    assert_snapshot!(inspect(r#"
+        def test(x) = x.instance_of?(String)
+        test("a")
+        before = test("a")
+        module Kernel
+          def instance_of?(_c) = :redefined
+        end
+        [before, test("a")]
+    "#), @"[true, :redefined]");
+}
+
+#[test]
 fn test_fixnum_div_zero() {
     eval("
         def test(n)

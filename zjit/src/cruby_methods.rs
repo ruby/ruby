@@ -232,6 +232,7 @@ pub fn init() -> Annotations {
     annotate!(rb_mKernel, "block_given?", inline_kernel_block_given_p);
     annotate!(rb_mKernel, "===", inline_eqq);
     annotate!(rb_mKernel, "is_a?", inline_kernel_is_a_p);
+    annotate!(rb_mKernel, "instance_of?", inline_kernel_instance_of_p, types::BoolExact);
     annotate!(rb_cString, "bytesize", inline_string_bytesize);
     annotate!(rb_cString, "size", types::Fixnum, no_gc, leaf, elidable);
     annotate!(rb_cString, "length", types::Fixnum, no_gc, leaf, elidable);
@@ -1233,6 +1234,19 @@ fn inline_kernel_is_a_p(fun: &mut hir::Function, block: hir::BlockId, recv: hir:
         return Some(result);
     }
     None
+}
+
+fn inline_kernel_instance_of_p(fun: &mut hir::Function, block: hir::BlockId, recv: hir::InsnId, args: &[hir::InsnId], _state: hir::InsnId) -> Option<hir::InsnId> {
+    let &[other] = args else { return None; };
+    // require Class or Module (types::Module includes Class) see: rb_obj_is_instance_of
+    if !fun.is_a(other, types::Module) {
+        return None;
+    }
+    let recv_class = fun.type_of(recv).runtime_exact_ruby_class()?;
+    let real_class = unsafe { rb_class_real(recv_class) };
+    let class = fun.push_insn(block, hir::Insn::Const { val: hir::Const::Value(real_class) });
+    let result = fun.push_insn(block, hir::Insn::IsBitEqual { left: class, right: other });
+    Some(fun.push_insn(block, hir::Insn::BoxBool { val: result }))
 }
 
 fn inline_kernel_nil_p(fun: &mut hir::Function, block: hir::BlockId, _recv: hir::InsnId, args: &[hir::InsnId], _state: hir::InsnId) -> Option<hir::InsnId> {
