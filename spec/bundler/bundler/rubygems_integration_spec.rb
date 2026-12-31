@@ -84,7 +84,8 @@ Bundler::TestCase.describe Bundler::RubygemsIntegration do
     end
 
     it "reads an unchanged file once and gives each caller a copy" do
-      expect(Gem::Package).to receive(:new).with(path).once.and_call_original
+      open_package = Gem::Package.method(:new)
+      opened = stub!(Gem::Package, :new) {|*args| open_package.call(*args) }
 
       first = Bundler.rubygems.spec_from_gem(path)
       first.source = Bundler::Source::Rubygems.new
@@ -92,6 +93,7 @@ Bundler::TestCase.describe Bundler::RubygemsIntegration do
       first.dependencies << Gem::Dependency.new("bar")
       second = Bundler.rubygems.spec_from_gem(path)
 
+      expect(opened).to eq([[path]])
       expect(second.full_name).to eq("foo-1.0")
       expect(second.source).not_to eq(first.source)
       expect(second.loaded_from).to be_nil
