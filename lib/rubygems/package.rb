@@ -101,6 +101,36 @@ class Gem::Package
     end
   end
 
+  ##
+  # Passes gzip data through to +io+ with the OS field of the header set to
+  # Unix. Zlib::GzipWriter fills it in from the build platform and has no
+  # setter for it, so the same gem would differ between platforms.
+
+  class GzipOSCodeIO # :nodoc:
+    OS_CODE_OFFSET = 9
+
+    def initialize(io)
+      @io = io
+      @pos = 0
+    end
+
+    def write(data)
+      index = OS_CODE_OFFSET - @pos
+      @pos += data.bytesize
+
+      if index >= 0 && index < data.bytesize
+        data = data.b
+        data.setbyte index, Zlib::OS_UNIX
+      end
+
+      @io.write data
+    end
+
+    def close
+      @io.close if @io.respond_to? :close
+    end
+  end
+
   attr_accessor :build_time # :nodoc:
 
   ##
@@ -621,7 +651,7 @@ EOM
   # testing.
 
   def gzip_to(io) # :yields: gz_io
-    gz_io = Zlib::GzipWriter.new io, Zlib::BEST_COMPRESSION
+    gz_io = Zlib::GzipWriter.new GzipOSCodeIO.new(io), Zlib::BEST_COMPRESSION
     gz_io.mtime = @build_time
 
     yield gz_io

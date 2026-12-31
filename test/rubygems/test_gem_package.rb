@@ -120,6 +120,50 @@ class TestGemPackage < Gem::Package::TarTestCase
     assert_equal expected, load_yaml(checksums)
   end
 
+  def test_build_gzip_os_code
+    spec = Gem::Specification.new "build", "1"
+    spec.summary = "build"
+    spec.authors = "build"
+    spec.files = ["lib/code.rb"]
+
+    FileUtils.mkdir "lib"
+    File.write "lib/code.rb", "# lib/code.rb"
+
+    package = Gem::Package.new spec.file_name
+    package.spec = spec
+    package.build
+
+    os_codes = {}
+
+    File.open spec.file_name, "rb" do |io|
+      Gem::Package::TarReader.new(io).each_entry do |entry|
+        os_codes[entry.full_name] = entry.read.getbyte(9)
+      end
+    end
+
+    expected = {
+      "metadata.gz" => Zlib::OS_UNIX,
+      "data.tar.gz" => Zlib::OS_UNIX,
+      "checksums.yaml.gz" => Zlib::OS_UNIX,
+    }
+
+    assert_equal expected, os_codes
+  end
+
+  def test_gzip_os_code_io
+    windows = "\x1F\x8B\x08\x00\x00\x00\x00\x00\x02\x0Bdeflated".b
+    unix = "\x1F\x8B\x08\x00\x00\x00\x00\x00\x02\x03deflated".b
+
+    [[windows], windows.chars].each do |chunks|
+      out = StringIO.new "".b
+      io = Gem::Package::GzipOSCodeIO.new out
+
+      chunks.each {|chunk| io.write chunk }
+
+      assert_equal unix, out.string
+    end
+  end
+
   def test_build_time_uses_source_date_epoch
     epoch = ENV["SOURCE_DATE_EPOCH"]
     ENV["SOURCE_DATE_EPOCH"] = "123456789"
