@@ -103,7 +103,7 @@ runs:
         && !contains(inputs.os, 'ppc64le') && !endsWith(inputs.os, 's390x') }}
 
     - name: Set up Java
-      uses: actions/setup-java@be666c2fcd27ec809703dec50e508c2fdc7f6654 # v5.2.0
+      uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
       with:
         distribution: 'temurin'
         java-version: '17'
@@ -112,21 +112,23 @@ runs:
         && !contains(inputs.os, 'ppc64le') && !endsWith(inputs.os, 's390x') }}
 
     - name: Set up Java ppc64le
-      uses: actions/setup-java@be666c2fcd27ec809703dec50e508c2fdc7f6654 # v5.2.0
+      uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
       with:
         distribution: 'semeru'
         architecture: 'ppc64le'
         java-version: '17'
+        cache-jdk: true
       if: >-
         ${{ steps.enable-launchable.outputs.enable-launchable
         && contains(inputs.os, 'ppc64le') }}
 
     - name: Set up Java s390x
-      uses: actions/setup-java@be666c2fcd27ec809703dec50e508c2fdc7f6654 # v5.2.0
+      uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
       with:
         distribution: 'semeru'
         architecture: 's390x'
         java-version: '17'
+        cache-jdk: true
       if: >-
         ${{ steps.enable-launchable.outputs.enable-launchable
         && endsWith(inputs.os, 's390x') }}
