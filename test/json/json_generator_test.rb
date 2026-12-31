@@ -1465,6 +1465,15 @@ class JSONGeneratorTest < Test::Unit::TestCase
     end
 
     assert_duplicate_key({ fake_string.new("a") => 1, fake_string.new("a") => 2 })
+
+    string_subclass = Class.new(String) do
+      def to_s
+        "a"
+      end
+    end
+    hash = { string_subclass.new("z") => 1, "a" => 2 }
+    error = assert_raise(JSON::GeneratorError) { JSON.generate(hash) }
+    assert_equal %(detected duplicate key "a" in #{hash.inspect}), error.message
   end
 
   def assert_duplicate_key(hash)

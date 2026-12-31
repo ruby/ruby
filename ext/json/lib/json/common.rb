@@ -110,11 +110,12 @@ module JSON
 
     private
 
-    # Called from the extension when a hash has both string and symbol keys
-    def on_mixed_keys_hash(hash)
+    # Called from the extension when a hash has keys of mixed types, or keys converted by user code.
+    # converted_keys maps those keys, by identity, to the names they were written as.
+    def on_mixed_keys_hash(hash, converted_keys = nil)
       set = {}
       hash.each_key do |key|
-        key_str = key.to_s
+        key_str = converted_keys&.fetch(key, nil) || key.to_s
 
         if set[key_str]
           raise GeneratorError, "detected duplicate key #{key_str.inspect} in #{hash.inspect}"
