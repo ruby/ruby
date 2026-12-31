@@ -2921,7 +2921,7 @@ match_at(regex_t* reg, const UChar* str, const UChar* end,
           if (check_extended_match_cache_point(msa, match_cache_point)) {\
             p = cache_opcode->match_addr;\
             MOP_OUT;\
-            JUMP;\
+            goto match_cache_jump;\
           }\
           else goto fail;\
         }\
@@ -4484,6 +4484,14 @@ match_at(regex_t* reg, const UChar* str, const UChar* end,
       MOP_OUT;
       CHECK_INTERRUPT_IN_MATCH_AT;
       JUMP;
+
+#ifdef USE_MATCH_CACHE
+    match_cache_jump:
+      /* CHECK_MATCH_CACHE jumps here.  Without USE_TOKEN_THREADED_VM, JUMP is
+         `continue`, which in the macro would only leave its do-while, or go
+         on with the loop of an opcode such as OP_ANYCHAR_STAR. */
+      JUMP;
+#endif
 
     DEFAULT
       goto bytecode_error;

@@ -3176,6 +3176,14 @@ class TestRegexp < Test::Unit::TestCase
     end
   end
 
+  def test_match_cache_hit_in_look_around
+    # On a cache hit in a look-around, the match goes on after it.  These
+    # gave wrong results without USE_TOKEN_THREADED_VM, e.g. with MSVC.
+    assert_nil(/.*(?!(?:a|a)*b)b/ =~ "ccabcbbaababbba")
+    assert_nil(/.*(?!(?:.)*a)ca/ =~ "babcbacbcbbcaacbbbba")
+    assert_equal("b", /(?:(?=.(?=(?:a|b)*a)b)|b)b/.match("abaaabba")[0])
+  end
+
   def test_match_cache_with_empty_iteration
     # A loop ends after an iteration that matches nothing.  Matching an
     # iteration that started earlier must not use the result cached in such
