@@ -3148,7 +3148,11 @@ courier_capture(struct courier_build *b, VALUE obj)
          * close it.  fptr's VALUE members lose their root once the source is T_MOVED,
          * so capture them as ordinary child nodes, detached; rebuild writes them back. */
         struct rb_io *fptr = RFILE(obj)->fptr;
-        VM_ASSERT(!RTEST(fptr->tied_io_for_writing) && !RTEST(fptr->wakeup_mutex));
+        VM_ASSERT(!RTEST(fptr->tied_io_for_writing) &&
+                  !RTEST(fptr->wakeup_mutex) &&
+                  fptr->closing_ec == NULL &&
+                  !rb_thread_io_blocking_p(fptr) &&
+                  !(RTEST(fptr->write_lock) && RTEST(rb_mutex_locked_p(fptr->write_lock))));
         uint32_t pathv_id   = courier_capture(b, fptr->pathv);
         uint32_t ecopts_id  = courier_capture(b, fptr->encs.ecopts);
         uint32_t wc_pre_id  = courier_capture(b, fptr->writeconv_pre_ecopts);
@@ -3295,9 +3299,18 @@ move_preflight(VALUE obj, struct move_preflight_ctx *ctx)
              * sender. */
             rb_raise(rb_eRactorError, "can not move an IO tied to a writer IO");
         }
-        if (RTEST(fptr->wakeup_mutex)) {
+        if (RTEST(fptr->wakeup_mutex) || fptr->closing_ec != NULL) {
             /* A close is in progress: a thread is blocked on this IO. */
             rb_raise(rb_eRactorError, "can not move an IO that is being closed");
+        }
+        if (rb_thread_io_blocking_p(fptr)) {
+            /* Another thread or fiber is blocked on this IO and holds a raw fptr
+             * pointer plus a stack-allocated node in fptr->blocking_operations. */
+            rb_raise(rb_eRactorError, "can not move an IO with active blocking operations");
+        }
+        if (RTEST(fptr->write_lock) && RTEST(rb_mutex_locked_p(fptr->write_lock))) {
+            /* Another thread holds write_lock (e.g., flushing wbuf without the GVL). */
+            rb_raise(rb_eRactorError, "can not move an IO with an active write operation");
         }
         move_preflight(fptr->pathv, ctx);
         move_preflight(fptr->encs.ecopts, ctx);

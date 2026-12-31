@@ -52,6 +52,7 @@ int rb_thread_wait_for_single_fd(struct rb_thread_struct *th, int fd, int events
 size_t rb_thread_io_close_interrupt(struct rb_io *);
 void rb_thread_io_close_wait(struct rb_io *);
 bool rb_thread_io_reading_p(struct rb_io *);
+bool rb_thread_io_blocking_p(struct rb_io *);
 
 void rb_ec_check_ints(struct rb_execution_context_struct *ec);
 
