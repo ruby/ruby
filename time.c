@@ -35,6 +35,7 @@
 #include "internal.h"
 #include "internal/array.h"
 #include "internal/bignum.h"
+#include "internal/bits.h"
 #include "internal/hash.h"
 #include "internal/compar.h"
 #include "internal/error.h"
@@ -611,10 +612,35 @@ rb_time_magnify(wideval_t w)
     return wmul(w, WINT2FIXWV(TIME_SCALE));
 }
 
+/* Return a / TIME_SCALE for a Fixnum numerator with a nonzero remainder. */
+static VALUE
+time_scaled_rational(long a)
+{
+    STATIC_ASSERT(time_scale_is_nsec, TIME_SCALE == 1000000000);
+    long b = TIME_SCALE;
+    int shift = ntz_intptr(a | b); /* common factors of 2 */
+
+    /* TIME_SCALE = 2^9 * 5^9. Cancel factors of 5 in groups of three first. */
+    for (int i = 0; i < 2 && a % 125 == 0; i++) {
+        a /= 125;
+        b /= 125;
+    }
+    for (int i = 0; i < 3 && a % 5 == 0; i++) {
+        a /= 5;
+        b /= 5;
+    }
+    return rb_rational_raw(LONG2FIX(RSHIFT(a, shift)), LONG2FIX(b >> shift));
+}
+
 static VALUE
 rb_time_unmagnify_to_rational(wideval_t w)
 {
-    return quor(w2v(w), INT2FIX(TIME_SCALE));
+    VALUE v = w2v(w);
+    if (!FIXNUM_P(v)) return quor(v, INT2FIX(TIME_SCALE));
+
+    long a = FIX2LONG(v);
+    if (a % TIME_SCALE == 0) return LONG2FIX(a / TIME_SCALE);
+    return time_scaled_rational(a);
 }
 
 static wideval_t
@@ -3992,7 +4018,14 @@ time_subsec(VALUE time)
     struct time_object *tobj;
 
     GetTimeval(time, tobj);
-    return quov(w2v(wmod(tobj->timew, WINT2FIXWV(TIME_SCALE))), INT2FIX(TIME_SCALE));
+    wideval_t w = tobj->timew;
+    if (UNLIKELY(!FIXWV_P(w))) {
+        return w2v(rb_time_unmagnify(wmod(w, WINT2FIXWV(TIME_SCALE))));
+    }
+    wideint_t rem = FIXWV2WINT(w) % TIME_SCALE;
+    if (rem == 0) return INT2FIX(0);
+    if (rem < 0) rem += TIME_SCALE;
+    return time_scaled_rational((long)rem);
 }
 
 /*
@@ -5232,8 +5265,7 @@ time_deconstruct_keys(VALUE time, VALUE keys)
         rb_hash_aset(h, sym_hour, INT2FIX(tobj->vtm.hour));
         rb_hash_aset(h, sym_min, INT2FIX(tobj->vtm.min));
         rb_hash_aset(h, sym_sec, INT2FIX(tobj->vtm.sec));
-        rb_hash_aset(h, sym_subsec,
-                     quov(w2v(wmod(tobj->timew, WINT2FIXWV(TIME_SCALE))), INT2FIX(TIME_SCALE)));
+        rb_hash_aset(h, sym_subsec, time_subsec(time));
         rb_hash_aset(h, sym_dst, RBOOL(tobj->vtm.isdst));
         rb_hash_aset(h, sym_zone, time_zone(time));
 
@@ -5259,9 +5291,7 @@ time_deconstruct_keys(VALUE time, VALUE keys)
         if (sym_hour == key) rb_hash_aset(h, key, INT2FIX(tobj->vtm.hour));
         if (sym_min == key) rb_hash_aset(h, key, INT2FIX(tobj->vtm.min));
         if (sym_sec == key) rb_hash_aset(h, key, INT2FIX(tobj->vtm.sec));
-        if (sym_subsec == key) {
-            rb_hash_aset(h, key, quov(w2v(wmod(tobj->timew, WINT2FIXWV(TIME_SCALE))), INT2FIX(TIME_SCALE)));
-        }
+        if (sym_subsec == key) rb_hash_aset(h, key, time_subsec(time));
         if (sym_dst == key) rb_hash_aset(h, key, RBOOL(tobj->vtm.isdst));
         if (sym_zone == key) rb_hash_aset(h, key, time_zone(time));
     }
