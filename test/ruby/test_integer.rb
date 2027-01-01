@@ -813,6 +813,12 @@ class TestInteger < Test::Unit::TestCase
     assert_equal(0x10000 * 2**10, Integer.sqrt(0x100000008 * 2**20))
   end
 
+  def test_square_root_rounded_up_sqrt
+    # sqrt(n) as a double rounds up to an integer
+    assert_equal(67108864, Integer.sqrt(67108865**2 - 1))
+    assert_equal(94906264, Integer.sqrt(94906265**2 - 1))
+  end
+
   def test_fdiv
     assert_equal(1.0, 1.fdiv(1))
     assert_equal(0.5, 1.fdiv(2))

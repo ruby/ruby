@@ -6230,7 +6230,7 @@ prefix##_isqrt(argtype n) \
     rettype x = (rettype)sqrt(argtype##_TO_DOUBLE(n)); \
     /* libm sqrt may returns a larger approximation than actual. */ \
     /* Our isqrt always returns a smaller approximation. */ \
-    if (x * x > n) x--; \
+    if ((argtype)x * x > n) x--; \
     return x; \
 }
 
