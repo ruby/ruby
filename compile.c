@@ -11087,9 +11087,12 @@ compile_shareable_literal_constant(rb_iseq_t *iseq, LINK_ANCHOR *ret, enum rb_pa
              *  -"#{var}"
              */
             ADD_SEND_WITH_FLAG(ret, node, idUMinus, INT2FIX(0), INT2FIX(VM_CALL_ARGS_SIMPLE));
+            *shareable_literal_p = 1;
+        }
+        else {
+            *shareable_literal_p = 0;
         }
         *value_p = Qundef;
-        *shareable_literal_p = 1;
         return COMPILE_OK;
 
       case NODE_STR:{
