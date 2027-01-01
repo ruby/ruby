@@ -232,6 +232,20 @@ Bundler::TestCase.describe Bundler::ParallelInstaller do
       expect(acquired["two"]).to eq(1)
     end
 
+    it "reports a failed build when installing serially" do
+      build_repo2 do
+        build_gem "one" do |spec|
+          spec.add_c_extension
+          spec.write "ext/one.c", "#error broken"
+        end
+        build_gem "two", &:add_c_extension
+      end
+
+      expect do
+        Bundler::ParallelInstaller.call(installer, definition.specs, 1, false, true)
+      end.to raise_error(Bundler::InstallError, /installing one \(1\.0\)/)
+    end
+
     it "release the job slots" do
       build_repo2 do
         build_gem "one", &:add_c_extension
@@ -251,12 +265,43 @@ Bundler::TestCase.describe Bundler::ParallelInstaller do
       expect(acquired["two"]).to eq(3)
     end
 
+    it "finishes the builds in progress when another gem fails" do
+      build_repo2 do
+        build_gem "one" do |spec|
+          spec.add_c_extension
+          spec.write "ext/one.c", "#error broken"
+        end
+        build_gem "two", &:add_c_extension
+      end
+
+      parallel_installer = Bundler::ParallelInstaller.new(installer, definition.specs, 5, false, true)
+
+      # "two" keeps its slots until the failure of "one" stops the workers.
+      stopping = Thread::Queue.new
+      parallel_installer.send(:worker_pool).extend(Module.new do
+        define_method(:stop) do
+          stopping << true
+          super()
+        end
+      end)
+
+      acquired = track_build_jobs(rendezvous: true, hold: stopping) do
+        expect { parallel_installer.call }.to raise_error(Bundler::InstallError, /installing one \(1\.0\)/)
+      end
+
+      expect(acquired["two"]).to eq(2)
+      expect(default_bundle_path("specifications/two-1.0.gemspec")).to exist
+      expect(default_bundle_path("specifications/one-1.0.gemspec")).not_to exist
+    end
+
     # Records how many jobserver slots each gem's build acquired. RubyGems turns
     # that count directly into `make -jN`, so asserting on it verifies slot
     # allocation and release without reading a build log, which a successful
     # build no longer writes. With +rendezvous+, "one" grabs its slots first and
     # holds them until "two" has grabbed the rest, making the split deterministic.
-    def track_build_jobs(rendezvous: false)
+    # "two" then waits for the +hold+ queue, if there is one. The waits time out
+    # so that a build that fails too early does not hang the example.
+    def track_build_jobs(rendezvous: false, hold: nil)
       acquired = {}
       old_method = Bundler::RubyGemsGemInstaller.instance_method(:build_jobs)
       Bundler::RubyGemsGemInstaller.remove_method(:build_jobs)
@@ -269,12 +314,13 @@ Bundler::TestCase.describe Bundler::ParallelInstaller do
           if rendezvous && spec.name == "one"
             v = old_method.bind(self).call
             one_acquired << true
-            two_acquired.pop
+            two_acquired.pop(timeout: 60)
             v
           elsif rendezvous && spec.name == "two"
-            one_acquired.pop
+            one_acquired.pop(timeout: 60)
             v = old_method.bind(self).call
             two_acquired << true
+            hold&.pop(timeout: 60)
             v
           else
             old_method.bind(self).call
