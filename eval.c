@@ -767,7 +767,7 @@ rb_exception_setup(int argc, VALUE *argv)
     // Resolve cause with validation:
     if (UNDEF_P(cause)) {
         if (rb_ivar_defined(exception, id_cause)) {
-            // The exception was raised before - keep its cause, as `Kernel#raise` does:
+            // A cause is already recorded (possibly nil) - keep it, as `Kernel#raise` does:
             resolved_cause = Qundef;
         }
         else {
