@@ -2550,6 +2550,20 @@ class TestString < Test::Unit::TestCase
     RUBY
   end
 
+  def test_gsub_hash_does_not_dispatch_eql_on_matched_string
+    key = Object.new
+    def key.hash = "a".hash
+    h = { key => "y", "a" => "x" }
+    calls = []
+    result = TracePoint.new(:c_call, :c_return) do |tp|
+      calls << tp.event if tp.method_id == :eql? && tp.defined_class == String
+    end.enable do
+      S("aba").gsub("a", h)
+    end
+    assert_equal("xbx", result)
+    assert_equal([], calls)
+  end
+
   def test_hash
     assert_equal(S("hello").hash, S("hello").hash)
     assert_not_equal(S("hello").hash, S("helLO").hash)
