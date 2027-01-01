@@ -229,7 +229,7 @@ divmodv(VALUE n, VALUE d, VALUE *q, VALUE *r)
 #   define WIDEINT_MIN INT64_MIN
 #   define FIXWINT_P(tv) ((tv) & 1)
 #   define FIXWVtoINT64(tv) RSHIFT((SIGNED_WIDEVALUE)(tv), 1)
-#   define INT64toFIXWV(wi) ((WIDEVALUE)((SIGNED_WIDEVALUE)(wi) << 1 | FIXNUM_FLAG))
+#   define INT64toFIXWV(wi) ((WIDEVALUE)(wi) << 1 | FIXNUM_FLAG)
 #   define FIXWV_MAX (((int64_t)1 << 62) - 1)
 #   define FIXWV_MIN (-((int64_t)1 << 62))
 #   define FIXWVABLE(wi) (POSFIXWVABLE(wi) && NEGFIXWVABLE(wi))
