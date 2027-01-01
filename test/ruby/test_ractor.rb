@@ -83,6 +83,23 @@ class TestRactor < Test::Unit::TestCase
     RUBY
   end
 
+  def test_interrupted_join_does_not_keep_ractor_alive
+    assert_ractor(<<~'RUBY')
+      target = Ractor.new { Ractor.receive }
+      50.times do
+        Ractor.new(target) do |target|
+          th = Thread.new { target.join }
+          Thread.pass until th.stop?
+          th.kill.join
+        end.join
+      end
+      3.times { GC.start }
+      assert_operator ObjectSpace.each_object(Ractor).count, :<, 25
+      target << nil
+      target.join
+    RUBY
+  end
+
   def test_shareability_of_iseq_proc
     assert_raise Ractor::IsolationError do
       foo = []
