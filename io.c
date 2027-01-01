@@ -12140,10 +12140,40 @@ rb_f_syscall(int argc, VALUE *argv, VALUE _)
 #define rb_f_syscall rb_f_notimplement
 #endif
 
+/*
+ * args is { klass, fd, mode, io }.  The new object is stored in the last
+ * element before it is initialized, so that the caller can still reach it
+ * when #initialize is unwound after it has taken the descriptor.
+ */
 static VALUE
 io_new_instance(VALUE args)
 {
-    return rb_class_new_instance(2, (VALUE*)args+1, *(VALUE*)args);
+    VALUE *argv = (VALUE *)args;
+    VALUE io = rb_obj_alloc(argv[0]);
+
+    argv[3] = io;
+    rb_obj_call_init(io, 2, argv + 1);
+    return io;
+}
+
+/*
+ * Close fd after io_new_instance did not return.  If the object it was
+ * creating already owns fd, close through the object: closing fd directly
+ * would leave the object to close the same number again when it is
+ * finalized, when the number may belong to another IO.
+ */
+static void
+io_new_instance_abandon(VALUE io, int fd)
+{
+    if (RB_TYPE_P(io, T_FILE)) {
+        rb_io_t *fptr = RFILE(io)->fptr;
+
+        if (fptr && fptr->fd == fd) {
+            rb_io_close(io);
+            return;
+        }
+    }
+    close(fd);
 }
 
 static rb_encoding *
@@ -12330,7 +12360,7 @@ static VALUE
 rb_io_s_pipe(int argc, VALUE *argv, VALUE klass)
 {
     int pipes[2], state;
-    VALUE r, w, args[3], v1, v2;
+    VALUE r, w, args[4], v1, v2;
     VALUE opt;
     rb_io_t *fptr, *fptr2;
     struct io_encoding_set_args ies_args;
@@ -12361,9 +12391,10 @@ rb_io_s_pipe(int argc, VALUE *argv, VALUE klass)
     args[0] = klass;
     args[1] = INT2NUM(pipes[0]);
     args[2] = INT2FIX(O_RDONLY);
+    args[3] = Qnil;
     r = rb_protect(io_new_instance, (VALUE)args, &state);
     if (state) {
-        close(pipes[0]);
+        io_new_instance_abandon(args[3], pipes[0]);
         close(pipes[1]);
         rb_jump_tag(state);
     }
@@ -12382,9 +12413,10 @@ rb_io_s_pipe(int argc, VALUE *argv, VALUE klass)
 
     args[1] = INT2NUM(pipes[1]);
     args[2] = INT2FIX(O_WRONLY);
+    args[3] = Qnil;
     w = rb_protect(io_new_instance, (VALUE)args, &state);
     if (state) {
-        close(pipes[1]);
+        io_new_instance_abandon(args[3], pipes[1]);
         if (!NIL_P(r)) rb_io_close(r);
         rb_jump_tag(state);
     }

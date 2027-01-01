@@ -210,6 +210,40 @@ class TestIO < Test::Unit::TestCase
     }
   end
 
+  def test_pipe_new_raises_after_taking_fd
+    assert_separately([], "#{<<~"begin;"}\n#{<<~'end;'}")
+    begin;
+      bug = '[Bug #22734]'
+      # IO.new raises after it has taken the descriptor: first for the read
+      # end, then for the write end.
+      [1, 2].each do |fail_on|
+        made = 0
+        klass = Class.new(IO) do
+          define_method(:initialize) do |*args|
+            super(*args)
+            made += 1
+            raise "raised in initialize" if made == fail_on
+          end
+        end
+        10.times do
+          made = 0
+          assert_raise(RuntimeError, bug) { klass.pipe }
+          # These take the lowest free descriptors, including the ones that
+          # IO.pipe has just closed.
+          files = Array.new(4) { File.open(IO::NULL) }
+          begin
+            # An IO left owning a descriptor that IO.pipe closed directly
+            # would close that number again here.
+            GC.start
+            files.each { |f| assert_nothing_raised(Errno::EBADF, bug) { f.stat } }
+          ensure
+            files.each { |f| f.close rescue nil }
+          end
+        end
+      end
+    end;
+  end
+
   def test_gets_rs
     rs = ":"
     pipe(proc do |w|
