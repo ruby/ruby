@@ -30,7 +30,7 @@ In Gemfile:
     end
 
     it "removes the oldest gems left behind by failed extension builds", rubygems: ">= 4.2.0.dev" do
-      build_repo4 do
+      build_repo2 do
         %w[1.0 2.0 3.0 4.0].each do |version|
           build_gem "broken", version do |s|
             s.extensions << "Rakefile"
@@ -41,11 +41,13 @@ In Gemfile:
 
       %w[1.0 2.0 3.0 4.0].each do |version|
         install_gemfile <<-G, raise_on_error: false
-          source "https://gem.repo4"
+          source "https://gem.repo2"
+          gem "rake"
           gem "broken", "#{version}"
         G
 
         expect(err).to include("Failed to build gem native extension")
+        expect(err).to match(/^broken$/)
       end
 
       expect(out).to include("Removed the files that an earlier failed build of broken-1.0 left in")
@@ -56,7 +58,7 @@ In Gemfile:
 
     it "keeps the gem in the error when other extension builds fail after it", rubygems: ">= 4.2.0.dev" do
       names = %w[a b c d e f]
-      build_repo4 do
+      build_repo2 do
         names.each do |name|
           build_gem name, "1.0" do |s|
             s.extensions << "Rakefile"
@@ -66,10 +68,12 @@ In Gemfile:
       end
 
       install_gemfile <<-G, raise_on_error: false, jobs: 6
-        source "https://gem.repo4"
+        source "https://gem.repo2"
+        gem "rake"
         #{names.map {|name| "gem '#{name}'" }.join("\n")}
       G
 
+      expect(err).to match(/^broken$/)
       reported = err.scan(/Gem files will remain installed in (\S+) for inspection/).flatten
       expect(reported).not_to be_empty
       reported.each {|dir| expect(Pathname.new(dir)).to exist }
