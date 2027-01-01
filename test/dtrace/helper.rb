@@ -24,6 +24,8 @@ if RUBY_PLATFORM =~ /linux/
   end unless ok
 end
 
+unavailable_reason = "needs root, a working SUDO, or the stapusr and stapdev groups" unless ok
+
 if ok
   case RUBY_PLATFORM
   when /darwin/i
@@ -60,7 +62,15 @@ if cmd and ok
     sudocmd << sudo << "env"
     NEEDED_ENVS.each {|name| val = ENV[name] and sudocmd << "#{name}=#{val}"}
   end
-  ok = system(*sudocmd, *cmd, err: IO::NULL, out: IO::NULL)
+  trial = [*sudocmd, *cmd]
+  begin
+    output = IO.popen(trial, err: [:child, :out], &:read)
+    ok = $?.success?
+  rescue SystemCallError => e
+    output = e.message
+    ok = false
+  end
+  unavailable_reason = "`#{trial.join(" ")}` failed:\n#{output}" unless ok
 end
 
 module DTrace
@@ -160,6 +170,17 @@ module DTrace
     end
   end
 end if ok
+
+unless ENV.fetch("RUBY_TEST_DTRACE_REQUIRED", "").empty?
+  module DTrace
+    class TestRequired < Test::Unit::TestCase
+      def test_dtrace_available
+        assert(UNAVAILABLE_REASON.nil?, "RUBY_TEST_DTRACE_REQUIRED is set, but the DTrace tests can't run: #{UNAVAILABLE_REASON}")
+      end
+    end
+  end
+  DTrace::TestRequired.const_set(:UNAVAILABLE_REASON, unavailable_reason)
+end
 
 if ok
   DTrace::TestCase.class_variable_set(:@@sudo, sudo)

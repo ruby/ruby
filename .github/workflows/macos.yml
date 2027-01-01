@@ -153,6 +153,7 @@ jobs:
           RUBY_DEBUG_TEST_NO_REMOTE: "1"
           PRECHECK_BUNDLED_GEMS: 'no'
           SUDO: ${{ matrix.test_task == 'check' && 'sudo' || '' }}
+          RUBY_TEST_DTRACE_REQUIRED: ${{ matrix.test_task == 'check' && '1' || '' }}
           LAUNCHABLE_STDOUT: ${{ steps.launchable.outputs.stdout_report_path }}
           LAUNCHABLE_STDERR: ${{ steps.launchable.outputs.stderr_report_path }}
           LAUNCHABLE_TOKEN: '' # see .github/actions/crashdumps
