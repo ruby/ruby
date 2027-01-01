@@ -1398,7 +1398,7 @@ rb_stat_mtime(VALUE self)
  *  dirstat0 = File.stat(dirpath)          # Take directory snapshot.
  *  dirstat0.ctime     # => 2026-10-06 11:07:18.073533542 -0500 # Initial directory ctime.
  *  filepath = File.join(dirpath, 't.tmp') # => "/tmp/dir/t.tmp"
- *  File.write(filepath, 'foo')            # Establishes file ctime; upates directory ctime.
+ *  File.write(filepath, 'foo')            # Establishes file ctime; updates directory ctime.
  *  filestat0 = File.stat(filepath)        # Take file snapshot.
  *  filestat0.ctime    # => 2026-10-06 11:07:52.555027213 -0500 # Initial file ctime.
  *  dirstat0.ctime     # => 2026-10-06 11:07:18.073533542 -0500 # Directory snapshot unchanged.
