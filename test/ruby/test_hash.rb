@@ -741,6 +741,32 @@ class TestHash < Test::Unit::TestCase
     assert_nil(h[2])
   end
 
+  def test_replace_key_hash_changes_source
+    key = Object.new
+    source = @cls[key => "a" * 1000, 1 => "b" * 1000, 2 => "c" * 1000]
+    hash = @cls[(1..50).to_h { |i| [i, i] }]
+    key.define_singleton_method(:hash) do
+      source.clear
+      GC.start
+      super()
+    end
+    hash.replace(source)
+    GC.start
+    assert_equal({key.object_id => "a" * 1000}, hash.to_h { |k, v| [k.object_id, v] })
+  end
+
+  def test_replace_key_hash_changes_receiver
+    key = Object.new
+    source = @cls[key => 1, 1 => 2]
+    hash = @cls[(1..50).to_h { |i| [i, i] }]
+    key.define_singleton_method(:hash) do
+      hash.clear
+      super()
+    end
+    hash.replace(source)
+    assert_equal([[key, 1], [1, 2]], hash.to_a)
+  end
+
   def test_replace_bug9230
     h = @cls[]
     h.replace(@cls[])

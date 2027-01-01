@@ -1692,6 +1692,18 @@ ar_add_direct_i(st_data_t key, st_data_t value, st_data_t hash_value, st_data_t 
     return ST_CONTINUE;
 }
 
+/* An ar_table has no hash values, so an st_table made from it calls #hash of the
+ * keys, which can run any code. Use rb_hash_foreach() for this, so that the
+ * ar_table is not changed to an st_table and no removed entry is read. */
+static int
+hash_add_direct_i(VALUE key, VALUE value, VALUE ret)
+{
+    st_add_direct(RHASH_ST_TABLE(ret), (st_data_t)key, (st_data_t)value);
+    RB_OBJ_WRITTEN(ret, Qundef, key);
+    RB_OBJ_WRITTEN(ret, Qundef, value);
+    return ST_CONTINUE;
+}
+
 static VALUE
 hash_copy(VALUE ret, VALUE hash)
 {
@@ -1714,21 +1726,10 @@ hash_copy(VALUE ret, VALUE hash)
             ar_copy(ret, hash);
         }
         else {
-            st_table *tab = RHASH_ST_TABLE(ret);
-
             st_init_existing_table_with_size(RHASH_ST_TABLE(ret),
                                              compare_by_id ? &identhash : &objhash,
                                              RHASH_SIZE(hash));
-
-            int bound = RHASH_AR_TABLE_BOUND(hash);
-            for (int i = 0; i < bound; i++) {
-                if (ar_cleared_entry(hash, i)) continue;
-
-                ar_table_pair *pair = RHASH_AR_TABLE_REF(hash, i);
-                st_add_direct(tab, pair->key, pair->val);
-                RB_OBJ_WRITTEN(ret, Qundef, pair->key);
-                RB_OBJ_WRITTEN(ret, Qundef, pair->val);
-            }
+            rb_hash_foreach(hash, hash_add_direct_i, ret);
         }
     }
     else {
@@ -3310,6 +3311,21 @@ rb_hash_replace(VALUE hash, VALUE hash2)
         rb_raise(rb_eRuntimeError, "can't replace hash during iteration");
     }
 
+    VALUE table = hash2;
+
+    if (RHASH_AR_TABLE_P(hash2) &&
+        (!RHASH_AR_TABLE_P(hash) || RHASH_AR_TABLE_MAX_BOUND(hash) < RHASH_SIZE(hash2))) {
+        /* Call #hash of the keys before `hash` is changed: it can use `hash` too. */
+        VALUE tmp = hash_alloc_capa(0, 0);
+        RHASH_SET_ST_FLAG(tmp);
+        RHASH_ST_CLEAR(tmp); // Ensure the hash can be marked.
+        table = hash_copy(tmp, hash2);
+        rb_hash_modify_check(hash);
+        if (hash_iterating_p(hash)) {
+            rb_raise(rb_eRuntimeError, "can't replace hash during iteration");
+        }
+    }
+
     COPY_DEFAULT(hash, hash2);
 
     unsigned char rebuilds_num = 0;
@@ -3321,7 +3337,8 @@ rb_hash_replace(VALUE hash, VALUE hash2)
         hash_st_free_and_clear_table(hash);
     }
 
-    hash_copy(hash, hash2);
+    hash_copy(hash, table);
+    RB_GC_GUARD(table);
     if (RHASH_ST_TABLE_P(hash)) {
         RHASH_ST_TABLE(hash)->rebuilds_num = rebuilds_num + 1;
     }
