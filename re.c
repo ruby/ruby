@@ -208,28 +208,45 @@ rb_memsearch_qs(const unsigned char *xs, rb_len_t m, const unsigned char *ys, rb
     return y - ys;
 }
 
+/* Whether c is the first byte of a multibyte UTF-8 sequence */
+static inline int
+utf8_lead_byte_p(unsigned int c)
+{
+    return 0xC0 <= c && c < 0xF5;
+}
+
+/* The length of the sequence that the lead byte c starts */
+static inline int
+utf8_char_len(unsigned int c)
+{
+    return c < 0xE0 ? 2 : c < 0xF0 ? 3 : 4;
+}
+
+/* The shift table of rb_memsearch_qs_utf8 has the 256 keys for the hashes
+ * of multibyte characters, followed by the 256 keys for single bytes. */
+#define QS_UTF8_CHAR_KEYS 256
+#define QS_UTF8_BYTE_KEY(c) (QS_UTF8_CHAR_KEYS + (c))
+#define QS_UTF8_TABLE_SIZE (QS_UTF8_CHAR_KEYS + 256)
+
 static inline unsigned int
 rb_memsearch_qs_utf8_hash(const unsigned char *x, const unsigned char *e)
 {
     register const unsigned int mix = 8353;
     register unsigned int h = *x;
-    if (h < 0xC0) {
-        return h + 256;
+    if (!utf8_lead_byte_p(h) || e - x < utf8_char_len(h)) {
+        return QS_UTF8_BYTE_KEY(h);
     }
-    else if (e - x < (h < 0xE0 ? 2 : h < 0xF0 ? 3 : 4)) {
-        return h + 256;
-    }
-    else if (h < 0xE0) {
+    else if (utf8_char_len(h) == 2) {
         h *= mix;
         h += x[1];
     }
-    else if (h < 0xF0) {
+    else if (utf8_char_len(h) == 3) {
         h *= mix;
         h += x[1];
         h *= mix;
         h += x[2];
     }
-    else if (h < 0xF5) {
+    else {
         h *= mix;
         h += x[1];
         h *= mix;
@@ -237,10 +254,7 @@ rb_memsearch_qs_utf8_hash(const unsigned char *x, const unsigned char *e)
         h *= mix;
         h += x[3];
     }
-    else {
-        return h + 256;
-    }
-    return (unsigned char)h;
+    return h % QS_UTF8_CHAR_KEYS;
 }
 
 static inline rb_len_t
@@ -248,10 +262,10 @@ rb_memsearch_qs_utf8(const unsigned char *xs, rb_len_t m, const unsigned char *y
 {
     const unsigned char *x = xs, *xe = xs + m;
     const unsigned char *y = ys;
-    VALUE i, qstable[512];
+    VALUE i, qstable[QS_UTF8_TABLE_SIZE];
 
     /* Preprocessing */
-    for (i = 0; i < 512; ++i) {
+    for (i = 0; i < QS_UTF8_TABLE_SIZE; ++i) {
         qstable[i] = m + 1;
     }
     for (; x < xe; ++x) {
