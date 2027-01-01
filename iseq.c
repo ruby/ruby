@@ -4751,6 +4751,42 @@ rb_vm_insn_decode(const VALUE encoded)
     return rb_vm_insn_addr2insn((void *)encoded);
 }
 
+// Set ISEQ_IMPORTED_METHOD on iseq and every iseq under it, including nested
+// method definitions. This reads the encoded instructions in place because
+// rb_iseq_original_iseq() would leave a decoded copy on each iseq.
+void
+rb_iseq_mark_imported_method(const rb_iseq_t *iseq)
+{
+    rb_iseq_check(iseq);
+    if (FL_TEST_RAW((VALUE)iseq, ISEQ_IMPORTED_METHOD)) return;
+    RB_VM_LOCKING() {
+        FL_SET_RAW((VALUE)iseq, ISEQ_IMPORTED_METHOD);
+    }
+
+    const struct rb_iseq_constant_body *const body = ISEQ_BODY(iseq);
+
+    if (body->catch_table) {
+        for (unsigned int i = 0; i < body->catch_table->size; i++) {
+            const struct iseq_catch_table_entry *entry =
+                UNALIGNED_MEMBER_PTR(body->catch_table, entries[i]);
+            if (entry->iseq) rb_iseq_mark_imported_method(entry->iseq);
+        }
+    }
+
+    const VALUE *code = body->iseq_encoded;
+    const unsigned int size = iseq_body_iseq_size(body);
+    for (unsigned int pos = 0; pos < size;) {
+        const int insn = rb_vm_insn_decode(code[pos]);
+        const char *types = insn_op_types(insn);
+        for (int j = 0; types[j]; j++) {
+            if (types[j] == TS_ISEQ && code[pos + j + 1]) {
+                rb_iseq_mark_imported_method((const rb_iseq_t *)code[pos + j + 1]);
+            }
+        }
+        pos += insn_len(insn);
+    }
+}
+
 // Turn on or off tracing for a given instruction address
 static inline int
 encoded_iseq_trace_instrument(VALUE *iseq_encoded_insn, rb_iseq_events_t turnon, bool remain_traced)

@@ -5063,6 +5063,184 @@ class TestRefinement < Test::Unit::TestCase
     end
   end
 
+  # [Bug #22893]
+  def test_import_methods_same_module_into_two_refinements
+    definitions = <<~'RUBY'
+      class C
+        def name = "original"
+      end
+
+      module Greet
+        def greet = name
+      end
+
+      module Rename
+        def name = "refined"
+      end
+
+      module R1
+        refine(C) { import_methods Greet }
+      end
+
+      module R2
+        refine(C) { import_methods Greet, Rename }
+      end
+
+      module UseR1
+        using R1
+        def self.call = C.new.greet
+      end
+
+      module UseR2
+        using R2
+        def self.call = C.new.greet
+      end
+    RUBY
+
+    # Run each order in its own process, since the first call fills the cache.
+    assert_separately([], <<~RUBY)
+      #{definitions}
+      assert_equal(["original", "refined"], [UseR1.call, UseR2.call])
+    RUBY
+
+    assert_separately([], <<~RUBY)
+      #{definitions}
+      assert_equal(["refined", "original"], [UseR2.call, UseR1.call])
+    RUBY
+  end
+
+  # [Bug #22893]
+  def test_import_methods_does_not_share_caches_with_original
+    [%w[Plain Using], %w[Using Plain]].each do |order|
+      assert_separately([], <<~RUBY)
+        module Greet
+          def greet = [name, [1].map { name }]
+        end
+
+        class C
+          include Greet
+          def name = "original"
+        end
+
+        module R
+          refine(C) do
+            import_methods Greet
+            def name = "refined"
+          end
+        end
+
+        module Plain
+          def self.call = C.new.greet
+        end
+
+        module Using
+          using R
+          def self.call = C.new.greet
+        end
+
+        expected = {"Plain" => ["original", ["original"]], "Using" => ["refined", ["refined"]]}
+        #{order}.each do |name|
+          assert_equal(expected[name], Object.const_get(name).call, name)
+        end
+      RUBY
+    end
+  end
+
+  def test_import_methods_after_original_cached_refined_method
+    assert_separately([], <<~'RUBY')
+      class C
+        def name = "original"
+      end
+
+      module Rename
+        refine(C) { def name = "refined" }
+      end
+
+      module Greet
+        using Rename
+        def greet = name
+      end
+
+      class C
+        include Greet
+      end
+      assert_equal(["refined"] * 2, 2.times.map { C.new.greet })
+
+      module R
+        refine(C) do
+          import_methods Greet
+          def name = "imported"
+        end
+      end
+
+      module Using
+        using R
+        def self.call = C.new.greet
+      end
+
+      2.times do
+        assert_equal("imported", Using.call)
+        assert_equal("refined", C.new.greet)
+      end
+    RUBY
+  end
+
+  def test_import_methods_nested_iseqs
+    assert_separately([], <<~'RUBY')
+      class C
+        def name = "original"
+        def sup = "super"
+      end
+
+      module Nested
+        def in_block = [1].map { [1].map { name } }.flatten
+        def in_rescue = (raise "x" rescue name)
+        def in_ensure
+          result = []
+          begin
+          ensure
+            result << name
+          end
+          result
+        end
+        def in_def
+          def self.nested = name
+          nested
+        end
+        def sup = super
+      end
+
+      mods = 3.times.map do |i|
+        Module.new do
+          refine(C) do
+            import_methods Nested
+            define_method(:name) { "refined#{i}" }
+          end
+        end
+      end
+
+      callers = mods.map do |mod|
+        $mod = mod
+        eval(<<~'CALLER', TOPLEVEL_BINDING.dup)
+          Module.new do
+            using $mod
+            def self.call
+              c = C.new
+              [c.in_block, c.in_rescue, c.in_ensure, c.in_def, c.sup]
+            end
+          end
+        CALLER
+      end
+
+      2.times do
+        callers.each_with_index do |caller, i|
+          n = "refined#{i}"
+          assert_equal([[n], n, [n], n, "super"], caller.call)
+        end
+      end
+    RUBY
+  end
+
   def test_inherit_singleton_methods_of_module
     assert_equal([], Refinement.used_modules)
   end

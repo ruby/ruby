@@ -1907,6 +1907,9 @@ refinement_import_methods_i(ID key, VALUE value, void *data)
     }
     rb_cref_t *new_cref = rb_vm_cref_dup_without_refinements(me->def->body.iseq.cref);
     CREF_REFINEMENTS_SET(new_cref, CREF_REFINEMENTS(arg->cref));
+    // Adding the method clears the refinement caches filled so far, so mark the
+    // iseq first to keep it from caching refined methods again. [Bug #22893]
+    rb_iseq_mark_imported_method(me->def->body.iseq.iseqptr);
     rb_add_method_iseq(arg->refinement, key, me->def->body.iseq.iseqptr, new_cref, METHOD_ENTRY_VISI(me));
     return ID_TABLE_CONTINUE;
 }
