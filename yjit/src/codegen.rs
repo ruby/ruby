@@ -4944,7 +4944,9 @@ fn gen_opt_new(
         // Fast path
         // call rb_class_alloc to actually allocate
         jit_prepare_non_leaf_call(jit, asm);
-        let obj = asm.ccall(rb_obj_alloc as _, vec![comptime_recv.into()]);
+        // The guard made sure that the receiver is comptime_recv. Take it from the stack,
+        // since embedding comptime_recv here would keep it alive.
+        let obj = asm.ccall(rb_obj_alloc as _, vec![asm.stack_opnd(recv_idx)]);
 
         // Get a reference to the stack location where we need to save the
         // return instance.
@@ -5105,7 +5107,7 @@ fn jit_guard_known_klass(
         // Also, guarding by identity is incorrect for IO objects because
         // IO#reopen can be used to change the class and singleton class of IO objects!
         asm_comment!(asm, "guard known object with singleton class");
-        asm.cmp(obj_opnd, sample_instance.into());
+        asm.cmp(obj_opnd, weak_guard_opnd(sample_instance));
         jit_chain_guard(JCC_JNE, jit, asm, max_chain_depth, counter);
     } else if val_type == Type::CString && unsafe { known_klass == rb_cString } {
         // guard elided because the context says we've already checked
@@ -5135,9 +5137,8 @@ fn jit_guard_known_klass(
         let klass_opnd = Opnd::mem(64, obj_opnd, RUBY_OFFSET_RBASIC_KLASS);
 
         // Bail if receiver class is different from known_klass
-        // TODO: jit_mov_gc_ptr keeps a strong reference, which leaks the class.
         asm_comment!(asm, "guard known class");
-        asm.cmp(klass_opnd, known_klass.into());
+        asm.cmp(klass_opnd, weak_guard_opnd(known_klass));
         jit_chain_guard(JCC_JNE, jit, asm, max_chain_depth, counter);
 
         if known_klass == unsafe { rb_cString } {
@@ -5147,6 +5148,17 @@ fn jit_guard_known_klass(
         } else if known_klass == unsafe { rb_cHash } {
             asm.ctx.upgrade_opnd_type(insn_opnd, Type::CHash);
         }
+    }
+}
+
+/// The operand for an object that a guard compares against. Whatever passes the guard is the
+/// object or an instance of it, so the object is alive whenever the guard can pass. The code
+/// doesn't need to keep it alive then: the GC overwrites the operand once the object is dead.
+fn weak_guard_opnd(object: VALUE) -> Opnd {
+    if unsafe { rb_yjit_weak_guard_object_p(object) } {
+        Opnd::WeakValue(object)
+    } else {
+        object.into()
     }
 }
 

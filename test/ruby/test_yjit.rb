@@ -1681,6 +1681,104 @@ class TestYJIT < Test::Unit::TestCase
     RUBY
   end
 
+  def test_guard_does_not_keep_class_alive
+    omit "default GC only" unless GC.config[:implementation] == "default"
+
+    assert_compiles(<<~'RUBY', result: [true, true, true], exits: :any)
+      class Parent; def foo = 1; end
+      def subclasses_of(klass) = klass.subclasses
+      def call_foo(obj) = obj.foo
+      def make(klass) = klass.new
+      # On another thread, so that this stack has no references to the classes
+      def apart(&blk) = Thread.new(&blk).value
+
+      counts = [
+        -> { subclasses_of(Class.new(Parent)) }, # the guard compares the receiver
+        -> { call_foo(Class.new(Parent).allocate) }, # the guard compares the receiver's class
+        -> { make(Class.new(Parent)) }, # opt_new
+      ].map do |body|
+        20.times { apart { body.call; nil } }
+        4.times { GC.start }
+        Parent.subclasses.size
+      end
+
+      # The call sites still work after the GC cleared their guards
+      live = Class.new(Parent)
+      ok = 10.times.all? { subclasses_of(live) == [] && call_foo(live.new) == 1 && make(live).is_a?(live) }
+
+      # A stale reference on the machine stack may keep one class alive
+      [counts.max <= 1, ok, RubyVM::YJIT.runtime_stats[:weak_ref_cleared_count] > 0]
+    RUBY
+  end
+
+  def test_guard_fails_for_class_at_address_of_freed_class
+    assert_compiles(<<~'RUBY', result: [2], exits: :any)
+      class Parent; def foo = 1; end
+      class Other; def foo = 2; end
+      def call_foo(obj) = obj.foo
+      def apart(&blk) = Thread.new(&blk).value
+
+      3.times { call_foo(Parent.new) }
+      4.times { GC.start } # promote the ISEQ of call_foo
+
+      # The old ISEQ now refers to young classes, which a minor GC frees
+      apart { 4.times { call_foo(Class.new(Parent).new) }; nil }
+      GC.start(full_mark: false)
+
+      apart { 2000.times.map { call_foo(Class.new(Other).new) }.uniq }
+    RUBY
+  end
+
+  def test_guard_with_weak_reference_and_compaction
+    omit "compaction is not supported on this platform" unless GC.respond_to?(:verify_compaction_references)
+
+    assert_compiles(<<~'RUBY', result: [1, 2, 0], exits: :any)
+      class Parent; def foo = 1; def self.bar = 2; end
+      def call_foo(obj) = obj.foo
+      def call_bar(klass) = klass.bar
+      def apart(&blk) = Thread.new(&blk).value
+
+      kept = Class.new(Parent)
+      obj = kept.new
+      call_foo(obj)
+      call_bar(kept)
+      apart { 3.times { klass = Class.new(Parent); call_foo(klass.new); call_bar(klass) }; nil }
+      4.times { GC.start }
+      GC.verify_compaction_references(expand_heap: true, toward: :empty)
+
+      # The guards still pass for the moved class, so nothing new is compiled
+      blocks = RubyVM::YJIT.runtime_stats[:compiled_block_count]
+      [call_foo(obj), call_bar(kept), RubyVM::YJIT.runtime_stats[:compiled_block_count] - blocks]
+    RUBY
+  end
+
+  def test_guard_with_weak_reference_and_ractors
+    omit "default GC only" unless GC.config[:implementation] == "default"
+
+    assert_compiles(<<~'RUBY', result: [0, [0, 0, 0], 0], exits: :any)
+      Warning[:experimental] = false
+      class Parent; def foo = 1; def self.bar = 10; end
+      class Other; def foo = 2; def self.bar = 20; end
+      def call_foo(obj) = obj.foo
+      def call_bar(klass) = klass.bar
+      # Counts the calls that a class at the address of a freed one dispatched wrongly
+      def churn(gc_every)
+        200.times.count do |i|
+          parent, foo = i.odd? ? [Parent, 1] : [Other, 2]
+          klass = Class.new(parent)
+          GC.start if i % gc_every == 0
+          call_foo(klass.new) != foo || call_bar(klass) != foo * 10
+        end
+      end
+
+      ractors = 3.times.map { Ractor.new { churn(50) } }
+      bad = churn(20)
+      bads = ractors.map(&:value)
+      4.times { GC.start }
+      [bad, bads, churn(20)]
+    RUBY
+  end
+
   def test_gc_compact_read_barrier_under_jit_frame
     omit "compaction is not supported on this platform" unless GC.respond_to?(:compact)
 

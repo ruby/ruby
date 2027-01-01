@@ -30,6 +30,7 @@
 #include "ruby/debug.h"
 #include "internal/cont.h"
 #include "internal/jit.h"
+#include "ruby/ractor.h"
 
 // For mmapp(), sysconf()
 #ifndef _WIN32
@@ -355,6 +356,21 @@ void
 rb_yjit_obj_written(VALUE old, VALUE young, const char *file, int line)
 {
     rb_obj_written(old, Qundef, young, file, line);
+}
+
+// Whether the generated code may refer to `obj` weakly where a guard compares against it.
+// See rb_yjit_iseq_handle_weak_references().
+bool
+rb_yjit_weak_guard_object_p(VALUE obj)
+{
+#if USE_MODULAR_GC
+    // Another GC may handle weak references on its own threads, and MMTk does so
+    // while it holds the code writable to update it. Keep the references strong.
+    if (strcmp(rb_gc_active_gc_name(), "default") != 0) return false;
+#endif
+    // Only a GC that has stopped all Ractors frees a shareable object, which is when the
+    // code can be patched. Another Ractor's local GC could free an unshareable one.
+    return !SPECIAL_CONST_P(obj) && RB_OBJ_SHAREABLE_P(obj);
 }
 
 void

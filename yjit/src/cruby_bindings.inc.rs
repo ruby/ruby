@@ -1178,6 +1178,11 @@ extern "C" {
         opt: ::std::os::raw::c_int,
     ) -> VALUE;
     pub fn rb_obj_info(obj: VALUE) -> *const ::std::os::raw::c_char;
+    pub fn rb_gc_declare_weak_references(obj: VALUE);
+    pub fn rb_gc_handle_weak_references_alive_p(
+        objspace: *mut ::std::os::raw::c_void,
+        obj: VALUE,
+    ) -> bool;
     pub fn rb_ec_stack_check(ec: *mut rb_execution_context_struct) -> ::std::os::raw::c_int;
     pub fn rb_ary_tmp_new_from_values(arg1: VALUE, arg2: rb_len_t, arg3: *const VALUE) -> VALUE;
     pub fn rb_ec_ary_new_from_values(
@@ -1272,6 +1277,7 @@ extern "C" {
         file: *const ::std::os::raw::c_char,
         line: ::std::os::raw::c_int,
     );
+    pub fn rb_yjit_weak_guard_object_p(obj: VALUE) -> bool;
     pub fn rb_object_shape_count() -> VALUE;
     pub fn rb_yjit_shape_obj_complex_p(obj: VALUE) -> bool;
     pub fn rb_yjit_shape_obj_embedded_p(obj: VALUE) -> bool;
