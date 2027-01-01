@@ -671,6 +671,8 @@ ractor_reap_undeliverable_messages(rb_ractor_t *r)
     }
 }
 
+static void ractor_reap_dead_monitors(rb_ractor_t *r);
+
 void
 rb_ractor_reap_dead_ports(rb_ractor_t *r)
 {
@@ -680,6 +682,7 @@ rb_ractor_reap_dead_ports(rb_ractor_t *r)
     if (r->sync.ports) {
         st_foreach(r->sync.ports, ractor_reap_dead_ports_i, 0);
         ractor_reap_undeliverable_messages(r);
+        ractor_reap_dead_monitors(r);
     }
 }
 
@@ -746,6 +749,22 @@ ractor_mark_monitors(const struct rb_gc_mark_ctx *ctx, rb_ractor_t *r)
     const struct ractor_monitor *rm;
     ccan_list_for_each(&r->sync.monitors, rm, node) {
         rb_gc_mark_ctx(ctx, rm->port.r->pub.self);
+    }
+}
+
+/* Drop the entries whose port is gone, as nobody can receive their exit token.  They
+ * would otherwise keep the monitoring Ractors alive until r exits. */
+static void
+ractor_reap_dead_monitors(rb_ractor_t *r)
+{
+    struct ractor_monitor *rm, *nxt;
+    ccan_list_for_each_safe(&r->sync.monitors, rm, nxt, node) {
+        st_table *ports = rm->port.r->sync.ports; // NULL once its Ractor has exited
+
+        if (!ports || !st_lookup(ports, ractor_port_id(&rm->port), NULL)) {
+            ccan_list_del(&rm->node);
+            SIZED_FREE(rm);
+        }
     }
 }
 
