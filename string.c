@@ -908,12 +908,43 @@ search_nonascii(const char *p, const char *e)
     }
 }
 
+/* Length of the character at p, whose first byte is not ASCII. Well-formed
+ * UTF-8 is recognized here, the decoder classifies everything else. */
+static inline int
+coderange_mbclen(const char *p, const char *e, rb_encoding *enc, int encindex)
+{
+#define TRAIL_P(c) (((c) & 0xc0) == 0x80)
+    if (encindex == ENCINDEX_UTF_8) {
+        const unsigned char *s = (const unsigned char *)p;
+        if (s[0] < 0xe0) {
+            if (s[0] >= 0xc2 && e - p >= 2 && TRAIL_P(s[1])) return 2;
+        }
+        else if (s[0] < 0xf0) {
+            if (e - p >= 3 && TRAIL_P(s[1]) && TRAIL_P(s[2]) &&
+                (s[0] != 0xe0 || s[1] >= 0xa0) && /* overlong */
+                (s[0] != 0xed || s[1] < 0xa0)) {  /* surrogate */
+                return 3;
+            }
+        }
+        else if (s[0] <= 0xf4) {
+            if (e - p >= 4 && TRAIL_P(s[1]) && TRAIL_P(s[2]) && TRAIL_P(s[3]) &&
+                (s[0] != 0xf0 || s[1] >= 0x90) && /* overlong */
+                (s[0] != 0xf4 || s[1] < 0x90)) {  /* above U+10FFFF */
+                return 4;
+            }
+        }
+    }
+#undef TRAIL_P
+    return rb_enc_precise_mbclen(p, e, enc);
+}
+
 static int
 coderange_scan(const char *p, rb_len_t len, rb_encoding *enc)
 {
     const char *e = p + len;
 
-    if (rb_enc_to_index(enc) == rb_ascii8bit_encindex()) {
+    int encindex = rb_enc_to_index(enc);
+    if (encindex == rb_ascii8bit_encindex()) {
         /* enc is ASCII-8BIT.  ASCII-8BIT string never be broken. */
         p = search_nonascii(p, e);
         return p ? ENC_CODERANGE_VALID : ENC_CODERANGE_7BIT;
@@ -923,7 +954,7 @@ coderange_scan(const char *p, rb_len_t len, rb_encoding *enc)
         p = search_nonascii(p, e);
         if (!p) return ENC_CODERANGE_7BIT;
         for (;;) {
-            int ret = rb_enc_precise_mbclen(p, e, enc);
+            int ret = coderange_mbclen(p, e, enc, encindex);
             if (!MBCLEN_CHARFOUND_P(ret)) return ENC_CODERANGE_BROKEN;
             p += MBCLEN_CHARFOUND_LEN(ret);
             if (p == e) break;
@@ -949,7 +980,8 @@ rb_str_coderange_scan_restartable(const char *s, const char *e, rb_encoding *enc
     if (*cr == ENC_CODERANGE_BROKEN)
         return e - s;
 
-    if (rb_enc_to_index(enc) == rb_ascii8bit_encindex()) {
+    int encindex = rb_enc_to_index(enc);
+    if (encindex == rb_ascii8bit_encindex()) {
         /* enc is ASCII-8BIT.  ASCII-8BIT string never be broken. */
         if (*cr == ENC_CODERANGE_VALID) return e - s;
         p = search_nonascii(p, e);
@@ -963,7 +995,7 @@ rb_str_coderange_scan_restartable(const char *s, const char *e, rb_encoding *enc
             return e - s;
         }
         for (;;) {
-            int ret = rb_enc_precise_mbclen(p, e, enc);
+            int ret = coderange_mbclen(p, e, enc, encindex);
             if (!MBCLEN_CHARFOUND_P(ret)) {
                 *cr = MBCLEN_INVALID_P(ret) ? ENC_CODERANGE_BROKEN: ENC_CODERANGE_UNKNOWN;
                 return p - s;
