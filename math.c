@@ -1237,7 +1237,7 @@ exp1(sqrt)
  *
  *  === Exponentiation and Logarithmic Functions
  *
- *  - ::exp: Returns the value of a given value raised to a given power.
+ *  - ::exp: Returns +e+ raised to the given power.
  *  - ::log: Returns the logarithm of a given value in a given base.
  *  - ::log10: Returns the base 10 logarithm of the given argument.
  *  - ::log2: Returns the base 2 logarithm of the given argument.
