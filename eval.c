@@ -720,6 +720,17 @@ extract_raise_options(int argc, VALUE *argv, VALUE *cause)
     return argc;
 }
 
+static bool
+exc_cause_chain_include_p(VALUE cause, VALUE exception)
+{
+    // We guarantee that the cause chain is always terminated. Then, creating an exception with an existing cause is not circular as long as exception is not an existing cause of any other exception.
+    while (!NIL_P(cause) && !THROW_DATA_P(cause)) {
+        if (cause == exception) return true;
+        cause = rb_attr_get(cause, id_cause);
+    }
+    return false;
+}
+
 /**
  * Complete exception setup for cross-context raises (Thread#raise, Fiber#raise).
  * Handles keyword extraction, validation, exception creation, and cause assignment.
@@ -755,18 +766,20 @@ rb_exception_setup(int argc, VALUE *argv)
 
     // Resolve cause with validation:
     if (UNDEF_P(cause)) {
-        // No explicit cause - use automatic cause chaining from calling context:
-        resolved_cause = rb_ec_get_errinfo(ec);
-
-        // Prevent self-referential cause (e.g. `raise $!`):
-        if (resolved_cause == exception) {
-            resolved_cause = Qnil;
+        if (rb_ivar_defined(exception, id_cause)) {
+            // The exception was raised before - keep its cause, as `Kernel#raise` does:
+            resolved_cause = Qundef;
         }
+        else {
+            // No explicit cause - use automatic cause chaining from calling context:
+            resolved_cause = rb_ec_get_errinfo(ec);
 
-        // A non-local exit in flight keeps its throw data in errinfo, and
-        // throw data is not an exception:
-        if (THROW_DATA_P(resolved_cause)) {
-            resolved_cause = Qnil;
+            // A non-local exit in flight keeps its throw data in errinfo, and
+            // throw data is not an exception. Also prevent circular causes, as
+            // the exception may already be a cause of `$!`:
+            if (THROW_DATA_P(resolved_cause) || exc_cause_chain_include_p(resolved_cause, exception)) {
+                resolved_cause = Qnil;
+            }
         }
     }
     else if (NIL_P(cause)) {
@@ -784,17 +797,8 @@ rb_exception_setup(int argc, VALUE *argv)
             resolved_cause = Qnil;
         }
         else {
-            // Check for circular causes:
-            VALUE current_cause = cause;
-            while (!NIL_P(current_cause)) {
-                // We guarantee that the cause chain is always terminated. Then, creating an exception with an existing cause is not circular as long as exception is not an existing cause of any other exception.
-                if (current_cause == exception) {
-                    rb_raise(rb_eArgError, "circular causes");
-                }
-                if (THROW_DATA_P(current_cause)) {
-                    break;
-                }
-                current_cause = rb_attr_get(current_cause, id_cause);
+            if (exc_cause_chain_include_p(cause, exception)) {
+                rb_raise(rb_eArgError, "circular causes");
             }
             resolved_cause = cause;
         }
