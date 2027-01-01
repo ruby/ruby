@@ -1281,14 +1281,14 @@ ar_copy(VALUE hash1, VALUE hash2)
     unsigned int size = RHASH_AR_TABLE_SIZE(hash2);
     if (UNLIKELY(bound != size)) {
         ar_compact_into(hash1, hash2);
-        return new_tab;
     }
-
-    ar_table *old_tab = RHASH_AR_TABLE(hash2);
-    new_tab->ar_hint.word = old_tab->ar_hint.word;
-    MEMCPY(&new_tab->pairs, &old_tab->pairs, ar_table_pair, bound);
-    RHASH_AR_TABLE_BOUND_SET(hash1, bound);
-    RHASH_AR_TABLE_SIZE_SET(hash1, RHASH_AR_TABLE_SIZE(hash2));
+    else {
+        ar_table *old_tab = RHASH_AR_TABLE(hash2);
+        new_tab->ar_hint.word = old_tab->ar_hint.word;
+        MEMCPY(&new_tab->pairs, &old_tab->pairs, ar_table_pair, bound);
+        RHASH_AR_TABLE_BOUND_SET(hash1, bound);
+        RHASH_AR_TABLE_SIZE_SET(hash1, size);
+    }
     rb_gc_writebarrier_remember(hash1);
 
     return new_tab;

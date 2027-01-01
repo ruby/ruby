@@ -2126,6 +2126,19 @@ class TestHashOnly < Test::Unit::TestCase
     assert_equal(h2, h1)
   end
 
+  def test_replace_ar_with_compacted_ar_write_barrier
+    assert_separately([], "#{<<~"begin;"}\n#{<<~'end;'}")
+    begin;
+      old = {}
+      4.times { GC.start }
+      young = {"deleted" => 1, "kept" => "A" * 2000}
+      young.delete("deleted")
+      old.replace(young)
+      GC.verify_internal_consistency
+      assert_equal("A" * 2000, old["kept"])
+    end;
+  end
+
   def test_replace_st_with_st
     # ST hash
     h1 = { a: 1, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7, h: 8, i: 9 }
