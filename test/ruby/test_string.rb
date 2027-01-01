@@ -2303,6 +2303,10 @@ class TestString < Test::Unit::TestCase
     end
   end
 
+  def test_each_line_broken_separator
+    assert_equal([S("xabcdefgh\xE3"), S("zz")], S("xabcdefgh\xE3zz").each_line(S("abcdefgh\xE3")).to_a)
+  end
+
   def test_each_line_chomp
     res = []
     S("hello\nworld").each_line("\n", chomp: true) {|x| res << x}

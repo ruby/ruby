@@ -208,6 +208,9 @@ rb_memsearch_qs(const unsigned char *xs, rb_len_t m, const unsigned char *ys, rb
     return y - ys;
 }
 
+/* The longest UTF-8 sequence */
+#define UTF8_MAX_CHAR_LEN 4
+
 /* Whether c is the first byte of a multibyte UTF-8 sequence */
 static inline int
 utf8_lead_byte_p(unsigned int c)
@@ -270,6 +273,20 @@ rb_memsearch_qs_utf8(const unsigned char *xs, rb_len_t m, const unsigned char *y
     }
     for (; x < xe; ++x) {
         qstable[rb_memsearch_qs_utf8_hash(x, xe)] = xe - x;
+    }
+    /* A character cut off by the end of the pattern is hashed as a single
+     * byte, but the text may have the whole character there, which hashes
+     * to one of the keys for multibyte characters.  Shift no further than
+     * the cut-off character with them.  Such a character starts within the
+     * last UTF8_MAX_CHAR_LEN - 1 bytes. */
+    for (x = xe; x > xs && xe - x < UTF8_MAX_CHAR_LEN - 1;) {
+        unsigned int c = *--x;
+        if (utf8_lead_byte_p(c) && xe - x < utf8_char_len(c)) {
+            for (i = 0; i < QS_UTF8_CHAR_KEYS; ++i) {
+                if (qstable[i] > (VALUE)(xe - x)) qstable[i] = xe - x;
+            }
+            break;
+        }
     }
     /* Searching */
     for (; y - ys < n - m; y += qstable[rb_memsearch_qs_utf8_hash(y+m, ys+n)]) {
