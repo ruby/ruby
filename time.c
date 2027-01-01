@@ -2732,7 +2732,7 @@ time_init_parse(rb_execution_context_t *ec, VALUE time, VALUE str, VALUE zone, V
     if (NIL_P(year)) {
         rb_raise(rb_eArgError, "can't parse: %+"PRIsVALUE, str);
     }
-    else if (ndigits < 4) {
+    else if (ndigits - (*begin == '-' || *begin == '+') < 4) { /* ndigits counts the sign */
         rb_raise(rb_eArgError, "year must be 4 or more digits: %.*s", (int)ndigits, ptr - ndigits);
     }
     else if (ptr == end) {
