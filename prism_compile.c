@@ -6704,6 +6704,18 @@ pm_compile_scope_node(rb_iseq_t *iseq, pm_scope_node_t *scope_node, const pm_nod
             local_index++;
         }
     }
+    else if (parameters_node && parameters_node->keyword_rest &&
+             PM_NODE_TYPE_P(parameters_node->keyword_rest, PM_FORWARDING_PARAMETER_NODE) &&
+             !iseq_param_flags(body).forwardable) {
+        // def foo(a, b = 1, c, ...)
+        //                      ^^^
+        // Add the anonymous * of the `...` here, because the rest parameter
+        // comes before the post parameters in the local table.
+        RUBY_ASSERT(iseq_param_rest_start(body) == (int)local_index);
+        rb_iseq_param_unpack(body)->flags.has_rest = true;
+        rb_iseq_param_unpack(body)->flags.anon_rest = true;
+        pm_insert_local_special(PM_CONSTANT_MULT, idMULT, local_index++, &index_lookup_table, local_table_for_iseq);
+    }
 
     // def foo(a, (b, *c, d), e = 1, *f, g, (h, *i, j), k:, l: 1, **m, &n)
     //                                   ^^^^^^^^^^^^^
@@ -6867,11 +6879,7 @@ pm_compile_scope_node(rb_iseq_t *iseq, pm_scope_node_t *scope_node, const pm_nod
                 // def foo(...)
                 //         ^^^
                 if (!iseq_param_flags(ISEQ_BODY(iseq)).forwardable) {
-                    // Add the anonymous *
-                    RUBY_ASSERT(iseq_param_rest_start(body) == (int)local_index);
-                    rb_iseq_param_unpack(body)->flags.has_rest = true;
-                    rb_iseq_param_unpack(body)->flags.anon_rest = true;
-                    pm_insert_local_special(PM_CONSTANT_MULT, idMULT, local_index++, &index_lookup_table, local_table_for_iseq);
+                    // The anonymous * was added before the post parameters.
 
                     // Add the anonymous **
                     RUBY_ASSERT(!iseq_param_flags(body).has_kw);
