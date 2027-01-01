@@ -1746,6 +1746,7 @@ ractor_reply_port_atfork(rb_ractor_t *r)
 #endif
 
 struct ractor_join_wait {
+    VALUE ractor;
     VALUE port;
     VALUE token; // Qundef until received
 };
@@ -1763,7 +1764,9 @@ ractor_join_wait_release(VALUE arg)
 {
     struct ractor_join_wait *const w = (struct ractor_join_wait *)arg;
     rb_execution_context_t *const ec = GET_EC();
-    ractor_reply_port_release(ec, rb_ec_ractor_ptr(ec), w->port, UNDEF_P(w->token));
+    const bool pending = UNDEF_P(w->token);
+    if (pending) ractor_unmonitor(ec, w->ractor, w->port);
+    ractor_reply_port_release(ec, rb_ec_ractor_ptr(ec), w->port, pending);
     return Qnil;
 }
 
@@ -1772,7 +1775,7 @@ static VALUE
 ractor_join(rb_execution_context_t *ec, VALUE self)
 {
     rb_ractor_t *const cr = rb_ec_ractor_ptr(ec);
-    struct ractor_join_wait w = { ractor_reply_port_acquire(cr), Qundef };
+    struct ractor_join_wait w = { self, ractor_reply_port_acquire(cr), Qundef };
     ractor_monitor_port(ec, self, RACTOR_PORT_PTR(w.port));
     rb_ensure(ractor_join_wait_body, (VALUE)&w, ractor_join_wait_release, (VALUE)&w);
     if (UNDEF_P(w.token)) rb_raise(rb_eRactorClosedError, "The ractor has terminated");
