@@ -15,6 +15,7 @@
 
 #ifdef THREAD_SYSTEM_DEPENDENT_IMPLEMENTATION
 
+#include "ruby/vm.h"
 #include "internal/sanitizers.h"
 #include <process.h>
 
@@ -725,6 +726,15 @@ native_thread_native_thread_id(rb_thread_t *th)
 }
 #define USE_NATIVE_THREAD_NATIVE_THREAD_ID 1
 
+static LONG WINAPI stack_overflow_handler(struct _EXCEPTION_POINTERS *);
+static PVOID stack_overflow_handler_handle;
+
+static void
+remove_stack_overflow_handler(rb_vm_t *vm)
+{
+    RemoveVectoredExceptionHandler(stack_overflow_handler_handle);
+}
+
 void
 Init_native_thread(rb_thread_t *main_th)
 {
@@ -734,6 +744,8 @@ Init_native_thread(rb_thread_t *main_th)
     if ((ruby_native_thread_key = TlsAlloc()) == TLS_OUT_OF_INDEXES) {
         rb_bug("TlsAlloc() for ruby_native_thread_key fails");
     }
+    stack_overflow_handler_handle = AddVectoredExceptionHandler(1, stack_overflow_handler);
+    ruby_vm_at_exit(remove_stack_overflow_handler);
 
     // setup vm
     rb_vm_t *vm = main_th->vm;
@@ -951,13 +963,17 @@ ruby_stack_overflowed_p(const rb_execution_context_t *ec, const void *addr)
     return rb_ec_raised_p(ec, RAISED_STACKOVERFLOW);
 }
 
-LONG WINAPI
-rb_w32_stack_overflow_handler(struct _EXCEPTION_POINTERS *exception)
+/* This is called for every thread in the process, so ignore the ones that are
+ * not running Ruby or have no tag to jump to. */
+static LONG WINAPI
+stack_overflow_handler(struct _EXCEPTION_POINTERS *exception)
 {
     if (exception->ExceptionRecord->ExceptionCode == EXCEPTION_STACK_OVERFLOW) {
-        rb_execution_context_t *ec = GET_EC();
-        rb_ec_raised_set(ec, RAISED_STACKOVERFLOW);
-        rb_ec_stack_overflow(ec, 0);
+        rb_execution_context_t *ec = rb_current_execution_context(false);
+        if (ec && ec->tag) {
+            rb_ec_raised_set(ec, RAISED_STACKOVERFLOW);
+            rb_ec_stack_overflow(ec, 0);
+        }
     }
     return EXCEPTION_CONTINUE_SEARCH;
 }
