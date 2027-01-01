@@ -134,7 +134,6 @@ VALUE rb_cSymbol;
 #define STR_BORROWED FL_USER6
 #define STR_TMPLOCK FL_USER7
 #define STR_NOFREE FL_USER18
-#define STR_FAKESTR FL_USER19
 
 #define STR_SET_NOEMBED(str) do {\
     FL_SET((str), STR_NOEMBED);\
@@ -6388,6 +6387,7 @@ static VALUE
 str_gsub(int argc, VALUE *argv, VALUE str, int bang)
 {
     VALUE pat, val = Qnil, repl, match0 = Qnil, dest, hash = Qnil, match = Qnil;
+    const rb_callable_method_entry_t *eql_cme = NULL;
     long beg, beg0, end0;
     long offset, blen, slen, len, last;
     enum {STR, ITER, FAST_MAP, MAP} mode = STR;
@@ -6406,7 +6406,8 @@ str_gsub(int argc, VALUE *argv, VALUE str, int bang)
         if (NIL_P(hash)) {
             StringValue(repl);
         }
-        else if (rb_hash_default_unredefined(hash) && !FL_TEST_RAW(hash, RHASH_PROC_DEFAULT)) {
+        else if (rb_hash_default_unredefined(hash) && !FL_TEST_RAW(hash, RHASH_PROC_DEFAULT) &&
+                 (eql_cme = rb_callable_method_entry(rb_cString, idEqlP)) && METHOD_ENTRY_BASIC(eql_cme)) {
             mode = FAST_MAP;
         }
         else {
@@ -6456,15 +6457,23 @@ str_gsub(int argc, VALUE *argv, VALUE str, int bang)
                 struct RString fake_str = {RBASIC_INIT};
                 VALUE key;
                 if (mode == FAST_MAP) {
-                    // It is safe to use a fake_str here because we established that it won't escape,
-                    // as it's only used for `rb_hash_aref` and we checked the hash doesn't have a
-                    // default proc.
+                    if (UNLIKELY(!rb_hash_default_unredefined(hash) || FL_TEST_RAW(hash, RHASH_PROC_DEFAULT) ||
+                                 METHOD_ENTRY_INVALIDATED(eql_cme))) {
+                        mode = MAP;
+                    }
+                }
+                if (mode == FAST_MAP) {
+                    // It is safe to use a fake_str here because it is only used for `rb_hash_aref`
+                    // and the hash doesn't have a default proc.
                     key = setup_fake_str(&fake_str, sp + beg0, end0 - beg0, ENCODING_GET_INLINED(str));
                 }
                 else {
                     key = rb_str_subseq(str, beg0, end0 - beg0);
                 }
                 val = rb_hash_aref(hash, key);
+                if (mode == FAST_MAP && !RB_TYPE_P(val, T_STRING)) {
+                    mode = MAP;
+                }
                 val = rb_obj_as_string(val);
             }
             str_mod_check(str, sp, slen);
