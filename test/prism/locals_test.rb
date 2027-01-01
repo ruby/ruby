@@ -184,6 +184,12 @@ module Ruby::Prism
           # according to their own internal calling convention. We mimic that
           # order here so that we can compare properly.
           if params
+            # Since Ruby 4.2, the * of a ... comes before the posts, like any
+            # other rest. https://bugs.ruby-lang.org/issues/22898
+            forwarding_rest_first =
+              RUBY_VERSION >= "4.2" && params.posts.any? &&
+              params.keyword_rest.is_a?(ForwardingParameterNode)
+
             sorted = [
               *params.requireds.map do |required|
                 if required.is_a?(RequiredParameterNode)
@@ -194,6 +200,7 @@ module Ruby::Prism
               end,
               *params.optionals.map(&:name),
               *((params.rest.name || :*) if params.rest && !params.rest.is_a?(ImplicitRestNode)),
+              *(:* if forwarding_rest_first),
               *params.posts.map do |post|
                 if post.is_a?(RequiredParameterNode)
                   post.name
@@ -211,7 +218,8 @@ module Ruby::Prism
               if sorted.length == 0
                 sorted.push(:"...")
               else
-                sorted.push(:*, :**, :&, :"...")
+                sorted << :* unless forwarding_rest_first
+                sorted.push(:**, :&, :"...")
               end
             elsif params.keyword_rest.is_a?(KeywordRestParameterNode)
               sorted << (params.keyword_rest.name || :**)
