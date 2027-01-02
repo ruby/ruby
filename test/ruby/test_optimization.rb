@@ -486,6 +486,34 @@ class TestRubyOptimization < Test::Unit::TestCase
     end;
   end
 
+  def test_opt_new_private_new
+    assert_in_out_err([], "#{<<-"begin;"}\n#{<<~"end;"}", %w[NoMethodError NoMethodError NoMethodError NoMethodError {} x])
+    begin;
+      class Hash; private_class_method :new; end
+      class String; private_class_method :new; end
+      begin; Hash.new; rescue NoMethodError => e; puts e.class; end
+      begin; Hash.new(capacity: 3); rescue NoMethodError => e; puts e.class; end
+      begin; String.new; rescue NoMethodError => e; puts e.class; end
+      begin; String.new("x", capacity: 8); rescue NoMethodError => e; puts e.class; end
+      def Hash.build = new
+      def String.build = new("x")
+      puts Hash.build.inspect
+      puts String.build
+    end;
+    assert_in_out_err([], "#{<<-"begin;"}\n#{<<~"end;"}", %w[NoMethodError Object])
+    begin;
+      class Class; private :new; end
+      begin; Object.new; rescue NoMethodError => e; puts e.class; end
+      def Object.build = new
+      puts Object.build.class
+    end;
+    assert_in_out_err([], "#{<<-"begin;"}\n#{<<~"end;"}", %w[NoMethodError])
+    begin;
+      class << Hash; protected :new; end
+      begin; Hash.new; rescue NoMethodError => e; puts e.class; end
+    end;
+  end
+
   class MyObj
     def ==(other)
       true

@@ -2303,6 +2303,10 @@ class TestString < Test::Unit::TestCase
     end
   end
 
+  def test_each_line_broken_separator
+    assert_equal([S("xabcdefgh\xE3"), S("zz")], S("xabcdefgh\xE3zz").each_line(S("abcdefgh\xE3")).to_a)
+  end
+
   def test_each_line_chomp
     res = []
     S("hello\nworld").each_line("\n", chomp: true) {|x| res << x}
@@ -2514,6 +2518,20 @@ class TestString < Test::Unit::TestCase
       GC.start
       assert_equal(["a", "a"], $keys)
     RUBY
+  end
+
+  def test_gsub_hash_does_not_dispatch_eql_on_matched_string
+    key = Object.new
+    def key.hash = "a".hash
+    h = { key => "y", "a" => "x" }
+    calls = []
+    result = TracePoint.new(:c_call, :c_return) do |tp|
+      calls << tp.event if tp.method_id == :eql? && tp.defined_class == String
+    end.enable do
+      S("aba").gsub("a", h)
+    end
+    assert_equal("xbx", result)
+    assert_equal([], calls)
   end
 
   def test_hash

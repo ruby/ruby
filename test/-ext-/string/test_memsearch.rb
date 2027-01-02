@@ -61,6 +61,16 @@ class Test_StringMemsearch < Test::Unit::TestCase
     assert_equal(@qs.length - 2*$SIZEOF_VALUE, @qs.memsearch(found))
   end
 
+  def test_memsearch_qs_utf8_incomplete_char
+    s = Bug::String.new("xabcdefgh\xE3zz")
+    assert_equal(1, s.memsearch("abcdefgh\xE3"))
+  end
+
+  def test_memsearch_qs_utf8_invalid_sequence
+    s = Bug::String.new("xxabcdefg\xE3hij")
+    assert_equal(2, s.memsearch("abcdefg\xE3h"))
+  end
+
   def test_memsearch_wchar
     assert_equal(0, @wchar.memsearch("foo".encode(Encoding::UTF_16BE)))
     assert_equal(6, @wchar.memsearch("bar".encode(Encoding::UTF_16BE)))

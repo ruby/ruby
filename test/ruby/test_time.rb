@@ -194,6 +194,17 @@ class TestTime < Test::Unit::TestCase
     }
   end
 
+  def test_new_from_string_signed_year
+    assert_equal(-123, Time.new("-0123-01-01 00:00:00 UTC").year)
+    assert_equal(123, Time.new("+0123-01-01 00:00:00 UTC").year)
+    assert_raise_with_message(ArgumentError, "year must be 4 or more digits: -123") {
+      Time.new("-123-01-01 00:00:00 UTC")
+    }
+    assert_raise_with_message(ArgumentError, "year must be 4 or more digits: +123") {
+      Time.new("+123-01-01 00:00:00 UTC")
+    }
+  end
+
   def test_new_from_string_modified_by_precision
     str = "2020-12-25 00:00:00" + "0" * 1_000_000
     obj = Object.new

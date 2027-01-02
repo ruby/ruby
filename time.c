@@ -229,7 +229,7 @@ divmodv(VALUE n, VALUE d, VALUE *q, VALUE *r)
 #   define WIDEINT_MIN INT64_MIN
 #   define FIXWINT_P(tv) ((tv) & 1)
 #   define FIXWVtoINT64(tv) RSHIFT((SIGNED_WIDEVALUE)(tv), 1)
-#   define INT64toFIXWV(wi) ((WIDEVALUE)((SIGNED_WIDEVALUE)(wi) << 1 | FIXNUM_FLAG))
+#   define INT64toFIXWV(wi) ((WIDEVALUE)(wi) << 1 | FIXNUM_FLAG)
 #   define FIXWV_MAX (((int64_t)1 << 62) - 1)
 #   define FIXWV_MIN (-((int64_t)1 << 62))
 #   define FIXWVABLE(wi) (POSFIXWVABLE(wi) && NEGFIXWVABLE(wi))
@@ -2732,7 +2732,7 @@ time_init_parse(rb_execution_context_t *ec, VALUE time, VALUE str, VALUE zone, V
     if (NIL_P(year)) {
         rb_raise(rb_eArgError, "can't parse: %+"PRIsVALUE, str);
     }
-    else if (ndigits < 4) {
+    else if (ndigits - (*begin == '-' || *begin == '+') < 4) { /* ndigits counts the sign */
         rb_raise(rb_eArgError, "year must be 4 or more digits: %.*s", (int)ndigits, ptr - ndigits);
     }
     else if (ptr == end) {

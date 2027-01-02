@@ -10,6 +10,7 @@ module Bundler
 
     def initialize
       @replaced_methods = {}
+      @specs_from_gems = {}
     end
 
     def version
@@ -142,14 +143,21 @@ module Bundler
       EXT_LOCK
     end
 
+    # Reading the spec verifies the whole package, so an unchanged file is read
+    # only once. Callers set attributes such as the source, so each gets a copy.
     def spec_from_gem(path)
+      signature = gem_file_signature(path)
+      read_signature, spec = @specs_from_gems[path]
+      return spec.dup if signature && signature == read_signature
+
       require "rubygems/package"
       package = Gem::Package.new(path)
       spec = package.spec
       if package.respond_to?(:content_address)
         spec.content_address = package.content_address
       end
-      spec
+      @specs_from_gems[path] = [signature, spec]
+      spec.dup
     end
 
     def build_gem(gem_dir, spec)
@@ -447,6 +455,13 @@ module Bundler
     end
 
     private
+
+    def gem_file_signature(path)
+      stat = File.stat(path)
+      [stat.size, stat.mtime, stat.ctime, stat.ino]
+    rescue Errno::ENOENT
+      nil
+    end
 
     def gem_class
       class << Gem; self; end

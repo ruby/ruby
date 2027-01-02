@@ -94,7 +94,6 @@ module Bundler
         install_serially
       end
 
-      handle_error if failed_specs.any?
       @specs
     ensure
       @worker_pool&.stop
@@ -127,6 +126,11 @@ module Bundler
         enqueue_specs(installed_specs)
 
         process_specs(installed_specs) until finished_installing?
+        handle_error if failed_specs.any?
+      ensure
+        # When a gem fails, other workers may still be building extensions, and
+        # they return their jobserver slots to the pipe when they finish.
+        @worker_pool&.stop
       end
     end
 
@@ -180,6 +184,8 @@ module Bundler
         do_download(spec_install, 0)
         do_install(spec_install, 0)
       end
+
+      handle_error if failed_specs.any?
     end
 
     def download_worker_pool

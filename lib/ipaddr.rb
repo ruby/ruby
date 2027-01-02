@@ -569,7 +569,10 @@ class IPAddr
 
   # Creates a Range object for the network address.
   def to_range
-    self.class.new(begin_addr, @family)..self.class.new(end_addr, @family)
+    first = self.class.new(begin_addr, @family)
+    last = self.class.new(end_addr, @family)
+    first.zone_id = last.zone_id = @zone_id if @zone_id
+    first..last
   end
 
   # Returns the prefix length in bits for the ipaddr.
