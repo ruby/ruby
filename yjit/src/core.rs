@@ -1983,7 +1983,7 @@ pub extern "C" fn rb_yjit_iseq_mark(payload: *mut c_void) {
         }
 
         // Mark outgoing branch entries
-        block.outgoing.for_each(|branch| {
+        for branch in unsafe { block.outgoing.0.ref_unchecked() }.iter() {
             let branch = unsafe { branch.as_ref() };
             for target in branch.targets.iter() {
                 // SAFETY: no mutation inside unsafe
@@ -2003,7 +2003,7 @@ pub extern "C" fn rb_yjit_iseq_mark(payload: *mut c_void) {
                     unsafe { rb_gc_mark_movable(target_iseq.into()) };
                 }
             }
-        });
+        }
 
         // Mark references to objects in generated code.
         for offset in block.gc_obj_offsets.iter() {
