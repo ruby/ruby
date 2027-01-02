@@ -23131,6 +23131,195 @@ mod hir_opt_tests {
     }
 
     #[test]
+    fn test_inline_instance_of_true() {
+        eval(r#"
+            def test(x) = x.instance_of?(String)
+            test("a")
+            test("b")
+        "#);
+        assert_snapshot!(hir_string("test"), @"
+        fn test@<compiled>:2:
+        bb1():
+          EntryPoint interpreter
+          v1:BasicObject = LoadSelf
+          v2:CPtr = LoadSP
+          v3:BasicObject = LoadField v2, :x@0x1000
+          Jump bb3(v1, v3)
+        bb2():
+          EntryPoint JIT(0)
+          v6:BasicObject = LoadArg :self@0
+          v7:BasicObject = LoadArg :x@1
+          Jump bb3(v6, v7)
+        bb3(v9:BasicObject, v10:BasicObject):
+          PatchPoint StableConstantNames(0x1008, String)
+          PatchPoint NoEPEscape(test)
+          PatchPoint NoSingletonClass(String@0x1010)
+          PatchPoint MethodRedefined(String@0x1010, instance_of?@0x1018, cme:0x1020)
+          v16:ClassSubclass[String@0x1010] = Const Value(VALUE(0x1010))
+          v31:StringExact = GuardType v10, StringExact recompile
+          v36:TrueClass = Const Value(true)
+          CheckInterrupts
+          Return v36
+        ");
+    }
+
+    #[test]
+    fn test_inline_instance_of_superclass_false() {
+        eval(r#"
+            class Base; end
+            class Sub < Base; end
+            def test(x) = x.instance_of?(Base)
+            test(Sub.new)
+            test(Sub.new)
+        "#);
+        assert_snapshot!(hir_string("test"), @"
+        fn test@<compiled>:4:
+        bb1():
+          EntryPoint interpreter
+          v1:BasicObject = LoadSelf
+          v2:CPtr = LoadSP
+          v3:BasicObject = LoadField v2, :x@0x1000
+          Jump bb3(v1, v3)
+        bb2():
+          EntryPoint JIT(0)
+          v6:BasicObject = LoadArg :self@0
+          v7:BasicObject = LoadArg :x@1
+          Jump bb3(v6, v7)
+        bb3(v9:BasicObject, v10:BasicObject):
+          PatchPoint StableConstantNames(0x1008, Base)
+          PatchPoint NoEPEscape(test)
+          PatchPoint NoSingletonClass(Sub@0x1010)
+          PatchPoint MethodRedefined(Sub@0x1010, instance_of?@0x1018, cme:0x1020)
+          v16:ClassSubclass[Base@0x1048] = Const Value(VALUE(0x1048))
+          v31:ObjectSubclass[class_exact:Sub] = GuardType v10, ObjectSubclass[class_exact:Sub] recompile
+          v36:FalseClass = Const Value(false)
+          CheckInterrupts
+          Return v36
+        ");
+    }
+
+    #[test]
+    fn test_inline_instance_of_module_false() {
+        eval(r#"
+            module MyMod; end
+            class MyClass; include MyMod; end
+            def test(x) = x.instance_of?(MyMod)
+            test(MyClass.new)
+            test(MyClass.new)
+        "#);
+        assert_snapshot!(hir_string("test"), @"
+        fn test@<compiled>:4:
+        bb1():
+          EntryPoint interpreter
+          v1:BasicObject = LoadSelf
+          v2:CPtr = LoadSP
+          v3:BasicObject = LoadField v2, :x@0x1000
+          Jump bb3(v1, v3)
+        bb2():
+          EntryPoint JIT(0)
+          v6:BasicObject = LoadArg :self@0
+          v7:BasicObject = LoadArg :x@1
+          Jump bb3(v6, v7)
+        bb3(v9:BasicObject, v10:BasicObject):
+          PatchPoint StableConstantNames(0x1008, MyMod)
+          PatchPoint NoEPEscape(test)
+          PatchPoint NoSingletonClass(MyClass@0x1010)
+          PatchPoint MethodRedefined(MyClass@0x1010, instance_of?@0x1018, cme:0x1020)
+          v16:ModuleExact[MyMod@0x1048] = Const Value(VALUE(0x1048))
+          v31:ObjectSubclass[class_exact:MyClass] = GuardType v10, ObjectSubclass[class_exact:MyClass] recompile
+          v36:FalseClass = Const Value(false)
+          CheckInterrupts
+          Return v36
+        ");
+    }
+
+    #[test]
+    fn test_inline_instance_of_dynamic_class() {
+        eval(r#"
+            def test(x, flag)
+              c = flag ? String : Integer
+              x.instance_of?(c)
+            end
+            test("a", true)
+            test("a", false)
+        "#);
+        assert_snapshot!(hir_string("test"), @"
+        fn test@<compiled>:3:
+        bb1():
+          EntryPoint interpreter
+          v1:BasicObject = LoadSelf
+          v2:CPtr = LoadSP
+          v3:BasicObject = LoadField v2, :x@0x1000
+          v4:BasicObject = LoadField v2, :flag@0x1001
+          Jump bb3(v1, v3, v4)
+        bb2():
+          EntryPoint JIT(0)
+          v8:BasicObject = LoadArg :self@0
+          v9:BasicObject = LoadArg :x@1
+          v10:BasicObject = LoadArg :flag@2
+          Jump bb3(v8, v9, v10)
+        bb3(v13:BasicObject, v14:BasicObject, v15:BasicObject):
+          v68:NilClass = Const Value(nil)
+          v21:Falsy = RefineType v15, Falsy
+          CondBranchTest v15, bb6(), bb4()
+        bb6():
+          v23:Truthy = RefineType v15, Truthy
+          PatchPoint StableConstantNames(0x1008, String)
+          PatchPoint NoEPEscape(test)
+          v26:ClassSubclass[String@0x1010] = Const Value(VALUE(0x1010))
+          Jump bb5(v23, v26)
+        bb4():
+          PatchPoint StableConstantNames(0x1018, Integer)
+          PatchPoint NoEPEscape(test)
+          v38:ClassSubclass[Integer@0x1020] = Const Value(VALUE(0x1020))
+          Jump bb5(v21, v38)
+        bb5(v44:BasicObject, v46:ClassSubclass):
+          PatchPoint NoSingletonClass(String@0x1010)
+          PatchPoint MethodRedefined(String@0x1010, instance_of?@0x1021, cme:0x1028)
+          PatchPoint NoEPEscape(test)
+          v64:StringExact = GuardType v14, StringExact recompile
+          v65:ClassSubclass[String@0x1010] = Const Value(VALUE(0x1010))
+          v66:CBool = IsBitEqual v65, v46
+          v67:BoolExact = BoxBool v66
+          CheckInterrupts
+          Return v67
+        ");
+    }
+
+    #[test]
+    fn test_dont_inline_instance_of_unknown_arg() {
+        eval(r#"
+            def test(x, c) = x.instance_of?(c)
+            test("a", String)
+            test("a", String)
+        "#);
+        assert_snapshot!(hir_string("test"), @"
+        fn test@<compiled>:2:
+        bb1():
+          EntryPoint interpreter
+          v1:BasicObject = LoadSelf
+          v2:CPtr = LoadSP
+          v3:BasicObject = LoadField v2, :x@0x1000
+          v4:BasicObject = LoadField v2, :c@0x1001
+          Jump bb3(v1, v3, v4)
+        bb2():
+          EntryPoint JIT(0)
+          v7:BasicObject = LoadArg :self@0
+          v8:BasicObject = LoadArg :x@1
+          v9:BasicObject = LoadArg :c@2
+          Jump bb3(v7, v8, v9)
+        bb3(v11:BasicObject, v12:BasicObject, v13:BasicObject):
+          PatchPoint NoSingletonClass(String@0x1008)
+          PatchPoint MethodRedefined(String@0x1008, instance_of?@0x1010, cme:0x1018)
+          v30:StringExact = GuardType v12, StringExact recompile
+          v31:BoolExact = CCallWithFrame v30, :Kernel#instance_of?@0x1040, v13
+          PatchPoint NoEPEscape(test)
+          CheckInterrupts
+          Return v31
+        ");
+    }
+
+    #[test]
     fn counting_complex_feature_use_for_fallback() {
         eval("
             define_method(:fancy) { |_a, *_b, kw: 100, **kw_rest, &block| }
