@@ -170,7 +170,7 @@ ruby$target:::method-return
     private
     def ruby_program
       <<-eoruby
-      TracePoint.new{}.__enable(nil, nil, Thread.current)
+      TracePoint.new{}.enable
       class Foo
 	def foo; end
       end

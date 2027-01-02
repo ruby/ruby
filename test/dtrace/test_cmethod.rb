@@ -13,7 +13,7 @@ ruby$target:::cmethod-entry
 
       trap_probe(probe, ruby_program) { |d_file, rb_file, probes|
 	foo_calls = probes.map { |line| line.split }.find_all { |row|
-	  row[1] == 'times'
+	  row.first == 'Range' && row[1] == 'each'
 	}
 
 	assert_equal 1, foo_calls.length
@@ -30,7 +30,7 @@ ruby$target:::cmethod-return
 
       trap_probe(probe, ruby_program) { |d_file, rb_file, probes|
 	foo_calls = probes.map { |line| line.split }.find_all { |row|
-	  row[1] == 'times'
+	  row.first == 'Range' && row[1] == 'each'
 	}
 
 	assert_equal 1, foo_calls.length
@@ -42,7 +42,7 @@ ruby$target:::cmethod-return
       class Foo
 	def self.foo; end
       end
-      10.times { Foo.foo }
+      (1..10).each { Foo.foo }
       eoruby
     end
   end

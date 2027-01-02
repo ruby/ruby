@@ -1624,6 +1624,15 @@ hash_alloc_capa(VALUE klass, size_t size)
     return hash_alloc(klass, 0, Qnil, size, false);
 }
 
+static VALUE
+hash_s_new_alloc(VALUE klass, rb_len_t capa)
+{
+    RUBY_DTRACE_CREATE_HOOK(OBJECT, rb_class2name(klass));
+    RUBY_DTRACE_CREATE_HOOK(HASH, 0);
+
+    return hash_alloc_capa(klass, capa);
+}
+
 VALUE
 rb_hash_alloc_with_capacity_estimate(VALUE klass, VALUE capacity)
 {
@@ -1634,7 +1643,7 @@ rb_hash_alloc_with_capacity_estimate(VALUE klass, VALUE capacity)
             capa = 0;
         }
     }
-    return hash_alloc_capa(klass, capa);
+    return hash_s_new_alloc(klass, capa);
 }
 
 VALUE
@@ -2040,7 +2049,7 @@ rb_hash_s_new(int argc, VALUE *argv, VALUE klass)
     }
 
     rb_len_t capa = NUM2LEN(capacity);
-    VALUE hash = hash_alloc_capa(klass, capa);
+    VALUE hash = hash_s_new_alloc(klass, capa);
     rb_obj_call_init_kw(hash, argc, argv, RB_PASS_CALLED_KEYWORDS);
     return hash;
 }
@@ -5520,6 +5529,7 @@ rb_hash_merge2_bulk(VALUE hash, rb_len_t argc, const VALUE *argv, bool dup)
 {
     VALUE val = hash;
     if (dup) {
+        RUBY_DTRACE_CREATE_HOOK(HASH, (RHASH_SIZE(val) << 1) + argc);
         // This is used to build literal hashes and keyword arguments,
         // we can assume duplicate keys are very rare.
         val = hash_dup_capa(val, RHASH_SIZE(val) + argc / 2);
@@ -5533,6 +5543,7 @@ rb_hash_merge2(VALUE h1, VALUE h2, bool dup)
 {
     VALUE val = h1;
     if (dup) {
+        RUBY_DTRACE_CREATE_HOOK(HASH, (RHASH_SIZE(val) + RHASH_SIZE(h2)) << 1);
         // This is used to build literal hashes and keyword arguments,
         // we can assume duplicate keys are very rare.
         val = hash_dup_capa(val, RHASH_SIZE(val) + RHASH_SIZE(h2));

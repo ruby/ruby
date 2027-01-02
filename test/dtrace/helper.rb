@@ -24,6 +24,8 @@ if RUBY_PLATFORM =~ /linux/
   end unless ok
 end
 
+unavailable_reason = "needs root, a working SUDO, or the stapusr and stapdev groups" unless ok
+
 if ok
   case RUBY_PLATFORM
   when /darwin/i
@@ -35,9 +37,11 @@ if ok
 end
 
 # use miniruby to reduce the amount of trace data we don't care about
-rubybin = "miniruby#{RbConfig::CONFIG["EXEEXT"]}"
-rubybin = File.join(File.dirname(EnvUtil.rubybin), rubybin)
-rubybin = EnvUtil.rubybin unless File.executable?(rubybin)
+miniruby = "miniruby#{RbConfig::CONFIG["EXEEXT"]}"
+rubydir = File.dirname(EnvUtil.rubybin)
+runner_builddir = File.dirname(rubydir)
+rubybin = [rubydir, runner_builddir].map {|dir| File.join(dir, miniruby)}.find {|path| File.executable?(path)}
+rubybin ||= EnvUtil.rubybin
 
 # make sure ruby was built with --enable-dtrace and we can run
 # dtrace(1) or stap(1):
@@ -55,10 +59,18 @@ NEEDED_ENVS = [RbConfig::CONFIG["LIBPATHENV"], "RUBY", "RUBYOPT"].compact
 if cmd and ok
   sudocmd = []
   if sudo
-    sudocmd << sudo
+    sudocmd << sudo << "env"
     NEEDED_ENVS.each {|name| val = ENV[name] and sudocmd << "#{name}=#{val}"}
   end
-  ok = system(*sudocmd, *cmd, err: IO::NULL, out: IO::NULL)
+  trial = [*sudocmd, *cmd]
+  begin
+    output = IO.popen(trial, err: [:child, :out], &:read)
+    ok = $?.success?
+  rescue SystemCallError => e
+    output = e.message
+    ok = false
+  end
+  unavailable_reason = "`#{trial.join(" ")}` failed:\n#{output}" unless ok
 end
 
 module DTrace
@@ -68,9 +80,12 @@ module DTrace
     if RUBY_PLATFORM =~ /darwin/i
       READ_PROBES = proc do |cmd|
         lines = nil
-        PTY.spawn(*cmd) do |io, _, pid|
-          lines = io.readlines.each {|line| line.sub!(/\r$/, "")}
+        PTY.spawn(*cmd) do |r, w, pid|
+          lines = r.readlines.each {|line| line.sub!(/\r$/, "")}
           Process.wait(pid)
+        ensure
+          r.close
+          w.close
         end
         lines
       end if defined?(PTY)
@@ -146,7 +161,7 @@ module DTrace
             cmd.unshift("#{name}=#{val}")
           end
         end
-        cmd.unshift(sudo)
+        cmd.unshift(sudo, "env")
       end
       probes = READ_PROBES.(cmd)
       d.close(true)
@@ -155,6 +170,17 @@ module DTrace
     end
   end
 end if ok
+
+unless ENV.fetch("RUBY_TEST_DTRACE_REQUIRED", "").empty?
+  module DTrace
+    class TestRequired < Test::Unit::TestCase
+      def test_dtrace_available
+        assert(UNAVAILABLE_REASON.nil?, "RUBY_TEST_DTRACE_REQUIRED is set, but the DTrace tests can't run: #{UNAVAILABLE_REASON}")
+      end
+    end
+  end
+  DTrace::TestRequired.const_set(:UNAVAILABLE_REASON, unavailable_reason)
+end
 
 if ok
   DTrace::TestCase.class_variable_set(:@@sudo, sudo)
