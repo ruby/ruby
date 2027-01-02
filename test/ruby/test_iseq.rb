@@ -920,8 +920,8 @@ class TestISeq < Test::Unit::TestCase
     }
   end
 
-  def iseq_to_binary(iseq)
-    iseq.to_binary
+  def iseq_to_binary(iseq, extra = nil)
+    iseq.to_binary(extra)
   rescue RuntimeError => e
     omit e.message if /compile with coverage/ =~ e.message
     raise
@@ -1766,6 +1766,65 @@ class TestISeq < Test::Unit::TestCase
       assert_raise_with_message(RuntimeError, "broken binary format", "length #{len}") do
         RubyVM::InstructionSequence.load_from_binary(binary.byteslice(0, len))
       end
+    end
+  end
+
+  def test_load_from_binary_extra_data_out_of_range
+    binary = iseq_to_binary(compile('1 + 1'), 'extra')
+    assert_equal('extra', RubyVM::InstructionSequence.load_from_binary_extra_data(binary))
+
+    assert_raise_with_message(RuntimeError, "broken binary format") do
+      RubyVM::InstructionSequence.load_from_binary_extra_data(binary.byteslice(0, binary.bytesize - 1))
+    end
+
+    corrupted = binary.dup
+    corrupted[16, 4] = [0x1000].pack("L") # header->extra_size
+    assert_raise_with_message(RuntimeError, "broken binary format") do
+      RubyVM::InstructionSequence.load_from_binary_extra_data(corrupted)
+    end
+  end
+
+  def test_load_from_binary_iseq_list_offset_out_of_range
+    binary = iseq_to_binary(compile('1 + 1'))
+
+    corrupted = binary.dup
+    corrupted[28, 4] = [0xFFFF_FFF0].pack("L") # header->iseq_list_offset (aligned, out of bounds)
+    assert_raise_with_message(ArgumentError, /iseq list offset out of range/) do
+      RubyVM::InstructionSequence.load_from_binary(corrupted)
+    end
+
+    corrupted2 = binary.dup
+    size = corrupted2[12, 4].unpack1("L")
+    corrupted2[20, 4] = [size].pack("L") # header->iseq_list_size exceeds buffer
+    assert_raise_with_message(ArgumentError, /iseq list offset out of range/) do
+      RubyVM::InstructionSequence.load_from_binary(corrupted2)
+    end
+  end
+
+  def test_load_from_binary_iseq_size_smaller_than_instruction
+    binary = iseq_to_binary(compile('def foo; end'))
+    iseq_list_offset = binary[28, 4].unpack1("L")
+    pos = binary[iseq_list_offset, 4].unpack1("L")
+
+    read_small = ->(buf, off) do
+      c = buf.getbyte(off)
+      n = (c & 1) != 0 ? 1 : (c == 0 ? 9 : (c & -c).bit_length)
+      val = c >> n
+      (1...n).each { |i| val = (val << 8) | buf.getbyte(off + i) }
+      [val, off + n]
+    end
+
+    present, pos = read_small.(binary, pos)
+    _, pos = read_small.(binary, pos) if (present & 1) != 0 # optional type
+    iseq_size_pos = pos
+    iseq_size, next_pos = read_small.(binary, pos)
+    assert_operator(iseq_size, :>, 1)
+    assert_equal(1, next_pos - iseq_size_pos)
+
+    corrupted = binary.dup
+    corrupted.setbyte(iseq_size_pos, (1 << 1) | 1) # iseq_size = 1
+    assert_raise_with_message(RuntimeError, /instruction length exceeds iseq size/) do
+      RubyVM::InstructionSequence.load_from_binary(corrupted)
     end
   end
 
