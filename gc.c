@@ -1885,8 +1885,9 @@ rb_gc_obj_free(void *objspace, VALUE obj)
             struct rb_regexp_variant *variant = RREGEXP(obj)->variants;
             while (variant) {
                 struct rb_regexp_variant *next = variant->next;
+                size_t size = offsetof(struct rb_regexp_variant, reg) + RB_REG_SIZE(&variant->reg);
                 onig_free_body(&variant->reg);
-                SIZED_FREE(variant);
+                ruby_xfree_sized(variant, size);
                 variant = next;
             }
             RB_DEBUG_COUNTER_INC(obj_regexp_ptr);
@@ -2787,12 +2788,12 @@ rb_obj_memsize_of(VALUE obj)
         }
         break;
       case T_REGEXP:
-        if (RREGEXP_PTR(obj)) {
+        if (FL_TEST_RAW(obj, RREGEXP_INITIALIZED)) {
             /* regex_t is in the slot */
-            size += onig_memsize(RREGEXP_PTR(obj)) - sizeof(regex_t);
+            size += onig_memsize(RREGEXP_PTR(obj)) - RB_REG_SIZE(RREGEXP_PTR(obj));
             for (struct rb_regexp_variant *variant = RUBY_ATOMIC_PTR_LOAD(RREGEXP(obj)->variants);
                  variant; variant = variant->next) {
-                size += sizeof(*variant) - sizeof(variant->reg) + onig_memsize(&variant->reg);
+                size += offsetof(struct rb_regexp_variant, reg) + onig_memsize(&variant->reg);
             }
         }
         break;

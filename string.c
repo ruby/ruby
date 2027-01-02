@@ -7182,7 +7182,7 @@ rb_pat_search0(VALUE pat, VALUE str, rb_len_t pos, int set_backref_str, VALUE *m
         return pos;
     }
     else {
-        return rb_reg_search0(pat, str, pos, 0, set_backref_str, match);
+        return rb_reg_search0(pat, str, pos, 0, set_backref_str, match, NULL);
     }
 }
 

@@ -188,6 +188,7 @@ COMMONOBJS    = \
 		range.$(OBJEXT) \
 		rational.$(OBJEXT) \
 		re.$(OBJEXT) \
+		re_engine.$(OBJEXT) \
 		regcomp.$(OBJEXT) \
 		regenc.$(OBJEXT) \
 		regerror.$(OBJEXT) \

@@ -881,6 +881,9 @@ count_num_cache_opcodes(regex_t* reg, long* num_cache_opcodes)
 extern int
 onig_check_linear_time(OnigRegexType* reg)
 {
+#if USE_ONIGAWARA
+  if (RB_REG_ONIGAWARA_P(reg)) return rb_reg_onigawara_linear_time_p(reg);
+#endif
   long num_cache_opcodes = 0;
   if (count_num_cache_opcodes(reg, &num_cache_opcodes) < 0)
     return 0;
@@ -4835,9 +4838,23 @@ map_search_backward(OnigEncoding enc, UChar map[],
   return (UChar* )NULL;
 }
 
+NOINLINE(static OnigPosition
+onigmo_match(regex_t* reg, const UChar* str, const UChar* end, const UChar* at, OnigRegion* region,
+             OnigOptionType option));
+
 extern OnigPosition
 onig_match(regex_t* reg, const UChar* str, const UChar* end, const UChar* at, OnigRegion* region,
             OnigOptionType option)
+{
+#if USE_ONIGAWARA
+  if (RB_REG_ONIGAWARA_P(reg)) return rb_reg_onigawara_match(reg, str, end, at, region, option);
+#endif
+  return onigmo_match(reg, str, end, at, region, option);
+}
+
+static OnigPosition
+onigmo_match(regex_t* reg, const UChar* str, const UChar* end, const UChar* at, OnigRegion* region,
+             OnigOptionType option)
 {
   ptrdiff_t r;
   UChar *prev;
@@ -5153,6 +5170,11 @@ onig_search_gpos(regex_t* reg, const UChar* str, const UChar* end,
   fprintf(stderr,
      "onig_search (entry point): str: %"PRIuPTR" (%p), end: %"PRIuPTR", start: %"PRIuPTR", range: %"PRIuPTR"\n",
      (uintptr_t )str, str, end - str, start - str, range - str);
+#endif
+
+#if USE_ONIGAWARA
+  if (RB_REG_ONIGAWARA_P(reg))
+    return rb_reg_onigawara_search(reg, str, end, global_pos, start, range, region, option, NULL);
 #endif
 
   if (region) {

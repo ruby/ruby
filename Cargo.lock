@@ -767,6 +767,7 @@ dependencies = [
  "insta",
  "jit",
  "libc",
+ "onigawara",
  "rand",
  "yjit",
 ]

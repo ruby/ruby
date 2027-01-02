@@ -18,6 +18,7 @@ mod emit;
 pub mod enc;
 pub mod error;
 pub mod exec;
+mod ffi;
 mod filter;
 mod linear;
 pub mod names;
@@ -28,3 +29,5 @@ mod set;
 pub mod syntax;
 mod unicode;
 mod utf8;
+
+pub use ffi::*;
