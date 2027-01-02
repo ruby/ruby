@@ -2878,6 +2878,12 @@ load_file_internal(VALUE argp_v)
         return rb_parser_compile_string_path(parser, orig_fname, f, line_start);
     }
     rb_funcall(f, set_encoding, 2, rb_enc_from_encoding(enc), rb_str_new_cstr("-"));
+    if (!script) {
+        /* Non-script files never define DATA, so the rest of the file need
+         * not be left in the IO.  Reading it at once is much cheaper than
+         * letting the parser read it line by line. */
+        return rb_parser_compile_string_path(parser, orig_fname, rb_io_read_all(f), line_start);
+    }
     ast_value = rb_parser_compile_file_path(parser, orig_fname, f, line_start);
     rb_funcall(f, set_encoding, 1, rb_parser_encoding(parser));
     if (script && rb_parser_end_seen_p(parser)) {
@@ -3040,6 +3046,22 @@ rb_parser_load_file(VALUE parser, VALUE fname_v)
     int xflag = 0;
     VALUE f = open_load_file(fname_v, &xflag);
     cmdline_options_init(&opt)->xflag = xflag != 0;
+    return load_file(parser, fname_v, f, 0, &opt);
+}
+
+/* Same as rb_parser_load_file(), but reads `f`, the IO the caller has
+ * opened for `fname_v`, instead of opening the file again.  `f` is closed
+ * by the time this returns or raises. */
+VALUE
+rb_parser_load_file_io(VALUE parser, VALUE fname_v, VALUE f)
+{
+    ruby_cmdline_options_t opt;
+    if (!ruby_is_fd_loadable(rb_io_descriptor(f))) {
+        int e = errno;
+        rb_io_close(f);
+        rb_load_fail(fname_v, strerror(e));
+    }
+    cmdline_options_init(&opt);
     return load_file(parser, fname_v, f, 0, &opt);
 }
 
