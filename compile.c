@@ -3245,9 +3245,8 @@ iseq_set_optargs_table(rb_iseq_t *iseq)
 }
 
 static LINK_ELEMENT *
-get_destination_insn(INSN *iobj)
+get_destination_insn_from_label(LABEL *lobj)
 {
-    LABEL *lobj = LABEL_OPERAND_AT(iobj, 0);
     LINK_ELEMENT *list;
     rb_iseq_events_t events = 0;
 
@@ -3276,6 +3275,12 @@ get_destination_insn(INSN *iobj)
         iobj->insn_info.events |= events;
     }
     return list;
+}
+
+static LINK_ELEMENT *
+get_destination_insn(INSN *iobj)
+{
+    return get_destination_insn_from_label(LABEL_OPERAND_AT(iobj, 0));
 }
 
 static LINK_ELEMENT *
@@ -3315,9 +3320,8 @@ unref_destination(INSN *iobj, int pos)
 }
 
 static bool
-replace_destination(INSN *dobj, INSN *nobj)
+replace_destination_label(INSN *dobj, LABEL *nl)
 {
-    LABEL *nl = LABEL_OPERAND_AT(nobj, 0);
     LABEL *dl = LABEL_OPERAND_AT(dobj, 0);
     if (dl == nl) return false;
     --dl->refcnt;
@@ -3327,6 +3331,12 @@ replace_destination(INSN *dobj, INSN *nobj)
     OPERAND_AT(dobj, 0) = (VALUE)nl;
     if (!dl->refcnt) ELEM_REMOVE(&dl->link);
     return true;
+}
+
+static bool
+replace_destination(INSN *dobj, INSN *nobj)
+{
+    return replace_destination_label(dobj, LABEL_OPERAND_AT(nobj, 0));
 }
 
 static LABEL*
@@ -3341,12 +3351,206 @@ find_destination(INSN *i)
     return 0;
 }
 
+enum peephole_chain_kind {
+    PEEPHOLE_CHAIN_JUMP = 0,
+    PEEPHOLE_CHAIN_BRANCH = 1,
+    PEEPHOLE_CHAIN_DUP_BRANCHIF = 2,
+    PEEPHOLE_CHAIN_DUP_BRANCHUNLESS = 3,
+    PEEPHOLE_CHAIN_DUP_BRANCHNIL = 4,
+};
+
+struct peephole_label_cache {
+    unsigned int pos;
+    unsigned int stamp;
+    unsigned int prev_hop;
+    uint8_t kind;
+    LABEL *dest;
+};
+
 struct unreachable_unref {
     const unsigned int capacity;
     unsigned int gen;
     int *counts;
     unsigned int *stamps;
+    LINK_ANCHOR *anchor;
+    struct peephole_label_cache *cache;
+    VALUE cache_buf;
+    unsigned int cur_pos;
+    unsigned int cache_gen;
 };
+
+static void
+unreachable_unref_next_gen(struct unreachable_unref *unref)
+{
+    if (++unref->gen == 0) {
+        /* The stamp wrapped around, so every stale stamp became ambiguous. */
+        MEMZERO(unref->stamps, unsigned int, unref->capacity);
+        unref->gen = 1;
+    }
+}
+
+static void
+peephole_invalidate_cache(struct unreachable_unref *unref)
+{
+    if (!unref->cache) return;
+    if (++unref->cache_gen == 0) {
+        for (unsigned int i = 0; i < unref->capacity; i++) {
+            unref->cache[i].stamp = 0;
+        }
+        unref->cache_gen = 1;
+    }
+}
+
+static void
+peephole_init_cache(struct unreachable_unref *unref, LINK_ELEMENT *curr)
+{
+    if (unref->cache || unref->capacity <= 1 || !unref->anchor) return;
+    size_t capacity = unref->capacity;
+    if (capacity > (size_t)RB_LEN_MAX / sizeof(struct peephole_label_cache)) return;
+    size_t total_size = capacity * sizeof(struct peephole_label_cache);
+    /* Pass mark=false so GC does not conservatively scan raw LABEL * pointers. */
+    unref->cache = rb_alloc_tmp_buffer(&unref->cache_buf, (rb_len_t)total_size, false);
+    MEMZERO(unref->cache, struct peephole_label_cache, unref->capacity);
+    unref->cache_gen = 1;
+    unsigned int pos = 0;
+    bool seen_curr = false;
+    for (LINK_ELEMENT *e = FIRST_ELEMENT(unref->anchor)->next; e; e = e->next) {
+        if (e == curr) {
+            unref->cur_pos = pos;
+            seen_curr = true;
+        }
+        else if (IS_LABEL(e)) {
+            unsigned int no = (unsigned int)((LABEL *)e)->label_no;
+            if (no < unref->capacity) {
+                unref->cache[no].pos = ++pos;
+            }
+        }
+    }
+    if (!seen_curr) unref->cur_pos = pos;
+}
+
+/* Follow a jump or branch chain from iobj starting at first_hop, memoizing
+ * strictly-forward chains ahead of the current peephole cursor so long chains
+ * stay O(N). Reuses unref->stamps/gen since chain walks never nest with
+ * remove_unreachable_chunk. */
+static LABEL *
+peephole_follow_chain(struct unreachable_unref *unref, INSN *iobj, INSN *first_hop,
+                      enum peephole_chain_kind kind, bool *cyclic_out, INSN **dest_out)
+{
+    LABEL *cur_lab = LABEL_OPERAND_AT(iobj, 0);
+    LABEL *nl = LABEL_OPERAND_AT(first_hop, 0);
+    if (nl == cur_lab) return NULL;
+
+    unreachable_unref_next_gen(unref);
+    unsigned int no = (unsigned int)cur_lab->label_no;
+    if (no < unref->capacity) unref->stamps[no] = unref->gen;
+    unsigned int nl_no = (unsigned int)nl->label_no;
+    if (nl_no < unref->capacity) unref->stamps[nl_no] = unref->gen;
+
+    unsigned int last_hop = UINT_MAX;
+    if (unref->cache && no < unref->capacity) {
+        unref->cache[no].prev_hop = UINT_MAX;
+        last_hop = no;
+    }
+
+    nl->may_have_backedge |= cur_lab->may_have_backedge;
+    cur_lab = nl;
+
+    LABEL *final_lab = nl;
+    INSN *dest_insn = NULL;
+    bool cyclic = false;
+    unsigned int walk_steps = 0, extra_hops = 0;
+
+    for (;;) {
+        no = (unsigned int)cur_lab->label_no;
+        if (unref->cache && no < unref->capacity &&
+            unref->cache[no].pos > unref->cur_pos &&
+            unref->cache[no].stamp == unref->cache_gen &&
+            unref->cache[no].kind == kind) {
+            final_lab = unref->cache[no].dest;
+            final_lab->may_have_backedge |= cur_lab->may_have_backedge;
+            if (dest_out) {
+                LINK_ELEMENT *dest = get_destination_insn_from_label(final_lab);
+                if (dest && IS_INSN(dest)) dest_insn = (INSN *)dest;
+            }
+            break;
+        }
+
+        LINK_ELEMENT *next = get_destination_insn_from_label(cur_lab);
+        if (!next || !IS_INSN(next)) break;
+        INSN *nobj = (INSN *)next;
+        INSN *matched = NULL;
+
+        if (kind == PEEPHOLE_CHAIN_JUMP) {
+            if (nobj != iobj && IS_INSN_ID(nobj, jump) && nobj->insn_info.events == 0) {
+                matched = nobj;
+            }
+        }
+        else if (IS_INSN_ID(nobj, jump)) {
+            matched = nobj;
+        }
+        else if (kind >= PEEPHOLE_CHAIN_DUP_BRANCHIF && IS_INSN_ID(nobj, dup) &&
+                 nobj->link.next && IS_INSN(nobj->link.next) &&
+                 ((INSN *)nobj->link.next)->insn_id == iobj->insn_id) {
+            matched = (INSN *)nobj->link.next;
+        }
+
+        if (!matched) {
+            dest_insn = nobj;
+            break;
+        }
+
+        LABEL *next_lab = LABEL_OPERAND_AT(matched, 0);
+        unsigned int next_no = (unsigned int)next_lab->label_no;
+        if (next_no < unref->capacity) {
+            if (unref->stamps[next_no] == unref->gen) {
+                cyclic = true;
+                break;
+            }
+            unref->stamps[next_no] = unref->gen;
+        }
+        else if (next_lab == cur_lab || ++extra_hops > 8) {
+            cyclic = true;
+            break;
+        }
+
+        if (!unref->cache && ++walk_steps == 4) {
+            peephole_init_cache(unref, &iobj->link);
+        }
+        if (unref->cache) {
+            if (no < unref->capacity) {
+                unref->cache[no].prev_hop = last_hop;
+                last_hop = no;
+            }
+            else {
+                last_hop = UINT_MAX;
+            }
+        }
+
+        next_lab->may_have_backedge |= cur_lab->may_have_backedge;
+        cur_lab = next_lab;
+        final_lab = next_lab;
+    }
+
+    if (unref->cache && !cyclic && last_hop != UINT_MAX) {
+        unsigned int cur_no = (unsigned int)cur_lab->label_no;
+        unsigned int next_pos = cur_no < unref->capacity ? unref->cache[cur_no].pos : 0;
+        if (next_pos > unref->cur_pos) {
+            for (unsigned int hno = last_hop; hno != UINT_MAX; hno = unref->cache[hno].prev_hop) {
+                unsigned int hpos = unref->cache[hno].pos;
+                if (hpos <= unref->cur_pos || hpos >= next_pos) break;
+                unref->cache[hno].stamp = unref->cache_gen;
+                unref->cache[hno].kind = kind;
+                unref->cache[hno].dest = final_lab;
+                next_pos = hpos;
+            }
+        }
+    }
+
+    if (cyclic_out) *cyclic_out = cyclic;
+    if (dest_out) *dest_out = cyclic ? NULL : dest_insn;
+    return final_lab;
+}
 
 static int
 unreachable_unref_count(const struct unreachable_unref *unref, const LABEL *lab)
@@ -3373,11 +3577,7 @@ remove_unreachable_chunk(rb_iseq_t *iseq, struct unreachable_unref *unref, LINK_
     LABEL *pending = 0;
 
     if (!i) return 0;
-    if (++unref->gen == 0) {
-        /* The stamp wrapped around, so every stale stamp became ambiguous. */
-        MEMZERO(unref->stamps, unsigned int, unref->capacity);
-        unref->gen = 1;
-    }
+    unreachable_unref_next_gen(unref);
 
     end = i;
     scan = i;
@@ -3433,6 +3633,13 @@ remove_unreachable_chunk(rb_iseq_t *iseq, struct unreachable_unref *unref, LINK_
                     --(ISEQ_COMPILE_DATA(iseq)->ci_size);
                     break;
                 }
+            }
+        }
+        else if (IS_LABEL(i) && unref->cache) {
+            unsigned int no = (unsigned int)((LABEL *)i)->label_no;
+            if (no < unref->capacity) {
+                unref->cache[no].pos = 0;
+                unref->cache[no].stamp = 0;
             }
         }
         ELEM_REMOVE(i);
@@ -3629,7 +3836,9 @@ iseq_peephole_optimize(rb_iseq_t *iseq, struct unreachable_unref *unref, LINK_EL
     INSN *const iobj = (INSN *)list;
 
   again:
-    optimize_checktype(iseq, iobj);
+    if (optimize_checktype(iseq, iobj)) {
+        peephole_invalidate_cache(unref);
+    }
 
     if (IS_INSN_ID(iobj, jump)) {
         INSN *niobj, *diobj, *piobj;
@@ -3661,9 +3870,11 @@ iseq_peephole_optimize(rb_iseq_t *iseq, struct unreachable_unref *unref, LINK_EL
              *   => in this case, first jump instruction should jump to
              *      LABEL2 directly
              */
-            if (replace_destination(iobj, diobj)) {
+            bool cyclic = false;
+            LABEL *final_lab = peephole_follow_chain(unref, iobj, diobj, PEEPHOLE_CHAIN_JUMP, &cyclic, NULL);
+            if (final_lab && replace_destination_label(iobj, final_lab)) {
                 remove_unreachable_chunk(iseq, unref, iobj->link.next);
-                goto again;
+                if (!cyclic) goto again;
             }
         }
         else if (IS_INSN(&diobj->link) && IS_INSN_ID(diobj, leave)) {
@@ -3913,8 +4124,9 @@ iseq_peephole_optimize(rb_iseq_t *iseq, struct unreachable_unref *unref, LINK_EL
             }
 
             for (;;) {
+                INSN *hop = NULL;
                 if (IS_INSN(&nobj->link) && IS_INSN_ID(nobj, jump)) {
-                    if (!replace_destination(iobj, nobj)) break;
+                    hop = nobj;
                 }
                 else if (prev_dup && IS_INSN(&nobj->link) && IS_INSN_ID(nobj, dup) &&
                          !!(nobj = (INSN *)nobj->link.next) &&
@@ -3936,7 +4148,7 @@ iseq_peephole_optimize(rb_iseq_t *iseq, struct unreachable_unref *unref, LINK_EL
                      *   dup
                      *   if L2
                      */
-                    if (!replace_destination(iobj, nobj)) break;
+                    hop = nobj;
                 }
                 else if (pobj) {
                     /*
@@ -4005,10 +4217,15 @@ iseq_peephole_optimize(rb_iseq_t *iseq, struct unreachable_unref *unref, LINK_EL
                     break;
                 }
                 else break;
-                {
-                    LINK_ELEMENT *dest = get_destination_insn(nobj);
-                    if (!dest || !IS_INSN(dest)) break;
-                    nobj = (INSN *)dest;
+                if (hop) {
+                    enum peephole_chain_kind kind = !prev_dup ? PEEPHOLE_CHAIN_BRANCH :
+                        IS_INSN_ID(iobj, branchif) ? PEEPHOLE_CHAIN_DUP_BRANCHIF :
+                        IS_INSN_ID(iobj, branchunless) ? PEEPHOLE_CHAIN_DUP_BRANCHUNLESS :
+                        PEEPHOLE_CHAIN_DUP_BRANCHNIL;
+                    INSN *dest_insn = NULL;
+                    LABEL *final_lab = peephole_follow_chain(unref, iobj, hop, kind, NULL, &dest_insn);
+                    if (!final_lab || !replace_destination_label(iobj, final_lab) || !dest_insn) break;
+                    nobj = dest_insn;
                 }
             }
         }
@@ -4221,6 +4438,9 @@ iseq_peephole_optimize(rb_iseq_t *iseq, struct unreachable_unref *unref, LINK_EL
                 LABEL *label = LABEL_OPERAND_AT(jump, 0);
                 if (!--label->refcnt) {
                     ELEM_REMOVE(&label->link);
+                    if (unref->cache && (unsigned int)label->label_no < unref->capacity) {
+                        unref->cache[label->label_no].pos = 0;
+                    }
                 }
                 else {
                     label = NEW_LABEL(0);
@@ -4229,10 +4449,12 @@ iseq_peephole_optimize(rb_iseq_t *iseq, struct unreachable_unref *unref, LINK_EL
                 label->refcnt++;
                 label->may_have_backedge = 1;
                 ELEM_INSERT_NEXT(next, &label->link);
+                peephole_invalidate_cache(unref);
                 CHECK(iseq_peephole_optimize(iseq, unref, get_next_insn(jump), do_tailcallopt));
             }
             else {
                 ELEM_REMOVE(next);
+                peephole_invalidate_cache(unref);
             }
         }
     }
@@ -4727,6 +4949,7 @@ iseq_optimize(rb_iseq_t *iseq, LINK_ANCHOR *const anchor)
         .gen = 0,
         .counts = ALLOCV_N(int, unref_counts_buf, nlabels),
         .stamps = ALLOCV_N(unsigned int, unref_stamps_buf, nlabels),
+        .anchor = anchor,
     };
     MEMZERO(unreachable_unref.counts, int, nlabels);
     MEMZERO(unreachable_unref.stamps, unsigned int, nlabels);
@@ -4797,7 +5020,14 @@ iseq_optimize(rb_iseq_t *iseq, LINK_ANCHOR *const anchor)
             }
         }
         if (IS_LABEL(list)) {
-            switch (((LABEL *)list)->rescued) {
+            LABEL *lab = (LABEL *)list;
+            if (unreachable_unref.cache && (unsigned int)lab->label_no < unreachable_unref.capacity) {
+                unsigned int lpos = unreachable_unref.cache[lab->label_no].pos;
+                if (lpos > unreachable_unref.cur_pos) {
+                    unreachable_unref.cur_pos = lpos;
+                }
+            }
+            switch (lab->rescued) {
               case LABEL_RESCUE_BEG:
                 rescue_level++;
                 tailcallopt = FALSE;
@@ -4819,6 +5049,7 @@ iseq_optimize(rb_iseq_t *iseq, LINK_ANCHOR *const anchor)
 
     ALLOCV_END(unref_counts_buf);
     ALLOCV_END(unref_stamps_buf);
+    if (unreachable_unref.cache_buf) ALLOCV_END(unreachable_unref.cache_buf);
     return COMPILE_OK;
 }
 

@@ -1842,6 +1842,72 @@ class TestISeq < Test::Unit::TestCase
     end
   end
 
+  def test_peephole_long_jump_and_branch_chains
+    # Safe-navigation chain exercises long dup + branchnil chains.
+    n = 1000
+    src = "->(x) { x#{"&.itself" * n} }"
+    each_compiler(src) do |iseq|
+      fn = iseq.eval
+      assert_nil(fn.call(nil))
+      assert_equal(42, fn.call(42))
+
+      block_iseq = nil
+      iseq.each_child { |child| block_iseq ||= child }
+      targets = block_iseq.to_a.last.grep(Array).filter_map { |op, arg| arg if op == :branchnil }
+      assert_equal(n, targets.size)
+      assert_equal(1, targets.uniq.size)
+    end
+
+    # Nested conditionals exercise long jump -> jump chains interleaved with
+    # unreachable cleanup.
+    depth = 200
+    nested = "->(x) { #{"if x; " * depth}42#{"; end" * depth} }"
+    each_compiler(nested) do |iseq|
+      fn = iseq.eval
+      assert_equal(42, fn.call(true))
+      assert_nil(fn.call(false))
+    end
+
+    # Ensure line TracePoint events on jump targets are still preserved even
+    # when the chain cache is active (>4 hops in the same iseq).
+    lines = []
+    path = "test_peephole_line_events.rb"
+    iseq = ISeq.compile(<<~RUBY, path, path, 1)
+      x = 1&.itself&.itself&.itself&.itself&.itself&.itself
+      raise if 1 == 2
+      while true
+        break
+      end
+      x
+    RUBY
+    TracePoint.new(:line) { |tp| lines << tp.lineno if tp.path == path }.enable do
+      assert_equal(1, iseq.eval)
+    end
+    assert_equal([1, 2, 3, 4, 6], lines)
+
+    # Constant folding (putnil/putobject + branch*) and string interpolation
+    # (concatstrings) mixed with >4-hop chains and loops in the same iseq.
+    mixed = <<~RUBY
+      ->(x, flag) do
+        a = x#{"&.itself" * 10}
+        b = nil#{"&.itself" * 10}
+        c = "pre" + "\#{flag ? "a" : "b"}" + "\#{a}"
+        i = 0
+        while i < 2
+          i += 1
+          break if flag && (x#{"&.itself" * 10}).nil?
+        end
+        [a, b, c, i]
+      end
+    RUBY
+    each_compiler(mixed) do |iseq|
+      fn = iseq.eval
+      assert_equal([7, nil, "prea7", 2], fn.call(7, true))
+      assert_equal([nil, nil, "preb", 2], fn.call(nil, false))
+      assert_equal([nil, nil, "prea", 1], fn.call(nil, true))
+    end
+  end
+
   def each_compiler(src)
     COMPILE_METHODS.each do |compile|
       yield ISeq.__send__("compile_#{compile}", src)
