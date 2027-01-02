@@ -764,10 +764,10 @@ fn gen_insn(cb: &mut CodeBlock, jit: &mut JITState, asm: &mut Assembler, functio
         &Insn::Send { block: Some(BlockHandler::BlockArgProc(_) | BlockHandler::SpecVal(_)), .. } => unreachable!("BlockArgProc and SpecVal only appear in SendDirect"),
         &Insn::SendForward { cd, blockiseq, state, reason, .. } => gen_send_forward(jit, asm, function, cd, blockiseq, &function.frame_state(state), reason),
         Insn::SendDirect(insn) => {
-            let SendDirectData { cd, cme, iseq, recv, args, jit_entry_idx, block, state, .. } = &**insn;
+            let SendDirectData { ci, cme, iseq, recv, args, jit_entry_idx, block, state, .. } = &**insn;
             gen_send_iseq_direct(
                 cb, jit, asm,
-                function, *cd, *cme, *iseq, opnd!(recv), opnds!(args),
+                function, *ci, *cme, *iseq, opnd!(recv), opnds!(args),
                 *jit_entry_idx, &function.frame_state(*state), block.map(|bh| lower_block_handler(jit, bh)),
             )
         }
@@ -780,7 +780,7 @@ fn gen_insn(cb: &mut CodeBlock, jit: &mut JITState, asm: &mut Assembler, functio
         &Insn::InvokeSuper { cd, blockiseq, state, reason, .. } => gen_invokesuper(jit, asm, function, cd, blockiseq, &function.frame_state(state), reason),
         &Insn::InvokeSuperForward { cd, blockiseq, state, reason, .. } => gen_invokesuperforward(jit, asm, function, cd, blockiseq, &function.frame_state(state), reason),
         &Insn::InvokeBlock { cd, state, reason, .. } => gen_invokeblock(jit, asm, function, cd, &function.frame_state(state), reason),
-        Insn::InvokeBlockIfunc { cd, block_handler, args, state, .. } => gen_invokeblock_ifunc(jit, asm, function, *cd, opnd!(block_handler), opnds!(args), &function.frame_state(*state)),
+        Insn::InvokeBlockIfunc { block_handler, args, state, .. } => gen_invokeblock_ifunc(jit, asm, function, opnd!(block_handler), opnds!(args), &function.frame_state(*state)),
         Insn::InvokeProc { recv, args, state } => gen_invokeproc(jit, asm, function, opnd!(recv), opnds!(args), &function.frame_state(*state)),
         Insn::InvokeBuiltin { bf, leaf, args, state, .. } => gen_invokebuiltin(jit, asm, function, &function.frame_state(*state), unsafe { &**bf }, *leaf, opnds!(args)),
         Insn::InvokeBlockIseqDirect { iseq, captured, args, state } => gen_invoke_block_iseq_direct(cb, jit, asm, function, *iseq, opnd!(captured), opnds!(args), &function.frame_state(*state)),
@@ -1697,7 +1697,7 @@ fn gen_send(
     gen_trace_send_fallback(asm, &reason);
 
     gen_prepare_fallback_call(jit, asm, function, state);
-    asm_comment!(asm, "call #{} with dynamic dispatch", ruby_call_method_name(cd));
+    asm_comment!(asm, "call #{} with dynamic dispatch", ruby_call_method_name(unsafe { (*cd).ci }));
     unsafe extern "C" {
         fn rb_vm_send(ec: EcPtr, cfp: CfpPtr, cd: VALUE, blockiseq: IseqPtr) -> VALUE;
     }
@@ -1723,7 +1723,7 @@ fn gen_send_forward(
 
     gen_prepare_fallback_call(jit, asm, function, state);
 
-    asm_comment!(asm, "call #{} with dynamic dispatch", ruby_call_method_name(cd));
+    asm_comment!(asm, "call #{} with dynamic dispatch", ruby_call_method_name(unsafe { (*cd).ci }));
     unsafe extern "C" {
         fn rb_vm_sendforward(ec: EcPtr, cfp: CfpPtr, cd: VALUE, blockiseq: IseqPtr) -> VALUE;
     }
@@ -1747,7 +1747,7 @@ fn gen_send_without_block(
     gen_trace_send_fallback(asm, &reason);
 
     gen_prepare_fallback_call(jit, asm, function, state);
-    asm_comment!(asm, "call #{} with dynamic dispatch", ruby_call_method_name(cd));
+    asm_comment!(asm, "call #{} with dynamic dispatch", ruby_call_method_name(unsafe { (*cd).ci }));
     unsafe extern "C" {
         fn rb_vm_opt_send_without_block(ec: EcPtr, cfp: CfpPtr, cd: VALUE) -> VALUE;
     }
@@ -1888,7 +1888,7 @@ fn gen_send_iseq_direct(
     jit: &mut JITState,
     asm: &mut Assembler,
     function: &Function,
-    cd: *const rb_call_data,
+    ci: *const rb_callinfo,
     cme: *const rb_callable_method_entry_t,
     iseq: IseqPtr,
     recv: Opnd,
@@ -1906,7 +1906,7 @@ fn gen_send_iseq_direct(
     // keep the caller's arguments as part of the callee's extra locals.
     let forwarding = unsafe { rb_get_iseq_flags_forwardable(iseq) };
     // Bake the callinfo as a GC offset since a non-packed (`vm_ci_packed_p`) callinfo is a movable imemo_callinfo.
-    let forwarded_ci = Opnd::Value(unsafe { (*cd).ci }.into());
+    let forwarded_ci = Opnd::Value(ci.into());
 
     // The callee's frame starts at the caller's first argument slot. A forwardable callee keeps
     // the arguments there, below its local table.
@@ -2046,13 +2046,10 @@ fn gen_invokeblock_ifunc(
     jit: &mut JITState,
     asm: &mut Assembler,
     function: &Function,
-    cd: *const rb_call_data,
     block_handler: Opnd,
     args: Vec<Opnd>,
     state: &FrameState,
 ) -> lir::Opnd {
-    let _ = cd; // cd is not needed for the direct call
-
     gen_prepare_fallback_call(jit, asm, function, state);
 
     // Push args to memory so we can pass argv pointer
