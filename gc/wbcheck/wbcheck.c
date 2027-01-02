@@ -1546,6 +1546,17 @@ rb_gc_impl_objspace_retire_gc(void *objspace_ptr)
 {
 }
 
+void
+rb_gc_impl_objspace_set_ractor(void *objspace_ptr, void *ractor)
+{
+}
+
+void *
+rb_gc_impl_obj_ractor(void *objspace_ptr, VALUE obj)
+{
+    return NULL;
+}
+
 bool
 rb_gc_impl_during_global_gc_p(void *objspace_ptr)
 {
