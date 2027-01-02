@@ -728,12 +728,12 @@ pub fn lsr(cb: &mut CodeBlock, rd: A64Opnd, rn: A64Opnd, shift: A64Opnd) {
 /// MOV - move a value in a register to another register
 pub fn mov(cb: &mut CodeBlock, rd: A64Opnd, rm: A64Opnd) {
     let bytes: [u8; 4] = match (rd, rm) {
-        (A64Opnd::Reg(A64Reg { reg_no: 31, num_bits: 64 }), A64Opnd::Reg(rm)) => {
+        (A64Opnd::Reg(A64Reg { reg_no: 31, num_bits: 64, .. }), A64Opnd::Reg(rm)) => {
             assert!(rm.num_bits == 64, "Expected rm to be 64 bits");
 
             DataImm::add(31, rm.reg_no, 0.try_into().unwrap(), 64).into()
         },
-        (A64Opnd::Reg(rd), A64Opnd::Reg(A64Reg { reg_no: 31, num_bits: 64 })) => {
+        (A64Opnd::Reg(rd), A64Opnd::Reg(A64Reg { reg_no: 31, num_bits: 64, .. })) => {
             assert!(rd.num_bits == 64, "Expected rd to be 64 bits");
 
             DataImm::add(rd.reg_no, 31, 0.try_into().unwrap(), 64).into()
@@ -1286,6 +1286,170 @@ pub fn tst(cb: &mut CodeBlock, rn: A64Opnd, rm: A64Opnd) {
     };
 
     cb.write_bytes(&bytes);
+}
+
+fn assert_fp64_reg(opnd: A64Opnd) -> u8 {
+    match opnd {
+        A64Opnd::Reg(reg) if reg.is_fp() && reg.num_bits == 64 => {
+            assert!(reg.reg_no < 32, "invalid f64 register: {reg}");
+            reg.reg_no
+        }
+        _ => panic!("expected 64-bit FP register, got {opnd:?}"),
+    }
+}
+
+fn assert_gp64_reg(opnd: A64Opnd) -> u8 {
+    match opnd {
+        A64Opnd::Reg(reg) if !reg.is_fp() && reg.num_bits == 64 => {
+            assert!(reg.reg_no < 32, "invalid GP register: {reg}");
+            reg.reg_no
+        }
+        _ => panic!("expected 64-bit GP register, got {opnd:?}"),
+    }
+}
+
+/// Encode an IEEE 754 f64 as an AArch64 8-bit floating-point immediate if representable.
+/// Covers values of the form `(-1)^s * 2^e * (1 + m/16)` with `e in -3..=4` and `m in 0..16`
+/// (e.g. `±0.5`, `±1.0`, `±2.0`, `±4.0`, `±1.5`, `±3.0`).
+pub fn encode_fmov_d_imm(val: f64) -> Option<u8> {
+    let bits = val.to_bits();
+    let frac = bits & ((1u64 << 52) - 1);
+    if (frac & ((1u64 << 48) - 1)) != 0 {
+        return None;
+    }
+    let exp = ((bits >> 52) & 0x7ff) as i32;
+    if !(1020..=1027).contains(&exp) {
+        return None;
+    }
+    let sign = ((bits >> 63) & 1) as u8;
+    let b = if exp < 1024 { 1u8 } else { 0u8 };
+    let cd = (exp & 0x3) as u8;
+    let efgh = ((frac >> 48) & 0xf) as u8;
+    Some((sign << 7) | (b << 6) | (cd << 4) | efgh)
+}
+
+/// FMOV d_dst, d_src - 64-bit FP register-to-register move
+pub fn fmov_d(cb: &mut CodeBlock, dst: A64Opnd, src: A64Opnd) {
+    let rd = assert_fp64_reg(dst) as u32;
+    let rn = assert_fp64_reg(src) as u32;
+    cb.write_bytes(&(0x1e60_4000u32 | (rn << 5) | rd).to_le_bytes());
+}
+
+/// FMOV d_dst, x_src - move raw 64-bit pattern from GP register to FP register
+pub fn fmov_d_from_x(cb: &mut CodeBlock, dst: A64Opnd, src: A64Opnd) {
+    let rd = assert_fp64_reg(dst) as u32;
+    let rn = assert_gp64_reg(src) as u32;
+    cb.write_bytes(&(0x9e67_0000u32 | (rn << 5) | rd).to_le_bytes());
+}
+
+/// FMOV x_dst, d_src - move raw 64-bit pattern from FP register to GP register
+pub fn fmov_x_from_d(cb: &mut CodeBlock, dst: A64Opnd, src: A64Opnd) {
+    let rd = assert_gp64_reg(dst) as u32;
+    let rn = assert_fp64_reg(src) as u32;
+    cb.write_bytes(&(0x9e66_0000u32 | (rn << 5) | rd).to_le_bytes());
+}
+
+/// FMOV d_dst, #imm8 - materialize an 8-bit encoded f64 immediate
+pub fn fmov_d_imm(cb: &mut CodeBlock, dst: A64Opnd, imm8: u8) {
+    let rd = assert_fp64_reg(dst) as u32;
+    cb.write_bytes(&(0x1e60_1000u32 | ((imm8 as u32) << 13) | rd).to_le_bytes());
+}
+
+/// MOVI d_dst, #0 - zero a 64-bit FP register
+pub fn movi_d_zero(cb: &mut CodeBlock, dst: A64Opnd) {
+    let rd = assert_fp64_reg(dst) as u32;
+    cb.write_bytes(&(0x2f00_e400u32 | rd).to_le_bytes());
+}
+
+fn emit_f64_unscaled_mem(cb: &mut CodeBlock, base: u32, fp_reg: A64Opnd, mem: A64Opnd) {
+    let rt = assert_fp64_reg(fp_reg) as u32;
+    let A64Opnd::Mem(mem) = mem else {
+        panic!("expected memory operand, got {mem:?}");
+    };
+    assert!(imm_fits_bits(mem.disp as i64, 9), "expected displacement {} to fit in 9 signed bits", mem.disp);
+    let imm9 = (mem.disp as u32) & 0x1ff;
+    cb.write_bytes(&(base | (imm9 << 12) | ((mem.base_reg_no as u32) << 5) | rt).to_le_bytes());
+}
+
+/// LDUR d_dst, [base, #imm9]
+pub fn ldur_d(cb: &mut CodeBlock, dst: A64Opnd, mem: A64Opnd) {
+    emit_f64_unscaled_mem(cb, 0xfc40_0000, dst, mem);
+}
+
+/// STUR d_src, [base, #imm9]
+pub fn stur_d(cb: &mut CodeBlock, src: A64Opnd, mem: A64Opnd) {
+    emit_f64_unscaled_mem(cb, 0xfc00_0000, src, mem);
+}
+
+/// STP d_rt, d_rt2, [sp, #-16]! - push a pair of 64-bit FP registers onto SP
+pub fn stp_d_pre(cb: &mut CodeBlock, rt: A64Opnd, rt2: A64Opnd) {
+    let rt = assert_fp64_reg(rt) as u32;
+    let rt2 = assert_fp64_reg(rt2) as u32;
+    cb.write_bytes(&(0x6dbf_03e0u32 | (rt2 << 10) | rt).to_le_bytes());
+}
+
+/// LDP d_rt, d_rt2, [sp], #16 - pop a pair of 64-bit FP registers from SP
+pub fn ldp_d_post(cb: &mut CodeBlock, rt: A64Opnd, rt2: A64Opnd) {
+    let rt = assert_fp64_reg(rt) as u32;
+    let rt2 = assert_fp64_reg(rt2) as u32;
+    cb.write_bytes(&(0x6cc1_03e0u32 | (rt2 << 10) | rt).to_le_bytes());
+}
+
+fn emit_f64_binop_inst(cb: &mut CodeBlock, base: u32, dst: A64Opnd, left: A64Opnd, right: A64Opnd) {
+    let rd = assert_fp64_reg(dst) as u32;
+    let rn = assert_fp64_reg(left) as u32;
+    let rm = assert_fp64_reg(right) as u32;
+    cb.write_bytes(&(base | (rm << 16) | (rn << 5) | rd).to_le_bytes());
+}
+
+pub fn fadd_d(cb: &mut CodeBlock, dst: A64Opnd, left: A64Opnd, right: A64Opnd) { emit_f64_binop_inst(cb, 0x1e60_2800, dst, left, right); }
+pub fn fsub_d(cb: &mut CodeBlock, dst: A64Opnd, left: A64Opnd, right: A64Opnd) { emit_f64_binop_inst(cb, 0x1e60_3800, dst, left, right); }
+pub fn fmul_d(cb: &mut CodeBlock, dst: A64Opnd, left: A64Opnd, right: A64Opnd) { emit_f64_binop_inst(cb, 0x1e60_0800, dst, left, right); }
+pub fn fdiv_d(cb: &mut CodeBlock, dst: A64Opnd, left: A64Opnd, right: A64Opnd) { emit_f64_binop_inst(cb, 0x1e60_1800, dst, left, right); }
+
+pub fn fsqrt_d(cb: &mut CodeBlock, dst: A64Opnd, src: A64Opnd) {
+    let rd = assert_fp64_reg(dst) as u32;
+    let rn = assert_fp64_reg(src) as u32;
+    cb.write_bytes(&(0x1e61_c000u32 | (rn << 5) | rd).to_le_bytes());
+}
+
+pub fn fneg_d(cb: &mut CodeBlock, dst: A64Opnd, src: A64Opnd) {
+    let rd = assert_fp64_reg(dst) as u32;
+    let rn = assert_fp64_reg(src) as u32;
+    cb.write_bytes(&(0x1e61_4000u32 | (rn << 5) | rd).to_le_bytes());
+}
+
+pub fn fabs_d(cb: &mut CodeBlock, dst: A64Opnd, src: A64Opnd) {
+    let rd = assert_fp64_reg(dst) as u32;
+    let rn = assert_fp64_reg(src) as u32;
+    cb.write_bytes(&(0x1e60_c000u32 | (rn << 5) | rd).to_le_bytes());
+}
+
+pub fn fcmp_d(cb: &mut CodeBlock, left: A64Opnd, right: A64Opnd) {
+    let rn = assert_fp64_reg(left) as u32;
+    let rm = assert_fp64_reg(right) as u32;
+    cb.write_bytes(&(0x1e60_2000u32 | (rm << 16) | (rn << 5)).to_le_bytes());
+}
+
+pub fn scvtf_d_from_x(cb: &mut CodeBlock, dst: A64Opnd, src: A64Opnd) {
+    let rd = assert_fp64_reg(dst) as u32;
+    let rn = assert_gp64_reg(src) as u32;
+    cb.write_bytes(&(0x9e62_0000u32 | (rn << 5) | rd).to_le_bytes());
+}
+
+/// FCVTZS Xd, Dn - convert 64-bit float to signed 64-bit integer toward zero
+pub fn fcvtzs_x_from_d(cb: &mut CodeBlock, dst: A64Opnd, src: A64Opnd) {
+    let rd = assert_gp64_reg(dst) as u32;
+    let rn = assert_fp64_reg(src) as u32;
+    cb.write_bytes(&(0x9e78_0000u32 | (rn << 5) | rd).to_le_bytes());
+}
+
+/// ROR Xd, Xn, #shift (alias for EXTR Xd, Xn, Xn, #shift)
+pub fn ror(cb: &mut CodeBlock, dst: A64Opnd, src: A64Opnd, shift: u8) {
+    let rd = assert_gp64_reg(dst) as u32;
+    let rn = assert_gp64_reg(src) as u32;
+    let imms = (shift as u32) & 63;
+    cb.write_bytes(&(0x93c0_0000u32 | (rn << 16) | (imms << 10) | (rn << 5) | rd).to_le_bytes());
 }
 
 /// CBZ - branch if a register is zero

@@ -3237,8 +3237,10 @@ zjit_check_owned_slot(const rb_control_frame_t *cfp, const zjit_jit_frame_t *jit
 // Write a ZJIT frame's off-stack Ruby slots (operands and locals) into VM-stack
 // memory using its stack map, decoding downward from cfp->sp. Does not touch
 // any frame metadata (pc/_iseq/block_code/jit_return).
+// `jit_return` is passed separately so zjit_materialize_frames() can clear
+// cfp->jit_return before pass 2 boxes any F64 slots (which may trigger GC).
 static void
-zjit_frame_write_stack(const rb_execution_context_t *ec, rb_control_frame_t *cfp, const zjit_jit_frame_t *jit_frame)
+zjit_frame_write_stack(const rb_execution_context_t *ec, rb_control_frame_t *cfp, const zjit_jit_frame_t *jit_frame, const void *jit_return)
 {
     // Materialize Ruby stack slots kept off the VM stack.
     if (jit_frame->stack_map) {
@@ -3254,6 +3256,7 @@ zjit_frame_write_stack(const rb_execution_context_t *ec, rb_control_frame_t *cfp
         // The slots still exist on the VM stack, so the write cursor moves past
         // them either way to stay aligned for the frames below.
         bool locals_area = false;
+        bool has_f64 = false;
         VALUE *stack = cfp->sp;
         zjit_stack_map_reader_t reader = { jit_frame->stack_map, 1 }; // bit 0 is materialize_block_code
 #define EAT_ONE(value) do { \
@@ -3272,7 +3275,15 @@ zjit_frame_write_stack(const rb_execution_context_t *ec, rb_control_frame_t *cfp
                 // It's an offset from NATIVE_BASE_PTR, which is copied into
                 // cfp->jit_return, to the native stack slot holding the value.
                 int64_t slot_index = zjit_stack_map_read_varint(&reader);
-                EAT_ONE(((VALUE *)cfp->jit_return)[-slot_index]);
+                EAT_ONE(((const VALUE *)jit_return)[-slot_index]);
+                break;
+              }
+              case ZJIT_STACK_MAP_OP_F64: {
+                // Write a GC-safe Qnil placeholder first; box in pass 2 once all
+                // Ruby VALUE slots are initialized.
+                (void)zjit_stack_map_read_varint(&reader);
+                has_f64 = true;
+                EAT_ONE(Qnil);
                 break;
               }
               case ZJIT_STACK_MAP_OP_IMM: {
@@ -3292,7 +3303,7 @@ zjit_frame_write_stack(const rb_execution_context_t *ec, rb_control_frame_t *cfp
                 RUBY_ASSERT_ALWAYS(0 == i, "base_ptr stack map code only makes sense at 0");
                 int64_t slot_index = zjit_stack_map_read_varint(&reader);
                 int64_t stack_size = zjit_stack_map_read_varint(&reader);
-                VALUE *base_ptr = (VALUE *)((VALUE *)cfp->jit_return)[-slot_index];
+                VALUE *base_ptr = (VALUE *)((const VALUE *)jit_return)[-slot_index];
                 stack = base_ptr + stack_size;
                 break;
               }
@@ -3318,6 +3329,67 @@ zjit_frame_write_stack(const rb_execution_context_t *ec, rb_control_frame_t *cfp
             // The cursor only ever moves down, and an opcode that moves it off the
             // bottom of the VM stack means the map or the anchor is malformed.
             RUBY_ASSERT(stack >= ec->vm_stack);
+        }
+
+        // Pass 2: box raw F64 slots now that every VM stack slot holds a valid
+        // Ruby VALUE (so GC triggered by rb_float_new() sees a clean stack).
+        if (UNLIKELY(has_f64)) {
+            env_cfp = cfp;
+            env_escaped = VM_ENV_ESCAPED_P(env_cfp->ep);
+            locals_area = false;
+            stack = cfp->sp;
+            reader = (zjit_stack_map_reader_t){ jit_frame->stack_map, 1 };
+            for (;;) {
+                unsigned int op = zjit_stack_map_read_bits(&reader, ZJIT_STACK_MAP_OP_BITS);
+                if (op == ZJIT_STACK_MAP_OP_END) break;
+                switch (op) {
+                  case ZJIT_STACK_MAP_OP_VREG:
+                    (void)zjit_stack_map_read_varint(&reader);
+                    --stack;
+                    break;
+                  case ZJIT_STACK_MAP_OP_F64: {
+                    int64_t slot_index = zjit_stack_map_read_varint(&reader);
+                    --stack;
+                    if (!(locals_area && env_escaped)) {
+                        uint64_t bits = ((const uint64_t *)jit_return)[-slot_index];
+                        double value;
+                        memcpy(&value, &bits, sizeof(value));
+                        *stack = rb_float_new(value);
+                    }
+                    break;
+                  }
+                  case ZJIT_STACK_MAP_OP_IMM:
+                    (void)zjit_stack_map_read_varint(&reader);
+                    --stack;
+                    break;
+                  case ZJIT_STACK_MAP_OP_NIL:
+                    --stack;
+                    break;
+                  case ZJIT_STACK_MAP_OP_SKIP:
+                    stack -= zjit_stack_map_read_varint(&reader);
+                    break;
+                  case ZJIT_STACK_MAP_OP_BASE_PTR: {
+                    int64_t slot_index = zjit_stack_map_read_varint(&reader);
+                    int64_t stack_size = zjit_stack_map_read_varint(&reader);
+                    VALUE *base_ptr = (VALUE *)((const VALUE *)jit_return)[-slot_index];
+                    stack = base_ptr + stack_size;
+                    break;
+                  }
+                  case ZJIT_STACK_MAP_OP_SKIP_VM_ENV_DATA:
+                    stack -= VM_ENV_DATA_SIZE;
+                    locals_area = true;
+                    break;
+                  case ZJIT_STACK_MAP_OP_PREV_FRAME:
+                    stack -= zjit_stack_map_read_bits(&reader, 1);
+                    locals_area = false;
+                    env_cfp = RUBY_VM_PREVIOUS_CONTROL_FRAME(env_cfp);
+                    env_escaped = VM_ENV_ESCAPED_P(env_cfp->ep);
+                    break;
+                  default:
+                    rb_bug("unknown ZJIT stackmap opcode: %u", op);
+                    break;
+                }
+            }
         }
 #undef EAT_ONE
     }
@@ -3346,13 +3418,17 @@ zjit_materialize_frames(const rb_execution_context_t *ec, rb_control_frame_t *cf
 
         if (CFP_ZJIT_FRAME_P(cfp)) {
             const zjit_jit_frame_t *jit_frame = CFP_ZJIT_FRAME(cfp);
+            const void *jit_return = cfp->jit_return;
             cfp->pc = jit_frame->pc;
             cfp->_iseq = (rb_iseq_t *)jit_frame->iseq;
             if (ZJIT_FRAME_MATERIALIZE_BLOCK_CODE_P(jit_frame)) {
                 cfp->block_code = NULL;
             }
-            zjit_frame_write_stack(ec, cfp, jit_frame);
+            // Clear cfp->jit_return before zjit_frame_write_stack so that if
+            // boxing F64 entries triggers GC/compaction, this frame is already
+            // treated as a normal interpreter frame with its updated cfp->_iseq.
             cfp->jit_return = 0;
+            zjit_frame_write_stack(ec, cfp, jit_frame, jit_return);
         }
         if (end_cfp == cfp) break;
         cfp = RUBY_VM_PREVIOUS_CONTROL_FRAME(cfp);
@@ -3398,7 +3474,7 @@ rb_zjit_extract_values_from_stack_map(const rb_execution_context_t *ec, rb_contr
         if ((VALUE)callee->jit_return + SIZEOF_VALUE != (VALUE)innermost->jit_return) break;
         innermost = callee;
     }
-    zjit_frame_write_stack(ec, innermost, CFP_ZJIT_FRAME(innermost));
+    zjit_frame_write_stack(ec, innermost, CFP_ZJIT_FRAME(innermost), innermost->jit_return);
 }
 #endif
 
