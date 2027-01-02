@@ -1145,14 +1145,24 @@ join_argv(char *cmd, char *const *argv, BOOL escape, UINT cp, int backslash, BOO
                     q += n;
                 }
                 s = p;
-                len += ++bs;
-                if (q) {
-                    memset(q, '\\', bs);
-                    q += bs;
+                if (escape) {
+                    /* cmd.exe does not treat a backslash as escaping a quote, so
+                     * double the quote instead.  An argument containing a quote is
+                     * always quoted, and doubling keeps the number of quotes even,
+                     * so the rest of the argument stays inside the quoted run. */
+                    ++len;
+                    if (q) *q++ = '"';
+                }
+                else {
+                    len += ++bs;
+                    if (q) {
+                        memset(q, '\\', bs);
+                        q += bs;
+                    }
                 }
                 bs = 0;
                 break;
-              case '<': case '>': case '|': case '^':
+              case '<': case '>': case '|': case '^': case '&':
                 if (escape && !quote) {
                     len += (n = p - s) + 1;
                     if (q) {
