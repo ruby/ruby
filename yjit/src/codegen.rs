@@ -9947,7 +9947,18 @@ fn gen_send_block_param_proxy(
         return None;
     }
 
-    if !assume_bop_not_redefined(jit, asm, PROC_REDEFINED_OP_FLAG, BOP_CALL) {
+    // The proxy responds to all of these. See vm_call_opt_block_call().
+    let mid = unsafe { vm_ci_mid(ci) };
+    let bop = if mid == ID!(aref) {
+        BOP_AREF
+    } else if mid == ID!(r#yield) {
+        BOP_YIELD
+    } else if mid == ID!(eqq) {
+        BOP_EQQ
+    } else {
+        BOP_CALL
+    };
+    if !assume_bop_not_redefined(jit, asm, PROC_REDEFINED_OP_FLAG, bop) {
         return None;
     }
 
