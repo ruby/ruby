@@ -388,6 +388,27 @@ rb_clear_constant_cache_for_id(ID id)
     rb_clear_constant_cache_for_id_in(id, Qfalse);
 }
 
+/* Names that have ever had a call cache, a complemented method entry or a
+ * negative method entry. Only these can have something to invalidate when a
+ * method is added or removed, so defining a method under a new name stays cheap
+ * however many classes include the module. The set only grows. */
+static struct rb_id_table *cached_mids;
+
+void
+rb_vm_cached_mid_add(ID mid)
+{
+    ASSERT_vm_locking();
+    if (!cached_mids) cached_mids = rb_id_table_create(0);
+    rb_id_table_insert(cached_mids, mid, Qtrue);
+}
+
+static bool
+cached_mid_p(ID mid)
+{
+    VALUE unused;
+    return cached_mids && rb_id_table_lookup(cached_mids, mid, &unused);
+}
+
 static void
 invalidate_negative_cache(ID mid)
 {
@@ -665,6 +686,15 @@ clear_iclass_method_cache_by_id_for_refinements(VALUE klass, VALUE d)
 void
 rb_clear_method_cache(VALUE klass_or_module, ID mid)
 {
+    if (!(RB_TYPE_P(klass_or_module, T_MODULE) && FL_TEST(klass_or_module, RMODULE_IS_REFINEMENT))) {
+        bool cached = true;
+        RB_VM_LOCKING() {
+            cached = cached_mid_p(mid);
+            if (!cached) rb_gccct_clear_table();
+        }
+        if (!cached) return;
+    }
+
     if (RB_TYPE_P(klass_or_module, T_MODULE)) {
         VALUE module = klass_or_module; // alias
 
@@ -2101,6 +2131,7 @@ prepare_callable_method_entry(VALUE defined_class, ID id, const rb_method_entry_
                 VM_ASSERT(!METHOD_ENTRY_INVALIDATED(cme));
             }
             else if (create) {
+                rb_vm_cached_mid_add(id);
                 cme = rb_method_entry_complement_defined_class(me, me->called_id, defined_class);
                 // Others may be marking a published table: with Ractors, insert
                 // into a copy and publish that, as for the cc table.
@@ -2245,6 +2276,7 @@ negative_cme(ID mid)
     else {
         cme = (rb_callable_method_entry_t *)rb_method_entry_alloc(mid, Qnil, Qnil, NULL, false);
         rb_id_table_insert(&vm->negative_cme_table, mid, (VALUE)cme);
+        rb_vm_cached_mid_add(mid);
     }
 
     VM_ASSERT(cme != NULL);

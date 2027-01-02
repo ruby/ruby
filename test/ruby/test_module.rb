@@ -3597,6 +3597,50 @@ class TestModule < Test::Unit::TestCase
     end
   end
 
+  def test_method_added_to_included_module_after_method_missing
+    mod = Module.new
+    obj = Class.new { include mod }.new
+    3.times { assert_raise(NoMethodError) { obj.added_later } }
+    mod.define_method(:added_later) { :defined }
+    assert_equal :defined, obj.added_later
+  end
+
+  def test_method_added_to_included_module_after_respond_to
+    mod = Module.new
+    obj = Class.new { include mod }.new
+    assert_not_respond_to obj, :added_later
+    mod.define_method(:added_later) { :defined }
+    assert_respond_to obj, :added_later
+  end
+
+  def test_method_added_to_included_module_shadows_cached_superclass_method
+    mod = Module.new
+    obj = Class.new(Class.new { def m = :superclass }) { include mod }.new
+    3.times { obj.m }
+    mod.define_method(:m) { :module }
+    assert_equal :module, obj.m
+  end
+
+  def test_method_added_to_included_module_changes_cached_super
+    mod = Module.new
+    klass = Class.new(Class.new { def m = [:superclass] }) do
+      include mod
+      def m = [:class, *super]
+    end
+    obj = klass.new
+    3.times { obj.m }
+    mod.define_method(:m) { [:module, *super()] }
+    assert_equal [:class, :module, :superclass], obj.m
+  end
+
+  def test_include_shadows_cached_superclass_method
+    klass = Class.new(Class.new { def m = :superclass })
+    obj = klass.new
+    3.times { obj.m }
+    klass.include(Module.new { def m = :module })
+    assert_equal :module, obj.m
+  end
+
   private
 
   def assert_top_method_is_private(method)
