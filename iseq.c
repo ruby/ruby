@@ -575,8 +575,10 @@ rb_iseq_mark_and_move_ancestor(const struct rb_gc_mark_ctx *ctx, VALUE holder, r
 {
     // rb_iseq_freed_root is a pinned root of the main Ractor
     if (!*ptr || *ptr == rb_iseq_freed_root) return;
-    if (!reference_updating && FL_TEST_RAW(holder, RUBY_FL_WEAK_REFERENCE)) {
-        RUBY_ASSERT(FL_TEST_RAW((VALUE)*ptr, ISEQ_WEAKLY_REFERENCED));
+    // An iseq can also be a holder only for the weak references of its JIT profile,
+    // so the ancestor decides.
+    if (!reference_updating && FL_TEST_RAW(holder, RUBY_FL_WEAK_REFERENCE) &&
+            FL_TEST_RAW((VALUE)*ptr, ISEQ_WEAKLY_REFERENCED)) {
         return;
     }
     rb_gc_mark_and_move_ptr_ctx(ctx, ptr);
@@ -633,6 +635,33 @@ rb_iseq_handle_env_weak_references(rb_env_t *env, void *objspace)
     }
 }
 
+// ZJIT references the classes and block handlers in an iseq's profile weakly.
+static void *
+iseq_weak_jit_payload(const rb_iseq_t *iseq)
+{
+#if USE_ZJIT
+    if (rb_zjit_enabled_p) {
+        struct rb_iseq_jit_data *jit_data = rb_iseq_jit_data(iseq);
+        if (jit_data) return jit_data->payload;
+    }
+#endif
+    return NULL;
+}
+
+static bool
+iseq_handle_jit_weak_references(const rb_iseq_t *iseq, void *objspace)
+{
+#if USE_ZJIT
+    void *payload = iseq_weak_jit_payload(iseq);
+    if (payload) {
+        // Profiled objects are shareable: with multiple Ractors, only a global GC frees them.
+        if (!rb_gc_during_global_gc_p() && !rb_gc_single_objspace_p()) return true;
+        return rb_zjit_iseq_handle_weak_references(payload, objspace);
+    }
+#endif
+    return false;
+}
+
 void
 rb_iseq_handle_weak_references(rb_iseq_t *iseq, void *objspace)
 {
@@ -644,6 +673,7 @@ rb_iseq_handle_weak_references(rb_iseq_t *iseq, void *objspace)
         if (link->local_iseq != iseq) weak |= handle_weak_ancestor(objspace, &link->local_iseq);
         weak |= handle_weak_ancestor(objspace, (rb_iseq_t **)&link->parent_iseq);
     }
+    if (body) weak |= iseq_handle_jit_weak_references(iseq, objspace);
     if (!weak) FL_UNSET_RAW((VALUE)iseq, RUBY_FL_WEAK_REFERENCE);
 }
 
@@ -654,12 +684,18 @@ rb_iseq_stop_weak_references(VALUE obj)
     if (rb_obj_is_iseq(obj)) {
         FL_UNSET_RAW(obj, ISEQ_WEAKLY_REFERENCED);
         if (FL_TEST_RAW(obj, RUBY_FL_WEAK_REFERENCE)) {
-            struct rb_iseq_parent_link *link = ISEQ_PARENT_LINK(ISEQ_BODY((rb_iseq_t *)obj));
-            FL_UNSET_RAW(obj, RUBY_FL_WEAK_REFERENCE);
-            // While weak, the ancestor was never marked through this holder,
-            // so the GC never checked this old-to-young relation.
-            RB_OBJ_WRITTEN(obj, Qundef, (VALUE)link->local_iseq);
-            RB_OBJ_WRITTEN(obj, Qundef, (VALUE)link->parent_iseq);
+            const struct rb_iseq_constant_body *body = ISEQ_BODY((rb_iseq_t *)obj);
+            // A JIT profile keeps its references weak: the classes in it can still die.
+            if (!body || !iseq_weak_jit_payload((rb_iseq_t *)obj)) {
+                FL_UNSET_RAW(obj, RUBY_FL_WEAK_REFERENCE);
+            }
+            if (body && body->has_parent) {
+                struct rb_iseq_parent_link *link = ISEQ_PARENT_LINK(body);
+                // While weak, the ancestor was never marked through this holder,
+                // so the GC never checked this old-to-young relation.
+                RB_OBJ_WRITTEN(obj, Qundef, (VALUE)link->local_iseq);
+                RB_OBJ_WRITTEN(obj, Qundef, (VALUE)link->parent_iseq);
+            }
         }
     }
     else if (imemo_type_p(obj, imemo_env) && FL_TEST_RAW(obj, RUBY_FL_WEAK_REFERENCE)) {
