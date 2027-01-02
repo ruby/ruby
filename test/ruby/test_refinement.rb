@@ -4576,6 +4576,49 @@ class TestRefinement < Test::Unit::TestCase
     assert_equal("refinements_to_proc", ToProc::ToProcAndRefinements.new.call)
   end
 
+  def test_symbol_to_proc_block_pass
+    assert_separately([], "#{<<~"begin;"}\n#{<<~'end;'}")
+    begin;
+      class Custom
+        def to_proc = proc { :original }
+      end
+
+      module R
+        refine(Symbol) { def to_proc = proc { :refined } }
+        refine(Custom) { def to_proc = proc { :refined } }
+      end
+
+      def call_block = yield(1)
+      def outside(obj) = call_block(&obj)
+      using R
+      def inside(obj) = call_block(&obj)
+      def inside_send(obj) = __send__(:call_block, &obj)
+      class SuperPass < Array
+        def map = super(&:to_s)
+      end
+
+      2.times do # the second time with caches filled
+        assert_equal "1", outside(:to_s)
+        assert_equal :original, outside(Custom.new)
+        assert_equal :refined, inside(:to_s)
+        assert_equal :refined, inside(Custom.new)
+        assert_equal :refined, inside_send(:to_s)
+        assert_equal [:refined], SuperPass.new([1]).map
+      end
+    end;
+  end
+
+  def test_symbol_to_proc_block_pass_super
+    assert_separately([], "#{<<~"begin;"}\n#{<<~'end;'}")
+    begin;
+      module R
+        refine(Symbol) { def to_proc = super >> ->(v) { [v] } }
+      end
+      using R
+      assert_equal [["1"]], [1].map(&:to_s)
+    end;
+  end
+
   def test_unused_refinement_for_module
     bug14068 = '[ruby-core:83613] [Bug #14068]'
     assert_in_out_err([], <<-INPUT, ["M1#foo"], [], bug14068)
