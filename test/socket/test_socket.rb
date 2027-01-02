@@ -508,6 +508,15 @@ class TestSocket < Test::Unit::TestCase
     }
   end
 
+  def test_linger_seconds_range
+    assert_equal([true, 65535], Socket::Option.linger(true, 65535).linger)
+    if /mswin|mingw|cygwin/ =~ RUBY_PLATFORM
+      assert_raise(RangeError) { Socket::Option.linger(true, 65536) }
+    else
+      assert_equal([true, 65536], Socket::Option.linger(true, 65536).linger)
+    end
+  end
+
   def timestamp_retry_rw(s1, type)
     IO.pipe do |r,w|
       t1 = Time.now

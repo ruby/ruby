@@ -340,7 +340,8 @@ sockopt_s_linger(VALUE klass, VALUE vonoff, VALUE vsecs)
         l.l_onoff = NUM2INT(tmp);
     else
         l.l_onoff = RTEST(vonoff) ? 1 : 0;
-    l.l_linger = NUM2INT(vsecs);
+    /* l_linger is unsigned short in Winsock */
+    l.l_linger = sizeof(l.l_linger) < sizeof(int) ? NUM2USHORT(vsecs) : NUM2INT(vsecs);
     return rsock_sockopt_new(AF_UNSPEC, SOL_SOCKET, SO_LINGER, pack_var(l));
 }
 
