@@ -1029,6 +1029,100 @@ end.join
     assert_cause_not_throw_data("Fiber.current")
   end
 
+  # Yields a proc that raises its argument in another thread or fiber, and
+  # returns the exception rescued there.
+  def each_cross_context_raiser
+    yield "Thread#raise", ->(exc) {
+      thread = Thread.new do
+        Thread.current.report_on_exception = false
+        sleep
+      end
+      Thread.pass until thread.stop?
+      thread.raise(exc)
+      begin
+        thread.join
+      rescue => e
+        e
+      end
+    }
+    yield "Fiber#raise", ->(exc) {
+      fiber = Fiber.new do
+        Fiber.yield
+      rescue => e
+        e
+      end
+      fiber.resume
+      fiber.raise(exc)
+    }
+  end
+
+  def test_cross_context_raise_no_circular_cause
+    bug22897 = '[Bug #22897]'
+
+    each_cross_context_raiser do |name, raiser|
+      first = second = raised = nil
+      begin
+        raise "first"
+      rescue => first
+        begin
+          raise "second"
+        rescue => second
+          raised = raiser.(first)
+        end
+      end
+
+      message = "#{bug22897} #{name}"
+      assert_same(first, raised, message)
+      assert_nil(first.cause, message)
+      assert_same(first, second.cause, message)
+    end
+  end
+
+  def test_cross_context_raise_no_circular_cause_with_unraised_cause
+    bug22897 = '[Bug #22897]'
+
+    each_cross_context_raiser do |name, raiser|
+      first = RuntimeError.new("first")
+      second = nil
+      fiber = Fiber.new do
+        Fiber.yield
+      rescue => second
+        raiser.(first)
+      end
+      fiber.resume
+      fiber.raise(RuntimeError.new("second"), cause: first)
+
+      message = "#{bug22897} #{name}"
+      assert_nil(first.cause, message)
+      assert_same(first, second.cause, message)
+    end
+  end
+
+  def test_cross_context_raise_keeps_cause
+    bug22897 = '[Bug #22897]'
+
+    each_cross_context_raiser do |name, raiser|
+      cause = RuntimeError.new("cause")
+      error = raised = nil
+      begin
+        raise "error", cause: cause
+      rescue => error
+        raised = raiser.(error)
+      end
+
+      message = "#{bug22897} #{name}"
+      assert_same(error, raised, message)
+      assert_same(cause, error.cause, message)
+
+      begin
+        raise "other"
+      rescue
+        raiser.(error)
+      end
+      assert_same(cause, error.cause, message)
+    end
+  end
+
   def test_unknown_option
     bug = '[ruby-core:63203] [Feature #8257] should pass unknown options'
 
