@@ -84,6 +84,40 @@ impl std::fmt::Display for VRegId {
     }
 }
 
+/// Register file class for virtual registers.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Ord, PartialOrd)]
+pub enum RegClass {
+    GP,
+    FP,
+}
+
+/// Binary arithmetic operations on unboxed IEEE 754 doubles.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Ord, PartialOrd)]
+pub enum F64BinOp {
+    Add,
+    Sub,
+    Mul,
+    Div,
+}
+
+/// Unary operations on unboxed IEEE 754 doubles.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Ord, PartialOrd)]
+pub enum F64UnaryOp {
+    Sqrt,
+    Neg,
+    Abs,
+}
+
+/// Boolean comparisons on unboxed IEEE 754 doubles (unordered => false).
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Ord, PartialOrd)]
+pub enum F64BoolCmpOp {
+    Eq,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+}
+
 /// Dummy HIR block ID used when creating test or invalid LIR blocks
 const DUMMY_HIR_BLOCK_ID: u32 = u32::MAX;
 /// Dummy RPO index used when creating test or invalid LIR blocks
@@ -362,7 +396,7 @@ pub enum Opnd
     Value(VALUE),
 
     /// Virtual register. Lowered to Reg or Mem during register assignment.
-    VReg{ idx: VRegId, num_bits: u8 },
+    VReg { idx: VRegId, num_bits: u8, class: RegClass },
 
     // Low-level operands, for lowering
     Imm(i64),           // Raw signed immediate
@@ -393,7 +427,7 @@ impl Ord for Opnd {
         match (self, other) {
             (Opnd::None, Opnd::None) => std::cmp::Ordering::Equal,
             (Opnd::Value(l), Opnd::Value(r)) => l.0.cmp(&r.0),
-            (Opnd::VReg { idx: lidx, num_bits: lnum_bits }, Opnd::VReg { idx: ridx, num_bits: rnum_bits }) => (lidx, lnum_bits).cmp(&(ridx, rnum_bits)),
+            (Opnd::VReg { idx: lidx, num_bits: lnum_bits, class: lclass }, Opnd::VReg { idx: ridx, num_bits: rnum_bits, class: rclass }) => (lidx, lnum_bits, lclass).cmp(&(ridx, rnum_bits, rclass)),
             (Opnd::Imm(l), Opnd::Imm(r)) => l.cmp(&r),
             (Opnd::UImm(l), Opnd::UImm(r)) => l.cmp(&r),
             (Opnd::Mem(l), Opnd::Mem(r)) => l.cmp(&r),
@@ -412,8 +446,10 @@ impl fmt::Display for Opnd {
             None => write!(f, "None"),
             Value(VALUE(value)) if *value < 10 => write!(f, "Value({value:x})"),
             Value(VALUE(value)) => write!(f, "Value(0x{value:x})"),
-            VReg { idx, num_bits } if *num_bits == 64 => write!(f, "{idx}"),
-            VReg { idx, num_bits } => write!(f, "VReg{num_bits}({idx})"),
+            VReg { idx, num_bits, class: RegClass::GP } if *num_bits == 64 => write!(f, "{idx}"),
+            VReg { idx, num_bits, class: RegClass::GP } => write!(f, "VReg{num_bits}({idx})"),
+            VReg { idx, num_bits, class: RegClass::FP } if *num_bits == 64 => write!(f, "FReg({idx})"),
+            VReg { idx, num_bits, class: RegClass::FP } => write!(f, "FReg{num_bits}({idx})"),
             Imm(value) if value.abs() < 10 => write!(f, "Imm({value:x})"),
             Imm(value) => write!(f, "Imm(0x{value:x})"),
             UImm(value) if *value < 10 => write!(f, "{value:x}"),
@@ -430,8 +466,10 @@ impl fmt::Debug for Opnd {
         match self {
             Self::None => write!(fmt, "None"),
             Value(val) => write!(fmt, "Value({val:?})"),
-            VReg { idx, num_bits } if *num_bits == 64 => write!(fmt, "VReg({})", idx.0),
-            VReg { idx, num_bits } => write!(fmt, "VReg{num_bits}({})", idx.0),
+            VReg { idx, num_bits, class: RegClass::GP } if *num_bits == 64 => write!(fmt, "VReg({})", idx.0),
+            VReg { idx, num_bits, class: RegClass::GP } => write!(fmt, "VReg{num_bits}({})", idx.0),
+            VReg { idx, num_bits, class: RegClass::FP } if *num_bits == 64 => write!(fmt, "FReg({})", idx.0),
+            VReg { idx, num_bits, class: RegClass::FP } => write!(fmt, "FReg{num_bits}({})", idx.0),
             Imm(signed) => write!(fmt, "{signed:x}_i64"),
             UImm(unsigned) => write!(fmt, "{unsigned:x}_u64"),
             // Say Mem and Reg only once
@@ -448,10 +486,26 @@ impl Opnd
         matches!(self, Opnd::VReg { .. })
     }
 
+    /// Returns true if this operand is a physical floating-point register.
+    pub fn is_fp_reg(&self) -> bool {
+        matches!(self, Opnd::Reg(reg) if reg.is_fp())
+    }
+
+    /// Returns true if this operand is a floating-point virtual register.
+    pub fn is_fp_vreg(&self) -> bool {
+        matches!(self, Opnd::VReg { class: RegClass::FP, .. })
+    }
+
+    /// Returns true if this operand is a physical or virtual floating-point register.
+    pub fn is_fp(&self) -> bool {
+        self.is_fp_reg() || self.is_fp_vreg()
+    }
+
     /// Convenience constructor for memory operands
     pub fn mem(num_bits: u8, base: Opnd, disp: i32) -> Self {
         match base {
             Opnd::Reg(base_reg) => {
+                assert!(!base_reg.is_fp(), "memory operand requires a GP base register, got {base_reg}");
                 assert!(base_reg.num_bits == 64);
                 Opnd::Mem(Mem {
                     base: MemBase::Reg(base_reg.reg_no),
@@ -460,7 +514,8 @@ impl Opnd
                 })
             },
 
-            Opnd::VReg{idx, num_bits: out_num_bits } => {
+            Opnd::VReg { idx, num_bits: out_num_bits, class } => {
+                assert_eq!(class, RegClass::GP, "memory operand requires a GP base VReg");
                 assert!(num_bits <= out_num_bits);
                 Opnd::Mem(Mem {
                     base: MemBase::VReg(idx),
@@ -528,7 +583,7 @@ impl Opnd
         match *self {
             Opnd::Reg(reg) => Opnd::Reg(reg.with_num_bits(num_bits)),
             Opnd::Mem(Mem { base, disp, .. }) => Opnd::Mem(Mem { base, disp, num_bits }),
-            Opnd::VReg { idx, .. } => Opnd::VReg { idx, num_bits },
+            Opnd::VReg { idx, class, .. } => Opnd::VReg { idx, num_bits, class },
             _ => unreachable!("with_num_bits should not be used for: {self:?}"),
         }
     }
@@ -542,8 +597,8 @@ impl Opnd
     /// instructions.
     pub fn map_index(self, indices: &[usize]) -> Opnd {
         match self {
-            Opnd::VReg { idx, num_bits } => {
-                Opnd::VReg { idx: indices[idx].into(), num_bits }
+            Opnd::VReg { idx, num_bits, class } => {
+                Opnd::VReg { idx: indices[idx].into(), num_bits, class }
             }
             Opnd::Mem(Mem { base: MemBase::VReg(idx), disp, num_bits }) => {
                 Opnd::Mem(Mem { base: MemBase::VReg(indices[idx].into()), disp, num_bits })
@@ -864,6 +919,12 @@ pub enum Insn {
     // Produces no output
     IncrCounter { mem: Opnd, value: Opnd },
 
+    /// Jump if above (unsigned >)
+    Ja(Target),
+
+    /// Jump if above or equal (unsigned >=)
+    Jae(Target),
+
     /// Jump if below or equal (unsigned)
     Jbe(Target),
 
@@ -881,6 +942,9 @@ pub enum Insn {
 
     /// Jump if greater or equal
     Jge(Target),
+
+    /// Jump if parity (unordered FP on x86-64)
+    Jp(Target),
 
     // Unconditional jump to a branch target
     Jmp(Target),
@@ -933,6 +997,50 @@ pub enum Insn {
 
     // A low-level mov instruction. It accepts two operands.
     Mov { dest: Opnd, src: Opnd },
+
+    /// Register-to-register move between 64-bit FP registers.
+    MovF64 { dest: Opnd, src: Opnd },
+
+    /// Load a 64-bit IEEE 754 double from memory or immediate bits into an FP register.
+    LoadF64 { opnd: Opnd, out: Opnd },
+
+    /// Store a 64-bit IEEE 754 double from an FP register into memory.
+    StoreF64 { dest: Opnd, src: Opnd },
+
+    /// Move raw 64-bit IEEE 754 bits from a GP register to an FP register.
+    BitsToF64 { val: Opnd, out: Opnd },
+
+    /// Move raw 64-bit IEEE 754 bits from an FP register to a GP register.
+    F64ToBits { val: Opnd, out: Opnd },
+
+    /// Truncate an unboxed 64-bit IEEE 754 double to a signed 64-bit integer in a GP register.
+    F64ToInt64 { val: Opnd, out: Opnd },
+
+    /// Rotate right by an immediate shift count (GP -> GP).
+    Ror { opnd: Opnd, shift: Opnd, out: Opnd },
+
+    /// Convert a tagged Ruby Fixnum VALUE into an unboxed 64-bit IEEE 754 double.
+    FixnumToF64 { val: Opnd, out: Opnd },
+
+    /// Binary arithmetic on unboxed 64-bit IEEE 754 doubles.
+    F64BinOp { op: F64BinOp, left: Opnd, right: Opnd, out: Opnd },
+
+    /// Unary operation on an unboxed 64-bit IEEE 754 double (sqrt, neg, abs).
+    F64UnaryOp { op: F64UnaryOp, val: Opnd, out: Opnd },
+
+    /// Compare two unboxed 64-bit IEEE 754 doubles and produce Qtrue/Qfalse.
+    F64BoolCmp { op: F64BoolCmpOp, left: Opnd, right: Opnd, out: Opnd },
+
+    /// Compare two unboxed 64-bit IEEE 754 doubles and set CPU condition flags.
+    F64Cmp { left: Opnd, right: Opnd },
+
+    /// Push a pair of 64-bit FP registers onto the native C stack (16 bytes).
+    /// When the first operand is None, reserve an 8-byte padding slot for 16-byte alignment.
+    CPushF64Pair(Option<Opnd>, Opnd),
+
+    /// Pop a pair of 64-bit FP registers from the native C stack (16 bytes).
+    /// When the first operand is None, discard the 8-byte padding slot.
+    CPopF64PairInto(Option<Opnd>, Opnd),
 
     // Perform the NOT operation on an individual operand, and return the result
     // as a new operand. This operand can then be used as the operand on another
@@ -1028,12 +1136,15 @@ macro_rules! target_for_each_operand_impl {
 macro_rules! for_each_operand_impl {
     ($self:expr, $visit_one:ident, $visit_many:ident, $reborrow:ident $(, $const:expr)?) => {
         match $self {
+            Insn::Ja(target) |
+            Insn::Jae(target) |
             Insn::Jbe(target) |
             Insn::Jb(target) |
             Insn::Je(target) |
             Insn::Jl(target) |
             Insn::Jg(target) |
             Insn::Jge(target) |
+            Insn::Jp(target) |
             Insn::Jmp(target) |
             Insn::Jne(target) |
             Insn::Jnz(target) |
@@ -1070,12 +1181,20 @@ macro_rules! for_each_operand_impl {
             Insn::JmpOpnd(opnd) |
             Insn::Lea { opnd, .. } |
             Insn::Load { opnd, .. } |
+            Insn::LoadF64 { opnd, .. } |
             Insn::LoadSExt { opnd, .. } |
             Insn::Not { opnd, .. } |
-            Insn::ByteSwap { opnd, .. } => {
+            Insn::ByteSwap { opnd, .. } |
+            Insn::BitsToF64 { val: opnd, .. } |
+            Insn::F64ToBits { val: opnd, .. } |
+            Insn::F64ToInt64 { val: opnd, .. } |
+            Insn::FixnumToF64 { val: opnd, .. } |
+            Insn::F64UnaryOp { val: opnd, .. } => {
                 visit_one!(opnd);
             }
-            Insn::CPushPair(opnd0, opnd1) => {
+            Insn::CPushPair(opnd0, opnd1) |
+            Insn::CPushF64Pair(opnd0, opnd1) |
+            Insn::CPopF64PairInto(opnd0, opnd1) => {
                 if let Some(opnd0) = opnd0 {
                     visit_one!(opnd0);
                 }
@@ -1085,6 +1204,9 @@ macro_rules! for_each_operand_impl {
             Insn::And { left: opnd0, right: opnd1, .. } |
             Insn::CPopPairInto(opnd0, opnd1) |
             Insn::Cmp { left: opnd0, right: opnd1 } |
+            Insn::F64Cmp { left: opnd0, right: opnd1 } |
+            Insn::F64BinOp { left: opnd0, right: opnd1, .. } |
+            Insn::F64BoolCmp { left: opnd0, right: opnd1, .. } |
             Insn::CSelE { truthy: opnd0, falsy: opnd1, .. } |
             Insn::CSelG { truthy: opnd0, falsy: opnd1, .. } |
             Insn::CSelGE { truthy: opnd0, falsy: opnd1, .. } |
@@ -1097,13 +1219,16 @@ macro_rules! for_each_operand_impl {
             Insn::LoadInto { dest: opnd0, opnd: opnd1 } |
             Insn::LShift { opnd: opnd0, shift: opnd1, .. } |
             Insn::Mov { dest: opnd0, src: opnd1 } |
+            Insn::MovF64 { dest: opnd0, src: opnd1 } |
             Insn::Or { left: opnd0, right: opnd1, .. } |
             Insn::RShift { opnd: opnd0, shift: opnd1, .. } |
             Insn::Store { dest: opnd0, src: opnd1 } |
+            Insn::StoreF64 { dest: opnd0, src: opnd1 } |
             Insn::Sub { left: opnd0, right: opnd1, .. } |
             Insn::Mul { left: opnd0, right: opnd1, .. } |
             Insn::Test { left: opnd0, right: opnd1 } |
             Insn::URShift { opnd: opnd0, shift: opnd1, .. } |
+            Insn::Ror { opnd: opnd0, shift: opnd1, .. } |
             Insn::Xor { left: opnd0, right: opnd1, .. } => {
                 visit_one!(opnd0);
                 visit_one!(opnd1);
@@ -1177,12 +1302,15 @@ impl Insn {
     /// Get a mutable reference to a Target if it exists.
     pub(super) fn target_mut(&mut self) -> Option<&mut Target> {
         match self {
+            Insn::Ja(target) |
+            Insn::Jae(target) |
             Insn::Jbe(target) |
             Insn::Jb(target) |
             Insn::Je(target) |
             Insn::Jl(target) |
             Insn::Jg(target) |
             Insn::Jge(target) |
+            Insn::Jp(target) |
             Insn::Jmp(target) |
             Insn::Jne(target) |
             Insn::Jnz(target) |
@@ -1216,8 +1344,10 @@ impl Insn {
             Insn::CPop { .. } => "CPop",
             Insn::CPopInto(_) => "CPopInto",
             Insn::CPopPairInto(_, _) => "CPopPairInto",
+            Insn::CPopF64PairInto(_, _) => "CPopF64PairInto",
             Insn::CPush(_) => "CPush",
             Insn::CPushPair(_, _) => "CPushPair",
+            Insn::CPushF64Pair(_, _) => "CPushF64Pair",
             Insn::CCall { .. } => "CCall",
             Insn::CRet(_) => "CRet",
             Insn::CSelE { .. } => "CSelE",
@@ -1228,15 +1358,27 @@ impl Insn {
             Insn::CSelNE { .. } => "CSelNE",
             Insn::CSelNZ { .. } => "CSelNZ",
             Insn::CSelZ { .. } => "CSelZ",
+            Insn::BitsToF64 { .. } => "BitsToF64",
+            Insn::F64ToBits { .. } => "F64ToBits",
+            Insn::F64ToInt64 { .. } => "F64ToInt64",
+            Insn::Ror { .. } => "Ror",
+            Insn::FixnumToF64 { .. } => "FixnumToF64",
+            Insn::F64BinOp { .. } => "F64BinOp",
+            Insn::F64UnaryOp { .. } => "F64UnaryOp",
+            Insn::F64BoolCmp { .. } => "F64BoolCmp",
+            Insn::F64Cmp { .. } => "F64Cmp",
             Insn::FrameSetup { .. } => "FrameSetup",
             Insn::FrameTeardown { .. } => "FrameTeardown",
             Insn::IncrCounter { .. } => "IncrCounter",
+            Insn::Ja(_) => "Ja",
+            Insn::Jae(_) => "Jae",
             Insn::Jbe(_) => "Jbe",
             Insn::Jb(_) => "Jb",
             Insn::Je(_) => "Je",
             Insn::Jl(_) => "Jl",
             Insn::Jg(_) => "Jg",
             Insn::Jge(_) => "Jge",
+            Insn::Jp(_) => "Jp",
             Insn::Jmp(_) => "Jmp",
             Insn::JmpOpnd(_) => "JmpOpnd",
             Insn::Jne(_) => "Jne",
@@ -1250,10 +1392,12 @@ impl Insn {
             Insn::LeaJumpTarget { .. } => "LeaJumpTarget",
             Insn::Lea { .. } => "Lea",
             Insn::Load { .. } => "Load",
+            Insn::LoadF64 { .. } => "LoadF64",
             Insn::LoadInto { .. } => "LoadInto",
             Insn::LoadSExt { .. } => "LoadSExt",
             Insn::LShift { .. } => "LShift",
             Insn::Mov { .. } => "Mov",
+            Insn::MovF64 { .. } => "MovF64",
             Insn::Not { .. } => "Not",
             Insn::Or { .. } => "Or",
             Insn::ParallelMov { .. } => "ParallelMov",
@@ -1263,6 +1407,7 @@ impl Insn {
             Insn::PosMarkerAtBlockEnd(_) => "PosMarkerAtBlockEnd",
             Insn::RShift { .. } => "RShift",
             Insn::Store { .. } => "Store",
+            Insn::StoreF64 { .. } => "StoreF64",
             Insn::Sub { .. } => "Sub",
             Insn::Mul { .. } => "Mul",
             Insn::Test { .. } => "Test",
@@ -1286,9 +1431,18 @@ impl Insn {
             Insn::CSelNE { out, .. } |
             Insn::CSelNZ { out, .. } |
             Insn::CSelZ { out, .. } |
+            Insn::BitsToF64 { out, .. } |
+            Insn::F64ToBits { out, .. } |
+            Insn::F64ToInt64 { out, .. } |
+            Insn::Ror { out, .. } |
+            Insn::FixnumToF64 { out, .. } |
+            Insn::F64BinOp { out, .. } |
+            Insn::F64UnaryOp { out, .. } |
+            Insn::F64BoolCmp { out, .. } |
             Insn::Lea { out, .. } |
             Insn::LeaJumpTarget { out, .. } |
             Insn::Load { out, .. } |
+            Insn::LoadF64 { out, .. } |
             Insn::LoadSExt { out, .. } |
             Insn::LShift { out, .. } |
             Insn::ByteSwap { out, .. } |
@@ -1319,9 +1473,18 @@ impl Insn {
             Insn::CSelNE { out, .. } |
             Insn::CSelNZ { out, .. } |
             Insn::CSelZ { out, .. } |
+            Insn::BitsToF64 { out, .. } |
+            Insn::F64ToBits { out, .. } |
+            Insn::F64ToInt64 { out, .. } |
+            Insn::Ror { out, .. } |
+            Insn::FixnumToF64 { out, .. } |
+            Insn::F64BinOp { out, .. } |
+            Insn::F64UnaryOp { out, .. } |
+            Insn::F64BoolCmp { out, .. } |
             Insn::Lea { out, .. } |
             Insn::LeaJumpTarget { out, .. } |
             Insn::Load { out, .. } |
+            Insn::LoadF64 { out, .. } |
             Insn::LoadSExt { out, .. } |
             Insn::LShift { out, .. } |
             Insn::ByteSwap { out, .. } |
@@ -1340,12 +1503,15 @@ impl Insn {
     /// Returns the target for this instruction if there is one.
     pub fn target(&self) -> Option<&Target> {
         match self {
+            Insn::Ja(target) |
+            Insn::Jae(target) |
             Insn::Jbe(target) |
             Insn::Jb(target) |
             Insn::Je(target) |
             Insn::Jl(target) |
             Insn::Jg(target) |
             Insn::Jge(target) |
+            Insn::Jp(target) |
             Insn::Jmp(target) |
             Insn::Jne(target) |
             Insn::Jnz(target) |
@@ -1383,12 +1549,15 @@ impl Insn {
     /// Returns true if this instruction is a jump.
     pub fn is_jump(&self) -> bool {
         match self {
+            Insn::Ja(_) |
+            Insn::Jae(_) |
             Insn::Jbe(_) |
             Insn::Jb(_) |
             Insn::Je(_) |
             Insn::Jl(_) |
             Insn::Jg(_) |
             Insn::Jge(_) |
+            Insn::Jp(_) |
             Insn::Jmp(_) |
             Insn::JmpOpnd(_) |
             Insn::Jne(_) |
@@ -1462,6 +1631,7 @@ pub enum IntervalState {
 pub struct Interval {
     pub ranges: Vec<LiveRange>,
     pub vreg_id: VRegId,
+    pub class: RegClass,
 
     /// Where this interval is in the linear scan lifecycle.
     /// Transitions Unhandled -> Active <-> Inactive -> Handled.
@@ -1472,11 +1642,17 @@ pub struct Interval {
 }
 
 impl Interval {
-    /// Create a new Interval with no range
+    /// Create a new GP Interval with no range
     pub fn new(i: VRegId) -> Self {
+        Self::new_with_class(i, RegClass::GP)
+    }
+
+    /// Create a new Interval with the given register class and no range
+    pub fn new_with_class(i: VRegId, class: RegClass) -> Self {
         Self {
             ranges: vec![],
             vreg_id: i,
+            class,
             state: Cell::new(IntervalState::Unhandled),
             assigned: Cell::new(None),
             preferred: None,
@@ -1643,11 +1819,49 @@ impl RegPool {
     /// register range.
     pub fn find_or_add_index(&mut self, reg: Reg) -> usize {
         self.regs.iter()
-            .position(|candidate| candidate.reg_no == reg.reg_no)
+            .position(|candidate| candidate.reg_no == reg.reg_no && candidate.is_fp() == reg.is_fp())
             .unwrap_or_else(|| {
                 self.regs.push(reg);
                 self.regs.len() - 1
             })
+    }
+}
+
+/// Separate GP and FP register pools for dual-class register allocation.
+#[derive(Debug)]
+pub struct RegPools {
+    pub gp: RegPool,
+    pub fp: RegPool,
+}
+
+impl RegPools {
+    pub fn new(gp_regs: Vec<Reg>, fp_regs: Vec<Reg>) -> Self {
+        Self {
+            gp: RegPool::new(gp_regs),
+            fp: RegPool::new(fp_regs),
+        }
+    }
+
+    #[cfg(test)]
+    pub fn with_allocatable(gp_regs: Vec<Reg>, gp_allocatable: usize, fp_regs: Vec<Reg>, fp_allocatable: usize) -> Self {
+        Self {
+            gp: RegPool::with_allocatable(gp_regs, gp_allocatable),
+            fp: RegPool::with_allocatable(fp_regs, fp_allocatable),
+        }
+    }
+
+    pub fn for_class(&self, class: RegClass) -> &RegPool {
+        match class {
+            RegClass::GP => &self.gp,
+            RegClass::FP => &self.fp,
+        }
+    }
+
+    pub fn for_class_mut(&mut self, class: RegClass) -> &mut RegPool {
+        match class {
+            RegClass::GP => &mut self.gp,
+            RegClass::FP => &mut self.fp,
+        }
     }
 }
 
@@ -1855,6 +2069,9 @@ pub struct Assembler {
     /// Number of VRegs allocated
     pub(super) num_vregs: usize,
 
+    /// Register class for each allocated VReg
+    pub(super) vreg_classes: Vec<RegClass>,
+
     /// Names of labels
     pub(super) label_names: Vec<LabelName>,
 
@@ -1892,6 +2109,7 @@ impl Assembler
             basic_blocks: Vec::default(),
             current_block_id: BlockId(0),
             num_vregs: 0,
+            vreg_classes: Vec::default(),
             idx: 0,
             stack_map: None,
             has_base_ptr_stack_map: false,
@@ -1935,6 +2153,7 @@ impl Assembler
         // Initialize num_vregs to match the old assembler's size
         // This allows reusing VRegs from the old assembler
         asm.num_vregs = old_asm.num_vregs;
+        asm.vreg_classes = old_asm.vreg_classes.clone();
 
         asm
     }
@@ -2008,8 +2227,8 @@ impl Assembler
     /// Return true if `opnd` is or depends on `reg`
     pub fn has_reg(opnd: Opnd, reg: Reg) -> bool {
         match opnd {
-            Opnd::Reg(opnd_reg) => opnd_reg.reg_no == reg.reg_no,
-            Opnd::Mem(Mem { base: MemBase::Reg(reg_no), .. }) => reg_no == reg.reg_no,
+            Opnd::Reg(opnd_reg) => opnd_reg.reg_no == reg.reg_no && opnd_reg.is_fp() == reg.is_fp(),
+            Opnd::Mem(Mem { base: MemBase::Reg(reg_no), .. }) => !reg.is_fp() && reg_no == reg.reg_no,
             _ => false,
         }
     }
@@ -2103,6 +2322,9 @@ impl Assembler
             Insn::Je(Target::Block(edge)) => Insn::Je(Target::Label(process_edge(edge))),
             Insn::Jne(Target::Block(edge)) => Insn::Jne(Target::Label(process_edge(edge))),
             Insn::Jl(Target::Block(edge)) => Insn::Jl(Target::Label(process_edge(edge))),
+            Insn::Ja(Target::Block(edge)) => Insn::Ja(Target::Label(process_edge(edge))),
+            Insn::Jae(Target::Block(edge)) => Insn::Jae(Target::Label(process_edge(edge))),
+            Insn::Jp(Target::Block(edge)) => Insn::Jp(Target::Label(process_edge(edge))),
             Insn::Jg(Target::Block(edge)) => Insn::Jg(Target::Label(process_edge(edge))),
             Insn::Jge(Target::Block(edge)) => Insn::Jge(Target::Label(process_edge(edge))),
             Insn::Jbe(Target::Block(edge)) => Insn::Jbe(Target::Label(process_edge(edge))),
@@ -2149,10 +2371,20 @@ impl Assembler
         };
     }
 
-    /// Build an Opnd::VReg
+    /// Build a GP Opnd::VReg
     pub fn new_vreg(&mut self, num_bits: u8) -> Opnd {
-        let vreg = Opnd::VReg { idx: self.num_vregs.into(), num_bits };
+        self.new_vreg_with_class(num_bits, RegClass::GP)
+    }
+
+    /// Build an FP Opnd::VReg assigned from the FP register pool.
+    pub fn new_fp_vreg(&mut self, num_bits: u8) -> Opnd {
+        self.new_vreg_with_class(num_bits, RegClass::FP)
+    }
+
+    fn new_vreg_with_class(&mut self, num_bits: u8, class: RegClass) -> Opnd {
+        let vreg = Opnd::VReg { idx: self.num_vregs.into(), num_bits, class };
         self.num_vregs += 1;
+        self.vreg_classes.push(class);
         vreg
     }
 
@@ -2237,7 +2469,7 @@ impl Assembler
 
     /// Record a preferred physical register on vregs that should reuse one, such as a
     /// newborn vreg immediately moved into a preg in the next instruction.
-    pub fn preferred_register_assignments(&self, intervals: &mut [Interval], regs: &mut RegPool) {
+    pub fn preferred_register_assignments(&self, intervals: &mut [Interval], regs: &mut RegPools) {
         for block in &self.basic_blocks {
             let mut prev_insn: Option<(InsnId, &Insn)> = None;
 
@@ -2245,22 +2477,22 @@ impl Assembler
                 let Some(insn_id) = insn_id else { continue; };
 
                 if !matches!(insn, Insn::Label(_)) {
-                    if let (
-                        Some((prev_id, prev)),
-                        Insn::Mov {
-                            dest: Opnd::Reg(dest_reg),
-                            src: Opnd::VReg { idx, .. },
-                        },
-                    ) = (prev_insn, insn)
-                    {
+                    let mov_pair = match insn {
+                        Insn::Mov { dest: Opnd::Reg(dest_reg), src: Opnd::VReg { idx, .. } }
+                        | Insn::MovF64 { dest: Opnd::Reg(dest_reg), src: Opnd::VReg { idx, .. } } => Some((*dest_reg, *idx)),
+                        _ => None,
+                    };
+                    if let (Some((prev_id, prev)), Some((dest_reg, idx))) = (prev_insn, mov_pair) {
                         if let Some(Opnd::VReg { idx: out_idx, .. }) = prev.out_opnd() {
-                            if out_idx == idx
-                                && intervals[*idx].born_at(prev_id.0)
-                                && intervals[*idx].dies_at(insn_id.0)
+                            let class = intervals[idx].class;
+                            if *out_idx == idx
+                                && dest_reg.is_fp() == (class == RegClass::FP)
+                                && intervals[idx].born_at(prev_id.0)
+                                && intervals[idx].dies_at(insn_id.0)
                             {
-                                let regno = regs.find_or_add_index(*dest_reg);
-                                debug_assert!(intervals[*idx].preferred.is_none());
-                                intervals[*idx].preferred = Some(Allocation::Reg(regno));
+                                let regno = regs.for_class_mut(class).find_or_add_index(dest_reg);
+                                debug_assert!(intervals[idx].preferred.is_none());
+                                intervals[idx].preferred = Some(Allocation::Reg(regno));
                             }
                         }
                     }
@@ -2277,14 +2509,23 @@ impl Assembler
     // * Pre-allocate pinned regs
     // * Update linear scan to handle pinned LRs
     //
-    // `regs` is the pool of _all_ registers, partitioned by allocatability.
-    // The registers below `regs.num_allocatable()` are allocatable here, the
+    // `regs` holds separate GP and FP register pools, each partitioned by allocatability.
+    // The registers below `pool.num_allocatable()` are allocatable here, the
     // rest are only reachable via "preferred" register support.
     //
     // Allocations are written back in to `intervals` as each interval's
     // `assigned` field.  The return value is the number of stack slots needed
-    // for the spills.
-    pub fn linear_scan(&self, intervals: &[Interval], regs: &RegPool) -> usize {
+    // for the spills across both register classes.
+    pub fn linear_scan(&self, intervals: &[Interval], regs: &RegPools) -> usize {
+        let mut num_stack_slots = 0;
+        self.linear_scan_class(intervals, RegClass::GP, &regs.gp, &mut num_stack_slots);
+        if intervals.iter().any(|it| it.class == RegClass::FP && it.has_bounds()) {
+            self.linear_scan_class(intervals, RegClass::FP, &regs.fp, &mut num_stack_slots);
+        }
+        num_stack_slots
+    }
+
+    fn linear_scan_class(&self, intervals: &[Interval], class: RegClass, regs: &RegPool, num_stack_slots: &mut usize) {
         let num_registers = regs.num_allocatable();
 
         // `active`, `inactive`, and `unhandled` borrow the intervals they hold.
@@ -2293,10 +2534,9 @@ impl Assembler
         let mut free_registers: Vec<usize> = vec![0; regs.len()];
         let mut active: Vec<&Interval> = Vec::new(); // sorted by increasing end point
         let mut inactive: Vec<&Interval> = Vec::new(); // intervals with lifetime holes
-        let mut num_stack_slots: usize = 0;
 
         let mut unhandled: VecDeque<&Interval> = intervals.iter()
-            .filter(|it| it.has_bounds())
+            .filter(|it| it.class == class && it.has_bounds())
             .collect();
         unhandled.make_contiguous().sort_by_key(|it| it.start());
 
@@ -2406,8 +2646,8 @@ impl Assembler
                         it.assigned.get()
                             .is_some_and(|alloc| alloc.alloc_pool_index(regs).is_some())
                     });
-                    let slot = Allocation::Stack(num_stack_slots);
-                    num_stack_slots += 1;
+                    let slot = Allocation::Stack(*num_stack_slots);
+                    *num_stack_slots += 1;
 
                     match spill_idx.filter(|&idx| active[idx].end() > cur_end) {
                         Some(spill_idx) => {
@@ -2445,13 +2685,11 @@ impl Assembler
         for it in active.drain(..).chain(inactive.drain(..)) {
             it.state.set(IntervalState::Handled);
         }
-
-        num_stack_slots
     }
 
     /// Resolve SSA block parameters by inserting `Insn::ParallelMov` instructions
     /// at block boundaries; `{arch}_scratch_split` sequentializes them later.
-    pub fn resolve_ssa(&mut self, intervals: &[Interval], regs: &RegPool) {
+    pub fn resolve_ssa(&mut self, intervals: &[Interval], regs: &RegPools) {
         // Count predecessors for each block
         let mut num_predecessors: HashMap<BlockId, usize> = HashMap::new();
         let block_order = self.block_order();
@@ -2602,10 +2840,12 @@ impl Assembler
     pub fn handle_caller_saved_regs(
         &mut self,
         intervals: &[Interval],
-        alloc_regs: &RegPool,
+        alloc_regs: &RegPools,
         c_arg_regs: &[Reg],
     ) {
-        use crate::backend::current::{C_RET_OPND, SCRATCH_REG, NATIVE_STACK_PTR};
+        use crate::backend::current::{
+            C_RET_OPND, FP_C_ARG_REGS, FP_C_RET_OPND, FP_SCRATCH_REG, NATIVE_STACK_PTR, SCRATCH_REG,
+        };
 
         for block_id in self.block_order() {
             let block = &mut self.basic_blocks[block_id.0];
@@ -2619,6 +2859,7 @@ impl Assembler
                 if let Insn::CCall { data } = insn {
                     let CCallData { opnds, stack_map, out, start_marker, end_marker, fptr } = *data;
                     let insn_number = insn_id.map(|id| id.0).unwrap_or(0);
+                    let call_result_is_fp = out.is_fp();
                     // Do we have a case where a ccall is emitted, but nobody
                     // uses the result?
                     let call_result_live = out.is_vreg()
@@ -2636,37 +2877,38 @@ impl Assembler
                     };
 
                     // Find survivors: intervals that are live across this Call
-                    // instruction. We need to preserve the "surviving" registers
-                    // past the ccall, so we're going to push them all on the
-                    // stack, then pop after we make the ccall
+                    // instruction. Partition into GP and FP so each class can be
+                    // saved/restored natively without cross-domain transfers.
                     let out_vreg_id = out.is_vreg().then(|| out.vreg_idx());
                     debug_assert!(
                         out_vreg_id.is_none_or(|id| !intervals[id].has_bounds() || intervals[id].born_at(insn_number)),
                         "a CCall's output interval must start at the CCall"
                     );
-                    let survivors: Vec<VRegId> = intervals.iter()
-                        .filter(|interval| {
-                            // We need to spill register intervals on this CCall in two cases:
-                            // 1) The VReg is live across the CCall. The VReg this CCall
-                            //    defines is not one of them: its range starts here, so it
-                            //    holds no value yet and there is nothing to preserve.
-                            let live_across_call = Some(interval.vreg_id) != out_vreg_id
-                                && interval.covers(insn_number);
+                    let mut gp_survivors: Vec<VRegId> = Vec::new();
+                    let mut fp_survivors: Vec<VRegId> = Vec::new();
+                    for interval in intervals.iter() {
+                        let live_across_call = Some(interval.vreg_id) != out_vreg_id
+                            && interval.covers(insn_number);
+                        let stack_map_reg = stack_vreg_ids.contains(&interval.vreg_id);
+                        let pool = alloc_regs.for_class(interval.class);
+                        let is_register = interval.assigned.get().and_then(|alloc| alloc.alloc_pool_index(pool)).is_some();
+                        if is_register && (live_across_call || stack_map_reg) {
+                            match interval.class {
+                                RegClass::GP => gp_survivors.push(interval.vreg_id),
+                                RegClass::FP => fp_survivors.push(interval.vreg_id),
+                            }
+                        }
+                    }
 
-                            // 2) The VReg is referenced by the stack map for the CCall
-                            let stack_map_reg = stack_vreg_ids.contains(&interval.vreg_id);
-                            let is_register = interval.assigned.get().and_then(|alloc| alloc.alloc_pool_index(alloc_regs)).is_some();
-                            is_register && (live_across_call || stack_map_reg)
-                        })
-                        .map(|interval| interval.vreg_id)
+                    let gp_survivor_regs: Vec<Opnd> = gp_survivors.iter()
+                        .map(|&s| Opnd::Reg(intervals[s].assigned.get().unwrap().assigned_reg(&alloc_regs.gp).unwrap()))
+                        .collect();
+                    let fp_survivor_regs: Vec<Opnd> = fp_survivors.iter()
+                        .map(|&s| Opnd::Reg(intervals[s].assigned.get().unwrap().assigned_reg(&alloc_regs.fp).unwrap()))
                         .collect();
 
-                    let survivor_regs: Vec<Opnd> = survivors.iter()
-                        .map(|&s| Opnd::Reg(intervals[s].assigned.get().unwrap().assigned_reg(alloc_regs).unwrap()))
-                        .collect();
-
-                    // Push all survivors on the stack, pairing adjacent pushes when possible.
-                    for group in survivor_regs.chunks(2) {
+                    // Push GP survivors in pairs, then FP survivors in native FP pairs.
+                    for group in gp_survivor_regs.chunks(2) {
                         match group {
                             &[left, right] => new_insns.push(Insn::CPushPair(Some(left), right)),
                             &[reg]         => new_insns.push(Insn::CPushPair(Some(reg), 0.into())),
@@ -2674,6 +2916,32 @@ impl Assembler
                         }
                         new_ids.push(None);
                     }
+                    for group in fp_survivor_regs.chunks(2) {
+                        match group {
+                            &[left, right] => new_insns.push(Insn::CPushF64Pair(Some(left), right)),
+                            &[reg]         => new_insns.push(Insn::CPushF64Pair(None, reg)),
+                            _ => unreachable!(),
+                        }
+                        new_ids.push(None);
+                    }
+
+                    // Each GP pair occupies 2 stack slots (padded to even count before FP pairs).
+                    let gp_slot_base_for_fp = (gp_survivors.len() + 1) & !1;
+                    let survivor_slot_idx = |vreg: VRegId| -> usize {
+                        if let Some(pos) = gp_survivors.iter().position(|&id| id == vreg) {
+                            pos
+                        } else {
+                            let pos = fp_survivors.iter().position(|&id| id == vreg).unwrap();
+                            // If fp_survivors is odd, the last chunk is CPushF64Pair(None, reg),
+                            // so the single FP reg lives in the lower-addressed slot (+1).
+                            let slot_in_fp = if pos + 1 == fp_survivors.len() && fp_survivors.len() % 2 == 1 {
+                                pos + 1
+                            } else {
+                                pos
+                            };
+                            gp_slot_base_for_fp + slot_in_fp
+                        }
+                    };
 
                     if let Some(StackMap { stack, jit_frame, frame_depth }) = stack_map {
                         let jit_frame = unsafe { &mut *jit_frame.cast_mut() };
@@ -2690,7 +2958,7 @@ impl Assembler
                                 StackMapEntry::Opnd(Opnd::VReg { idx: vreg, .. }) => {
                                     let vreg_stack_index = match intervals[vreg].assigned.get().expect("StackMap VReg should have an allocation") {
                                         Allocation::Reg(_) => {
-                                            let caller_saved_reg_idx = survivors.iter().position(|&survivor_id| survivor_id == vreg).unwrap();
+                                            let caller_saved_reg_idx = survivor_slot_idx(vreg);
                                             let stack_idx = self.stack_state.stack_idx_for_caller_saved_reg(caller_saved_reg_idx);
                                             self.stack_state.stack_map_index_for_spill(stack_idx, frame_depth)
                                         }
@@ -2706,22 +2974,37 @@ impl Assembler
                         jit_frame.set_stack_map(writer);
                     }
 
-                    // Push arguments that don't fit in `c_arg_regs` onto the
-                    // native stack, as specified by the C ABI (SysV/AAPCS64).
-                    // Pairs are pushed from the last argument to the first so
-                    // that lower-numbered arguments end up at lower addresses,
-                    // with an odd argument count padded to a full pair to keep
-                    // the native SP 16-byte aligned at the call. This must
-                    // happen before the register-argument copies below clobber
-                    // `c_arg_regs`, which may hold some of the source operands.
-                    // Sources spilled by the register allocator are
-                    // frame-pointer-relative (MemBase::Stack), so moving the
-                    // native SP doesn't invalidate them.
-                    let num_stack_args = opnds.len().saturating_sub(c_arg_regs.len());
+                    // Partition C arguments by ABI register class (SysV AMD64 & AAPCS64):
+                    // GP arguments fill `c_arg_regs` in order, FP arguments fill `FP_C_ARG_REGS`
+                    // in order, and any overflow GP arguments are pushed onto the native stack.
+                    let mut gp_reg_copies: Vec<parcopy::RegisterCopy<Opnd>> = Vec::new();
+                    let mut fp_reg_copies: Vec<parcopy::RegisterCopy<Opnd>> = Vec::new();
+                    let mut stack_args: Vec<Opnd> = Vec::new();
+                    let mut gp_arg_idx = 0usize;
+                    let mut fp_arg_idx = 0usize;
+
+                    for arg in &opnds {
+                        let source = Self::rewritten_opnd(*arg, intervals, alloc_regs);
+                        if arg.is_fp() {
+                            assert!(fp_arg_idx < FP_C_ARG_REGS.len(), "too many FP CCall arguments");
+                            let destination = Opnd::Reg(FP_C_ARG_REGS[fp_arg_idx]);
+                            fp_arg_idx += 1;
+                            if source != destination {
+                                fp_reg_copies.push(parcopy::RegisterCopy { destination, source });
+                            }
+                        } else if gp_arg_idx < c_arg_regs.len() {
+                            let destination = Opnd::Reg(c_arg_regs[gp_arg_idx]);
+                            gp_arg_idx += 1;
+                            if source != destination {
+                                gp_reg_copies.push(parcopy::RegisterCopy { destination, source });
+                            }
+                        } else {
+                            stack_args.push(source);
+                        }
+                    }
+
+                    let num_stack_args = stack_args.len();
                     let stack_arg_bytes = SIZEOF_VALUE_I32 * ((num_stack_args + 1) & !1) as i32;
-                    let stack_args: Vec<Opnd> = opnds.iter().skip(c_arg_regs.len())
-                        .map(|arg| Self::rewritten_opnd(*arg, intervals, alloc_regs))
-                        .collect();
                     for chunk in stack_args.chunks(2).rev() {
                         match *chunk {
                             [low, high] => new_insns.push(Insn::CPushPair(Some(high), low)),
@@ -2731,20 +3014,8 @@ impl Assembler
                         new_ids.push(None);
                     }
 
-                    // Extract arguments from CCall, clear opnds
-
-                    // Emit parallel argument moves: each arg goes to c_arg_regs[i].
-                    // zip() drops the stack arguments handled above.
-                    let reg_copies: Vec<parcopy::RegisterCopy<Opnd>> = opnds
-                        .iter()
-                        .zip(c_arg_regs.iter())
-                        .map(|(arg, param)| parcopy::RegisterCopy::<Opnd> {
-                            destination: Opnd::Reg(*param),
-                            source: Self::rewritten_opnd(*arg, intervals, alloc_regs),
-                        })
-                        .filter(|copy| copy.source != copy.destination)
-                        .collect();
-
+                    let mut reg_copies = gp_reg_copies;
+                    reg_copies.extend(fp_reg_copies);
                     debug_assert!(reg_copies.iter().all(|c| !c.source.is_vreg() && !c.destination.is_vreg()),
                         "parcopy must operate on physical registers, not VRegs");
                     if !reg_copies.is_empty() {
@@ -2752,21 +3023,20 @@ impl Assembler
                         new_ids.push(None);
                     }
 
-                    // Extract PosMarkers from the CCall so they get emitted
-                    // as separate instructions at the right code positions.
                     // Emit start_marker PosMarker before the CCall
                     if let Some(marker) = start_marker {
                         new_insns.push(Insn::PosMarker(marker));
                         new_ids.push(None);
                     }
 
+                    let c_ret_opnd = if call_result_is_fp { FP_C_RET_OPND } else { C_RET_OPND };
+
                     // The CCall itself
                     new_insns.push(Insn::CCall {
                         data: Box::new(CCallData {
-                            opnds: vec![],  // We've moved everything in to ccall regs, so this should
-                                            // be empty now
+                            opnds: vec![],
                             stack_map: None,
-                            out: C_RET_OPND,
+                            out: c_ret_opnd,
                             start_marker: None,
                             end_marker: None,
                             fptr,
@@ -2780,9 +3050,7 @@ impl Assembler
                         new_ids.push(None);
                     }
 
-                    // Tear down the outgoing-argument area before restoring
-                    // survivors, so that the pops below read back the exact
-                    // slots the pushes above wrote.
+                    // Tear down the outgoing-argument area before restoring survivors.
                     if num_stack_args > 0 {
                         new_insns.push(Insn::Add {
                             left: NATIVE_STACK_PTR,
@@ -2792,29 +3060,53 @@ impl Assembler
                         new_ids.push(None);
                     }
 
-                    if survivors.is_empty() {
+                    let emit_result_move = |new_insns: &mut Vec<Insn>, new_ids: &mut Vec<Option<InsnId>>, dest: Opnd, src: Opnd| {
+                        if dest == src {
+                            return;
+                        }
+                        if call_result_is_fp {
+                            match dest {
+                                Opnd::Reg(_) => new_insns.push(Insn::MovF64 { dest, src }),
+                                Opnd::Mem(_) => new_insns.push(Insn::StoreF64 { dest, src }),
+                                _ => unreachable!("unexpected FP CCall output: {dest:?}"),
+                            }
+                        } else {
+                            new_insns.push(Insn::Mov { dest, src });
+                        }
+                        new_ids.push(None);
+                    };
+
+                    if gp_survivors.is_empty() && fp_survivors.is_empty() {
                         if call_result_live {
-                            // No survivors to restore -- move result directly to output.
                             let out = Self::rewritten_opnd(out, intervals, alloc_regs);
-                            new_insns.push(Insn::Mov { dest: out, src: C_RET_OPND });
-                            new_ids.push(None);
+                            emit_result_move(&mut new_insns, &mut new_ids, out, c_ret_opnd);
                         }
                     } else {
-                        // When no pop writes C_RET, the result can be moved after the pops directly.
-                        let result_reg = if survivor_regs.contains(&C_RET_OPND) {
-                            Opnd::Reg(SCRATCH_REG)
+                        // When no pop writes the return register, the result can be moved after the pops directly.
+                        let ret_clobbered = if call_result_is_fp {
+                            fp_survivor_regs.contains(&FP_C_RET_OPND)
                         } else {
-                            C_RET_OPND
+                            gp_survivor_regs.contains(&C_RET_OPND)
                         };
-                        if call_result_live && result_reg != C_RET_OPND {
-                            // Save CCall result to scratch immediately, before pops
-                            // can clobber either C_RET or the output register.
-                            new_insns.push(Insn::Mov { dest: result_reg, src: C_RET_OPND });
-                            new_ids.push(None);
+                        let result_reg = if ret_clobbered {
+                            if call_result_is_fp { Opnd::Reg(FP_SCRATCH_REG) } else { Opnd::Reg(SCRATCH_REG) }
+                        } else {
+                            c_ret_opnd
+                        };
+                        if call_result_live && result_reg != c_ret_opnd {
+                            emit_result_move(&mut new_insns, &mut new_ids, result_reg, c_ret_opnd);
                         }
 
-                        // Restore all survivors in reverse stack order, pairing adjacent pops when possible.
-                        for group in survivor_regs.chunks(2).rev() {
+                        // Restore FP survivors first (reverse of push order), then GP survivors.
+                        for group in fp_survivor_regs.chunks(2).rev() {
+                            match group {
+                                &[reg]         => new_insns.push(Insn::CPopF64PairInto(None, reg)),
+                                &[left, right] => new_insns.push(Insn::CPopF64PairInto(Some(right), left)),
+                                _ => unreachable!(),
+                            }
+                            new_ids.push(None);
+                        }
+                        for group in gp_survivor_regs.chunks(2).rev() {
                             match group {
                                 &[reg]         => new_insns.push(Insn::CPopPairInto(reg, reg)),
                                 &[left, right] => new_insns.push(Insn::CPopPairInto(right, left)),
@@ -2824,10 +3116,8 @@ impl Assembler
                         }
 
                         if call_result_live {
-                            // Move result from scratch to output AFTER all pops.
                             let out = Self::rewritten_opnd(out, intervals, alloc_regs);
-                            new_insns.push(Insn::Mov { dest: out, src: result_reg });
-                            new_ids.push(None);
+                            emit_result_move(&mut new_insns, &mut new_ids, out, result_reg);
                         }
                     }
                 } else {
@@ -2874,7 +3164,7 @@ impl Assembler
 
     /// Walk every instruction and replace VReg operands with the physical
     /// register (or stack slot) assigned to the VReg's interval.
-    fn rewrite_instructions(&mut self, block_order: &[BlockId], intervals: &[Interval], regs: &RegPool) {
+    fn rewrite_instructions(&mut self, block_order: &[BlockId], intervals: &[Interval], regs: &RegPools) {
         for &block_id in block_order {
             for insn in self.basic_blocks[block_id.0].insns.iter_mut() {
                 insn.for_each_operand_mut(|opnd| {
@@ -2887,18 +3177,18 @@ impl Assembler
         }
     }
 
-    fn rewritten_opnd(mut opnd: Opnd, intervals: &[Interval], regs: &RegPool) -> Opnd {
+    fn rewritten_opnd(mut opnd: Opnd, intervals: &[Interval], regs: &RegPools) -> Opnd {
         Self::rewrite_opnd(&mut opnd, intervals, regs);
         opnd
     }
 
-    fn rewrite_opnd(opnd: &mut Opnd, intervals: &[Interval], regs: &RegPool) {
+    fn rewrite_opnd(opnd: &mut Opnd, intervals: &[Interval], regs: &RegPools) {
         match opnd {
-            Opnd::VReg { idx, num_bits } => {
+            Opnd::VReg { idx, num_bits, class } => {
                 if let Some(assignment) = intervals[*idx].assigned.get() {
                     match assignment {
                         Allocation::Reg(n) => {
-                            let mut reg = regs.reg_at(n);
+                            let mut reg = regs.for_class(*class).reg_at(n);
                             reg.num_bits = *num_bits;
                             *opnd = Opnd::Reg(reg);
                         }
@@ -2919,7 +3209,7 @@ impl Assembler
                 match intervals[*idx].assigned.get().unwrap() {
                     Allocation::Reg(n) => {
                         if let Opnd::Mem(mem) = opnd {
-                            mem.base = MemBase::Reg(regs.reg_at(n).reg_no);
+                            mem.base = MemBase::Reg(regs.gp.reg_at(n).reg_no);
                         }
                     }
                     Allocation::Stack(n) => {
@@ -3323,8 +3613,9 @@ impl Assembler
     /// Calculate live intervals for each VReg.
     pub fn build_intervals(&self, live_in: Vec<BitSet<usize>>) -> Vec<Interval> {
         let num_vregs = self.num_vregs;
+        assert_eq!(self.vreg_classes.len(), num_vregs);
         let mut intervals: Vec<Interval> = (0..num_vregs)
-            .map(|i| Interval::new(i.into()))
+            .map(|i| Interval::new_with_class(i.into(), self.vreg_classes[i]))
             .collect();
 
         let blocks = self.block_order();
@@ -3894,6 +4185,95 @@ impl Assembler {
         out
     }
 
+    /// Call a C function returning an unboxed IEEE 754 double (e.g. libm `sin`, `cos`, `pow`).
+    #[must_use]
+    pub fn ccall_f64(&mut self, fptr: *const u8, opnds: Vec<Opnd>) -> Opnd {
+        let canary_opnd = self.set_stack_canary();
+        let out = self.new_fp_vreg(64);
+        let fptr = Opnd::const_ptr(fptr);
+        let stack_map = self.stack_map.take();
+        self.push_insn(Insn::CCall { data: Box::new(CCallData { opnds, stack_map, fptr, start_marker: None, end_marker: None, out }) });
+        self.clear_stack_canary(canary_opnd);
+        out
+    }
+
+    #[must_use]
+    pub fn f64_binop(&mut self, op: F64BinOp, left: Opnd, right: Opnd) -> Opnd {
+        let out = self.new_fp_vreg(64);
+        self.push_insn(Insn::F64BinOp { op, left, right, out });
+        out
+    }
+
+    #[must_use]
+    pub fn f64_unary_op(&mut self, op: F64UnaryOp, val: Opnd) -> Opnd {
+        let out = self.new_fp_vreg(64);
+        self.push_insn(Insn::F64UnaryOp { op, val, out });
+        out
+    }
+
+    #[must_use]
+    pub fn f64_bool_cmp(&mut self, op: F64BoolCmpOp, left: Opnd, right: Opnd) -> Opnd {
+        let out = self.new_vreg(64);
+        self.push_insn(Insn::F64BoolCmp { op, left, right, out });
+        out
+    }
+
+    pub fn f64_cmp(&mut self, left: Opnd, right: Opnd) {
+        self.push_insn(Insn::F64Cmp { left, right });
+    }
+
+    #[must_use]
+    pub fn bits_to_f64(&mut self, val: Opnd) -> Opnd {
+        let out = self.new_fp_vreg(64);
+        self.push_insn(Insn::BitsToF64 { val, out });
+        out
+    }
+
+    #[must_use]
+    pub fn f64_to_bits(&mut self, val: Opnd) -> Opnd {
+        let out = self.new_vreg(64);
+        self.push_insn(Insn::F64ToBits { val, out });
+        out
+    }
+
+    pub fn f64_to_bits_into(&mut self, out: Opnd, val: Opnd) {
+        self.push_insn(Insn::F64ToBits { val, out });
+    }
+
+    pub fn f64_to_int64(&mut self, val: Opnd) -> Opnd {
+        let out = self.new_vreg(64);
+        self.push_insn(Insn::F64ToInt64 { val, out });
+        out
+    }
+
+    pub fn ror(&mut self, opnd: Opnd, shift: Opnd) -> Opnd {
+        let out = self.new_vreg(64);
+        self.push_insn(Insn::Ror { opnd, shift, out });
+        out
+    }
+
+    #[must_use]
+    pub fn fixnum_to_f64(&mut self, val: Opnd) -> Opnd {
+        let out = self.new_fp_vreg(64);
+        self.push_insn(Insn::FixnumToF64 { val, out });
+        out
+    }
+
+    #[must_use]
+    pub fn load_f64(&mut self, opnd: Opnd) -> Opnd {
+        let out = self.new_fp_vreg(64);
+        self.push_insn(Insn::LoadF64 { opnd, out });
+        out
+    }
+
+    pub fn store_f64(&mut self, dest: Opnd, src: Opnd) {
+        self.push_insn(Insn::StoreF64 { dest, src });
+    }
+
+    pub fn mov_f64(&mut self, dest: Opnd, src: Opnd) {
+        self.push_insn(Insn::MovF64 { dest, src });
+    }
+
     /// Call a C function into an explicit output operand without allocating a
     /// new vreg for the result.
     pub fn ccall_into(&mut self, out: Opnd, fptr: *const u8, opnds: Vec<Opnd>) {
@@ -4360,10 +4740,12 @@ mod tests {
         Assembler::new_with_scratch_reg().1
     }
 
-    fn alloc_reg_pool(num_allocatable: usize) -> RegPool {
-        let regs = crate::backend::current::ALLOC_REGS.to_vec();
-        let num_allocatable = num_allocatable.min(regs.len());
-        RegPool::with_allocatable(regs, num_allocatable)
+    fn alloc_reg_pool(num_allocatable: usize) -> RegPools {
+        let gp_regs = crate::backend::current::ALLOC_REGS.to_vec();
+        let fp_regs = crate::backend::current::FP_ALLOC_REGS.to_vec();
+        let gp_alloc = num_allocatable.min(gp_regs.len());
+        let fp_alloc = fp_regs.len();
+        RegPools::with_allocatable(gp_regs, gp_alloc, fp_regs, fp_alloc)
     }
 
     #[test]
@@ -4981,12 +5363,12 @@ mod tests {
         let Some(Allocation::Reg(regno)) = intervals[vreg_idx].preferred else {
             panic!("expected a preferred register for v{vreg_idx}");
         };
-        assert_eq!(regs.reg_at(regno), sp.unwrap_reg());
+        assert_eq!(regs.gp.reg_at(regno), sp.unwrap_reg());
 
         let num_stack_slots = asm.linear_scan(&intervals, &regs);
         assert_eq!(num_stack_slots, 0);
         assert_eq!(intervals[vreg_idx].assigned.get(), Some(Allocation::Reg(regno)));
-        assert_eq!(intervals[vreg_idx].assigned.get().unwrap().assigned_reg(&regs), Some(sp.unwrap_reg()));
+        assert_eq!(intervals[vreg_idx].assigned.get().unwrap().assigned_reg(&regs.gp), Some(sp.unwrap_reg()));
     }
 
     #[test]
@@ -5316,7 +5698,7 @@ mod tests {
         assert!(!pushes.is_empty(), "Expected at least one saved register across CCall");
 
         // The survivor register should match v1's allocation
-        let v1_reg = Opnd::Reg(intervals[v1.vreg_idx()].assigned.get().unwrap().assigned_reg(&regs).unwrap());
+        let v1_reg = Opnd::Reg(intervals[v1.vreg_idx()].assigned.get().unwrap().assigned_reg(&regs.gp).unwrap());
         let pushed_v1 = pushes.iter().any(|insn| matches!(**insn, Insn::CPushPair(first, second) if first == Some(v1_reg) || second == v1_reg));
         let popped_v1 = pops.iter().any(|insn| matches!(**insn, Insn::CPopPairInto(first, second) if first == v1_reg || second == v1_reg));
         assert!(pushed_v1, "CPushPair should save v1's register");
@@ -5447,5 +5829,79 @@ mod tests {
         asm.stack_map(vec![StackMapEntry::BasePtr { slot_index: 2, stack_size: 0 }], std::ptr::null(), 0);
         asm.elide_unused_base_ptr_saves(slot);
         assert_eq!(1, count_saves(&asm));
+    }
+
+    #[test]
+    fn test_fp_linear_scan_independent_of_gp() {
+        let mut asm = Assembler::new();
+        let b0 = asm.new_block(hir::BlockId(0), true, 0);
+        let label = asm.new_label("entry");
+        asm.write_label(label);
+
+        let f0 = asm.load_f64(Opnd::UImm(1.0_f64.to_bits()));
+        let f1 = asm.load_f64(Opnd::UImm(2.0_f64.to_bits()));
+        let g0 = asm.load(Opnd::UImm(42));
+        let sum = asm.f64_binop(F64BinOp::Add, f0, f1);
+        let bits = asm.f64_to_bits(sum);
+        let res = asm.add(bits, g0);
+        asm.cret(res);
+
+        asm.number_instructions(0);
+        let live_in = asm.analyze_liveness();
+        let mut intervals = asm.build_intervals(live_in);
+        let mut regs = alloc_reg_pool(2);
+        asm.preferred_register_assignments(&mut intervals, &mut regs);
+        let num_stack_slots = asm.linear_scan(&intervals, &regs);
+
+        assert_eq!(num_stack_slots, 0);
+        // FP vregs get FP registers, GP vregs get GP registers
+        for fp_vreg in [f0, f1, sum] {
+            let alloc = intervals[fp_vreg.vreg_idx()].assigned.get().unwrap();
+            let reg = alloc.assigned_reg(&regs.fp).unwrap();
+            assert!(reg.is_fp(), "FP vreg should get an FP register, got {reg}");
+        }
+        for gp_vreg in [g0, bits, res] {
+            let alloc = intervals[gp_vreg.vreg_idx()].assigned.get().unwrap();
+            let reg = alloc.assigned_reg(&regs.gp).unwrap();
+            assert!(!reg.is_fp(), "GP vreg should get a GP register, got {reg}");
+        }
+        assert_eq!(b0, BlockId(0));
+    }
+
+    #[test]
+    fn test_fp_ccall_abi_and_survivor_preservation() {
+        let mut asm = Assembler::new();
+        let b0 = asm.new_block(hir::BlockId(0), true, 0);
+        let label = asm.new_label("entry");
+        asm.write_label(label);
+
+        let f0 = asm.load_f64(Opnd::UImm(1.0_f64.to_bits()));
+        let f1 = asm.load_f64(Opnd::UImm(2.0_f64.to_bits()));
+        let call_res = asm.ccall_f64(0 as *const u8, vec![f0]);
+        let sum = asm.f64_binop(F64BinOp::Add, call_res, f1);
+        let bits = asm.f64_to_bits(sum);
+        asm.cret(bits);
+
+        asm.number_instructions(0);
+        let live_in = asm.analyze_liveness();
+        let mut intervals = asm.build_intervals(live_in);
+        let mut regs = alloc_reg_pool(crate::backend::current::ALLOC_REGS.len());
+        asm.preferred_register_assignments(&mut intervals, &mut regs);
+        let num_stack_slots = asm.linear_scan(&intervals, &regs);
+        assert_eq!(num_stack_slots, 0);
+
+        let c_arg_regs: Vec<Reg> = C_ARG_OPNDS.iter().map(|o| o.unwrap_reg()).collect();
+        asm.handle_caller_saved_regs(&intervals, &regs, &c_arg_regs);
+        asm.resolve_ssa(&intervals, &regs);
+
+        let insns = &asm.basic_blocks[b0.0].insns;
+        let fp_pushes = insns.iter().filter(|i| matches!(i, Insn::CPushF64Pair(..))).count();
+        let fp_pops = insns.iter().filter(|i| matches!(i, Insn::CPopF64PairInto(..))).count();
+        assert_eq!(fp_pushes, 1, "live FP survivor f1 should be saved with CPushF64Pair");
+        assert_eq!(fp_pops, 1, "live FP survivor f1 should be restored with CPopF64PairInto");
+
+        let ccall = insns.iter().find(|i| matches!(i, Insn::CCall { .. })).unwrap();
+        let Insn::CCall { data } = ccall else { unreachable!() };
+        assert_eq!(data.out, crate::backend::current::FP_C_RET_OPND);
     }
 }
