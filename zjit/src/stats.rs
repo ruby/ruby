@@ -1049,15 +1049,15 @@ pub fn trace_compile_phase_with<R>(
 
 /// Emit the Begin/End events for a compile phase. Callers check `trace_compiles` first.
 fn record_compile_phase<R>(name: &str, func: impl FnOnce() -> R) -> R {
-    if let Some(tracer) = ZJITState::get_tracer() {
+    ZJITState::with_tracer(|tracer| {
         let ts = tracer.elapsed_ns();
         tracer.write_duration_begin("compile", name, ts, &[]);
-    }
+    });
     let result = func();
-    if let Some(tracer) = ZJITState::get_tracer() {
+    ZJITState::with_tracer(|tracer| {
         let ts = tracer.elapsed_ns();
         tracer.write_duration_end("compile", name, ts);
-    }
+    });
     result
 }
 
