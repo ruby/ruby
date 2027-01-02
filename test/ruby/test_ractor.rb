@@ -100,6 +100,18 @@ class TestRactor < Test::Unit::TestCase
     RUBY
   end
 
+  def test_monitor_does_not_keep_ractor_alive
+    assert_ractor(<<~'RUBY')
+      target = Ractor.new { Ractor.receive }
+      target.monitor(port = Ractor::Port.new)
+      50.times { Ractor.new(target) { |t| t.monitor(Ractor::Port.new) }.join }
+      3.times { GC.start }
+      assert_operator ObjectSpace.each_object(Ractor).count, :<, 25
+      target << nil
+      assert_equal [target, :exited], port.receive
+    RUBY
+  end
+
   def test_shareability_of_iseq_proc
     assert_raise Ractor::IsolationError do
       foo = []
