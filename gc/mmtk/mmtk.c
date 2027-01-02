@@ -1298,6 +1298,12 @@ rb_gc_impl_mark_and_move(void *objspace_ptr, VALUE *ptr)
     }
 }
 
+bool
+rb_gc_impl_defer_array_slice(void *objspace_ptr, VALUE slice)
+{
+    return false;
+}
+
 void
 rb_gc_impl_mark_and_pin(void *objspace_ptr, VALUE obj)
 {

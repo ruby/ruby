@@ -722,6 +722,7 @@ typedef struct gc_function_map {
     void (*mark)(void *objspace_ptr, VALUE obj);
     void (*mark_and_move)(void *objspace_ptr, VALUE *ptr);
     void (*mark_and_pin)(void *objspace_ptr, VALUE obj);
+    bool (*defer_array_slice)(void *objspace_ptr, VALUE slice);
     void (*mark_maybe)(void *objspace_ptr, VALUE obj);
     // Weak references
     void (*declare_weak_references)(void *objspace_ptr, VALUE obj);
@@ -921,6 +922,7 @@ ruby_modular_gc_init(void)
     load_modular_gc_func(mark);
     load_modular_gc_func(mark_and_move);
     load_modular_gc_func(mark_and_pin);
+    load_modular_gc_func(defer_array_slice);
     load_modular_gc_func(mark_maybe);
     // Weak references
     load_modular_gc_func(declare_weak_references);
@@ -1029,6 +1031,7 @@ ruby_modular_gc_init(void)
 # define rb_gc_impl_mark rb_gc_functions.mark
 # define rb_gc_impl_mark_and_move rb_gc_functions.mark_and_move
 # define rb_gc_impl_mark_and_pin rb_gc_functions.mark_and_pin
+# define rb_gc_impl_defer_array_slice rb_gc_functions.defer_array_slice
 # define rb_gc_impl_mark_maybe rb_gc_functions.mark_maybe
 // Weak references
 # define rb_gc_impl_declare_weak_references rb_gc_functions.declare_weak_references
@@ -3136,6 +3139,16 @@ gc_mark_internal(const struct rb_gc_mark_ctx *ctx, VALUE obj)
     RB_GC_MARK_OR_TRAVERSE(ctx, rb_gc_impl_mark, obj, obj, false);
 }
 
+#define ARRAY_SLICE_MIN_UNUSED 16
+
+static inline bool
+gc_array_slice_deferrable_p(VALUE slice, VALUE root)
+{
+    return ARY_SHARED_ROOT_P(root) && !ARY_EMBED_P(root) && !OBJ_FROZEN(root) &&
+        RBASIC_CLASS(root) == 0 &&
+        RARRAY_LEN(root) - RARRAY_LEN(slice) >= ARRAY_SLICE_MIN_UNUSED;
+}
+
 static inline void
 gc_mark_and_pin_internal(const struct rb_gc_mark_ctx *ctx, VALUE obj)
 {
@@ -4012,6 +4025,10 @@ gc_mark_children_ctx(const struct rb_gc_mark_ctx *ctx, VALUE obj)
         if (ARY_SHARED_P(obj)) {
             VALUE root = ARY_SHARED_ROOT(obj);
             if (RB_TYPE_P(root, T_ARRAY)) {
+                if (*ctx->mfdp == NULL && gc_array_slice_deferrable_p(obj, root) &&
+                    rb_gc_impl_defer_array_slice(ctx->objspace, obj)) {
+                    break;
+                }
                 gc_mark_internal(ctx, root);
             }
             else {
