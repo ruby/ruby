@@ -4241,8 +4241,10 @@ io_buffer_check_mask_size(size_t size)
 static void
 memory_and(unsigned char * restrict output, const unsigned char * restrict base, size_t size, const unsigned char * restrict mask, size_t mask_size)
 {
+    size_t mi = 0;
     for (size_t offset = 0; offset < size; offset += 1) {
-        output[offset] = base[offset] & mask[offset % mask_size];
+        output[offset] = base[offset] & mask[mi];
+        if (++mi == mask_size) mi = 0;
     }
 }
 
@@ -4286,8 +4288,10 @@ io_buffer_and(VALUE self, VALUE mask)
 static void
 memory_or(unsigned char * restrict output, const unsigned char * restrict base, size_t size, const unsigned char * restrict mask, size_t mask_size)
 {
+    size_t mi = 0;
     for (size_t offset = 0; offset < size; offset += 1) {
-        output[offset] = base[offset] | mask[offset % mask_size];
+        output[offset] = base[offset] | mask[mi];
+        if (++mi == mask_size) mi = 0;
     }
 }
 
@@ -4331,8 +4335,10 @@ io_buffer_or(VALUE self, VALUE mask)
 static void
 memory_xor(unsigned char * restrict output, const unsigned char * restrict base, size_t size, const unsigned char * restrict mask, size_t mask_size)
 {
+    size_t mi = 0;
     for (size_t offset = 0; offset < size; offset += 1) {
-        output[offset] = base[offset] ^ mask[offset % mask_size];
+        output[offset] = base[offset] ^ mask[mi];
+        if (++mi == mask_size) mi = 0;
     }
 }
 
@@ -4439,8 +4445,10 @@ io_buffer_check_overlaps(const struct rb_io_buffer_view *a, const struct rb_io_b
 static void
 memory_and_inplace(unsigned char * restrict base, size_t size, unsigned char * restrict mask, size_t mask_size)
 {
+    size_t mi = 0;
     for (size_t offset = 0; offset < size; offset += 1) {
-        base[offset] &= mask[offset % mask_size];
+        base[offset] &= mask[mi];
+        if (++mi == mask_size) mi = 0;
     }
 }
 
@@ -4487,8 +4495,10 @@ io_buffer_and_inplace(VALUE self, VALUE mask)
 static void
 memory_or_inplace(unsigned char * restrict base, size_t size, unsigned char * restrict mask, size_t mask_size)
 {
+    size_t mi = 0;
     for (size_t offset = 0; offset < size; offset += 1) {
-        base[offset] |= mask[offset % mask_size];
+        base[offset] |= mask[mi];
+        if (++mi == mask_size) mi = 0;
     }
 }
 
@@ -4535,8 +4545,10 @@ io_buffer_or_inplace(VALUE self, VALUE mask)
 static void
 memory_xor_inplace(unsigned char * restrict base, size_t size, unsigned char * restrict mask, size_t mask_size)
 {
+    size_t mi = 0;
     for (size_t offset = 0; offset < size; offset += 1) {
-        base[offset] ^= mask[offset % mask_size];
+        base[offset] ^= mask[mi];
+        if (++mi == mask_size) mi = 0;
     }
 }
 
