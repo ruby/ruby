@@ -132,6 +132,9 @@ jobs:
           launchable-token: ${{ secrets.LAUNCHABLE_TOKEN }}
           builddir: build
           srcdir: src
+          # Roll out Launchable subset (observation mode) gradually, starting from one job.
+          # This is not a matrix key, so it doesn't change the job names.
+          subset-sample-rate: ${{ matrix.os == 'ubuntu-26.04-arm' && '10' || '0' }}
         continue-on-error: true
         timeout-minutes: 3
 
