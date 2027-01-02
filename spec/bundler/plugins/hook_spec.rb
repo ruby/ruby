@@ -105,6 +105,22 @@ Bundler::TestCase.describe "hook plugins" do
       expect(out).to include "installed gem rake : installed"
       expect(out).to include "installed gem myrack : installed"
     end
+
+    it "runs after a gem fails to download when installing serially" do
+      build_repo4 do
+        build_gem "a", "1.0" do |s|
+          s.add_dependency "b"
+        end
+        build_gem "b", "1.0"
+      end
+
+      install_gemfile <<-G, artifice: "compact_index_wrong_dependencies", env: { "BUNDLER_SPEC_GEM_REPO" => gem_repo4.to_s }, jobs: 1, raise_on_error: false
+        source "https://gem.repo4"
+        gem "a"
+      G
+
+      expect(out).to include("installed gem a : failed").once
+    end
   end
 
   context "before-require-all hook" do

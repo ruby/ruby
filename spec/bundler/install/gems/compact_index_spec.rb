@@ -984,6 +984,41 @@ Running `bundle update rails` should fix the problem.
     E
   end
 
+  it "stops when the API dependencies are wrong and installing serially" do
+    build_repo4 do
+      build_gem "a", "1.0" do |s|
+        s.add_dependency "b"
+      end
+      build_gem "b", "1.0"
+    end
+
+    install_gemfile <<-G, artifice: "compact_index_wrong_dependencies", env: { "BUNDLER_SPEC_GEM_REPO" => gem_repo4.to_s }, jobs: 1, raise_on_error: false
+      source "https://gem.repo4"
+      gem "a"
+    G
+
+    expect(err).to include("Bundler::APIResponseMismatchError: Downloading a-1.0 revealed dependencies not in the API (b (>= 0)).")
+    expect(last_command).to be_failure
+    expect(default_bundle_path("specifications/a-1.0.gemspec")).not_to exist
+  end
+
+  it "stops when the API dependencies of rake are wrong" do
+    build_repo4 do
+      build_gem "rake", "100.0" do |s|
+        s.add_dependency "b"
+      end
+      build_gem "b", "1.0"
+    end
+
+    install_gemfile <<-G, artifice: "compact_index_wrong_dependencies", env: { "BUNDLER_SPEC_GEM_REPO" => gem_repo4.to_s }, raise_on_error: false
+      source "https://gem.repo4"
+      gem "rake"
+    G
+
+    expect(err).to include("Bundler::APIResponseMismatchError: Downloading rake-100.0 revealed dependencies not in the API (b (>= 0)).")
+    expect(default_bundle_path("specifications/rake-100.0.gemspec")).not_to exist
+  end
+
   it "does not duplicate specs in the lockfile when updating and a dependency is not installed" do
     install_gemfile <<-G, artifice: "compact_index"
       source "https://gem.repo1"
