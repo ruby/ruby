@@ -443,6 +443,8 @@ Some special global variables can be used from any ractor:
 
 Other special global variables, such as `$0`, `$LOAD_PATH`, `$LOADED_FEATURES` and `$,`, are only for the main ractor.
 
+The flags of `Warning[]` and `Warning[]=` are also local to each ractor. A new ractor starts with the flags of the ractor that created it, like `$VERBOSE`.
+
 ### Instance variables of shareable objects
 
 Instance variables of classes/modules can be accessed from non-owner ractors only if their values are shareable objects.
