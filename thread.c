@@ -1946,6 +1946,12 @@ rb_io_blocking_operations(struct rb_io *io)
     return &io->blocking_operations;
 }
 
+bool
+rb_thread_io_blocking_p(struct rb_io *io)
+{
+    return !ccan_list_empty(rb_io_blocking_operations(io));
+}
+
 /*
  * Registers a blocking operation for an IO object. This is used to track all threads and fibers
  * that are currently blocked on this IO for reading, writing or other operations.
