@@ -11,6 +11,7 @@
 
 pub mod ast;
 pub mod data;
+mod cache;
 mod cache_table;
 pub mod compile;
 mod emit;
