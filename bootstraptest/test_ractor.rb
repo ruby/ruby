@@ -731,6 +731,99 @@ assert_equal 'can not access global variable $gv from non-main Ractor', %q{
   end
 }
 
+# An alias of a Ractor-local global variable is Ractor-local [Bug #22808]
+assert_equal '["x", "b"]', %q{
+  alias $err $!
+  alias $match $&
+  Ractor.new do
+    "abc" =~ /b/
+    begin
+      raise "x"
+    rescue
+      [$err.message, $match]
+    end
+  end.value
+}
+
+# A Ractor-local name aliased to a normal global variable is not Ractor-local
+assert_equal 'can not access global variable $_ from non-main Ractor', %q{
+  $gv = "str"
+  alias $_ $gv
+  r = Ractor.new do
+    $_
+  end
+
+  begin
+    r.join
+  rescue Ractor::RemoteError => e
+    e.cause.message
+  end
+}
+
+# alias of global variables is not allowed in non-main Ractors
+assert_equal 'can not access global variables from non-main Ractors', %q{
+  r = Ractor.new do
+    alias $err $!
+  end
+
+  begin
+    r.join
+  rescue Ractor::RemoteError => e
+    e.cause.message
+  end
+}
+
+# trace_var is not allowed in non-main Ractors
+assert_equal 'can not trace global variables from non-main Ractors', %q{
+  r = Ractor.new do
+    trace_var(:$_){}
+  end
+
+  begin
+    r.join
+  rescue Ractor::RemoteError => e
+    e.cause.message
+  end
+}
+
+# trace_var without a block is not allowed in non-main Ractors
+assert_equal 'can not trace global variables from non-main Ractors', %q{
+  r = Ractor.new do
+    trace_var(:$_)
+  end
+
+  begin
+    r.join
+  rescue Ractor::RemoteError => e
+    e.cause.message
+  end
+}
+
+# untrace_var is not allowed in non-main Ractors
+assert_equal 'can not trace global variables from non-main Ractors', %q{
+  r = Ractor.new do
+    untrace_var(:$_)
+  end
+
+  begin
+    r.join
+  rescue Ractor::RemoteError => e
+    e.cause.message
+  end
+}
+
+# trace_var procs are not called in non-main Ractors
+assert_equal '[:main]', %q{
+  log = []
+  trace_var(:$_){|v| log << v}
+  Ractor.new do
+    $_ = :ractor
+    nil
+  end.value
+  $_ = :main
+  log
+}
+
 # $stdin,out,err is Ractor local, but shared fds
 assert_equal 'ok', %q{
   r = Ractor.new do
