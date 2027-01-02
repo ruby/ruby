@@ -3420,6 +3420,9 @@ autoloading_const_entry(VALUE mod, ID id)
     // Check if it's being loaded by the current thread/fiber:
     if (autoload_by_current(ele)) {
         if (!UNDEF_P(ac->value)) {
+            // Other threads can't see this value yet, so it must not be
+            // cached where they would find it. [Bug #22891]
+            GET_EC()->autoloading_const_reads++;
             return ac;
         }
     }

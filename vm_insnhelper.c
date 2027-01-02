@@ -7166,8 +7166,13 @@ rb_vm_opt_getconstant_path(rb_execution_context_t *ec, rb_control_frame_t *const
     else {
         ruby_vm_constant_cache_misses++;
         size_t serial = RUBY_ATOMIC_SIZE_LOAD(GET_VM()->constant_state_serial);
+        unsigned int autoloading_const_reads = ec->autoloading_const_reads;
         val = vm_get_ev_const_chain(ec, const_path);
-        vm_ic_update(ec, CFP_ISEQ(GET_CFP()), ic, val, GET_EP(), serial);
+        // A constant that this thread is still autoloading isn't defined for
+        // other threads yet; they must wait for the autoload. [Bug #22891]
+        if (ec->autoloading_const_reads == autoloading_const_reads) {
+            vm_ic_update(ec, CFP_ISEQ(GET_CFP()), ic, val, GET_EP(), serial);
+        }
     }
     return val;
 }

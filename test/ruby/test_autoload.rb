@@ -147,6 +147,54 @@ p Foo::Bar
     }
   end
 
+  def test_threaded_inline_cache_waits_for_autoload
+    # [Bug #22891]
+    Dir.mktmpdir('autoload') do |tmpdir|
+      lexical = File.join(tmpdir, "autoload_inline_cache_lexical.rb")
+      scoped = File.join(tmpdir, "autoload_inline_cache_scoped.rb")
+      File.write(lexical, <<~'RUBY')
+        class C
+          get_c # the loading thread runs the call site shared with $t
+          $ready << true
+          Thread.pass until $t.stop? || !$t.alive?
+          def self.foo = nil
+        end
+      RUBY
+      File.write(scoped, <<~'RUBY')
+        module M
+          class D
+            M.get_d
+            $ready << true
+            Thread.pass until $t.stop? || !$t.alive?
+            def self.foo = nil
+          end
+        end
+      RUBY
+
+      # Absolute paths: CI puts dummy files such as c.rb in the build directory.
+      assert_separately([], <<~"RUBY")
+        # Suppress "warning: loading in progress, circular require considered harmful"
+        $VERBOSE = nil
+
+        def get_c = C
+        autoload :C, #{lexical.dump}
+        $ready = Thread::Queue.new
+        $t = Thread.new { $ready.pop; get_c.singleton_methods(false) }
+        get_c
+        assert_equal([:foo], $t.value, "lexical lookup")
+
+        module M
+          def self.get_d = M::D
+          autoload :D, #{scoped.dump}
+        end
+        $ready = Thread::Queue.new
+        $t = Thread.new { $ready.pop; M.get_d.singleton_methods(false) }
+        M.get_d
+        assert_equal([:foo], $t.value, "scoped lookup")
+      RUBY
+    end
+  end
+
   def test_threaded_accessing_inner_constant
     # Suppress "warning: loading in progress, circular require considered harmful"
     EnvUtil.default_warning {
