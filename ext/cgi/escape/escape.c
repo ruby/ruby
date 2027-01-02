@@ -16,17 +16,12 @@ static ID id_accept_charset;
 
 #define HTML_ESCAPE_MAX_LEN 6
 
-static const struct {
-    uint8_t len;
-    char str[HTML_ESCAPE_MAX_LEN+1];
-} html_escape_table[UCHAR_MAX+1] = {
-#define HTML_ESCAPE(c, str) [c] = {rb_strlen_lit(str), str}
-    HTML_ESCAPE('\'', "&#39;"),
-    HTML_ESCAPE('&', "&amp;"),
-    HTML_ESCAPE('"', "&quot;"),
-    HTML_ESCAPE('<', "&lt;"),
-    HTML_ESCAPE('>', "&gt;"),
-#undef HTML_ESCAPE
+static const bool html_escape_table[UCHAR_MAX+1] = {
+    ['\''] = true,
+    ['&'] = true,
+    ['"'] = true,
+    ['<'] = true,
+    ['>'] = true,
 };
 
 static inline void
@@ -45,35 +40,317 @@ escaped_length(VALUE str)
     return len * HTML_ESCAPE_MAX_LEN;
 }
 
+#ifdef __clang__
+# if __has_builtin(__builtin_ctzll)
+#   define HAVE_BUILTIN_CTZLL 1
+# else
+#   define HAVE_BUILTIN_CTZLL 0
+# endif
+#elif defined(__GNUC__) && (__GNUC__ > 4 || (__GNUC__ == 4 && __GNUC_MINOR__ >= 3))
+# define HAVE_BUILTIN_CTZLL 1
+#else
+# define HAVE_BUILTIN_CTZLL 0
+#endif
+
+#ifdef CGI_ENABLE_SIMD
+#if defined(__amd64__) || defined(__amd64) || defined(__x86_64__) || defined(__x86_64) || defined(_M_X64) || defined(_M_AMD64)
+#ifdef HAVE_X86INTRIN_H
+#include <x86intrin.h>
+#define HAVE_SIMD 1
+#define HAVE_SIMD_SSE2 1
+#endif
+#endif
+
+#if (defined(__aarch64__) || defined(_M_ARM64)) && !defined(WORDS_BIGENDIAN)
+#define HAVE_SIMD 1
+#define HAVE_SIMD_NEON 1
+#include <arm_neon.h>
+#endif
+#endif
+
+typedef struct {
+    const unsigned char *cstr;
+    const unsigned char *end;
+#if defined(HAVE_SIMD_NEON)
+    uint64_t matches_bitmap;
+#elif defined(HAVE_SIMD_SSE2)
+    int matches_bitmap;
+#endif
+} html_search_state;
+
+static inline bool
+html_find_next_basic(html_search_state *search)
+{
+    while (search->cstr < search->end) {
+        if (html_escape_table[*search->cstr]) {
+            return true;
+        }
+        search->cstr++;
+    }
+    return false;
+}
+
+#ifdef HAVE_SIMD_SSE2
+static inline int
+html_trailing_zeros32(int input)
+{
+    RUBY_ASSERT(input > 0);
+#if HAVE_BUILTIN_CTZLL
+    return __builtin_ctz(input);
+#else
+    int trailing_zeros = 0;
+    int temp = input;
+    while ((temp & 1) == 0 && temp > 0) {
+        trailing_zeros++;
+        temp >>= 1;
+    }
+    return trailing_zeros;
+#endif
+}
+
+static inline bool
+html_find_next_match_sse2(html_search_state *search)
+{
+    uint32_t trailing_zeros = (uint32_t)html_trailing_zeros32(search->matches_bitmap);
+    search->matches_bitmap >>= trailing_zeros;
+    search->cstr += trailing_zeros;
+    RUBY_ASSERT(search->cstr <= search->end);
+    return true;
+}
+
+static inline bool
+html_find_next_sse2(html_search_state *search)
+{
+    if (search->matches_bitmap) {
+        return html_find_next_match_sse2(search);
+    }
+
+    const __m128i single_quote = _mm_set1_epi8('\'');
+    const __m128i double_quote = _mm_set1_epi8('"');
+    const __m128i ampersand = _mm_set1_epi8('&');
+    const __m128i lt = _mm_set1_epi8('<');
+    const __m128i gt = _mm_set1_epi8('>');
+
+    while ((size_t)(search->end - search->cstr) >= sizeof(__m128i)) {
+        const __m128i bytes = _mm_loadu_si128((__m128i const *)search->cstr);
+        const __m128i match1 = _mm_cmpeq_epi8(bytes, single_quote);
+        const __m128i match2 = _mm_cmpeq_epi8(bytes, double_quote);
+        const __m128i match3 = _mm_cmpeq_epi8(bytes, ampersand);
+        const __m128i match4 = _mm_cmpeq_epi8(bytes, lt);
+        const __m128i match5 = _mm_cmpeq_epi8(bytes, gt);
+
+        const __m128i mask1 = _mm_or_si128(match1, match2);
+        const __m128i mask2 = _mm_or_si128(match3, match4);
+        const __m128i mask3 = _mm_or_si128(mask1, match5);
+        const __m128i matches = _mm_or_si128(mask2, mask3);
+
+        const int bitmap = _mm_movemask_epi8(matches);
+        if (bitmap) {
+            search->matches_bitmap = bitmap;
+            return html_find_next_match_sse2(search);
+        }
+        search->cstr += sizeof(__m128i);
+    }
+
+    return html_find_next_basic(search);
+}
+#define html_find_next html_find_next_sse2
+#endif
+
+#ifdef HAVE_SIMD_NEON
+static inline uint32_t
+html_trailing_zeros64(uint64_t input)
+{
+    RUBY_ASSERT(input > 0);
+#if HAVE_BUILTIN_CTZLL
+    return (uint32_t)__builtin_ctzll(input);
+#else
+    uint32_t trailing_zeros = 0;
+    uint64_t temp = input;
+    while ((temp & 1) == 0 && temp > 0) {
+        trailing_zeros++;
+        temp >>= 1;
+    }
+    return trailing_zeros;
+#endif
+}
+
+static inline bool
+html_find_next_match_neon(html_search_state *search)
+{
+    uint32_t trailing_zeros = html_trailing_zeros64(search->matches_bitmap);
+    RUBY_ASSERT(trailing_zeros < 64);
+    search->matches_bitmap >>= trailing_zeros;
+    search->cstr += trailing_zeros;
+    RUBY_ASSERT(search->cstr <= search->end);
+    return true;
+}
+
+/*
+ * 16-byte lookup table indexed by the low nibble of each input byte.
+ * Index 0 is intentionally set to '\'' (low nibble 7) so NUL bytes (0x00)
+ * do not falsely match.
+ */
+static const uint8x16_t html_escape_char_by_low_nibble = {
+    '\'', 0,    '"',  0,
+    0,    0,    '&',  '\'',
+    0,    0,    0,    0,
+    '<',  0,    '>',  0,
+};
+
+static inline uint8x16_t
+html_neon_escape_matches(const uint8x16_t bytes)
+{
+    const uint8x16_t low_nibbles = vandq_u8(bytes, vdupq_n_u8(0x0F));
+    const uint8x16_t looked_up = vqtbl1q_u8(html_escape_char_by_low_nibble, low_nibbles);
+    return vceqq_u8(looked_up, bytes);
+}
+
+static inline uint64_t
+html_neon_matches_to_bitmap16(const uint8x16_t matches)
+{
+    static const uint8x16_t bit_mask = {
+        0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80,
+        0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80,
+    };
+
+    uint8x16_t folded = vandq_u8(matches, bit_mask);
+    folded = vpaddq_u8(folded, folded);
+    folded = vpaddq_u8(folded, folded);
+    folded = vpaddq_u8(folded, folded);
+
+    return vgetq_lane_u16(vreinterpretq_u16_u8(folded), 0);
+}
+
+static inline uint64_t
+html_neon_matches_to_bitmap64(const uint8x16_t m0, const uint8x16_t m1,
+                              const uint8x16_t m2, const uint8x16_t m3)
+{
+    static const uint8x16_t bit_mask = {
+        0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80,
+        0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80,
+    };
+
+    const uint8x16_t t0 = vandq_u8(m0, bit_mask);
+    const uint8x16_t t1 = vandq_u8(m1, bit_mask);
+    const uint8x16_t t2 = vandq_u8(m2, bit_mask);
+    const uint8x16_t t3 = vandq_u8(m3, bit_mask);
+
+    uint8x16_t folded = vpaddq_u8(vpaddq_u8(t0, t1), vpaddq_u8(t2, t3));
+    folded = vpaddq_u8(folded, folded);
+
+    return vgetq_lane_u64(vreinterpretq_u64_u8(folded), 0);
+}
+
+static inline bool
+html_find_next_neon(html_search_state *search)
+{
+    if (search->matches_bitmap) {
+        return html_find_next_match_neon(search);
+    }
+
+    while ((size_t)(search->end - search->cstr) >= sizeof(uint8x16x4_t)) {
+        const uint8x16_t bytes0 = vld1q_u8(search->cstr +  0);
+        const uint8x16_t bytes1 = vld1q_u8(search->cstr + 16);
+        const uint8x16_t bytes2 = vld1q_u8(search->cstr + 32);
+        const uint8x16_t bytes3 = vld1q_u8(search->cstr + 48);
+
+        const uint8x16_t m0 = html_neon_escape_matches(bytes0);
+        const uint8x16_t m1 = html_neon_escape_matches(bytes1);
+        const uint8x16_t m2 = html_neon_escape_matches(bytes2);
+        const uint8x16_t m3 = html_neon_escape_matches(bytes3);
+
+        const uint64_t bitmap = html_neon_matches_to_bitmap64(m0, m1, m2, m3);
+        if (bitmap) {
+            search->matches_bitmap = bitmap;
+            return html_find_next_match_neon(search);
+        }
+
+        search->cstr += 64;
+    }
+
+    while ((size_t)(search->end - search->cstr) >= sizeof(uint8x16_t)) {
+        const uint8x16_t bytes = vld1q_u8(search->cstr);
+        const uint8x16_t matches = html_neon_escape_matches(bytes);
+        const uint64_t bitmap = html_neon_matches_to_bitmap16(matches);
+        if (bitmap) {
+            search->matches_bitmap = bitmap;
+            return html_find_next_match_neon(search);
+        }
+        search->cstr += sizeof(uint8x16_t);
+    }
+
+    return html_find_next_basic(search);
+}
+#define html_find_next html_find_next_neon
+#endif
+
+static inline void
+html_consume_match(html_search_state *search)
+{
+#ifdef HAVE_SIMD
+    search->matches_bitmap >>= 1;
+#endif
+    search->cstr++;
+}
+
+#ifndef html_find_next
+#define html_find_next html_find_next_basic
+#endif
+
+static inline char *
+html_append_segment(char *dest, const unsigned char *segment_start, const html_search_state *search)
+{
+    size_t segment_len = (size_t)(search->cstr - segment_start);
+    if (segment_len) {
+        memcpy(dest, segment_start, segment_len);
+        dest += segment_len;
+    }
+    return dest;
+}
+
 static VALUE
 optimized_escape_html(VALUE str)
 {
-    VALUE escaped;
+    html_search_state search = {
+        .cstr = (const unsigned char *)RSTRING_PTR(str),
+    };
+    search.end = search.cstr + RSTRING_LEN(str);
+
+    const unsigned char *segment_start = search.cstr;
+    if (!html_find_next(&search)) {
+        return rb_str_dup(str);
+    }
+
+    size_t first_offset = (size_t)(search.cstr - segment_start);
     VALUE vbuf;
     char *buf = ALLOCV_N(char, vbuf, escaped_length(str));
-    const char *cstr = RSTRING_PTR(str);
-    const char *end = cstr + RSTRING_LEN(str);
-
     char *dest = buf;
-    while (cstr < end) {
-        const unsigned char c = *cstr++;
-        uint8_t len = html_escape_table[c].len;
-        if (len) {
-            memcpy(dest, html_escape_table[c].str, len);
-            dest += len;
-        }
-        else {
-            *dest++ = c;
-        }
-    }
 
-    if (RSTRING_LEN(str) < (dest - buf)) {
-        escaped = rb_str_new(buf, dest - buf);
-        preserve_original_state(str, escaped);
-    }
-    else {
-        escaped = rb_str_dup(str);
-    }
+    segment_start = (const unsigned char *)RSTRING_PTR(str);
+    search.cstr = segment_start + first_offset;
+    search.end = segment_start + RSTRING_LEN(str);
+
+    do {
+        const unsigned char c = *search.cstr;
+        dest = html_append_segment(dest, segment_start, &search);
+
+        switch (c) {
+          case '\'': memcpy(dest, "&#39;",  5); dest += 5; break;
+          case '&':  memcpy(dest, "&amp;",  5); dest += 5; break;
+          case '"':  memcpy(dest, "&quot;", 6); dest += 6; break;
+          case '<':  memcpy(dest, "&lt;",   4); dest += 4; break;
+          case '>':  memcpy(dest, "&gt;",   4); dest += 4; break;
+          default:
+            UNREACHABLE_RETURN(Qundef);
+        }
+        html_consume_match(&search);
+        segment_start = search.cstr;
+    } while (html_find_next(&search));
+
+    dest = html_append_segment(dest, segment_start, &search);
+
+    VALUE escaped = rb_enc_str_new(buf, dest - buf, rb_enc_get(str));
     ALLOCV_END(vbuf);
     return escaped;
 }

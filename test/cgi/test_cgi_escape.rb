@@ -155,6 +155,36 @@ class CGIEscapeTest < Test::Unit::TestCase
     assert_not_predicate CGI.escapeHTML("Ruby".freeze),   :frozen?
   end
 
+  def test_cgi_escape_html_boundaries
+    [0, 1, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 128, 129].each do |n|
+      plain = "a" * n
+      res = CGI.escapeHTML(plain)
+      assert_equal(plain, res)
+      assert_not_same(plain, res)
+      assert_not_predicate(res, :frozen?)
+
+      assert_equal("#{plain}&lt;", CGI.escapeHTML("#{plain}<"))
+      assert_equal("&lt;#{plain}", CGI.escapeHTML("<#{plain}"))
+      assert_equal("#{plain}&amp;#{plain}", CGI.escapeHTML("#{plain}&#{plain}"))
+    end
+
+    nul = "a\0b<c>\0d"
+    assert_equal("a\0b&lt;c&gt;\0d", CGI.escapeHTML(nul))
+    nul_plain = "a\0b\0d" * 20
+    assert_equal(nul_plain, CGI.escapeHTML(nul_plain))
+
+    inv = "\xFF<a>\xFE".b
+    inv_res = CGI.escapeHTML(inv)
+    assert_equal("\xFF&lt;a&gt;\xFE".b, inv_res)
+    assert_equal(Encoding::BINARY, inv_res.encoding)
+
+    all_bytes = (0..255).map(&:chr).join.b
+    expected_all_bytes = all_bytes.gsub(/['&"<>]/, "'" => "&#39;", "&" => "&amp;", '"' => "&quot;", "<" => "&lt;", ">" => "&gt;")
+    all_res = CGI.escapeHTML(all_bytes)
+    assert_equal(expected_all_bytes, all_res)
+    assert_equal(Encoding::BINARY, all_res.encoding)
+  end
+
   def test_cgi_escape_html_in_ractor
     assert_ractor(<<~'RUBY', require: 'cgi/escape')
       r = Ractor.new do
