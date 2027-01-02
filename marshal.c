@@ -2184,6 +2184,7 @@ r_object_for(struct load_arg *arg, bool partial, int *ivp, VALUE klass, VALUE ex
             }
             if (!has_encoding) {
                 /* 1.8 compatibility; remove escapes undefined in 1.8 */
+                rb_str_modify(str);
                 char *ptr = RSTRING_PTR(str), *dst = ptr, *src = ptr;
                 rb_len_t len = RSTRING_LEN(str);
                 long bs = 0;

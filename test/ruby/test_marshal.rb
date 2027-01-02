@@ -1136,6 +1136,30 @@ class TestMarshal < Test::Unit::TestCase
     assert_equal(["a", nil], Marshal.load(input))
   end
 
+  def test_load_regexp_source_read_from_source
+    input = Struct.new(:bytes, :source) do
+      def getbyte
+        bytes.shift
+      end
+
+      def read(_len, _outbuf = nil)
+        source
+      end
+    end
+
+    # TYPE_REGEXP, length 2, no options
+    header = "\x04\x08/\x07\x00".bytes
+
+    frozen = "\\g".dup.freeze
+    assert_raise(FrozenError) {Marshal.load(input.new(header, frozen))}
+    assert_equal("\\g", frozen)
+
+    body = "\\g" + "a" * 40
+    shared = ("x" * 64 + body).byteslice(64, body.bytesize)
+    data = ("\x04\x08/" + (body.bytesize + 5).chr + "\x00").bytes
+    assert_equal("g" + "a" * 40, Marshal.load(input.new(data, shared)).source)
+  end
+
   def test_bignum_len_overflow
     assert_raise(ArgumentError) do
       Marshal.load("\x04\x08l+\x04\x00\x00\x00\x40")
