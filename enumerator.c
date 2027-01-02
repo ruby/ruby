@@ -4575,12 +4575,12 @@ arith_seq_size(VALUE self)
         return DBL2NUM(HUGE_VAL);
     }
 
-    len_1 = rb_int_idiv(rb_int_minus(e, b), s);
+    len_1 = num_idiv(num_minus(e, b), s);
     if (rb_num_negative_int_p(len_1)) {
         return INT2FIX(0);
     }
 
-    last = rb_int_plus(b, rb_int_mul(s, len_1));
+    last = num_plus(b, num_mul(s, len_1));
     if (x && rb_equal(last, e)) {
         len = len_1;
     }
