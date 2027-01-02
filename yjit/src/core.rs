@@ -1651,6 +1651,10 @@ pub struct Block {
     // Offsets for GC managed objects in the mainline code block
     gc_obj_offsets: Box<[u32]>,
 
+    // How many of gc_obj_offsets, at its end, are weak references: the GC doesn't mark them.
+    // See [Block::weak_gc_obj_offsets].
+    weak_gc_obj_count: u32,
+
     // CME dependencies of this block, to help to remove all pointers to this
     // block in the system.
     cme_dependencies: Box<[Cell<CmePtr>]>,
@@ -1761,6 +1765,10 @@ pub struct IseqPayload {
     /// Blocks that are invalidated but are not yet deallocated.
     /// The code GC will free them later. See [Self::delayed_deallocation].
     pub dead_blocks: Vec<BlockRef>,
+
+    /// [Block::weak_gc_obj_offsets] of all blocks in the version map, in one list for
+    /// rb_yjit_iseq_handle_weak_references(), which runs in every GC that marks the ISEQ.
+    pub weak_gc_obj_offsets: Vec<u32>,
 }
 
 impl IseqPayload {
@@ -1768,6 +1776,7 @@ impl IseqPayload {
     pub fn take_all_blocks(&mut self) -> impl Iterator<Item = BlockRef> {
         // Empty the blocks
         let version_map = mem::take(&mut self.version_map);
+        self.weak_gc_obj_offsets = Vec::new();
 
         // Turn it into an iterator that owns the blocks and return
         version_map.into_iter().flatten()
@@ -2005,8 +2014,8 @@ pub extern "C" fn rb_yjit_iseq_mark(payload: *mut c_void) {
             }
         });
 
-        // Mark references to objects in generated code.
-        for offset in block.gc_obj_offsets.iter() {
+        // Mark references to objects in generated code, except for the weak ones.
+        for offset in block.strong_gc_obj_offsets() {
             let value_address: *const u8 = cb.get_ptr(offset.as_usize()).raw_ptr(cb);
             // Creating an unaligned pointer is well defined unlike in C.
             let value_address = value_address as *const VALUE;
@@ -2094,7 +2103,8 @@ pub extern "C" fn rb_yjit_iseq_update_references(iseq: IseqPtr) {
             }
         });
 
-        // Update references to objects in generated code.
+        // Update references to objects in generated code. A weak reference to a dead
+        // object is Qundef by now, which rb_gc_location() leaves alone.
         for offset in block.gc_obj_offsets.iter() {
             let offset_to_value = offset.as_usize();
             let value_code_ptr = cb.get_ptr(offset_to_value);
@@ -2114,6 +2124,62 @@ pub extern "C" fn rb_yjit_iseq_update_references(iseq: IseqPtr) {
             }
         }
     }
+}
+
+/// GC callback for the weak references in the code of an ISEQ, which runs after marking when the
+/// ISEQ is declared with rb_gc_declare_weak_references(). Overwrites the references to dead objects
+/// with Qundef before the GC can reuse their addresses. A guard compares its operand against a
+/// receiver or the class of one, neither of which is ever Qundef, so it fails from then on.
+/// Returns whether the ISEQ still refers to an object weakly.
+///
+/// The caller makes sure that nothing else runs or compiles code: there is either a single Ractor,
+/// or the GC has stopped all of them.
+#[no_mangle]
+pub extern "C" fn rb_yjit_iseq_handle_weak_references(payload: *mut c_void, objspace: *mut c_void) -> bool {
+    // SAFETY: Same as in rb_yjit_iseq_mark().
+    let payload = unsafe {
+        rb_assert_holding_vm_lock();
+        &*(payload as *const IseqPayload)
+    };
+    if payload.weak_gc_obj_offsets.is_empty() {
+        return false;
+    }
+
+    let cb = CodegenGlobals::get_inline_cb();
+    let mut has_weak_refs = false;
+    let mut patched = false;
+
+    for offset in payload.weak_gc_obj_offsets.iter() {
+        let value_code_ptr = cb.get_ptr(offset.as_usize());
+        let value_ptr: *const u8 = value_code_ptr.raw_ptr(cb);
+        // Creating an unaligned pointer is well defined unlike in C.
+        let value_ptr = value_ptr as *const VALUE;
+
+        // SAFETY: these point to YJIT's code buffer
+        let object = unsafe { value_ptr.read_unaligned() };
+        if object.special_const_p() {
+            // Overwritten in an earlier GC
+            continue;
+        }
+        if unsafe { rb_gc_handle_weak_references_alive_p(objspace, object) } {
+            has_weak_refs = true;
+            continue;
+        }
+
+        // The code is not writable outside of compaction: write_mem() unprotects the page.
+        for (byte_idx, &byte) in Qundef.as_u64().to_le_bytes().iter().enumerate() {
+            cb.write_mem(value_code_ptr.add_bytes(byte_idx), byte)
+                .expect("patching existing code should be within bounds");
+        }
+        patched = true;
+        incr_counter!(weak_ref_cleared_count);
+    }
+
+    if patched {
+        cb.mark_all_executable();
+    }
+
+    has_weak_refs
 }
 
 /// Mark all code memory as writable.
@@ -2366,7 +2432,8 @@ unsafe fn add_block_version(blockref: BlockRef, cb: &CodeBlock) {
         obj_written!(iseq, dep.into());
     }
 
-    // Run write barriers for all objects in generated code.
+    // Run write barriers for all objects in generated code. The weak references need them too:
+    // a minor GC only runs rb_yjit_iseq_handle_weak_references() for an old ISEQ it remembers.
     for offset in block.gc_obj_offsets.iter() {
         let value_address: *const u8 = cb.get_ptr(offset.as_usize()).raw_ptr(cb);
         // Creating an unaligned pointer is well defined unlike in C.
@@ -2374,6 +2441,11 @@ unsafe fn add_block_version(blockref: BlockRef, cb: &CodeBlock) {
 
         let object = unsafe { value_address.read_unaligned() };
         obj_written!(iseq, object);
+    }
+
+    if !block.weak_gc_obj_offsets().is_empty() {
+        iseq_payload.weak_gc_obj_offsets.extend_from_slice(block.weak_gc_obj_offsets());
+        unsafe { rb_gc_declare_weak_references(iseq) };
     }
 
     incr_counter!(compiled_block_count);
@@ -2390,21 +2462,41 @@ unsafe fn add_block_version(blockref: BlockRef, cb: &CodeBlock) {
 /// Remove a block version from the version map of its parent ISEQ
 fn remove_block_version(blockref: &BlockRef) {
     let block = unsafe { blockref.as_ref() };
-    let version_list = match get_version_list(block.get_blockid()) {
-        Some(version_list) => version_list,
+    let blockid = block.get_blockid();
+    let payload = match get_iseq_payload(blockid.iseq) {
+        Some(payload) => payload,
         None => return,
     };
 
     // Retain the versions that are not this one
-    version_list.retain(|other| blockref != other);
+    if let Some(version_list) = payload.version_map.get_mut(blockid.idx.as_usize()) {
+        version_list.retain(|other| blockref != other);
+    }
+
+    // The GC doesn't look at the block's code anymore, which invalidation overwrites.
+    // The offsets of a block are next to each other, as add_block_version() appended them.
+    let weak_gc_obj_offsets = block.weak_gc_obj_offsets();
+    if let Some(first_offset) = weak_gc_obj_offsets.first() {
+        let payload_offsets = &mut payload.weak_gc_obj_offsets;
+        if let Some(start) = payload_offsets.iter().position(|offset| offset == first_offset) {
+            let range = start..start + weak_gc_obj_offsets.len();
+            debug_assert_eq!(weak_gc_obj_offsets, &payload_offsets[range.clone()]);
+            payload_offsets.drain(range);
+        }
+    }
 }
 
 impl<'a> JITState<'a> {
     // Finish compiling and turn a jit state into a block
     // note that the block is still not in shape.
-    pub fn into_block(self, end_insn_idx: IseqIdx, start_addr: CodePtr, end_addr: CodePtr, gc_obj_offsets: Vec<u32>) -> BlockRef {
+    pub fn into_block(self, end_insn_idx: IseqIdx, start_addr: CodePtr, end_addr: CodePtr, gc_offsets: GcOffsets) -> BlockRef {
         // Allocate the block and get its pointer
         let blockref: *mut MaybeUninit<Block> = Box::into_raw(Box::new(MaybeUninit::uninit()));
+
+        // The weak references go last. See [Block::weak_gc_obj_offsets].
+        let GcOffsets { strong: mut gc_obj_offsets, weak: weak_gc_obj_offsets } = gc_offsets;
+        let weak_gc_obj_count = weak_gc_obj_offsets.len().try_into().unwrap();
+        gc_obj_offsets.extend(weak_gc_obj_offsets);
 
         incr_counter_by!(num_gc_obj_refs, gc_obj_offsets.len());
 
@@ -2419,6 +2511,7 @@ impl<'a> JITState<'a> {
             end_addr: Cell::new(end_addr),
             incoming: MutableBranchList(Cell::default()),
             gc_obj_offsets: gc_obj_offsets.into_boxed_slice(),
+            weak_gc_obj_count,
             entry_exit: self.get_block_entry_exit(),
             cme_dependencies: self.method_lookup_assumptions.into_iter().map(Cell::new).collect(),
             // Pending branches => actual branches
@@ -2469,6 +2562,18 @@ impl Block {
 
     pub fn get_end_idx(&self) -> IseqIdx {
         self.iseq_range.end
+    }
+
+    /// Offsets of the objects that the block's code keeps alive
+    fn strong_gc_obj_offsets(&self) -> &[u32] {
+        &self.gc_obj_offsets[..self.gc_obj_offsets.len() - self.weak_gc_obj_count as usize]
+    }
+
+    /// Offsets of the objects that the block's code only compares against, from
+    /// [Opnd::WeakValue]. The GC doesn't mark them, and overwrites a dead one with Qundef.
+    /// See rb_yjit_iseq_handle_weak_references().
+    fn weak_gc_obj_offsets(&self) -> &[u32] {
+        &self.gc_obj_offsets[self.gc_obj_offsets.len() - self.weak_gc_obj_count as usize..]
     }
 
     pub fn get_ctx_count(&self) -> usize {
@@ -4519,7 +4624,7 @@ mod tests {
         let mut ocb = OutlinedCb::wrap(CodeBlock::new_dummy(1024));
         let dumm_addr = cb.get_write_ptr();
         let block = JITState::new(blockid, Context::default(), dumm_addr, ptr::null(), &mut ocb, true)
-            .into_block(0, dumm_addr, dumm_addr, vec![]);
+            .into_block(0, dumm_addr, dumm_addr, GcOffsets::default());
         let _dropper = BlockDropper(block);
 
         // Outside of brief moments during construction,

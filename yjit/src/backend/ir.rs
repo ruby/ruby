@@ -63,6 +63,10 @@ pub enum Opnd
     // Immediate Ruby value, may be GC'd, movable
     Value(VALUE),
 
+    /// Like [Opnd::Value], but the generated code doesn't keep a heap object alive.
+    /// Only for comparing against: see [GcOffsets::weak].
+    WeakValue(VALUE),
+
     /// C argument register. The alloc_regs resolves its register dependencies.
     CArg(Reg),
 
@@ -98,6 +102,7 @@ impl fmt::Debug for Opnd {
         match self {
             Self::None => write!(fmt, "None"),
             Value(val) => write!(fmt, "Value({val:?})"),
+            WeakValue(val) => write!(fmt, "WeakValue({val:?})"),
             CArg(reg) => write!(fmt, "CArg({reg:?})"),
             Stack { idx, sp_offset, .. } => write!(fmt, "SP[{}]", *sp_offset as i32 - idx - 1),
             InsnOut { idx, num_bits } => write!(fmt, "Out{num_bits}({idx})"),
@@ -289,6 +294,17 @@ impl From<VALUE> for Opnd {
     fn from(value: VALUE) -> Self {
         Opnd::Value(value)
     }
+}
+
+/// Offsets of the heap objects embedded in compiled code, from the start of the code block
+#[derive(Default)]
+pub struct GcOffsets {
+    /// Objects the code keeps alive, from [Opnd::Value]
+    pub strong: Vec<u32>,
+
+    /// Objects the code doesn't keep alive, from [Opnd::WeakValue]. The GC overwrites a dead
+    /// one with Qundef. See rb_yjit_iseq_handle_weak_references().
+    pub weak: Vec<u32>,
 }
 
 /// Branch target (something that we can jump to)
@@ -1630,7 +1646,7 @@ impl Assembler
     /// Compile the instructions down to machine code.
     /// Can fail due to lack of code memory and inopportune code placement, among other reasons.
     #[must_use]
-    pub fn compile(self, cb: &mut CodeBlock, ocb: Option<&mut OutlinedCb>) -> Option<(CodePtr, Vec<u32>)>
+    pub fn compile(self, cb: &mut CodeBlock, ocb: Option<&mut OutlinedCb>) -> Option<(CodePtr, GcOffsets)>
     {
         let start_addr = cb.get_write_ptr();
         let alloc_regs = Self::get_alloc_regs();
@@ -1646,7 +1662,7 @@ impl Assembler
 
     /// Compile with a limited number of registers. Used only for unit tests.
     #[cfg(test)]
-    pub fn compile_with_num_regs(self, cb: &mut CodeBlock, num_regs: usize) -> (CodePtr, Vec<u32>)
+    pub fn compile_with_num_regs(self, cb: &mut CodeBlock, num_regs: usize) -> (CodePtr, GcOffsets)
     {
         let mut alloc_regs = Self::get_alloc_regs();
         let alloc_regs = alloc_regs.drain(0..num_regs).collect();

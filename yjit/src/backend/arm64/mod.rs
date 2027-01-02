@@ -76,7 +76,7 @@ impl From<Opnd> for A64Opnd {
             },
             Opnd::CArg(_) => panic!("attempted to lower an Opnd::CArg"),
             Opnd::InsnOut { .. } => panic!("attempted to lower an Opnd::InsnOut"),
-            Opnd::Value(_) => panic!("attempted to lower an Opnd::Value"),
+            Opnd::Value(_) | Opnd::WeakValue(_) => panic!("attempted to lower an Opnd::Value"),
             Opnd::Stack { .. } => panic!("attempted to lower an Opnd::Stack"),
             Opnd::None => panic!(
                 "Attempted to lower an Opnd::None. This often happens when an out operand was not allocated for an instruction because the output of the instruction was not used. Please ensure you are using the output."
@@ -312,7 +312,7 @@ impl Assembler
                         asm.load(opnd).with_num_bits(dest_num_bits).unwrap()
                     }
                 },
-                Opnd::None | Opnd::Value(_) => unreachable!()
+                Opnd::None | Opnd::Value(_) | Opnd::WeakValue(_) => unreachable!()
             }
         }
 
@@ -334,7 +334,7 @@ impl Assembler
                         asm.load(opnd)
                     }
                 },
-                Opnd::None | Opnd::Value(_) | Opnd::Stack { .. } => unreachable!()
+                Opnd::None | Opnd::Value(_) | Opnd::WeakValue(_) | Opnd::Stack { .. } => unreachable!()
             }
         }
 
@@ -407,6 +407,11 @@ impl Assembler
                         if value.special_const_p() {
                             *opnd = Opnd::UImm(value.as_u64());
                         } else if !is_load {
+                            *opnd = asm.load(*opnd);
+                        }
+                    },
+                    Opnd::WeakValue(_) => {
+                        if !is_load {
                             *opnd = asm.load(*opnd);
                         }
                     },
@@ -753,7 +758,7 @@ impl Assembler
 
     /// Emit platform-specific machine code
     /// Returns a list of GC offsets. Can return failure to signal caller to retry.
-    fn arm64_emit(&mut self, cb: &mut CodeBlock, ocb: &mut Option<&mut OutlinedCb>) -> Result<Vec<u32>, EmitError> {
+    fn arm64_emit(&mut self, cb: &mut CodeBlock, ocb: &mut Option<&mut OutlinedCb>) -> Result<GcOffsets, EmitError> {
         /// Determine how many instructions it will take to represent moving
         /// this value into a register. Note that the return value of this
         /// function must correspond to how many instructions are used to
@@ -917,7 +922,7 @@ impl Assembler
         // dbg!(&self.insns);
 
         // List of GC offsets
-        let mut gc_offsets: Vec<u32> = Vec::new();
+        let mut gc_offsets = GcOffsets::default();
 
         // Buffered list of PosMarker callbacks to fire if codegen is successful
         let mut pos_markers: Vec<(usize, CodePtr)> = vec![];
@@ -929,7 +934,7 @@ impl Assembler
             let src_ptr = cb.get_write_ptr();
             let had_dropped_bytes = cb.has_dropped_bytes();
             let old_label_state = cb.get_label_state();
-            let mut insn_gc_offsets: Vec<u32> = Vec::new();
+            let mut insn_gc_offsets = GcOffsets::default();
 
             match insn {
                 Insn::Comment(text) => {
@@ -1054,7 +1059,7 @@ impl Assembler
                                 num_bits => panic!("unexpected num_bits: {}", num_bits)
                             };
                         },
-                        Opnd::Value(value) => {
+                        Opnd::Value(value) | Opnd::WeakValue(value) => {
                             // We dont need to check if it's a special const
                             // here because we only allow these operands to hit
                             // this point if they're not a special const.
@@ -1069,7 +1074,11 @@ impl Assembler
                             cb.write_bytes(&value.as_u64().to_le_bytes());
 
                             let ptr_offset: u32 = (cb.get_write_pos() as u32) - (SIZEOF_VALUE as u32);
-                            insn_gc_offsets.push(ptr_offset);
+                            if matches!(opnd, Opnd::WeakValue(_)) {
+                                insn_gc_offsets.weak.push(ptr_offset);
+                            } else {
+                                insn_gc_offsets.strong.push(ptr_offset);
+                            }
                         },
                         Opnd::CArg { .. } => {
                             unreachable!("C argument operand was not lowered before arm64_emit");
@@ -1311,7 +1320,8 @@ impl Assembler
                 }
             } else {
                 insn_idx += 1;
-                gc_offsets.append(&mut insn_gc_offsets);
+                gc_offsets.strong.append(&mut insn_gc_offsets.strong);
+                gc_offsets.weak.append(&mut insn_gc_offsets.weak);
             }
         }
 
@@ -1333,7 +1343,7 @@ impl Assembler
     }
 
     /// Optimize and compile the stored instructions
-    pub fn compile_with_regs(self, cb: &mut CodeBlock, ocb: Option<&mut OutlinedCb>, regs: Vec<Reg>) -> Option<(CodePtr, Vec<u32>)> {
+    pub fn compile_with_regs(self, cb: &mut CodeBlock, ocb: Option<&mut OutlinedCb>, regs: Vec<Reg>) -> Option<(CodePtr, GcOffsets)> {
         let asm = self.arm64_split();
         let mut asm = asm.alloc_regs(regs);
 

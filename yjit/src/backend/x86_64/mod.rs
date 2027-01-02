@@ -175,6 +175,7 @@ impl Assembler
                             Opnd::UImm(value.as_u64())
                         }
                     }
+                    Opnd::WeakValue(_) if !is_load => asm.load(iterator.map_opnd(*opnd)),
                     _ => iterator.map_opnd(*opnd),
                 };
             }
@@ -428,7 +429,7 @@ impl Assembler
     }
 
     /// Emit platform-specific machine code
-    pub fn x86_emit(&mut self, cb: &mut CodeBlock, ocb: &mut Option<&mut OutlinedCb>) -> Option<Vec<u32>>
+    pub fn x86_emit(&mut self, cb: &mut CodeBlock, ocb: &mut Option<&mut OutlinedCb>) -> Option<GcOffsets>
     {
         /// For some instructions, we want to be able to lower a 64-bit operand
         /// without requiring more registers to be available in the register
@@ -502,7 +503,7 @@ impl Assembler
         //dbg!(&self.insns);
 
         // List of GC offsets
-        let mut gc_offsets: Vec<u32> = Vec::new();
+        let mut gc_offsets = GcOffsets::default();
 
         // Buffered list of PosMarker callbacks to fire if codegen is successful
         let mut pos_markers: Vec<(usize, CodePtr)> = vec![];
@@ -514,7 +515,7 @@ impl Assembler
             let src_ptr = cb.get_write_ptr();
             let had_dropped_bytes = cb.has_dropped_bytes();
             let old_label_state = cb.get_label_state();
-            let mut insn_gc_offsets: Vec<u32> = Vec::new();
+            let mut insn_gc_offsets = GcOffsets::default();
 
             match insn {
                 Insn::Comment(text) => {
@@ -617,7 +618,13 @@ impl Assembler
                             movabs(cb, out.into(), val.0 as _);
                             // The pointer immediate is encoded as the last part of the mov written out
                             let ptr_offset: u32 = (cb.get_write_pos() as u32) - (SIZEOF_VALUE as u32);
-                            insn_gc_offsets.push(ptr_offset);
+                            insn_gc_offsets.strong.push(ptr_offset);
+                        }
+                        Opnd::WeakValue(val) => {
+                            assert!(val.heap_object_p());
+                            movabs(cb, out.into(), val.0 as _);
+                            let ptr_offset: u32 = (cb.get_write_pos() as u32) - (SIZEOF_VALUE as u32);
+                            insn_gc_offsets.weak.push(ptr_offset);
                         }
                         _ => mov(cb, out.into(), opnd.into())
                     }
@@ -884,7 +891,8 @@ impl Assembler
                 cb.set_label_state(old_label_state);
             } else {
                 insn_idx += 1;
-                gc_offsets.append(&mut insn_gc_offsets);
+                gc_offsets.strong.append(&mut insn_gc_offsets.strong);
+                gc_offsets.weak.append(&mut insn_gc_offsets.weak);
             }
         }
 
@@ -906,7 +914,7 @@ impl Assembler
     }
 
     /// Optimize and compile the stored instructions
-    pub fn compile_with_regs(self, cb: &mut CodeBlock, ocb: Option<&mut OutlinedCb>, regs: Vec<Reg>) -> Option<(CodePtr, Vec<u32>)> {
+    pub fn compile_with_regs(self, cb: &mut CodeBlock, ocb: Option<&mut OutlinedCb>, regs: Vec<Reg>) -> Option<(CodePtr, GcOffsets)> {
         let asm = self.x86_split();
         let mut asm = asm.alloc_regs(regs);
 
