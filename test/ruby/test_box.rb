@@ -1742,6 +1742,31 @@ class TestBox < Test::Unit::TestCase
     end;
   end
 
+  def test_reinitialize_box_from_entry_initialize
+    assert_separately([ENV_ENABLE_BOX], __FILE__, __LINE__, "#{<<~"begin;"}\n#{<<~'end;'}", ignore_stderr: true)
+    begin;
+      class Ruby::Box
+        alias _test_orig_initialize initialize
+        def initialize
+          $_test_box = self
+          _test_orig_initialize
+        end
+      end
+      class Ruby::Box::Entry
+        def initialize
+          box, $_test_box = $_test_box, nil
+          return unless box
+          box.send(:_test_orig_initialize)
+          box.eval("class String; def _test_reenter_foo = 1; end")
+        end
+      end
+      box = Ruby::Box.new
+      box.eval("class String; def _test_reenter_bar = 2; end")
+      GC.start
+      assert_equal 2, box.eval('""._test_reenter_bar')
+    end;
+  end
+
   def test_builtin_module_copied_into_box_survives_gc_stress
     # Not assert_separately, since loading test/unit copies Kernel into the main box first.
     assert_in_out_err([ENV_ENABLE_BOX, "--disable-gems"], "#{<<-"begin;"}\n#{<<-'end;'}") do |output, error|
