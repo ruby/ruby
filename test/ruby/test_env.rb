@@ -753,6 +753,13 @@ class TestEnv < Test::Unit::TestCase
     end;
   end
 
+  def test_ascii_only_value_to_ascii_incompatible_default_internal
+    ENV["TEST"] = "plain"
+    EnvUtil.with_default_internal(Encoding::UTF_16LE) do
+      assert_equal("plain".encode(Encoding::UTF_16LE), ENV["TEST"])
+    end
+  end
+
   def test_dup_in_ractor
     assert_ractor(<<-"end;")
       Ractor.new port = Ractor::Port.new do |port|
