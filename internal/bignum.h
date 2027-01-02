@@ -19,6 +19,66 @@
 #include "ruby/internal/stdbool.h"     /* for bool */
 #include "ruby/ruby.h"          /* for struct RBasic */
 
+/* The width of a general purpose register, in bytes. */
+#ifndef SIZEOF_REGISTER
+# define SIZEOF_REGISTER SIZEOF_SIZE_T
+#endif
+
+#ifndef USE_GMP
+# if defined(HAVE_LIBGMP) && defined(HAVE_GMP_H)
+#  include <gmp.h>
+/* GMP 6 or later is needed for mpz_limbs_read() and mpz_roinit_n(). */
+#  if defined(__GNU_MP_VERSION) && __GNU_MP_VERSION >= 6 && \
+      defined(GMP_NAIL_BITS) && GMP_NAIL_BITS == 0 && \
+      defined(GMP_LIMB_BITS) && \
+      (GMP_LIMB_BITS == 32 || \
+       (GMP_LIMB_BITS == 64 && defined(HAVE_INT128_T) && defined(HAVE_UINT128_T)))
+#   define USE_GMP 1
+#  endif
+# endif
+# ifndef USE_GMP
+#  define USE_GMP 0
+# endif
+#endif
+
+#if USE_GMP
+
+# include <gmp.h>
+
+#ifndef BDIGIT
+# define BDIGIT mp_limb_t
+# if GMP_LIMB_BITS == 64
+#  define SIZEOF_BDIGIT 8
+#  define BDIGIT_DBL uint128_t
+#  define BDIGIT_DBL_SIGNED int128_t
+#  define SIZEOF_BDIGIT_DBL 16
+/* No PRI_BDIGIT_DBL_PREFIX for a 128 bit BDIGIT_DBL: printf() cannot print it. */
+# else
+#  define SIZEOF_BDIGIT 4
+#  define BDIGIT_DBL uint64_t
+#  define BDIGIT_DBL_SIGNED int64_t
+#  define SIZEOF_BDIGIT_DBL 8
+#  define PRI_BDIGIT_DBL_PREFIX PRI_LL_PREFIX
+# endif
+# if GMP_LIMB_BITS == 8 * SIZEOF_LONG
+#  define PRI_BDIGIT_PREFIX "l"
+# else
+#  define PRI_BDIGIT_PREFIX PRI_LL_PREFIX
+# endif
+#endif
+
+#elif !defined(BDIGIT) && SIZEOF_REGISTER == 8 && SIZEOF_LONG == 8 && \
+      defined(HAVE_INT128_T) && defined(HAVE_UINT128_T)
+
+# define BDIGIT uint64_t
+# define SIZEOF_BDIGIT SIZEOF_REGISTER
+# define BDIGIT_DBL uint128_t
+# define BDIGIT_DBL_SIGNED int128_t
+# define SIZEOF_BDIGIT_DBL 16
+# define PRI_BDIGIT_PREFIX PRI_64_PREFIX
+/* No PRI_BDIGIT_DBL_PREFIX: printf() cannot print a 128 bit integer. */
+
+#else /* !USE_GMP, and no 128 bit integer */
 #ifndef BDIGIT
 # if SIZEOF_INT*2 <= SIZEOF_LONG_LONG
 #  define BDIGIT unsigned int
@@ -51,6 +111,7 @@
 #  define PRI_BDIGIT_DBL_PREFIX "l"
 # endif
 #endif
+#endif /* USE_GMP */
 
 #ifndef SIZEOF_ACTUAL_BDIGIT
 # define SIZEOF_ACTUAL_BDIGIT SIZEOF_BDIGIT
@@ -118,7 +179,7 @@ extern const char ruby_decimal_digit_pairs[100][2];
 /* Stores the decimal string for num, backward from dest.  Returns the
  * stored size. */
 static inline size_t
-ruby_convert_to_decimals(char *dest, BDIGIT_DBL num)
+ruby_convert_to_decimals(char *dest, size_t num)
 {
     /* Emit two digits per iteration from a precomputed table.  The
      * compiler lowers `num % 100` and `num / 100` to a single
@@ -146,7 +207,7 @@ ruby_convert_to_decimals(char *dest, BDIGIT_DBL num)
 /* Stores the string for num using base as the radix, backward from
  * dest.  base must be 2..36.  Returns the stored size. */
 static inline size_t
-ruby_convert_to_digits(char *dest, BDIGIT_DBL num, unsigned int base)
+ruby_convert_to_digits(char *dest, size_t num, unsigned int base)
 {
     RBIMPL_ASSERT_OR_ASSUME(base >= 2);
     RBIMPL_ASSERT_OR_ASSUME(base <= 36);
@@ -204,14 +265,21 @@ VALUE rb_big_mul_toom3(VALUE x, VALUE y);
 VALUE rb_big_sq_fast(VALUE x);
 VALUE rb_big_divrem_normal(VALUE x, VALUE y);
 VALUE rb_big2str_poweroftwo(VALUE x, int base);
+VALUE rb_big_digits(VALUE num, VALUE base);
+VALUE rb_big_digits_pow2(VALUE num, VALUE base);
+VALUE rb_big_digits_chunks(VALUE num, VALUE base);
+VALUE rb_big_digits_simple(VALUE num, VALUE base);
+VALUE rb_big_digits_dc(VALUE num, VALUE base);
+VALUE rb_big_digits_dcc(VALUE num, VALUE base);
 VALUE rb_big2str_generic(VALUE x, int base);
 VALUE rb_str2big_poweroftwo(VALUE arg, int base, int badcheck);
 VALUE rb_str2big_normal(VALUE arg, int base, int badcheck);
 VALUE rb_str2big_karatsuba(VALUE arg, int base, int badcheck);
-#if defined(HAVE_LIBGMP) && defined(HAVE_GMP_H)
+#if USE_GMP
 VALUE rb_big_mul_gmp(VALUE x, VALUE y);
 VALUE rb_big_divrem_gmp(VALUE x, VALUE y);
 VALUE rb_big2str_gmp(VALUE x, int base);
+VALUE rb_big_digits_gmp(VALUE num, VALUE base);
 VALUE rb_str2big_gmp(VALUE arg, int base, int badcheck);
 #endif
 RUBY_SYMBOL_EXPORT_END
@@ -293,6 +361,21 @@ BIGNUM_DIGITS(VALUE b)
         return RBIGNUM(b)->as.heap.digits;
     }
 }
+
+#define BARY_TRUNC(ds, n) do { \
+        while (0 < (n) && (ds)[(n)-1] == 0) \
+            (n)--; \
+    } while (0)
+
+#if USE_GMP
+/* A read-only mpz view of a limb array: nothing is copied, use it as an input operand only. */
+static inline mpz_srcptr
+bdigits_view(mpz_ptr storage, const BDIGIT *digits, size_t len)
+{
+    BARY_TRUNC(digits, len);
+    return mpz_roinit_n(storage, (mp_srcptr)digits, (mp_size_t)len);
+}
+#endif
 
 static inline bool
 BIGNUM_EMBED_P(VALUE b)

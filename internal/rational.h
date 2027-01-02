@@ -10,6 +10,7 @@
  */
 #include "ruby/internal/config.h"      /* for HAVE_LIBGMP */
 #include "ruby/ruby.h"          /* for struct RBasic */
+#include "internal/bignum.h"    /* for USE_GMP */
 #include "internal/numeric.h"   /* for INT_POSITIVE_P */
 #include "ruby_assert.h"        /* for assert */
 
@@ -51,7 +52,7 @@ RUBY_SYMBOL_EXPORT_BEGIN
 /* rational.c (export) */
 VALUE rb_gcd(VALUE x, VALUE y);
 VALUE rb_gcd_normal(VALUE self, VALUE other);
-#if defined(HAVE_LIBGMP) && defined(HAVE_GMP_H)
+#if USE_GMP
 VALUE rb_gcd_gmp(VALUE x, VALUE y);
 #endif
 RUBY_SYMBOL_EXPORT_END

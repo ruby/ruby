@@ -15,14 +15,6 @@
 #include <ieeefp.h>
 #endif
 
-#if !defined(USE_GMP)
-#if defined(HAVE_LIBGMP) && defined(HAVE_GMP_H)
-# define USE_GMP 1
-#else
-# define USE_GMP 0
-#endif
-#endif
-
 #include "id.h"
 #include "internal.h"
 #include "internal/array.h"
@@ -248,28 +240,22 @@ k_rational_p(VALUE x)
 VALUE
 rb_gcd_gmp(VALUE x, VALUE y)
 {
-    const size_t nails = (sizeof(BDIGIT)-SIZEOF_BDIGIT)*CHAR_BIT;
-    mpz_t mx, my, mz;
-    size_t count;
+    mpz_t xs, ys, mz;
+    mpz_srcptr mx = bdigits_view(xs, BIGNUM_DIGITS(x), BIGNUM_LEN(x));
+    mpz_srcptr my = bdigits_view(ys, BIGNUM_DIGITS(y), BIGNUM_LEN(y));
+    size_t zn;
     VALUE z;
-    long zn;
 
-    mpz_init(mx);
-    mpz_init(my);
     mpz_init(mz);
-    mpz_import(mx, BIGNUM_LEN(x), -1, sizeof(BDIGIT), 0, nails, BIGNUM_DIGITS(x));
-    mpz_import(my, BIGNUM_LEN(y), -1, sizeof(BDIGIT), 0, nails, BIGNUM_DIGITS(y));
-
     mpz_gcd(mz, mx, my);
 
-    mpz_clear(mx);
-    mpz_clear(my);
-
-    zn = (mpz_sizeinbase(mz, 16) + SIZEOF_BDIGIT*2 - 1) / (SIZEOF_BDIGIT*2);
+    zn = mpz_size(mz);
     z = rb_big_new(zn, 1);
-    mpz_export(BIGNUM_DIGITS(z), &count, -1, sizeof(BDIGIT), 0, nails, mz);
+    MEMCPY(BIGNUM_DIGITS(z), mpz_limbs_read(mz), BDIGIT, zn);
 
     mpz_clear(mz);
+    RB_GC_GUARD(x);
+    RB_GC_GUARD(y);
 
     return rb_big_norm(z);
 }
