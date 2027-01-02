@@ -565,6 +565,16 @@ cc_is_active(const struct rb_callcache *cc)
     return vm_cc_valid(cc) && !METHOD_ENTRY_INVALIDATED(vm_cc_cme(cc));
 }
 
+// Whether iseqs of this type are their own local iseq. During GC, ask this instead of
+// comparing an iseq with its local_iseq: when MMTk marks an iseq it has just moved,
+// local_iseq still has the old address.
+static inline bool
+iseq_type_own_local_p(enum rb_iseq_type type)
+{
+    return type == ISEQ_TYPE_TOP || type == ISEQ_TYPE_METHOD ||
+        type == ISEQ_TYPE_CLASS || type == ISEQ_TYPE_MAIN;
+}
+
 rb_iseq_t *rb_iseq_freed_root;
 
 /* A TOP or class body without locals is referenced weakly by the iseqs and envs
@@ -641,7 +651,7 @@ rb_iseq_handle_weak_references(rb_iseq_t *iseq, void *objspace)
 
     if (body && body->has_parent) {
         struct rb_iseq_parent_link *link = ISEQ_PARENT_LINK(body);
-        if (link->local_iseq != iseq) weak |= handle_weak_ancestor(objspace, &link->local_iseq);
+        if (!iseq_type_own_local_p(body->type)) weak |= handle_weak_ancestor(objspace, &link->local_iseq);
         weak |= handle_weak_ancestor(objspace, (rb_iseq_t **)&link->parent_iseq);
     }
     if (!weak) FL_UNSET_RAW((VALUE)iseq, RUBY_FL_WEAK_REFERENCE);
@@ -688,7 +698,7 @@ rb_iseq_mark_and_move(const struct rb_gc_mark_ctx *ctx, rb_iseq_t *iseq, bool re
         if (body->has_parent) {
             struct rb_iseq_parent_link *link = ISEQ_PARENT_LINK(body);
             rb_iseq_t **parent = (rb_iseq_t **)&link->parent_iseq;
-            if (link->local_iseq == iseq) {
+            if (iseq_type_own_local_p(body->type)) {
                 rb_gc_mark_and_move_ptr_ctx(ctx, &link->local_iseq);
                 rb_iseq_mark_and_move_ancestor(ctx, (VALUE)iseq, parent, reference_updating);
             }
@@ -1167,7 +1177,6 @@ static void
 set_relation(rb_iseq_t *iseq, const rb_iseq_t *piseq)
 {
     struct rb_iseq_constant_body *const body = ISEQ_BODY(iseq);
-    const VALUE type = body->type;
 
     RUBY_ASSERT(body->has_parent == (piseq != NULL));
     if (!piseq) return;
@@ -1175,8 +1184,7 @@ set_relation(rb_iseq_t *iseq, const rb_iseq_t *piseq)
     struct rb_iseq_parent_link *link = ISEQ_PARENT_LINK(body);
     RB_OBJ_WRITE(iseq, &link->parent_iseq, piseq);
 
-    if (type == ISEQ_TYPE_TOP || type == ISEQ_TYPE_METHOD ||
-        type == ISEQ_TYPE_CLASS || type == ISEQ_TYPE_MAIN) {
+    if (iseq_type_own_local_p(body->type)) {
         link->local_iseq = iseq;
     }
     else {
