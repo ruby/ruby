@@ -64,6 +64,10 @@ File.foreach("#{gem_dir}/bundled_gems") do |line|
     # environment variable.
     load_path = true
 
+    # debug 1.11.2 expects the struct member color of a newer irb than the
+    # bundled one. Fixed in ruby/debug 2a0bff732, after 1.11.2.
+    test_command << " TESTOPTS=--ignore-name=test_colored_inspect_color_objects_if_use_colorize"
+
   when "test-unit"
     test_command = "#{ruby} -C #{gem_dir}/src/#{gem} test/run-test.rb"
 
