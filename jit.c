@@ -933,10 +933,12 @@ rb_jit_for_each_iseq(rb_iseq_callback callback, void *data)
     rb_objspace_each_objects(for_each_iseq_i, (void *)&callback_data);
 }
 
-#ifdef _WIN32
-// The JITs pass the whole mapped region to rb_jit_mark_executable() at the
-// end of every write session, and VirtualProtect() takes time for every page
-// in the range, unlike mprotect() which skips mappings already protected so.
+#if defined(_WIN32) || defined(__APPLE__)
+#define JIT_TRACK_WRITABLE_RANGES
+// The JITs pass the whole mapped region at the end of every write session.
+// VirtualProtect() takes time for every page. On macOS, mapping pages on
+// demand can create one VM entry per page, and mprotect() walks the entries
+// even when the protection is unchanged.
 // Remember the ranges made writable, which all lie in that region, and protect
 // only those again. The JITs call these only at boot or under the VM lock, so
 // the record needs no lock of its own.
@@ -981,17 +983,24 @@ jit_writable_add(uintptr_t start, uintptr_t end)
     jit_writable[jit_writable_count].end = end;
     jit_writable_count++;
 }
+#endif
 
 static void
 jit_protect_executable(void *mem_block, size_t mem_size)
 {
+#ifdef _WIN32
     DWORD old_protect;
     if (!VirtualProtect(mem_block, mem_size, PAGE_EXECUTE_READ, &old_protect)) {
         rb_bug("Couldn't make JIT page (%p, %lu bytes) executable, error: %lu",
             mem_block, (unsigned long)mem_size, GetLastError());
     }
-}
+#else
+    if (mprotect(mem_block, mem_size, PROT_READ | PROT_EXEC)) {
+        rb_bug("Couldn't make JIT page (%p, %lu bytes) executable, errno: %s",
+            mem_block, (unsigned long)mem_size, strerror(errno));
+    }
 #endif
+}
 
 bool
 rb_jit_mark_writable(void *mem_block, uint32_t mem_size)
@@ -1001,11 +1010,15 @@ rb_jit_mark_writable(void *mem_block, uint32_t mem_size)
     if (VirtualAlloc(mem_block, mem_size, MEM_COMMIT, PAGE_READWRITE) == NULL) {
         return false;
     }
-    jit_writable_add((uintptr_t)mem_block, (uintptr_t)mem_block + mem_size);
-    return true;
 #else
-    return mprotect(mem_block, mem_size, PROT_READ | PROT_WRITE) == 0;
+    if (mprotect(mem_block, mem_size, PROT_READ | PROT_WRITE)) {
+        return false;
+    }
 #endif
+#ifdef JIT_TRACK_WRITABLE_RANGES
+    jit_writable_add((uintptr_t)mem_block, (uintptr_t)mem_block + mem_size);
+#endif
+    return true;
 }
 
 void
@@ -1016,7 +1029,7 @@ rb_jit_mark_executable(void *mem_block, uint32_t mem_size)
     if (mem_size == 0) {
         return;
     }
-#ifdef _WIN32
+#ifdef JIT_TRACK_WRITABLE_RANGES
     if (jit_writable_overflow) {
         jit_protect_executable(mem_block, mem_size);
         jit_writable_count = 0;
@@ -1036,10 +1049,7 @@ rb_jit_mark_executable(void *mem_block, uint32_t mem_size)
     }
     jit_writable_count = kept;
 #else
-    if (mprotect(mem_block, mem_size, PROT_READ | PROT_EXEC)) {
-        rb_bug("Couldn't make JIT page (%p, %lu bytes) executable, errno: %s",
-            mem_block, (unsigned long)mem_size, strerror(errno));
-    }
+    jit_protect_executable(mem_block, mem_size);
 #endif
 }
 
