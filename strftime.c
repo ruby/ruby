@@ -590,7 +590,7 @@ rb_strftime_with_timespec(VALUE ftime, const char *format, size_t format_len,
                         }
 			i = snprintf(s, endp - s, (padding == ' ' ? "%+*ld" : "%+.*ld"),
 				     precision + (padding == ' '), sign * (off / 3600));
-			if (i < 0) goto err;
+			if (i < 0 || i >= endp - s) goto err;
 			if (sign < 0 && off < 3600) {
 				*(padding == ' ' ? s + i - 2 : s) = '-';
 			}
@@ -601,7 +601,7 @@ rb_strftime_with_timespec(VALUE ftime, const char *format, size_t format_len,
                         if (1 <= colons)
                             *s++ = ':';
 			i = snprintf(s, endp - s, "%02d", (int)(off / 60));
-			if (i < 0) goto err;
+			if (i < 0 || i >= endp - s) goto err;
 			s += i;
                         off = off % 60;
 			if (colons == 3 && off == 0)
@@ -609,7 +609,7 @@ rb_strftime_with_timespec(VALUE ftime, const char *format, size_t format_len,
                         if (2 <= colons) {
                             *s++ = ':';
                             i = snprintf(s, endp - s, "%02d", (int)off);
-                            if (i < 0) goto err;
+                            if (i < 0 || i >= endp - s) goto err;
                             s += i;
                         }
 			continue;
