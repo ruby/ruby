@@ -452,6 +452,18 @@ class TC_IPAddr < Test::Unit::TestCase
     assert_equal(range, a4.to_range)
     assert_equal(range, a4.freeze.to_range)
   end
+
+  def test_to_range_with_zone_id
+    a1 = IPAddr.new("fe80::1%eth0/64")
+    range = a1.to_range
+    assert_equal("fe80::%eth0", range.first.to_s)
+    assert_equal("fe80::ffff:ffff:ffff:ffff%eth0", range.last.to_s)
+    assert_equal("%eth0", a1.freeze.to_range.last.zone_id)
+
+    a2 = IPAddr.new("fe80::1%eth0")
+    assert_equal(true, a2.to_range.first.eql?(a2))
+    assert_equal(true, a2.to_range.last.eql?(a2))
+  end
 end
 
 class TC_Operator < Test::Unit::TestCase

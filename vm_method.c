@@ -3950,9 +3950,14 @@ Init_uncached_methods(void)
 {
     static const char *const names[] = {
         "public", "protected", "private", "module_function", "ruby2_keywords",
-        "alias_method", "undef_method", "remove_method",
-        "attr_reader", "attr_writer", "attr_accessor",
+        "public_class_method", "private_class_method",
+        "define_method", "alias_method", "undef_method", "remove_method",
+        "attr", "attr_reader", "attr_writer", "attr_accessor",
         "include", "prepend",
+        "class_eval", "module_eval", "class_exec", "module_exec",
+        "const_set", "public_constant", "private_constant", "deprecate_constant",
+        "instance_methods", "public_instance_methods", "protected_instance_methods",
+        "private_instance_methods", "undefined_instance_methods",
     };
 
     for (int i = 0; i < numberof(names); i++) {

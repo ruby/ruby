@@ -937,7 +937,7 @@ opt_new
     RUBY_ASSERT(TOPN(argc + 1) == Qnil);
 
     const struct rb_callable_method_entry_struct *cme = vm_search_method(GET_CFP(), cd, val);
-    bool is_cfunc = cfunc_p(cme);
+    bool is_cfunc = visible_cfunc_p(cme);
     if (is_cfunc && cfunc_equal(cme, rb_class_new_instance_pass_kw)) {
         RB_DEBUG_COUNTER_INC(opt_new_hit);
         val = rb_obj_alloc(val); // rb_obj_alloc will raise TypeError if `val` is a singleton class.

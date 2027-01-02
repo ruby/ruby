@@ -38,6 +38,7 @@
 #include "internal/proc.h"
 #include "internal/ractor.h"
 #include "internal/st.h"
+#include "internal/string.h"
 #include "internal/symbol.h"
 #include "internal/thread.h"
 #include "internal/time.h"
@@ -141,9 +142,15 @@ int
 rb_any_cmp(VALUE a, VALUE b)
 {
     if (a == b) return 0;
-    if (RB_TYPE_P(a, T_STRING) && RBASIC(a)->klass == rb_cString &&
-        RB_TYPE_P(b, T_STRING) && RBASIC(b)->klass == rb_cString) {
-        return rb_str_hash_cmp(a, b);
+    if (RB_TYPE_P(a, T_STRING) && RBASIC(a)->klass == rb_cString) {
+        if (RB_TYPE_P(b, T_STRING)) {
+            if (RBASIC(b)->klass == rb_cString || FL_TEST_RAW(a, STR_FAKESTR)) {
+                return rb_str_hash_cmp(a, b);
+            }
+        }
+        else if (FL_TEST_RAW(a, STR_FAKESTR)) {
+            return 1;
+        }
     }
     if (UNDEF_P(a) || UNDEF_P(b)) return -1;
     if (SYMBOL_P(a) && SYMBOL_P(b)) {
@@ -1281,14 +1288,14 @@ ar_copy(VALUE hash1, VALUE hash2)
     unsigned int size = RHASH_AR_TABLE_SIZE(hash2);
     if (UNLIKELY(bound != size)) {
         ar_compact_into(hash1, hash2);
-        return new_tab;
     }
-
-    ar_table *old_tab = RHASH_AR_TABLE(hash2);
-    new_tab->ar_hint.word = old_tab->ar_hint.word;
-    MEMCPY(&new_tab->pairs, &old_tab->pairs, ar_table_pair, bound);
-    RHASH_AR_TABLE_BOUND_SET(hash1, bound);
-    RHASH_AR_TABLE_SIZE_SET(hash1, RHASH_AR_TABLE_SIZE(hash2));
+    else {
+        ar_table *old_tab = RHASH_AR_TABLE(hash2);
+        new_tab->ar_hint.word = old_tab->ar_hint.word;
+        MEMCPY(&new_tab->pairs, &old_tab->pairs, ar_table_pair, bound);
+        RHASH_AR_TABLE_BOUND_SET(hash1, bound);
+        RHASH_AR_TABLE_SIZE_SET(hash1, size);
+    }
     rb_gc_writebarrier_remember(hash1);
 
     return new_tab;

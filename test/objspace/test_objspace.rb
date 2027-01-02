@@ -774,6 +774,39 @@ class TestObjSpace < Test::Unit::TestCase
     end
   end
 
+  def test_uncached_methods_do_not_create_callcaches
+    assert_separately(%w[-W0 -robjspace --disable-gems], "#{<<-"begin;"}\n#{<<-'end;'}")
+    begin;
+      klass = Class.new { def self.foo; end }
+      metaclass = class << klass; self; end
+
+      klass.name # not an uncached method, so the only one expected to get a callcache
+      klass.define_method(:bar) {}
+      klass.class_eval {}
+      klass.module_eval {}
+      klass.class_exec {}
+      klass.module_exec {}
+      klass.const_set(:A, 1)
+      klass.public_constant(:A)
+      klass.private_constant(:A)
+      klass.deprecate_constant(:A)
+      klass.public_class_method(:foo)
+      klass.private_class_method(:foo)
+      klass.attr(:baz)
+      klass.instance_methods(false)
+      klass.public_instance_methods(false)
+      klass.protected_instance_methods(false)
+      klass.private_instance_methods(false)
+      klass.undefined_instance_methods
+
+      address = ObjectSpace.dump(metaclass)[/"address":"(0x\h+)"/, 1]
+      callcaches = ObjectSpace.dump_all(output: :string).lines.select do |line|
+        line.include?('"imemo_type":"callcache"') && line.include?(%["receiver_class":"#{address}"])
+      end
+      assert_equal(["name"], callcaches.map { |line| line[/"called_id":"([^"]+)"/, 1] })
+    end;
+  end
+
   def test_dump_callinfo_includes_mid
     assert_in_out_err(%w[-robjspace --disable-gems], "#{<<-"begin;"}\n#{<<-'end;'}") do |output, error|
       begin;

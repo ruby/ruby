@@ -4935,8 +4935,12 @@ fn gen_opt_new(
         Counter::guard_send_klass_megamorphic,
     ));
 
+    // The fast path may stand in for `new` only where any call could reach it: a public one.
+    let cme = unsafe { rb_callable_method_entry(comptime_recv_klass, mid) };
+    let visible = !cme.is_null() && unsafe { METHOD_ENTRY_VISI(cme) } == METHOD_VISI_PUBLIC;
+
     // We now know that it's always comptime_recv_klass
-    if jit.assume_expected_cfunc(asm, comptime_recv_klass, mid, rb_class_new_instance_pass_kw as _) {
+    if visible && jit.assume_expected_cfunc(asm, comptime_recv_klass, mid, rb_class_new_instance_pass_kw as _) {
         // Fast path
         // call rb_class_alloc to actually allocate
         jit_prepare_non_leaf_call(jit, asm);

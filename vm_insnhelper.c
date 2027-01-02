@@ -2570,6 +2570,15 @@ check_cfunc(const rb_callable_method_entry_t *me, cfunc_type func)
     return cfunc_p(me) && cfunc_equal(me, func);
 }
 
+/* A public cfunc: one a fast path may stand in for without the visibility
+ * check of the general call. A private or protected one (`private_class_method
+ * :new`) is left to that call, which checks the caller. */
+static inline bool
+visible_cfunc_p(const rb_callable_method_entry_t *me)
+{
+    return cfunc_p(me) && METHOD_ENTRY_VISI(me) == METHOD_VISI_PUBLIC;
+}
+
 static inline int
 check_method_basic_definition(const rb_callable_method_entry_t *me)
 {
@@ -2590,11 +2599,12 @@ rb_zjit_cme_is_cfunc(const rb_callable_method_entry_t *me, const cfunc_type func
     return check_cfunc(me, func);
 }
 
+// opt_new's test (ZJIT): the expected cfunc, where the call may reach it
 int
 rb_vm_method_cfunc_is(const rb_iseq_t *iseq, CALL_DATA cd, VALUE recv, cfunc_type func)
 {
     const struct rb_callable_method_entry_struct *cme = rb_zjit_vm_search_method((VALUE)iseq, cd, recv);
-    return check_cfunc(cme, func);
+    return check_cfunc(cme, func) && visible_cfunc_p(cme);
 }
 
 #define check_cfunc(me, func) check_cfunc(me, make_cfunc_type(func))
