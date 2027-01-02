@@ -1479,6 +1479,9 @@ struct rb_execution_context_struct {
     /* trace information */
     struct rb_trace_arg_struct *trace_arg;
 
+    /* Counts the constants this EC read while it was still autoloading them. */
+    unsigned int autoloading_const_reads;
+
     /* temporary places */
     VALUE errinfo;
     VALUE passed_block_handler; /* for rb_iterate */
