@@ -1157,7 +1157,7 @@ rsock_getaddrinfo(VALUE host, VALUE port, struct addrinfo *hints, int socktype_h
     }
 
     if (error) {
-        if (hostp && hostp[strlen(hostp)-1] == '\n') {
+        if (hostp && hostp[0] && hostp[strlen(hostp)-1] == '\n') {
             rb_raise(rb_eSocket, "newline at the end of hostname");
         }
         rsock_raise_resolution_error_for_host("getaddrinfo", error, host);
