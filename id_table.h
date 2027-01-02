@@ -26,9 +26,11 @@ enum rb_id_table_iterator_result {
     ID_TABLE_ITERATOR_RESULT_END
 };
 
+RBIMPL_ATTR_OWNERSHIP_TAKES((ruby_id_table, 1))
 void rb_id_table_free(struct rb_id_table *tbl);
 
 RBIMPL_ATTR_DEALLOC(rb_id_table_free)
+RBIMPL_ATTR_OWNERSHIP_RETURNS((ruby_id_table))
 struct rb_id_table *rb_id_table_create(size_t size);
 struct rb_id_table *rb_id_table_init(struct rb_id_table *tbl, size_t capa);
 

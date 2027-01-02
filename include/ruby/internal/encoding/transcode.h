@@ -150,6 +150,7 @@ int rb_econv_prepare_options(VALUE opthash, VALUE *ecopts, int ecflags);
  */
 int rb_econv_prepare_opts(VALUE opthash, VALUE *ecopts);
 
+RBIMPL_ATTR_OWNERSHIP_TAKES((ruby_econv, 1))
 /**
  * Destructs a converter.  Note that a converter  can have a buffer, and can be
  * non-empty.  Calling this would lose your data then.
@@ -160,6 +161,7 @@ int rb_econv_prepare_opts(VALUE opthash, VALUE *ecopts);
 void rb_econv_close(rb_econv_t *ec);
 
 RBIMPL_ATTR_DEALLOC(rb_econv_close)
+RBIMPL_ATTR_OWNERSHIP_RETURNS((ruby_econv))
 /**
  * Creates a new instance of struct ::rb_econv_t.
  *
@@ -174,6 +176,7 @@ RBIMPL_ATTR_DEALLOC(rb_econv_close)
 rb_econv_t *rb_econv_open(const char *source_encoding, const char *destination_encoding, int ecflags);
 
 RBIMPL_ATTR_DEALLOC(rb_econv_close)
+RBIMPL_ATTR_OWNERSHIP_RETURNS((ruby_econv))
 /**
  * Identical  to  rb_econv_open(),  except  it additionally  takes  a  hash  of
  * optional strings.

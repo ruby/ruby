@@ -184,14 +184,17 @@ struct rb_gc_object_metadata_entry {
     if (_already_disabled == Qfalse) rb_gc_local_enable()
 
 /* gc.c */
+RBIMPL_ATTR_OWNERSHIP_TAKES((ruby_mim, 1))
 void ruby_mimfree(void *ptr);
 
 RUBY_ATTR_MALLOC
 RBIMPL_ATTR_DEALLOC(ruby_mimfree)
+RBIMPL_ATTR_OWNERSHIP_RETURNS((ruby_mim, 1))
 void *ruby_mimmalloc(size_t size);
 
 RUBY_ATTR_MALLOC
 RBIMPL_ATTR_DEALLOC(ruby_mimfree)
+RBIMPL_ATTR_OWNERSHIP_RETURNS((ruby_mim))
 void *ruby_mimcalloc(size_t num, size_t size);
 
 void rb_gc_prepare_heap(void);
@@ -210,23 +213,28 @@ size_t rb_malloc_grow_capa(size_t current_capacity, size_t type_size);
 
 RUBY_ATTR_MALLOC
 RBIMPL_ATTR_XFREE()
+RBIMPL_ATTR_OWNERSHIP_RETURNS((ruby_heap))
 void *rb_xmalloc_mul_add(size_t, size_t, size_t);
 
 RUBY_ATTR_MALLOC
 RBIMPL_ATTR_XFREE()
+RBIMPL_ATTR_OWNERSHIP_RETURNS((ruby_heap))
 void *rb_xcalloc_mul_add(size_t, size_t, size_t);
 
 #ifndef RUBY_EXPORT /* Otherwise declared in ruby/internal/xmalloc.h. */
 RBIMPL_ATTR_XFREE()
+RBIMPL_ATTR_XREALLOC((ruby_heap))
 void *rb_xrealloc_mul_add(const void *, size_t, size_t, size_t);
 #endif
 
 RUBY_ATTR_MALLOC
 RBIMPL_ATTR_XFREE()
+RBIMPL_ATTR_OWNERSHIP_RETURNS((ruby_heap))
 void *rb_xmalloc_mul_add_mul(size_t, size_t, size_t, size_t);
 
 RUBY_ATTR_MALLOC
 RBIMPL_ATTR_XFREE()
+RBIMPL_ATTR_OWNERSHIP_RETURNS((ruby_heap))
 void *rb_xcalloc_mul_add_mul(size_t, size_t, size_t, size_t);
 
 void rb_gc_register_pinning_obj(VALUE obj);

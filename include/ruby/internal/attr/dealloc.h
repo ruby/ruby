@@ -18,7 +18,7 @@
  *             Do not  expect for  instance `__VA_ARGS__` is  always available.
  *             We assume C99  for ruby itself but we don't  assume languages of
  *             extension libraries.  They could be written in C++98.
- * @brief      Defines #RBIMPL_ATTR_DEALLOC.
+ * @brief      Allocation and deallocation attributes.
  */
 #include "ruby/internal/compiler_since.h"
 
@@ -46,6 +46,26 @@
 # define RBIMPL_ATTR_DEALLOC(func) __attribute__((__malloc__(func, 1)))
 #else
 # define RBIMPL_ATTR_DEALLOC(func) /* void */
+#endif
+
+/**
+ * Clang's analyzer  matches allocations  and releases by  family name.   Use a
+ * distinct name for  each family because 'malloc' also  permits system free().
+ * Clang accepted these  attributes before its analyzer  learned to distinguish
+ * custom families in Clang 20.  Apple Clang uses separate version numbers.
+ *
+ * The optional  second argument to  ownership_returns is  the index of  a byte
+ * count.  Omit it when the size is a product of several arguments.
+ *
+ * @see https://releases.llvm.org/20.1.0/tools/clang/docs/ReleaseNotes.html#static-analyzer
+ * @see https://clang.llvm.org/docs/AttributeReference.html#ownership-holds-ownership-returns-ownership-takes-clang-static-analyzer
+ */
+#if RBIMPL_COMPILER_SINCE(Clang, 20, 0, 0) || RBIMPL_COMPILER_SINCE(Apple, 21, 0, 0)
+# define RBIMPL_ATTR_OWNERSHIP_RETURNS(tuple) __attribute__((__ownership_returns__ tuple))
+# define RBIMPL_ATTR_OWNERSHIP_TAKES(tuple)   __attribute__((__ownership_takes__ tuple))
+#else
+# define RBIMPL_ATTR_OWNERSHIP_RETURNS(tuple) /* void */
+# define RBIMPL_ATTR_OWNERSHIP_TAKES(tuple)   /* void */
 #endif
 
 #endif /* RBIMPL_ATTR_DEALLOC_H */

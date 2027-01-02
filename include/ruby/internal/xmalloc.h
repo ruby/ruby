@@ -63,12 +63,29 @@
 #define xrealloc_sized    ruby_xrealloc_sized
 #define xrealloc2_sized   ruby_xrealloc2_sized
 
+/*
+ * A successful resize consumes the old buffer and returns an owned buffer.  In
+ * Clang 20  through 22.1.0, MallocChecker can  crash when a function  has both
+ * ownership_takes and ownership_returns.
+ *
+ * https://github.com/llvm/llvm-project/pull/183583
+ * https://github.com/llvm/llvm-project/pull/183734 (backport to 22.1.1)
+ */
+#if RBIMPL_COMPILER_SINCE(Clang, 22, 1, 1)
+# define RBIMPL_ATTR_XREALLOC(tuple)              \
+    RBIMPL_ATTR_OWNERSHIP_TAKES((ruby_heap, 1))   \
+    RBIMPL_ATTR_OWNERSHIP_RETURNS(tuple)
+#else
+# define RBIMPL_ATTR_XREALLOC(tuple) /* void */
+#endif
+
 RBIMPL_SYMBOL_EXPORT_BEGIN()
 
 RBIMPL_ATTR_NODISCARD()
 RBIMPL_ATTR_RESTRICT()
 RBIMPL_ATTR_RETURNS_NONNULL()
 RBIMPL_ATTR_ALLOC_SIZE((1))
+RBIMPL_ATTR_OWNERSHIP_RETURNS((ruby_heap, 1))
 /**
  * Allocates a  storage instance.  It is  largely the same as  system malloc(),
  * except:
@@ -97,6 +114,7 @@ RBIMPL_ATTR_NODISCARD()
 RBIMPL_ATTR_RESTRICT()
 RBIMPL_ATTR_RETURNS_NONNULL()
 RBIMPL_ATTR_ALLOC_SIZE((1,2))
+RBIMPL_ATTR_OWNERSHIP_RETURNS((ruby_heap))
 /**
  * Identical to ruby_xmalloc(), except it allocates `nelems` * `elemsiz` bytes.
  * This is needed  because the multiplication could integer  overflow.  On such
@@ -128,6 +146,7 @@ RBIMPL_ATTR_NODISCARD()
 RBIMPL_ATTR_RESTRICT()
 RBIMPL_ATTR_RETURNS_NONNULL()
 RBIMPL_ATTR_ALLOC_SIZE((1,2))
+RBIMPL_ATTR_OWNERSHIP_RETURNS((ruby_heap))
 /**
  * Identical  to  ruby_xmalloc2(),  except  it returns  a  zero-filled  storage
  * instance.  It  can also be  seen as  a routine identical  to ruby_xmalloc(),
@@ -157,6 +176,7 @@ RBIMPL_ATTR_NOEXCEPT(calloc(nelems, elemsiz))
 RBIMPL_ATTR_NODISCARD()
 RBIMPL_ATTR_RETURNS_NONNULL()
 RBIMPL_ATTR_ALLOC_SIZE((2))
+RBIMPL_ATTR_XREALLOC((ruby_heap, 2))
 /**
  * Resize the storage instance.
  *
@@ -203,6 +223,7 @@ RBIMPL_ATTR_NOEXCEPT(realloc(ptr, newsiz))
 RBIMPL_ATTR_NODISCARD()
 RBIMPL_ATTR_RETURNS_NONNULL()
 RBIMPL_ATTR_ALLOC_SIZE((2))
+RBIMPL_ATTR_XREALLOC((ruby_heap, 2))
 /**
  * Identical to ruby_xrealloc(), except that it takes the old storage size
  * as third argument.
@@ -255,6 +276,7 @@ RBIMPL_ATTR_NOEXCEPT(realloc(ptr, newsiz))
 RBIMPL_ATTR_NODISCARD()
 RBIMPL_ATTR_RETURNS_NONNULL()
 RBIMPL_ATTR_ALLOC_SIZE((2,3))
+RBIMPL_ATTR_XREALLOC((ruby_heap))
 /**
  * Identical to ruby_xrealloc(),  except it resizes the  given storage instance
  * to `newelems` *  `newsiz` bytes.  This is needed  because the multiplication
@@ -312,6 +334,7 @@ RBIMPL_ATTR_NOEXCEPT(realloc(ptr, newelems * newsiz))
 RBIMPL_ATTR_NODISCARD()
 RBIMPL_ATTR_RETURNS_NONNULL()
 RBIMPL_ATTR_ALLOC_SIZE((2,3))
+RBIMPL_ATTR_XREALLOC((ruby_heap))
 /**
  * Identical to ruby_xrealloc2(),  except it takes the old elements count.
  *
@@ -367,6 +390,7 @@ void *ruby_xrealloc2_sized(void *ptr, size_t newelems, size_t newsiz, size_t old
 RBIMPL_ATTR_NOEXCEPT(realloc(ptr, newelems * newsiz))
 ;
 
+RBIMPL_ATTR_OWNERSHIP_TAKES((ruby_heap, 1))
 /**
  * Deallocates a storage instance.
  *
@@ -399,6 +423,7 @@ void ruby_xfree(void *ptr)
 RBIMPL_ATTR_NOEXCEPT(free(ptr))
 ;
 
+RBIMPL_ATTR_OWNERSHIP_TAKES((ruby_heap, 1))
 /**
  * Deallocates a storage instance of a specific ssize.
  *
@@ -440,6 +465,7 @@ RBIMPL_SYMBOL_EXPORT_END()
 
 /* Only the interpreter can resize a buffer with rb_xrealloc_mul_add. */
 #ifdef RUBY_EXPORT
+RBIMPL_ATTR_XREALLOC((ruby_heap))
 void *rb_xrealloc_mul_add(const void *, size_t, size_t, size_t);
 # define RBIMPL_ATTR_XFREE_INTERNAL() RBIMPL_ATTR_DEALLOC(rb_xrealloc_mul_add)
 #else
