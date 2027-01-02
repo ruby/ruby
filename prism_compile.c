@@ -7248,6 +7248,7 @@ pm_compile_scope_node(rb_iseq_t *iseq, pm_scope_node_t *scope_node, const pm_nod
       case ISEQ_TYPE_METHOD: {
         ISEQ_COMPILE_DATA(iseq)->root_node = (const void *) scope_node->body;
         PUSH_TRACE(ret, RUBY_EVENT_CALL);
+        PUSH_INSN(ret, location, nop);
 
         if (scope_node->body) {
             PM_COMPILE((const pm_node_t *) scope_node->body);

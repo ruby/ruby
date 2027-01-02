@@ -983,6 +983,7 @@ rb_iseq_compile_node(rb_iseq_t *iseq, const NODE *node)
             {
                 ISEQ_COMPILE_DATA(iseq)->root_node = RNODE_SCOPE(node)->nd_body;
                 ADD_TRACE(ret, RUBY_EVENT_CALL);
+                ADD_SYNTHETIC_INSN(ret, ISEQ_BODY(iseq)->location.first_lineno, -1, nop);
                 CHECK(COMPILE(ret, "scoped node", RNODE_SCOPE(node)->nd_body));
                 ISEQ_COMPILE_DATA(iseq)->root_node = RNODE_SCOPE(node)->nd_body;
                 ADD_TRACE(ret, RUBY_EVENT_RETURN);
@@ -4731,6 +4732,22 @@ iseq_optimize(rb_iseq_t *iseq, LINK_ANCHOR *const anchor)
     MEMZERO(unreachable_unref.counts, int, nlabels);
     MEMZERO(unreachable_unref.stamps, unsigned int, nlabels);
 
+    // Record the leading nop after a method's :call trace event so it can
+    // be removed if nothing jumps to the following instruction.  Keeping it
+    // ensures retry does not jump back to the instruction carrying :call.
+    LINK_ELEMENT *method_call_nop = NULL;
+    if (ISEQ_BODY(iseq)->type == ISEQ_TYPE_METHOD) {
+        for (LINK_ELEMENT *le = FIRST_ELEMENT(anchor); le; le = le->next) {
+            if (IS_TRACE(le) && (((TRACE *)le)->event & RUBY_EVENT_CALL)) {
+                LINK_ELEMENT *next = le->next;
+                if (IS_INSN(next) && IS_INSN_ID((INSN *)next, nop)) {
+                    method_call_nop = next;
+                }
+                break;
+            }
+        }
+    }
+
     // If we're optimizing a block
     if (ISEQ_BODY(iseq)->type == ISEQ_TYPE_BLOCK) {
         do_block_optimization = 1;
@@ -4740,6 +4757,27 @@ iseq_optimize(rb_iseq_t *iseq, LINK_ANCHOR *const anchor)
         LINK_ELEMENT * le = FIRST_ELEMENT(anchor)->next;
         if (IS_INSN(le) && IS_INSN_ID((INSN *)le, nop) && IS_LABEL(le->next)) {
             block_loop_label = (LABEL *)le->next;
+
+            // A retry in a rescue wrapping the whole block targets the start
+            // of the rescued body, which shares the block entry instruction
+            // when the leading nop is removed.  Keep the nop in that case.
+            VALUE catch_table_ary = ISEQ_COMPILE_DATA(iseq)->catch_table_ary;
+            if (!NIL_P(catch_table_ary)) {
+                unsigned int tlen = (unsigned int)RARRAY_LEN(catch_table_ary);
+                const VALUE *tptr = RARRAY_CONST_PTR(catch_table_ary);
+                for (unsigned int i = 0; i < tlen && do_block_optimization; i++) {
+                    const VALUE *ptr = RARRAY_CONST_PTR(tptr[i]);
+                    if ((enum rb_catch_type)(ptr[0] & 0xffff) != CATCH_TYPE_RETRY) continue;
+                    LABEL *cont = (LABEL *)(ptr[4] & ~1);
+                    for (LINK_ELEMENT *e = le->next; e && !IS_INSN(e) && !IS_ADJUST(e); e = e->next) {
+                        if (e == (LINK_ELEMENT *)cont) {
+                            do_block_optimization = 0;
+                            break;
+                        }
+                    }
+                }
+                RB_GC_GUARD(catch_table_ary);
+            }
         }
     }
 
@@ -4814,6 +4852,19 @@ iseq_optimize(rb_iseq_t *iseq, LINK_ANCHOR *const anchor)
         LINK_ELEMENT * le = FIRST_ELEMENT(anchor)->next;
         if (IS_INSN(le) && IS_INSN_ID((INSN *)le, nop)) {
             ELEM_REMOVE(le);
+        }
+    }
+
+    if (method_call_nop) {
+        bool has_target = false;
+        for (LINK_ELEMENT *le = method_call_nop->next; le && !IS_INSN(le) && !IS_ADJUST(le); le = le->next) {
+            if (IS_LABEL(le) && ((LABEL *)le)->refcnt > 0) {
+                has_target = true;
+                break;
+            }
+        }
+        if (!has_target) {
+            ELEM_REMOVE(method_call_nop);
         }
     }
 
