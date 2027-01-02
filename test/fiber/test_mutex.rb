@@ -294,6 +294,51 @@ class TestFiberMutex < Test::Unit::TestCase
     RUBY
   end
 
+  def test_mutex_fork_with_scheduler_waiters
+    omit "fork is not supported" unless Process.respond_to?(:fork)
+
+    # [Bug #22720]
+    assert_separately([], <<~'RUBY')
+      class BlockingScheduler
+        def block(blocker, timeout = nil) = Fiber.yield
+        def unblock(blocker, fiber) = nil
+        def kernel_sleep(duration = nil) = Fiber.yield
+        def io_wait(io, events, timeout) = Fiber.yield
+        def fiber(&block) = Fiber.new(blocking: false, &block).tap(&:resume)
+        def fiber_interrupt(fiber, exception) = nil
+        def close = nil
+      end
+
+      # Fibers of another thread wait on the mutex through a scheduler.
+      def wait_on(mutex, fibers)
+        Thread.new do
+          Fiber.set_scheduler(BlockingScheduler.new)
+          fibers.times { Fiber.schedule { mutex.lock } }
+          sleep
+        end.tap { |t| Thread.pass until t.stop? }
+      end
+
+      def assert_child_success(message, &block)
+        pid = fork(&block)
+        _, status = Process.wait2(pid)
+        assert_predicate status, :success?, message
+      end
+
+      mutex = Thread::Mutex.new
+      mutex.lock
+      wait_on(mutex, 1)
+      assert_child_success("locked at fork") { mutex.unlock; mutex.lock; mutex.unlock; exit!(0) }
+      # The main thread of the child still holds the mutex when it exits.
+      assert_child_success("held at exit") { }
+
+      mutex = Thread::Mutex.new
+      mutex.lock
+      wait_on(mutex, 2)
+      mutex.unlock # wakes one waiter; the other is still queued at fork
+      assert_child_success("unlocked at fork") { mutex.lock; mutex.unlock; exit!(0) }
+    RUBY
+  end
+
   def test_mutex_fiber_deadlock_no_scheduler
     thr = Thread.new do
       loop do
