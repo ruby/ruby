@@ -178,6 +178,14 @@ class TestArithmeticSequence < Test::Unit::TestCase
     assert_raise(TypeError) { seq.first(3) }
   end
 
+  def test_first_and_last_of_empty_exclusive_range
+    [1, -1].each do |step|
+      seq = (1...1).step(step)
+      assert_nil(seq.first)
+      assert_nil(seq.last)
+    end
+  end
+
   def test_first_bug15518
     bug15518 = '[Bug #15518]'
     seq = (1 .. 10.0).step(1)
