@@ -911,7 +911,7 @@ bug_report_file(const char *file, int line, rb_pid_t *pid)
 {
     char buf[REPORT_BUG_BUFSIZ];
     const char *report = crash_report;
-    if (!report) report = getenv("RUBY_CRASH_REPORT");
+    if (!report && !rb_setid_p()) report = getenv("RUBY_CRASH_REPORT");
     FILE *out = open_report_path(report, buf, sizeof(buf), pid);
     int len = err_position_0(buf, sizeof(buf), file, line);
 

@@ -781,7 +781,7 @@ ruby_modular_gc_init(void)
     // Assert that the directory path ends with a /
     RUBY_ASSERT_ALWAYS(MODULAR_GC_DIR[sizeof(MODULAR_GC_DIR) - 2] == '/');
 
-    const char *gc_so_file = getenv(RUBY_GC_LIBRARY);
+    const char *gc_so_file = rb_setid_p() ? NULL : getenv(RUBY_GC_LIBRARY);
 
     rb_gc_function_map_t gc_functions = { 0 };
 

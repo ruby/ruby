@@ -1384,7 +1384,7 @@ bool
 rb_vm_bugreport(const void *ctx, FILE *errout)
 {
     const char *box_env = getenv("RUBY_BUGREPORT_BOX_ENV");
-    const char *cmd = getenv("RUBY_ON_BUG");
+    const char *cmd = rb_setid_p() ? NULL : getenv("RUBY_ON_BUG");
     if (cmd) {
         char buf[0x100];
         snprintf(buf, sizeof(buf), "%s %"PRI_PIDT_PREFIX"d", cmd, getpid());

@@ -755,7 +755,8 @@ ruby_init_loadpath(void)
 
     load_path = rb_root_box()->load_path;
 
-    ruby_push_include(getenv("RUBYLIB"), identical_path);
+    /* Like -I, RUBYLIB must not steer library loading when setuid/setgid. */
+    if (!rb_setid_p()) ruby_push_include(getenv("RUBYLIB"), identical_path);
 
     id_initial_load_path_mark = INITIAL_LOAD_PATH_MARK;
     while (*paths) {
@@ -2408,7 +2409,7 @@ process_options(int argc, char **argv, ruby_cmdline_options_t *opt)
     argc -= i;
     argv += i;
 
-    if (FEATURE_SET_P(opt->features, rubyopt) && (s = getenv("RUBYOPT"))) {
+    if (FEATURE_SET_P(opt->features, rubyopt) && !rb_setid_p() && (s = getenv("RUBYOPT"))) {
         moreswitches(s, opt, 1);
     }
 
@@ -3137,6 +3138,17 @@ void
 ruby_set_script_name(VALUE name)
 {
     set_progname(rb_str_new_frozen(name));
+}
+
+/* Whether the real and effective user or group IDs differ, i.e. the
+ * process is running setuid/setgid.  Code-loading or command-running
+ * environment variables (RUBYLIB, RUBYOPT, RUBY_GC_LIBRARY, RUBY_ON_BUG,
+ * RUBY_CRASH_REPORT) are ignored in that case, for consistency with the
+ * command-line options refused by forbid_setid() below. */
+bool
+rb_setid_p(void)
+{
+    return getuid() != geteuid() || getgid() != getegid();
 }
 
 static void
