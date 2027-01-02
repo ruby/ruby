@@ -10,10 +10,20 @@
 #![allow(clippy::collapsible_match, clippy::needless_late_init)]
 
 pub mod ast;
+pub mod data;
+mod cache_table;
+pub mod compile;
+mod emit;
 pub mod enc;
 pub mod error;
+pub mod exec;
+mod filter;
+mod linear;
 pub mod names;
 pub mod parser;
+mod plan;
+mod scan;
+mod set;
 pub mod syntax;
 mod unicode;
 mod utf8;
