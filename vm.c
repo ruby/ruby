@@ -4033,6 +4033,9 @@ ruby_vm_destruct(rb_vm_t *vm)
 
         if (rb_free_at_exit) {
             free(vm->gc.registered_addrs.registry);
+#if USE_YJIT || USE_ZJIT
+            rb_iseq_jit_data_pool_free_all();
+#endif
         }
         rb_native_mutex_destroy(&vm->once_lock);
         rb_native_cond_destroy(&vm->once_cond);

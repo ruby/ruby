@@ -235,6 +235,8 @@ rb_iseq_jit_data_must(const rb_iseq_t *iseq)
 }
 
 struct rb_iseq_jit_data *rb_iseq_jit_data_alloc(const rb_iseq_t *iseq);
+void rb_iseq_jit_data_pool_atfork(void);
+void rb_iseq_jit_data_pool_free_all(void);
 
 static inline struct rb_iseq_jit_data *
 rb_iseq_jit_data_ensure(const rb_iseq_t *iseq)
