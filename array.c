@@ -3716,6 +3716,49 @@ ary_merge_sort(const struct ary_merge_sort *sort, VALUE *ptr, size_t n)
     MEMCPY(ptr, sort->buffer, VALUE, out - sort->buffer);
 }
 
+/* Specialization of ary_merge_sort for width == 1 (Array#sort and friends).
+   The width is constant, so moves are plain VALUE copies without the runtime
+   width check and pointer-scaled offsets. */
+static void
+ary_merge_sort_1(const struct ary_merge_sort *sort, VALUE *ptr, size_t n)
+{
+    if (n <= ARY_SORT_INSERTION_MAX) {
+        VALUE *const end = ptr + n;
+        for (VALUE *i = ptr + 1; i < end; i++) {
+            for (VALUE *j = i; j > ptr && sort->cmp(j - 1, j, sort->data) > 0; j--) {
+                VALUE tmp = *j;
+                *j = *(j - 1);
+                *(j - 1) = tmp;
+            }
+        }
+        return;
+    }
+
+    VALUE *left = ptr, *const left_end = ptr + n / 2;
+    VALUE *right = left_end, *const right_end = ptr + n;
+
+    ary_merge_sort_1(sort, left, n / 2);
+    ary_merge_sort_1(sort, right, n - n / 2);
+
+    /* Already in order */
+    if (sort->cmp(right - 1, right, sort->data) <= 0) return;
+
+    VALUE *out = sort->buffer;
+    do {
+        if (sort->cmp(left, right, sort->data) <= 0) {
+            *out++ = *left++;
+        }
+        else {
+            *out++ = *right++;
+        }
+    } while (left < left_end && right < right_end);
+
+    /* The rest of the right side is already in place, but the rest of the left
+     * side has to move to the end. */
+    MEMMOVE(right - (left_end - left), left, VALUE, left_end - left);
+    MEMCPY(ptr, sort->buffer, VALUE, out - sort->buffer);
+}
+
 void
 rb_ary_merge_sort(VALUE ary, rb_len_t n, size_t width,
                   int (*cmp)(const void *, const void *, void *), void *data)
@@ -3735,11 +3778,13 @@ rb_ary_merge_sort(VALUE ary, rb_len_t n, size_t width,
         const size_t len = n * width;
 
         if (n <= ARY_SORT_INSERTION_MAX) {
-            ary_merge_sort(&sort, ptr, n);
+            if (width == 1) ary_merge_sort_1(&sort, ptr, n);
+            else ary_merge_sort(&sort, ptr, n);
         }
         else if (len * sizeof(VALUE) <= RUBY_ALLOCV_LIMIT) {
             sort.buffer = ALLOCA_N(VALUE, len);
-            ary_merge_sort(&sort, ptr, n);
+            if (width == 1) ary_merge_sort_1(&sort, ptr, n);
+            else ary_merge_sort(&sort, ptr, n);
         }
         else {
             /* Zero-filled, so that the GC never sees uninitialized values */
@@ -3748,7 +3793,8 @@ rb_ary_merge_sort(VALUE ary, rb_len_t n, size_t width,
             buffer->len = len;
             sort.buffer = buffer->values;
 
-            ary_merge_sort(&sort, ptr, n);
+            if (width == 1) ary_merge_sort_1(&sort, ptr, n);
+            else ary_merge_sort(&sort, ptr, n);
 
             DATA_PTR(obj) = NULL;
             ruby_xfree_sized(buffer, ary_sort_buffer_size(len));
