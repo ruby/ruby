@@ -872,6 +872,35 @@ class TC_Set < Test::Unit::TestCase
     assert_operator(ObjectSpace.memsize_of(ret_from_ary), :<, big / 10)
   end
 
+  def test_delete_compacts_at_shrink_threshold
+    require 'objspace'
+    [2, 4, 8, 16, 64, 256].each do |n|
+      set = Set.new(0..(2 * n))
+      big = ObjectSpace.memsize_of(set)
+      (n..(2 * n)).each {|i| set.delete(i)}
+      shrunk = ObjectSpace.memsize_of(set)
+      assert_operator(shrunk, :<, big, "Set should shrink at n=#{n}")
+      assert_equal((0...n).to_a, set.to_a)
+
+      set.add(2 * n + 1)
+      set.delete(2 * n + 1)
+      assert_equal(shrunk, ObjectSpace.memsize_of(set))
+    end
+
+    # Repeated delete/insert at minimum capacity (4 slots) preserves order
+    set = Set[0]
+    min_mem = ObjectSpace.memsize_of(set)
+    10.times do |i|
+      set.add(100 + i)
+      set.delete(100 + i)
+    end
+    assert_equal([0], set.to_a)
+    assert_equal(min_mem, ObjectSpace.memsize_of(set))
+    set.delete(0)
+    assert_empty(set)
+    assert_equal(min_mem, ObjectSpace.memsize_of(set))
+  end
+
   def test_eq
     set1 = Set[2,3,1]
     set2 = Set[1,2,3]
