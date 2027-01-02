@@ -6214,6 +6214,7 @@ fn jit_rb_str_setbyte(
     }
     asm_comment!(asm, "String#setbyte");
 
+    let value_type = asm.ctx.get_opnd_type(StackOpnd(0));
     let value = asm.stack_opnd(0);
     let index = asm.stack_opnd(1);
     let recv = asm.stack_opnd(2);
@@ -6221,7 +6222,7 @@ fn jit_rb_str_setbyte(
     let ret_opnd = asm.ccall(rb_str_setbyte as *const u8, vec![recv, index, value]);
     asm.stack_pop(3); // Keep them on stack during ccall for GC
 
-    let out_opnd = asm.stack_push(Type::UnknownImm);
+    let out_opnd = asm.stack_push(value_type);
     asm.mov(out_opnd, ret_opnd);
 
     true
