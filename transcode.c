@@ -2311,39 +2311,26 @@ more_output_buffer(
     *out_stop_ptr = *out_start_ptr + new_len;
 }
 
-static int
-make_replacement(rb_econv_t *ec)
+static const unsigned char *
+get_replacement(rb_econv_t *ec, size_t *len_ret, const char **repl_enc_ptr)
 {
-    rb_transcoding *tc;
-    const rb_transcoder *tr;
-    const unsigned char *replacement;
-    const char *repl_enc;
     const char *ins_enc;
-    size_t len;
 
-    if (ec->replacement_str)
-        return 0;
+    if (ec->replacement_str) {
+        *len_ret = ec->replacement_len;
+        *repl_enc_ptr = ec->replacement_enc;
+        return ec->replacement_str;
+    }
 
     ins_enc = rb_econv_encoding_to_insert_output(ec);
-
-    tc = ec->last_tc;
     if (*ins_enc) {
-        tr = tc->transcoder;
-        rb_enc_find(tr->dst_encoding);
-        replacement = (const unsigned char *)get_replacement_character(ins_enc, &len, &repl_enc);
-    }
-    else {
-        replacement = (unsigned char *)"?";
-        len = 1;
-        repl_enc = "";
+        rb_enc_find(ec->last_tc->transcoder->dst_encoding);
+        return (const unsigned char *)get_replacement_character(ins_enc, len_ret, repl_enc_ptr);
     }
 
-    ec->replacement_str = replacement;
-    ec->replacement_len = len;
-    ec->replacement_bufsize = len;
-    ec->replacement_enc = repl_enc;
-    ec->replacement_allocated = 0;
-    return 0;
+    *len_ret = 1;
+    *repl_enc_ptr = "";
+    return (const unsigned char *)"?";
 }
 
 int
@@ -2382,13 +2369,11 @@ rb_econv_set_replacement(rb_econv_t *ec,
 static int
 output_replacement_character(rb_econv_t *ec)
 {
-    int ret;
+    size_t len;
+    const char *repl_enc;
+    const unsigned char *replacement = get_replacement(ec, &len, &repl_enc);
 
-    if (make_replacement(ec) == -1)
-        return -1;
-
-    ret = rb_econv_insert_output(ec, ec->replacement_str, ec->replacement_len, ec->replacement_enc);
-    if (ret == -1)
+    if (rb_econv_insert_output(ec, replacement, len, repl_enc) == -1)
         return -1;
 
     return 0;
@@ -3837,6 +3822,9 @@ econv_equal(VALUE self, VALUE other)
 {
     rb_econv_t *ec1 = check_econv(self);
     rb_econv_t *ec2;
+    const unsigned char *repl1, *repl2;
+    const char *repl_enc1, *repl_enc2;
+    size_t repl_len1, repl_len2;
     int i;
 
     if (!rb_typeddata_is_kind_of(other, &econv_data_type)) {
@@ -3851,13 +3839,12 @@ econv_equal(VALUE self, VALUE other)
         strcmp(ec1->destination_encoding_name, ec2->destination_encoding_name))
         return Qfalse;
     if (ec1->flags != ec2->flags) return Qfalse;
-    if (ec1->replacement_enc != ec2->replacement_enc &&
-        strcmp(ec1->replacement_enc, ec2->replacement_enc))
-        return Qfalse;
-    if (ec1->replacement_len != ec2->replacement_len) return Qfalse;
-    if (ec1->replacement_str != ec2->replacement_str &&
-        memcmp(ec1->replacement_str, ec2->replacement_str, ec2->replacement_len))
-        return Qfalse;
+
+    repl1 = get_replacement(ec1, &repl_len1, &repl_enc1);
+    repl2 = get_replacement(ec2, &repl_len2, &repl_enc2);
+    if (strcmp(repl_enc1, repl_enc2)) return Qfalse;
+    if (repl_len1 != repl_len2) return Qfalse;
+    if (memcmp(repl1, repl2, repl_len1)) return Qfalse;
 
     if (ec1->num_trans != ec2->num_trans) return Qfalse;
     for (i = 0; i < ec1->num_trans; i++) {
@@ -4462,16 +4449,11 @@ static VALUE
 econv_get_replacement(VALUE self)
 {
     rb_econv_t *ec = check_econv(self);
-    int ret;
-    rb_encoding *enc;
+    size_t len;
+    const char *repl_enc;
+    const unsigned char *replacement = get_replacement(ec, &len, &repl_enc);
 
-    ret = make_replacement(ec);
-    if (ret == -1) {
-        rb_raise(rb_eUndefinedConversionError, "replacement character setup failed");
-    }
-
-    enc = rb_enc_find(ec->replacement_enc);
-    return rb_enc_str_new((const char *)ec->replacement_str, (rb_len_t)ec->replacement_len, enc);
+    return rb_enc_str_new((const char *)replacement, (rb_len_t)len, rb_enc_find(repl_enc));
 }
 
 /*

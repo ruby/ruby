@@ -843,6 +843,25 @@ class TestEncodingConverter < Test::Unit::TestCase
     assert_equal("\uFFFD", ec.replacement)
   end
 
+  def test_equal_with_default_replacement
+    ec1 = Encoding::Converter.new("UTF-8", "EUC-JP", undef: :replace)
+    ec2 = Encoding::Converter.new("UTF-8", "EUC-JP", undef: :replace)
+    assert_equal("?", ec1.replacement)
+    assert_equal(ec1, ec2)
+    assert_equal(ec2, ec1)
+
+    ec1 = Encoding::Converter.new("UTF-8", "EUC-JP", undef: :replace)
+    assert_equal("?", ec1.convert("\u{1F600}"))
+    assert_equal(ec1, ec2)
+    assert_equal(ec2, ec1)
+
+    ec1 = Encoding::Converter.new("EUC-JP", "UTF-8")
+    ec2 = Encoding::Converter.new("EUC-JP", "UTF-8")
+    ec2.replacement = "\uFFFD"
+    assert_equal(ec1, ec2)
+    assert_equal(ec2, ec1)
+  end
+
   def test_set_replacement
     ec = Encoding::Converter.new("utf-8", "us-ascii", :undef => :replace)
     ec.replacement = "<undef>"
@@ -1072,5 +1091,24 @@ class TestEncodingConverter < Test::Unit::TestCase
     assert_equal(:finished, ec.primitive_convert(src, dst))
     assert_equal("", src)
     assert_equal("abc" * 100, dst)
+  end
+
+  def test_equal_with_replacement
+    ec1 = Encoding::Converter.new("UTF-8", "EUC-JP")
+    ec2 = Encoding::Converter.new("UTF-8", "EUC-JP")
+    ec2.replacement = "?"
+    refute_equal(ec1, ec2)
+    refute_equal(ec2, ec1)
+
+    ec3 = Encoding::Converter.new("UTF-8", "EUC-JP")
+    ec3.replacement = ""
+    refute_equal(ec1, ec3)
+    refute_equal(ec3, ec1)
+
+    ec1.replacement = "?"
+    assert_equal(ec1, ec2)
+
+    ec2.replacement = "!"
+    refute_equal(ec1, ec2)
   end
 end
