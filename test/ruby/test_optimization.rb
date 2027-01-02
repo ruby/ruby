@@ -1581,6 +1581,54 @@ class TestRubyOptimization < Test::Unit::TestCase
     RUBY
   end
 
+  def test_opt_newarray_send_pack
+    # Plain pack(..., buffer: buf) optimizes and still unifies getlocal.
+    disasm = RubyVM::InstructionSequence.compile('x = 65; buf = +""; [x, 66].pack("C*", buffer: buf)').disasm
+    assert_match(/opt_newarray_send/, disasm)
+    assert_match(/getlocal_WC_0\s+buf/, disasm)
+    assert_no_match(/\bnewarray\b/, disasm)
+
+    # Calls with a block or block argument must not drop the block via specialization.
+    assert_in_out_err([], <<~RUBY, ["yielded", "blockarg"])
+      module PackWithBlock
+        refine Array do
+          def pack(fmt, buffer: nil)
+            yield if block_given?
+          end
+        end
+      end
+
+      using PackWithBlock
+      x = 65
+      buf = +""
+      puts([x, 66].pack("C*", buffer: buf) { "yielded" })
+      blk = -> { "blockarg" }
+      puts([x, 66].pack("C*", buffer: buf, &blk))
+    RUBY
+
+    # Backtrace line numbers should point to the .pack call, not the array literal.
+    src_pack = <<~RUBY
+      x = Object.new
+      [
+        x
+      ]
+        .pack("C")
+    RUBY
+    err = assert_raise(TypeError) { eval(src_pack, nil, "pack_line_test.rb", 1) }
+    assert_equal(5, err.backtrace_locations.first.lineno)
+
+    src_pack_buf = <<~RUBY
+      x = 65
+      buf = 123
+      [
+        x
+      ]
+        .pack("C", buffer: buf)
+    RUBY
+    err = assert_raise(TypeError) { eval(src_pack_buf, nil, "pack_buf_line_test.rb", 1) }
+    assert_equal(6, err.backtrace_locations.first.lineno)
+  end
+
   def test_opt_new_string_initialize
     assert_in_out_err([], <<~RUBY, ["OK"])
       $VERBOSE = false

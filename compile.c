@@ -4525,13 +4525,13 @@ iseq_specialized_instruction(rb_iseq_t *iseq, INSN *iobj)
         else if ((IS_INSN_ID(niobj, dupstring) || IS_INSN_ID(niobj, dupchilledstring) ||
                   (IS_INSN_ID(niobj, putobject) && RB_TYPE_P(OPERAND_AT(niobj, 0), T_STRING))) &&
                  IS_NEXT_INSN_ID(&niobj->link, send)) {
-            const struct rb_callinfo *ci = (struct rb_callinfo *)OPERAND_AT((INSN *)niobj->link.next, 0);
+            INSN *sendins = (INSN *)niobj->link.next;
+            const struct rb_callinfo *ci = (struct rb_callinfo *)OPERAND_AT(sendins, 0);
             if (vm_ci_simple(ci) && vm_ci_argc(ci) == 1 && vm_ci_mid(ci) == idPack) {
                 VALUE num = iobj->operands[0];
-                insn_replace_with_operands(iseq, iobj, BIN(opt_newarray_send), 2, FIXNUM_INC(num, 1), INT2FIX(VM_OPT_NEWARRAY_SEND_PACK));
+                insn_replace_with_operands(iseq, sendins, BIN(opt_newarray_send), 2, FIXNUM_INC(num, 1), INT2FIX(VM_OPT_NEWARRAY_SEND_PACK));
+                niobj->insn_info.events |= iobj->insn_info.events;
                 ELEM_REMOVE(&iobj->link);
-                ELEM_REMOVE(niobj->link.next);
-                ELEM_INSERT_NEXT(&niobj->link, &iobj->link);
                 return COMPILE_OK;
             }
         }
@@ -4541,18 +4541,16 @@ iseq_specialized_instruction(rb_iseq_t *iseq, INSN *iobj)
                   (IS_INSN_ID(niobj, putobject) && RB_TYPE_P(OPERAND_AT(niobj, 0), T_STRING))) &&
                  IS_NEXT_INSN_ID(&niobj->link, getlocal) &&
                  (niobj->link.next && IS_NEXT_INSN_ID(niobj->link.next, send))) {
-            const struct rb_callinfo *ci = (struct rb_callinfo *)OPERAND_AT((INSN *)(niobj->link.next)->next, 0);
+            INSN *sendins = (INSN *)(niobj->link.next)->next;
+            const struct rb_callinfo *ci = (struct rb_callinfo *)OPERAND_AT(sendins, 0);
             const struct rb_callinfo_kwarg *kwarg = vm_ci_kwarg(ci);
             if (vm_ci_mid(ci) == idPack && vm_ci_argc(ci) == 2 &&
+                    vm_ci_flag(ci) == VM_CALL_KWARG && OPERAND_AT(sendins, 1) == 0 &&
                     (kwarg && kwarg->keyword_len == 1 && kwarg->keywords[0] == rb_id2sym(idBuffer))) {
                 VALUE num = iobj->operands[0];
-                insn_replace_with_operands(iseq, iobj, BIN(opt_newarray_send), 2, FIXNUM_INC(num, 2), INT2FIX(VM_OPT_NEWARRAY_SEND_PACK_BUFFER));
-                // Remove the "send" insn.
-                ELEM_REMOVE((niobj->link.next)->next);
-                // Remove the modified insn from its original "newarray" position...
+                insn_replace_with_operands(iseq, sendins, BIN(opt_newarray_send), 2, FIXNUM_INC(num, 2), INT2FIX(VM_OPT_NEWARRAY_SEND_PACK_BUFFER));
+                niobj->insn_info.events |= iobj->insn_info.events;
                 ELEM_REMOVE(&iobj->link);
-                // and insert it after the buffer insn.
-                ELEM_INSERT_NEXT(niobj->link.next, &iobj->link);
                 return COMPILE_OK;
             }
         }
