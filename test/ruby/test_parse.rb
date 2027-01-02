@@ -1418,6 +1418,11 @@ x = __ENCODING__
     assert_valid_syntax("<<''\r\n\r\n")
   end
 
+  def test_heredoc_terminator_with_nul
+    assert_equal("p\0C\n", eval("<<\"p\0B\"\np\0C\np\0B\n"))
+    assert_syntax_error("<<'p\0B'\np\0C\n", /can't find string/, parser: :*)
+  end
+
   def test_heredoc_with_bom
     assert_valid_syntax("\uFEFF(<<EOF)\nEOF\n", parser: :*)
   end
