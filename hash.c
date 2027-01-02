@@ -2819,6 +2819,7 @@ rb_hash_shift(VALUE hash)
         var.key = Qundef;
         if (!hash_iterating_p(hash)) {
             if (st_shift(RHASH_ST_TABLE(hash), &var.key, &var.val)) {
+                compact_after_delete(hash);
                 return rb_assoc_new(var.key, var.val);
             }
         }
@@ -2908,6 +2909,7 @@ rb_hash_reject_bang(VALUE hash)
     if (!n) return Qnil;
     rb_hash_foreach(hash, delete_if_i, hash);
     if (n == RHASH_SIZE(hash)) return Qnil;
+    compact_after_delete(hash);
     return hash;
 }
 
@@ -3145,6 +3147,7 @@ rb_hash_select_bang(VALUE hash)
     if (!n) return Qnil;
     rb_hash_foreach(hash, keep_if_i, hash);
     if (n == RHASH_SIZE(hash)) return Qnil;
+    compact_after_delete(hash);
     return hash;
 }
 
@@ -3172,6 +3175,7 @@ rb_hash_keep_if(VALUE hash)
     rb_hash_modify_check(hash);
     if (!RHASH_TABLE_EMPTY_P(hash)) {
         rb_hash_foreach(hash, keep_if_i, hash);
+        compact_after_delete(hash);
     }
     return hash;
 }
@@ -4991,8 +4995,10 @@ rb_hash_compact_bang(VALUE hash)
     n = RHASH_SIZE(hash);
     if (n) {
         rb_hash_foreach(hash, delete_if_nil, hash);
-        if (n != RHASH_SIZE(hash))
+        if (n != RHASH_SIZE(hash)) {
+            compact_after_delete(hash);
             return hash;
+        }
     }
     return Qnil;
 }
