@@ -1,0 +1,1 @@
+socket_mode.o: $(ruby_headers) $(hdrdir)/ruby/win32.h $(hdrdir)/ruby/io.h
