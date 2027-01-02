@@ -1,3 +1,4 @@
+#include "cfguard.h"
 #include "internal.h"
 #include "internal/box.h"
 #include "internal/string.h"
@@ -58,6 +59,18 @@ builtin_lookup(const char *feature, size_t *psize)
     return bin;
 }
 
+#ifdef RUBY_CFGUARD
+static void
+register_builtin_functions(const struct rb_builtin_function *table)
+{
+    for (const struct rb_builtin_function *bf = table; bf && bf->index >= 0; bf++) {
+        rb_cfguard_register(bf, (uintptr_t)bf->func_ptr, RB_CFGUARD_BUILTIN, bf->argc);
+    }
+}
+#else
+# define register_builtin_functions(table) ((void)0)
+#endif
+
 static void
 load_with_builtin_functions(const char *feature_name, const struct rb_builtin_function *table, const rb_box_t *target_box)
 {
@@ -71,6 +84,7 @@ load_with_builtin_functions(const char *feature_name, const struct rb_builtin_fu
     // load binary
     rb_vm_t *vm = GET_VM();
     if (vm->builtin_function_table != NULL) rb_bug("vm->builtin_function_table should be NULL.");
+    register_builtin_functions(table);
     vm->builtin_function_table = table;
     const rb_iseq_t *iseq = rb_iseq_ibf_load_bytes((const char *)bin, size, Qnil, Qnil);
     ASSUME(iseq); // otherwise an exception should have raised

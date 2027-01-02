@@ -9,6 +9,7 @@
 
 **********************************************************************/
 
+#include "cfguard.h"
 #include "internal/inits.h"
 #include "ruby.h"
 #include "builtin.h"
@@ -75,6 +76,10 @@ rb_call_inits(void)
     CALL(version);
     CALL(vm_trace);
     CALL(vm_stack_canary);
+#ifdef RUBY_CFGUARD
+    /* No user code has run yet */
+    rb_cfguard_seal();
+#endif
     CALL(ast);
     CALL(shape);
     CALL(Prism);

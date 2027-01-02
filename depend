@@ -49,6 +49,7 @@ ast.$(OBJEXT): {$(VPATH)}ast.c
 bignum.$(OBJEXT): {$(VPATH)}bignum.c
 box.$(OBJEXT): {$(VPATH)}box.c
 builtin.$(OBJEXT): {$(VPATH)}builtin.c
+cfguard.$(OBJEXT): {$(VPATH)}cfguard.c
 class.$(OBJEXT): {$(VPATH)}class.c
 compar.$(OBJEXT): {$(VPATH)}compar.c
 compile.$(OBJEXT): {$(VPATH)}compile.c

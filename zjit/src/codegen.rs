@@ -331,6 +331,7 @@ pub fn gen_entry_trampoline(cb: &mut CodeBlock) -> Result<CodePtr, CompileError>
     // Set up registers for CFP, EC, SP, and basic block arguments
     let mut asm = Assembler::new();
     asm.new_block_without_id("gen_entry_trampoline");
+    asm.landing_pad(); // called from C
     gen_entry_prologue(&mut asm);
 
     // Jump to the first block using a call instruction. This trampoline is used
@@ -1072,7 +1073,7 @@ fn gen_invokebuiltin(jit: &JITState, asm: &mut Assembler, function: &Function, s
     cargs.extend(args);
 
     asm.count_call_to_with(|| unsafe { std::ffi::CStr::from_ptr(bf.name) }.to_str().unwrap().to_owned());
-    asm.ccall(bf.func_ptr as *const u8, cargs)
+    asm.ccall(unsafe { rb_get_builtin_func(bf) } as *const u8, cargs)
 }
 
 /// Record a patch point that should be invalidated on a given invariant
@@ -2962,6 +2963,7 @@ fn gen_entry_point(jit: &mut JITState, asm: &mut Assembler, function: &Function,
             jit_entry.borrow_mut().start_addr.set(Some(code_ptr));
         });
     }
+    asm.landing_pad(); // called indirectly by the entry trampoline
     asm.frame_setup(&[]);
 
     if jit_entry_idx.is_none() && jit.max_stack_overflow_bytes > 0 {
@@ -4219,6 +4221,7 @@ fn function_stub_hit_body(lock: &mut VmLock, iseq_call: &IseqCallRef) -> Result<
 fn gen_function_stub(cb: &mut CodeBlock, iseq_call: IseqCallRef) -> Result<CodePtr, CompileError> {
     let (mut asm, scratch_reg) = Assembler::new_with_scratch_reg();
     asm.new_block_without_id("gen_function_stub");
+    asm.landing_pad(); // JIT-to-JIT calls can be BLR
     asm_comment!(asm, "Stub: {}", iseq_get_location(iseq_call.iseq.get(), 0));
 
     // If the stubbed ISEQ fails to compile, function_stub_hit exits to the interpreter with
@@ -4315,7 +4318,8 @@ pub fn gen_function_stub_hit_trampoline(cb: &mut CodeBlock) -> Result<CodePtr, C
     asm.frame_teardown(&[]);
 
     // Jump to scratch_reg so that cpop_into() doesn't clobber it
-    asm.jmp_opnd(scratch_reg);
+    // This address was not read from writable memory, so needs no check
+    asm.ret_opnd(scratch_reg);
 
     asm.compile(cb).map(|(code_ptr, gc_offsets)| {
         assert_eq!(gc_offsets.len(), 0);
@@ -4547,6 +4551,7 @@ fn gen_load_fixnum(asm: &mut Assembler, ptr: Opnd, num_bytes: usize, byteswap: b
 fn gen_compile_error_counter(cb: &mut CodeBlock, compile_error: &CompileError) -> Result<CodePtr, CompileError> {
     let mut asm = Assembler::new();
     asm.new_block_without_id("compile_error_counter");
+    asm.landing_pad(); // a JIT entry, called from C
     // This entry returns to the interpreter without materialize_exit_trampoline
     gen_count_side_exit(&mut asm);
     gen_incr_exit_counter(&mut asm, exit_compile_error);
@@ -4563,6 +4568,7 @@ fn gen_compile_error_counter(cb: &mut CodeBlock, compile_error: &CompileError) -
 fn gen_exception_handler_counter(cb: &mut CodeBlock) -> Result<CodePtr, CompileError> {
     let mut asm = Assembler::new();
     asm.new_block_without_id("exception_handler_counter");
+    asm.landing_pad(); // a JIT entry, called from C
     gen_count_side_exit(&mut asm);
     gen_incr_exit_counter(&mut asm, Counter::exit_exception_handler);
     asm.cret(Qundef.into());

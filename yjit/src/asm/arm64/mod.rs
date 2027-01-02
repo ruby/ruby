@@ -748,6 +748,12 @@ pub fn mvn(cb: &mut CodeBlock, rd: A64Opnd, rm: A64Opnd) {
     cb.write_bytes(&bytes);
 }
 
+/// BTI c - landing pad for BLR, and for BR through x16 or x17. Executes as a
+/// NOP on processors without BTI, and on pages not mapped with PROT_BTI.
+pub fn bti_c(cb: &mut CodeBlock) {
+    cb.write_bytes(&0xd503245f_u32.to_le_bytes());
+}
+
 /// NOP - no-operation, used for alignment purposes
 pub fn nop(cb: &mut CodeBlock) {
     let bytes: [u8; 4] = Nop::nop().into();

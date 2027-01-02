@@ -3273,6 +3273,18 @@ vm_call_iseq_setup_kwparm_nokwarg(rb_execution_context_t *ec, rb_control_frame_t
 
 static VALUE builtin_invoker0(rb_execution_context_t *ec, VALUE self, const VALUE *argv, rb_insn_func_t funcptr);
 
+/* The function to call for +bf+, which is to be given +argc+ arguments */
+static inline rb_insn_func_t
+vm_builtin_func(const struct rb_builtin_function *bf, int argc)
+{
+    /* Read once, so that what is checked is what gets called */
+    const uintptr_t func = (uintptr_t)*(const void * const volatile *)&bf->func_ptr;
+#ifdef RUBY_CFGUARD
+    rb_cfguard_check(bf, func, RB_CFGUARD_BUILTIN, argc);
+#endif
+    return (rb_insn_func_t)func;
+}
+
 static VALUE
 vm_call_single_noarg_leaf_builtin(rb_execution_context_t *ec, rb_control_frame_t *cfp,
                                     struct rb_calling_info *calling)
@@ -3285,7 +3297,7 @@ vm_call_single_noarg_leaf_builtin(rb_execution_context_t *ec, rb_control_frame_t
     }
     const struct rb_builtin_function *bf = cc->aux_.bf;
     cfp->sp -= (calling->argc + 1);
-    rb_insn_func_t func_ptr = (rb_insn_func_t)(uintptr_t)bf->func_ptr;
+    rb_insn_func_t func_ptr = vm_builtin_func(bf, 0);
     return builtin_invoker0(ec, calling->recv, NULL, func_ptr);
 }
 
@@ -4034,6 +4046,22 @@ vm_method_cfunc_entry(const rb_callable_method_entry_t *me)
     return UNALIGNED_MEMBER_PTR(me->def, body.cfunc);
 }
 
+/* The one place where the interpreter calls through a method's C function
+ * pointers.  With cfguard, the values which are checked are the ones called:
+ * the volatile loads stop the compiler from reading them a second time. */
+static inline VALUE
+vm_cfunc_invoke(const rb_method_cfunc_t *cfunc, VALUE recv, int argc, const VALUE *argv)
+{
+#ifdef RUBY_CFGUARD
+    __typeof__(cfunc->func) func = *(__typeof__(cfunc->func) const volatile *)&cfunc->func;
+    __typeof__(cfunc->invoker) invoker = *(__typeof__(cfunc->invoker) const volatile *)&cfunc->invoker;
+    rb_cfguard_check(cfunc, (uintptr_t)func, (uintptr_t)invoker, cfunc->argc);
+    return (*invoker)(recv, argc, argv, func);
+#else
+    return (*cfunc->invoker)(recv, argc, argv, cfunc->func);
+#endif
+}
+
 static VALUE
 vm_call_cfunc_with_frame_(rb_execution_context_t *ec, rb_control_frame_t *reg_cfp, struct rb_calling_info *calling,
                           int argc, VALUE *argv, VALUE *stack_bottom)
@@ -4066,7 +4094,7 @@ vm_call_cfunc_with_frame_(rb_execution_context_t *ec, rb_control_frame_t *reg_cf
     if (len >= 0) rb_check_arity(argc, len, len);
 
     reg_cfp->sp = stack_bottom;
-    val = (*cfunc->invoker)(recv, argc, argv, cfunc->func);
+    val = vm_cfunc_invoke(cfunc, recv, argc, argv);
 
     CHECK_CFP_CONSISTENCY("vm_call_cfunc");
 
@@ -8128,8 +8156,9 @@ invoke_bf(rb_execution_context_t *ec, rb_control_frame_t *reg_cfp, const struct 
 {
     const bool canary_p = ISEQ_BODY(CFP_ISEQ(reg_cfp))->builtin_attrs & BUILTIN_ATTR_LEAF; // Verify an assumption of `Primitive.attr! :leaf`
     SETUP_CANARY(canary_p);
-    rb_insn_func_t func_ptr = (rb_insn_func_t)(uintptr_t)bf->func_ptr;
-    VALUE ret = (*lookup_builtin_invoker(bf->argc))(ec, reg_cfp->self, argv, func_ptr);
+    const int argc = bf->argc;
+    rb_insn_func_t func_ptr = vm_builtin_func(bf, argc);
+    VALUE ret = (*lookup_builtin_invoker(argc))(ec, reg_cfp->self, argv, func_ptr);
     CHECK_CANARY(canary_p, BIN(invokebuiltin));
     return ret;
 }

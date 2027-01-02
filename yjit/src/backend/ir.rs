@@ -1,3 +1,5 @@
+use std::rc::Rc;
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::fmt;
 use std::convert::From;
@@ -439,6 +441,12 @@ pub enum Insn {
     // Unconditional jump which takes a reg/mem address operand
     JmpOpnd(Opnd),
 
+    /// Jump to an address which C code has just returned in a register
+    RetOpnd(Opnd),
+
+    /// Marks code which is entered through an indirect branch
+    LandingPad,
+
     /// Jump if not equal
     Jne(Target),
 
@@ -601,6 +609,8 @@ impl Insn {
             Insn::Jge(_) => "Jge",
             Insn::Jmp(_) => "Jmp",
             Insn::JmpOpnd(_) => "JmpOpnd",
+            Insn::RetOpnd(_) => "RetOpnd",
+            Insn::LandingPad => "LandingPad",
             Insn::Jne(_) => "Jne",
             Insn::Jnz(_) => "Jnz",
             Insn::Jo(_) => "Jo",
@@ -767,12 +777,14 @@ impl<'a> Iterator for InsnOpndIterator<'a> {
             Insn::Label(_) |
             Insn::LeaJumpTarget { .. } |
             Insn::PadInvalPatch |
+            Insn::LandingPad |
             Insn::PosMarker(_) => None,
 
             Insn::CPopInto(opnd) |
             Insn::CPush(opnd) |
             Insn::CRet(opnd) |
             Insn::JmpOpnd(opnd) |
+            Insn::RetOpnd(opnd) |
             Insn::Lea { opnd, .. } |
             Insn::LiveReg { opnd, .. } |
             Insn::Load { opnd, .. } |
@@ -872,12 +884,14 @@ impl<'a> InsnOpndMutIterator<'a> {
             Insn::Label(_) |
             Insn::LeaJumpTarget { .. } |
             Insn::PadInvalPatch |
+            Insn::LandingPad |
             Insn::PosMarker(_) => None,
 
             Insn::CPopInto(opnd) |
             Insn::CPush(opnd) |
             Insn::CRet(opnd) |
             Insn::JmpOpnd(opnd) |
+            Insn::RetOpnd(opnd) |
             Insn::Lea { opnd, .. } |
             Insn::LiveReg { opnd, .. } |
             Insn::Load { opnd, .. } |
@@ -2051,6 +2065,25 @@ impl Assembler {
         let out = self.next_opnd_out(Opnd::match_num_bits(&[left, right]));
         self.push_insn(Insn::Or { left, right, out });
         out
+    }
+
+    pub fn ret_opnd(&mut self, opnd: Opnd) {
+        self.push_insn(Insn::RetOpnd(opnd));
+    }
+
+    /// Start code which is entered through an indirect branch. This must come
+    /// first. The returned cell holds the address to branch to once the code
+    /// has been compiled; it can differ from what compile() returns, when the
+    /// code did not fit at the end of a page.
+    pub fn landing_pad(&mut self) -> Rc<Cell<Option<CodePtr>>> {
+        let addr = Rc::new(Cell::new(None));
+        let marked = addr.clone();
+        self.push_insn(Insn::LandingPad);
+        self.pos_marker(move |pos, _| {
+            let pad_size = if cfg!(target_arch = "aarch64") { 4 } else { 0 };
+            marked.set(Some(pos.sub_bytes(pad_size)));
+        });
+        addr
     }
 
     pub fn pad_inval_patch(&mut self) {

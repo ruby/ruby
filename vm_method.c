@@ -2,6 +2,7 @@
  * This file is included by vm.c
  */
 
+#include "cfguard.h"
 #include "id_table.h"
 #include "yjit.h"
 
@@ -1145,6 +1146,9 @@ setup_method_cfunc_struct(rb_method_cfunc_t *cfunc, VALUE (*func)(ANYARGS), int 
     cfunc->func = func;
     cfunc->argc = argc;
     cfunc->invoker = call_cfunc_invoker_func(argc);
+#ifdef RUBY_CFGUARD
+    rb_cfguard_register(cfunc, (uintptr_t)func, (uintptr_t)cfunc->invoker, argc);
+#endif
 }
 
 
@@ -1728,6 +1732,10 @@ rb_method_entry_make(VALUE klass, ID mid, VALUE defined_class, rb_method_visibil
           def->body.cfunc.func = (rb_cfunc_t)rb_zsuper_to_super;
           def->body.cfunc.invoker = ractor_safe_call_cfunc_m1;
           def->body.cfunc.argc = -1;
+#ifdef RUBY_CFGUARD
+          rb_cfguard_register(UNALIGNED_MEMBER_PTR(def, body.cfunc), (uintptr_t)rb_zsuper_to_super,
+                              (uintptr_t)ractor_safe_call_cfunc_m1, -1);
+#endif
         }
         RB_OBJ_WRITE(me, &def->original_module, me->owner);
     }

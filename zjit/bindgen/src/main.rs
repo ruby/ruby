@@ -461,6 +461,7 @@ fn main() {
         .allowlist_function("rb_get_def_method_serial")
         .allowlist_function("rb_get_def_original_id")
         .allowlist_function("rb_get_mct_argc")
+        .allowlist_function("rb_get_builtin_func")
         .allowlist_function("rb_get_mct_func")
         .allowlist_function("rb_get_def_iseq_ptr")
         .allowlist_function("rb_get_def_bmethod_proc")

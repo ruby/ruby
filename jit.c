@@ -5,6 +5,7 @@
 //
 // Code specific to YJIT and ZJIT should go to yjit.c and zjit.c respectively.
 
+#include "cfguard.h"
 #include "internal.h"
 #include "vm_core.h"
 #include "vm_callinfo.h"
@@ -269,7 +270,48 @@ rb_get_mct_argc(const rb_method_cfunc_t *mct)
 void *
 rb_get_mct_func(const rb_method_cfunc_t *mct)
 {
-    return (void*)(uintptr_t)mct->func; // this field is defined as type VALUE (*func)(ANYARGS)
+    // this field is defined as type VALUE (*func)(ANYARGS)
+    uintptr_t func = (uintptr_t)mct->func;
+#ifdef RUBY_CFGUARD
+    // The JITs embed this address in the code they generate
+    rb_cfguard_check(mct, func, (uintptr_t)mct->invoker, mct->argc);
+#endif
+    return (void*)func;
+}
+
+// Where generated code may jump to.  False without --enable-cfguard.
+bool
+rb_jit_cfguard_region(uintptr_t *start, size_t *size)
+{
+#ifdef RUBY_CFGUARD
+    *start = rb_cfguard_root.jit_start;
+    *size = rb_cfguard_root.jit_size;
+    return true;
+#else
+    return false;
+#endif
+}
+
+// Called by generated code whose check failed
+void
+rb_jit_cfguard_violation(void)
+{
+#ifdef RUBY_CFGUARD
+    rb_cfguard_violation();
+#else
+    rb_bug("rb_jit_cfguard_violation");
+#endif
+}
+
+// The JITs embed this address in the code they generate
+const void *
+rb_get_builtin_func(const struct rb_builtin_function *bf)
+{
+    const void *func = bf->func_ptr;
+#ifdef RUBY_CFGUARD
+    rb_cfguard_check(bf, (uintptr_t)func, RB_CFGUARD_BUILTIN, bf->argc);
+#endif
+    return func;
 }
 
 const rb_iseq_t *
@@ -794,9 +836,37 @@ rb_jit_align_ptr(uint8_t *ptr, uint32_t multiple)
 
 // Address space reservation. Memory pages are mapped on an as-needed basis.
 // See virtualmem.rs for details.
+#if defined(__linux__) && defined(__aarch64__) && defined(__ARM_FEATURE_BTI_DEFAULT)
+# include <sys/auxv.h>
+# ifndef PROT_BTI
+#  define PROT_BTI 0x10
+# endif
+# ifndef HWCAP2_BTI
+#  define HWCAP2_BTI (1 << 17)
+# endif
+// Extra protection bits for executable JIT pages.  With PROT_BTI, an indirect
+// branch into them faults unless it lands on a BTI instruction.
+static int jit_bti_prot;
+
+static void
+jit_init_bti(uint32_t mem_size)
+{
+    // The JITs only put landing pads where their own indirect branches go.  In
+    // a region larger than the range of B, jumps between any two points in it
+    // become indirect branches too, so it cannot be guarded.
+    if (mem_size <= 128 * 1024 * 1024 && (getauxval(AT_HWCAP2) & HWCAP2_BTI)) {
+        jit_bti_prot = PROT_BTI;
+    }
+}
+#else
+# define jit_bti_prot 0
+static void jit_init_bti(uint32_t mem_size) { (void)mem_size; }
+#endif
+
 uint8_t *
 rb_jit_reserve_addr_space(uint32_t mem_size)
 {
+    jit_init_bti(mem_size);
 #ifdef JIT_PROBE_NEAR_TEXT
     // Probe for an address range close to this function to improve
     // odds of being in-range for a short call instruction.
@@ -896,6 +966,9 @@ rb_jit_reserve_addr_space(uint32_t mem_size)
         abort();
     }
 
+#ifdef RUBY_CFGUARD
+    rb_cfguard_set_jit_region(mem_block, mem_size);
+#endif
     return mem_block;
 #else
     // Only reserve the address space. rb_jit_mark_writable() commits pages.
@@ -1036,7 +1109,7 @@ rb_jit_mark_executable(void *mem_block, uint32_t mem_size)
     }
     jit_writable_count = kept;
 #else
-    if (mprotect(mem_block, mem_size, PROT_READ | PROT_EXEC)) {
+    if (mprotect(mem_block, mem_size, PROT_READ | PROT_EXEC | jit_bti_prot)) {
         rb_bug("Couldn't make JIT page (%p, %lu bytes) executable, errno: %s",
             mem_block, (unsigned long)mem_size, strerror(errno));
     }

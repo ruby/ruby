@@ -769,6 +769,17 @@ AC_ARG_ENABLE(devel,
 )dnl
 AC_SUBST(RUBY_DEVEL)
 particular_werror_flags=${RUBY_DEVEL:-no}
+AC_ARG_ENABLE(cfguard,
+    AS_HELP_STRING([--enable-cfguard],
+        [check C method function pointers against a read-only table of valid targets before calling them]),
+    [], [enable_cfguard=no])
+AS_IF([test "x$enable_cfguard" != xno], [
+    AS_CASE(["$target_os"], [mswin*|mingw*|wasi*|emscripten*], [
+        AC_MSG_ERROR([--enable-cfguard is not supported on $target_os])
+    ])
+    AC_DEFINE(RUBY_CFGUARD, 1)
+])
+
 AC_ARG_ENABLE(werror,
 	AS_HELP_STRING([--disable-werror],
 		       [don't make warnings into errors
@@ -946,10 +957,11 @@ AS_IF([test "$GCC" = yes], [
         )
         AC_MSG_RESULT(["$rb_cv_libunwind_broken_ra_signing"])
         AS_IF([test "x$rb_cv_libunwind_broken_ra_signing" = "xno"], [
-            # OpenBSD enforces BTI, so code without BTI landing pads faults on an
-            # indirect branch. -mbranch-protection=standard adds BTI to pac-ret.
+            # OpenBSD and Linux can enforce BTI, so that an indirect branch to code
+            # without a landing pad faults. -mbranch-protection=standard adds BTI
+            # to pac-ret.
             AS_CASE(["$target_os"],
-                [openbsd*], [branch_protection_options="-mbranch-protection=standard"],
+                [openbsd*|linux*], [branch_protection_options="-mbranch-protection=standard"],
                 [branch_protection_options="-mbranch-protection=pac-ret -msign-return-address=all"])
             AS_FOR(option, opt, [$branch_protection_options], [
                 # Try these flags in the _prepended_ position - i.e. we want to try building a program
@@ -4059,6 +4071,26 @@ AS_IF([test -n "$RUST_LIB"], [
 dnl These variables end up in ::RbConfig::CONFIG
 AC_SUBST(RUSTC)dnl Rust compiler command
 AC_SUBST(JIT_RUST_FLAGS)dnl the common rustc flags for JIT crates such as zjit
+dnl BTI is only enabled for a binary if every object linked into it has it,
+dnl including the Rust standard library.  The linker drops it without a word.
+AS_IF([test "x$YJIT_SUPPORT" != xno -o "x$ZJIT_SUPPORT" != xno], [
+    AS_CASE(["$target_cpu-$target_os"], [aarch64-linux*|arm64-linux*], [
+        dnl hardenflags are not in CFLAGS until the end of this script
+        AS_CASE([" $hardenflags $CFLAGS "], [*-mbranch-protection=standard*|*-mbranch-protection=bti*], [
+            AC_MSG_CHECKING([whether Rust code keeps BTI enabled])
+            AS_IF([echo 'fn main() { println!(); }' |
+                   $RUSTC $RUSTC_FLAGS --crate-name=conftest -o conftest - >&AS_MESSAGE_LOG_FD 2>&1 &&
+                   ${READELF-readelf} -n conftest | grep 'AArch64 feature:.*BTI' >/dev/null], [
+                AC_MSG_RESULT(yes)
+            ], [
+                AC_MSG_RESULT(no)
+                AC_MSG_WARN([BTI will NOT be enabled for the ruby binary, because the Rust code linked into it lacks landing pads. See tool/build-bti-rust-sysroot.sh])
+            ])
+            rm -f conftest
+        ])
+    ])
+])
+
 AC_SUBST(RUSTC_FLAGS)dnl user-configurable rustc compiler flags
 AC_SUBST(CARGO)dnl Cargo command for Rust builds
 AC_SUBST(CARGO_BUILD_ARGS)dnl for selecting Rust build profiles

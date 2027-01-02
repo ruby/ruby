@@ -888,6 +888,12 @@ pub enum Insn {
     // Unconditional jump which takes a reg/mem address operand
     JmpOpnd(Opnd),
 
+    /// Jump to an address which C code has just returned in a register
+    RetOpnd(Opnd),
+
+    /// Marks code which is entered through an indirect branch
+    LandingPad,
+
     /// Jump if not equal
     Jne(Target),
 
@@ -1061,6 +1067,7 @@ macro_rules! for_each_operand_impl {
             Insn::Comment(_) |
             Insn::CPop { .. } |
             Insn::PatchPointPad(_) |
+            Insn::LandingPad |
             Insn::PosMarker(_) |
             Insn::PosMarkerAtBlockEnd(_) => {},
 
@@ -1068,6 +1075,7 @@ macro_rules! for_each_operand_impl {
             Insn::CPush(opnd) |
             Insn::CRet(opnd) |
             Insn::JmpOpnd(opnd) |
+            Insn::RetOpnd(opnd) |
             Insn::Lea { opnd, .. } |
             Insn::Load { opnd, .. } |
             Insn::LoadSExt { opnd, .. } |
@@ -1239,6 +1247,8 @@ impl Insn {
             Insn::Jge(_) => "Jge",
             Insn::Jmp(_) => "Jmp",
             Insn::JmpOpnd(_) => "JmpOpnd",
+            Insn::RetOpnd(_) => "RetOpnd",
+            Insn::LandingPad => "LandingPad",
             Insn::Jne(_) => "Jne",
             Insn::Jnz(_) => "Jnz",
             Insn::Jo(_) => "Jo",
@@ -1391,6 +1401,7 @@ impl Insn {
             Insn::Jge(_) |
             Insn::Jmp(_) |
             Insn::JmpOpnd(_) |
+            Insn::RetOpnd(_) |
             Insn::Jne(_) |
             Insn::Jnz(_) |
             Insn::Jo(_) |
@@ -4161,6 +4172,15 @@ impl Assembler {
 
     pub fn boundary_pad(&mut self) {
         self.push_insn(Insn::BoundaryPad);
+    }
+
+    pub fn ret_opnd(&mut self, opnd: Opnd) {
+        self.push_insn(Insn::RetOpnd(opnd));
+    }
+
+    /// Mark the current position as entered through an indirect branch
+    pub fn landing_pad(&mut self) {
+        self.push_insn(Insn::LandingPad);
     }
 
     pub fn pos_marker(&mut self, marker_fn: impl Fn(CodePtr, &CodeBlock) + 'static) {

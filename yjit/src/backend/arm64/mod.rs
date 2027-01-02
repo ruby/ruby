@@ -586,6 +586,9 @@ impl Assembler
 
                     asm.incr_counter(counter_addr, *value);
                 },
+                Insn::RetOpnd(opnd) => {
+                    asm.ret_opnd(*opnd);
+                },
                 Insn::JmpOpnd(opnd) => {
                     if let Opnd::Mem(_) = opnd {
                         let opnd0 = split_load_operand(asm, *opnd);
@@ -1195,8 +1198,15 @@ impl Assembler
                     tst(cb, left.into(), right.into());
                 },
                 Insn::JmpOpnd(opnd) => {
-                    br(cb, opnd.into());
+                    // BTI c landing pads only accept BR through x16 or x17
+                    mov(cb, Self::SCRATCH0, opnd.into());
+                    br(cb, Self::SCRATCH0);
                 },
+                Insn::RetOpnd(opnd) => {
+                    // RET needs no landing pad
+                    ret(cb, opnd.into());
+                },
+                Insn::LandingPad => bti_c(cb),
                 Insn::Jmp(target) => {
                     match compile_side_exit(*target, self, ocb)? {
                         Target::CodePtr(dst_ptr) => {
