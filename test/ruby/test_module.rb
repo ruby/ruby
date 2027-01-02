@@ -270,6 +270,46 @@ class TestModule < Test::Unit::TestCase
     end
   end
 
+  def test_descendants_of_copied_class
+    mod = Module.new
+    klass = Class.new { include mod }
+    copy = klass.dup
+    assert_include(mod.descendants, copy)
+  end
+
+  def test_dup_class_including_modules_that_prepend_the_same_module
+    base = Module.new
+    a = Module.new { prepend base }
+    b = Module.new { prepend base; def foo = :b }
+    copy = Class.new { include a; include b }.dup
+    b.include(Module.new { def foo = :included })
+    assert_equal(:b, copy.new.foo)
+  end
+
+  def test_redefinition_in_included_module_with_prepended_module_reaches_copy
+    mod = Module.new { prepend Module.new { def foo = super }; def foo = 1 }
+    copy = Class.new { include mod }.dup
+    copy.new.foo
+    mod.module_eval { remove_method(:foo); def foo = 2 }
+    assert_equal(2, copy.new.foo)
+  end
+
+  def test_include_into_module_repeated_in_ancestors_reaches_copy
+    mod = Module.new
+    parent = Class.new { def foo = :parent }
+    klass = Class.new(parent) { include mod }
+    parent.include(mod)
+    copy = klass.dup
+    mod.include(Module.new { def foo = :later })
+    assert_equal(:later, copy.new.foo)
+  end
+
+  def test_copied_refinement_is_not_a_descendant
+    mod = Module.new
+    copy = Module.new { refine(mod) {} }.refinements[0].dup
+    assert_not_include(mod.descendants, copy)
+  end
+
   def test_descendants_gc
     a = Module.new
     Class.new { include a }

@@ -466,7 +466,7 @@ rb_class_variation_count(VALUE klass)
 }
 
 static void
-push_subclass_entry_to_list(VALUE super, VALUE klass)
+push_subclass_entry_to_list(VALUE super, VALUE klass, VALUE after)
 {
     RUBY_ASSERT(
             (RB_TYPE_P(super, T_MODULE) && RB_TYPE_P(klass, T_ICLASS)) ||
@@ -478,7 +478,8 @@ push_subclass_entry_to_list(VALUE super, VALUE klass)
         VALUE subs_v = RCLASS_SUBCLASSES_LIST(super);
         struct rb_subclasses *subs = (struct rb_subclasses *)subs_v;
 
-        if (!subs || subs->count == subs->capacity) {
+        // Not shifting the entries in place, as another Ractor may be iterating them.
+        if (!subs || subs->count == subs->capacity || after) {
             VALUE *old_entries = subs ? rb_imemo_subclasses_entries(subs_v) : NULL;
             uint32_t live = 0;
             for (uint32_t i = 0; subs && i < subs->count; i++) {
@@ -497,14 +498,21 @@ push_subclass_entry_to_list(VALUE super, VALUE klass)
                     new_entries[new_subs->count++] = entry;
                     RB_OBJ_WRITTEN(new_v, Qundef, entry);
                 }
+                if (entry && entry == after) {
+                    new_entries[new_subs->count++] = klass;
+                    RB_OBJ_WRITTEN(new_v, Qundef, klass);
+                    klass = 0;
+                }
             }
             RCLASS_SET_SUBCLASSES(super, new_v);
             subs_v = new_v;
             subs = new_subs;
         }
 
-        rb_imemo_subclasses_entries(subs_v)[subs->count++] = klass;
-        RB_OBJ_WRITTEN(subs_v, Qundef, klass);
+        if (klass) {
+            rb_imemo_subclasses_entries(subs_v)[subs->count++] = klass;
+            RB_OBJ_WRITTEN(subs_v, Qundef, klass);
+        }
     }
 }
 
@@ -514,7 +522,7 @@ rb_class_subclass_add(VALUE super, VALUE klass)
     if (super && !UNDEF_P(super)) {
         RUBY_ASSERT(RB_TYPE_P(super, T_CLASS) || RB_TYPE_P(super, T_MODULE));
         RUBY_ASSERT(RB_TYPE_P(klass, T_CLASS) || RB_TYPE_P(klass, T_ICLASS));
-        push_subclass_entry_to_list(super, klass);
+        push_subclass_entry_to_list(super, klass, 0);
     }
 }
 
@@ -524,7 +532,7 @@ rb_module_add_to_subclasses_list(VALUE module, VALUE iclass)
     if (module && !UNDEF_P(module)) {
         RUBY_ASSERT(RB_TYPE_P(module, T_MODULE));
         RUBY_ASSERT(RB_TYPE_P(iclass, T_ICLASS));
-        push_subclass_entry_to_list(module, iclass);
+        push_subclass_entry_to_list(module, iclass, 0);
     }
 }
 
@@ -1001,10 +1009,21 @@ init_copy_owner_check(VALUE orig)
     }
 }
 
-// Give `clone` its own origin and its own copies of the iclasses between
-// `orig` and the origin of `orig`. For when `orig` has prepended modules.
+static bool
+module_repeated_in_ancestors_p(VALUE module, VALUE klass)
+{
+    int count = 0;
+    for (VALUE p = RCLASS_SUPER(klass); p; p = RCLASS_SUPER(p)) {
+        if (BUILTIN_TYPE(p) != T_ICLASS || RICLASS_IS_ORIGIN_P(p)) continue;
+        if (METACLASS_OF(p) == module && ++count > 1) return true;
+    }
+    return false;
+}
+
+// Not sharing the iclasses with `orig`: `clone` would be missing from the
+// subclasses lists that Module#descendants walks.
 static void
-class_copy_prepended_chain(VALUE clone, VALUE orig)
+class_copy_chain(VALUE clone, VALUE orig)
 {
     VALUE p = RCLASS_SUPER(orig);
     VALUE orig_origin = RCLASS_ORIGIN(orig);
@@ -1012,16 +1031,18 @@ class_copy_prepended_chain(VALUE clone, VALUE orig)
     VALUE origin_stack = rb_ary_hidden_new(2);
     VALUE origin[2];
     VALUE clone_p = 0;
-    rb_len_t origin_len;
-    int add_subclass;
     VALUE clone_origin;
 
-    ensure_origin(clone);
+    if (orig_origin != orig) ensure_origin(clone);
     clone_origin = RCLASS_ORIGIN(clone);
 
-    while (p && p != orig_origin) {
-        if (BUILTIN_TYPE(p) != T_ICLASS) {
-            rb_bug("non iclass between module/class and origin");
+    // Not copying the superclass of a refinement, which has no includer.
+    while (p && (p == orig_origin || (BUILTIN_TYPE(p) == T_ICLASS && RCLASS_INCLUDER(p)))) {
+        if (p == orig_origin) {
+            rb_class_set_super(prev_clone_p, clone_origin);
+            prev_clone_p = clone_origin;
+            p = RCLASS_SUPER(p);
+            continue;
         }
         clone_p = class_alloc(T_ICLASS, METACLASS_OF(p));
         RCLASS_SET_M_TBL(clone_p, RCLASS_M_TBL(p));
@@ -1029,30 +1050,31 @@ class_copy_prepended_chain(VALUE clone, VALUE orig)
         prev_clone_p = clone_p;
         RCLASS_SET_CONST_TBL(clone_p, RCLASS_CONST_TBL(p), false);
         RCLASS_SET_INCLUDER(clone_p, clone);
-        add_subclass = TRUE;
         if (p != RCLASS_ORIGIN(p)) {
             origin[0] = clone_p;
             origin[1] = RCLASS_ORIGIN(p);
             rb_ary_cat(origin_stack, origin, 2);
         }
-        else if ((origin_len = RARRAY_LEN(origin_stack)) > 1 &&
-                 RARRAY_AREF(origin_stack, origin_len - 1) == p) {
-            RCLASS_WRITE_ORIGIN(RARRAY_AREF(origin_stack, (origin_len -= 2)), clone_p);
-            RICLASS_WRITE_ORIGIN_SHARED_MTBL(clone_p);
-            rb_ary_resize(origin_stack, origin_len);
-            add_subclass = FALSE;
+        else {
+            // Not only checking the last one: origins cross when two modules
+            // prepend the same module.
+            for (long i = 0; i < RARRAY_LEN(origin_stack); i += 2) {
+                if (RARRAY_AREF(origin_stack, i + 1) != p) continue;
+                RCLASS_WRITE_ORIGIN(RARRAY_AREF(origin_stack, i), clone_p);
+                RICLASS_WRITE_ORIGIN_SHARED_MTBL(clone_p);
+                break;
+            }
         }
-        if (add_subclass) {
-            rb_module_add_to_subclasses_list(METACLASS_OF(p), clone_p);
-        }
+        // Not always appending: Module#include visits the list in order, and
+        // skips a class whose superclass has already got the module. Not always
+        // inserting after `p` either, as that copies the whole list.
+        VALUE module = METACLASS_OF(p);
+        push_subclass_entry_to_list(module, clone_p, module_repeated_in_ancestors_p(module, orig) ? p : 0);
         p = RCLASS_SUPER(p);
     }
+    rb_class_set_super(prev_clone_p, p);
 
-    if (p == orig_origin) {
-        if (clone_p) {
-            rb_class_set_super(clone_p, clone_origin);
-            rb_class_set_super(clone_origin, RCLASS_SUPER(orig_origin));
-        }
+    if (orig_origin != orig) {
         copy_tables(clone_origin, orig_origin);
         if (RCLASS_M_TBL(orig_origin)) {
             struct clone_method_arg arg;
@@ -1060,9 +1082,6 @@ class_copy_prepended_chain(VALUE clone, VALUE orig)
             class_initialize_method_table(clone_origin);
             rb_id_table_foreach(RCLASS_M_TBL(orig_origin), clone_method_i, &arg);
         }
-    }
-    else {
-        rb_bug("no origin for class that has origin");
     }
 
     rb_class_update_superclasses(clone);
@@ -1105,12 +1124,7 @@ rb_mod_init_copy(VALUE clone, VALUE orig)
         rb_id_table_foreach(RCLASS_M_TBL(orig), clone_method_i, &arg);
     }
 
-    if (RCLASS_ORIGIN(orig) == orig) {
-        rb_class_set_super(clone, RCLASS_SUPER(orig));
-    }
-    else {
-        class_copy_prepended_chain(clone, orig);
-    }
+    class_copy_chain(clone, orig);
 
     if (RB_TYPE_P(clone, T_CLASS)) {
         VALUE super = RCLASS_SUPER(clone);
@@ -1186,7 +1200,7 @@ rb_singleton_class_clone_and_attach(VALUE obj, VALUE attach)
             rb_id_table_foreach(RCLASS_M_TBL(klass), clone_method_i, &arg);
         }
         if (RCLASS_ORIGIN(klass) != klass) {
-            class_copy_prepended_chain(clone, klass);
+            class_copy_chain(clone, klass);
         }
         if (klass_of_clone_is_new) {
             rb_singleton_class_attached(METACLASS_OF(clone), clone);
