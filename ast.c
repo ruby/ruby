@@ -152,6 +152,35 @@ ast_s_parse_file(rb_execution_context_t *ec, VALUE module, VALUE path, VALUE kee
 }
 
 static VALUE
+ast_parse_file_body(VALUE f, VALUE keep_script_lines, VALUE error_tolerant, VALUE keep_tokens, rb_encoding *enc)
+{
+    rb_funcall(f, rb_intern("set_encoding"), 2, rb_enc_from_encoding(enc), rb_str_new_cstr("-"));
+    VALUE vparser = setup_vparser(keep_script_lines, error_tolerant, keep_tokens);
+    return rb_parser_compile_file_path(vparser, Qnil, f, 1);
+}
+
+struct ast_parse_file_arg {
+    VALUE f;
+    VALUE keep_script_lines;
+    VALUE error_tolerant;
+    VALUE keep_tokens;
+    rb_encoding *enc;
+};
+
+static VALUE
+ast_parse_file_ensure_body(VALUE ptr)
+{
+    struct ast_parse_file_arg *arg = (struct ast_parse_file_arg *)ptr;
+    return ast_parse_file_body(arg->f, arg->keep_script_lines, arg->error_tolerant, arg->keep_tokens, arg->enc);
+}
+
+static VALUE
+ast_parse_file_close(VALUE f)
+{
+    return rb_io_close(f);
+}
+
+static VALUE
 rb_ast_parse_file(VALUE path, VALUE keep_script_lines, VALUE error_tolerant, VALUE keep_tokens)
 {
     VALUE f;
@@ -159,10 +188,14 @@ rb_ast_parse_file(VALUE path, VALUE keep_script_lines, VALUE error_tolerant, VAL
     rb_encoding *enc = rb_utf8_encoding();
 
     f = rb_file_open_str(path, "r");
-    rb_funcall(f, rb_intern("set_encoding"), 2, rb_enc_from_encoding(enc), rb_str_new_cstr("-"));
-    VALUE vparser = setup_vparser(keep_script_lines, error_tolerant, keep_tokens);
-    ast_value = rb_parser_compile_file_path(vparser, Qnil, f, 1);
-    rb_io_close(f);
+    struct ast_parse_file_arg arg = {
+        .f = f,
+        .keep_script_lines = keep_script_lines,
+        .error_tolerant = error_tolerant,
+        .keep_tokens = keep_tokens,
+        .enc = enc,
+    };
+    ast_value = rb_ensure(ast_parse_file_ensure_body, (VALUE)&arg, ast_parse_file_close, f);
     return ast_parse_done(ast_value);
 }
 

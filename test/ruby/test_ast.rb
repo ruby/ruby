@@ -1852,6 +1852,36 @@ dummy
       assert_locations(node.children.last.locations, [[1, 0, 1, 1]])
     end
 
+    def test_parse_file_closes_io_on_error
+      Tempfile.create(["test_ast_fd_leak", ".rb"]) do |f|
+        f.write("1 + 2\n")
+        f.flush
+
+        assert_separately([], <<~RUBY)
+          require "objspace"
+          path = #{f.path.inspect}
+          io_count = -> { ObjectSpace.each_object(File).count { |io| !io.closed? } }
+
+          GC.disable
+          begin
+            File.prepend(Module.new {
+              def set_encoding(*)
+                raise RuntimeError, "injected set_encoding failure"
+              end
+            })
+            before = io_count.call
+            4.times do
+              assert_raise(RuntimeError) { RubyVM::AbstractSyntaxTree.parse_file(path) }
+            end
+            after = io_count.call
+            assert_equal before, after, "parse_file leaked open File descriptors"
+          ensure
+            GC.enable
+          end
+        RUBY
+      end
+    end
+
     private
     def ast_parse(src, **options)
       begin
