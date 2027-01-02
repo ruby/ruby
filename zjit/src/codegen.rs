@@ -761,7 +761,7 @@ fn gen_insn(cb: &mut CodeBlock, jit: &mut JITState, asm: &mut Assembler, functio
         &Insn::Send { cd, block: None, state, reason, .. } => gen_send_without_block(jit, asm, function, cd, &function.frame_state(state), reason),
         &Insn::Send { cd, block: Some(BlockHandler::BlockIseq(blockiseq)), state, reason, .. } => gen_send(jit, asm, function, cd, blockiseq, &function.frame_state(state), reason),
         &Insn::Send { cd, block: Some(BlockHandler::BlockArg), state, reason, .. } => gen_send(jit, asm, function, cd, std::ptr::null(), &function.frame_state(state), reason),
-        &Insn::Send { block: Some(BlockHandler::BlockArgProc(_) | BlockHandler::SpecVal(_)), .. } => unreachable!("BlockArgProc and SpecVal only appear in SendDirect"),
+        &Insn::Send { block: Some(BlockHandler::BlockArgProc(_) | BlockHandler::BlockArgSymbol(_) | BlockHandler::SpecVal(_)), .. } => unreachable!("a guarded block arg or SpecVal only appears in direct calls"),
         &Insn::SendForward { cd, blockiseq, state, reason, .. } => gen_send_forward(jit, asm, function, cd, blockiseq, &function.frame_state(state), reason),
         Insn::SendDirect(insn) => {
             let SendDirectData { cd, cme, iseq, recv, args, jit_entry_idx, block, state, .. } = &**insn;
@@ -881,6 +881,7 @@ fn gen_insn(cb: &mut CodeBlock, jit: &mut JITState, asm: &mut Assembler, functio
         Insn::LoadEC => gen_load_ec(),
         Insn::LoadSP => gen_load_sp(),
         &Insn::GetEP { level } => gen_get_ep(asm, level),
+        &Insn::GetCref { ep } => asm_ccall!(asm, rb_vm_get_cref, opnd!(ep)),
         Insn::LoadSelf => gen_load_self(asm),
         &Insn::LoadField { recv, id, offset, return_type: _, num_bits } => gen_load_field(asm, opnd!(recv), id, offset, num_bits),
         &Insn::StoreField { recv, id, offset, val, num_bits } => no_output!(gen_store_field(asm, opnd!(recv), id, offset, opnd!(val), num_bits)),
@@ -1158,16 +1159,7 @@ fn gen_ccall_with_frame(
     gen_save_sp(asm, caller_stack_size);
     asm.stack_map(stack_map, jit_frame, state.depth);
 
-    let block_handler_specval = if let Some(BlockHandler::BlockIseq(block_iseq)) = block {
-        // Change cfp->block_code in the current frame. See vm_caller_setup_arg_block().
-        // VM_CFP_TO_CAPTURED_BLOCK then turns &cfp->self into a block handler.
-        // rb_captured_block->code.iseq aliases with cfp->block_code.
-        asm.store(ControlFrame::CURRENT.block_code(), VALUE::from(block_iseq).into());
-        let cfp_self_addr = asm.lea(ControlFrame::CURRENT.self_());
-        asm.or(cfp_self_addr, Opnd::Imm(1))
-    } else {
-        VM_BLOCK_HANDLER_NONE.into()
-    };
+    let block_handler_specval = block.map_or(VM_BLOCK_HANDLER_NONE.into(), |bh| gen_block_handler_opnd(asm, lower_block_handler(jit, bh)));
 
     let layout = FrameLayout::for_cfunc(caller_stack_size);
     gen_push_frame(asm, layout, PushFrameArgs {
@@ -1223,17 +1215,17 @@ fn gen_captured_block_specval(asm: &mut Assembler, captured: Opnd) -> lir::Opnd 
 fn lower_block_handler(jit: &JITState, bh: BlockHandler) -> lir::BlockHandler {
     match bh {
         BlockHandler::BlockIseq(blockiseq) => lir::BlockHandler::Iseq(blockiseq),
-        BlockHandler::BlockArgProc(proc_id) => lir::BlockHandler::Proc(jit.get_opnd(proc_id)),
+        BlockHandler::BlockArgProc(block_arg) | BlockHandler::BlockArgSymbol(block_arg) => lir::BlockHandler::Value(jit.get_opnd(block_arg)),
         // A raw block handler is a valid specval as is, like a Proc
-        BlockHandler::SpecVal(specval) => lir::BlockHandler::Proc(jit.get_opnd(specval)),
-        BlockHandler::BlockArg => unreachable!("BlockArg in a direct iseq call"),
+        BlockHandler::SpecVal(specval) => lir::BlockHandler::Value(jit.get_opnd(specval)),
+        BlockHandler::BlockArg => unreachable!("BlockArg in a direct call"),
     }
 }
 
 fn gen_block_handler_opnd(asm: &mut Assembler, bh: lir::BlockHandler) -> Opnd {
     match bh {
         lir::BlockHandler::Iseq(blockiseq) => gen_block_handler_specval(asm, blockiseq),
-        lir::BlockHandler::Proc(proc) => proc,
+        lir::BlockHandler::Value(handler) => handler,
     }
 }
 
@@ -1271,11 +1263,7 @@ fn gen_ccall_variadic(
     gen_save_sp(asm, caller_stack_size);
     asm.stack_map(stack_map, jit_frame, state.depth);
 
-    let block_handler_specval = if let Some(BlockHandler::BlockIseq(blockiseq)) = block {
-        gen_block_handler_specval(asm, blockiseq)
-    } else {
-        VM_BLOCK_HANDLER_NONE.into()
-    };
+    let block_handler_specval = block.map_or(VM_BLOCK_HANDLER_NONE.into(), |bh| gen_block_handler_opnd(asm, lower_block_handler(jit, bh)));
 
     let layout = FrameLayout::for_cfunc(caller_stack_size);
     gen_push_frame(asm, layout, PushFrameArgs {
@@ -3958,6 +3946,7 @@ fn side_exit_with_recompile(jit: &JITState, function: &Function, state: &FrameSt
     let mut exit = build_side_exit(jit, function, state);
     exit.recompile = recompile.map(|_| SideExitRecompile {
         compiled_iseq: Opnd::Value(VALUE::from(jit.iseq())),
+        refined_iseq: matches!(reason, SideExitReason::BlockArgRefinements).then(|| Opnd::Value(VALUE::from(state.iseq))),
     });
     Target::SideExit(Box::new(SideExitTarget { exit, reason }))
 }
@@ -4047,6 +4036,14 @@ c_callable! {
                 invalidate_iseq_version(cb, compiled_iseq, version);
                 cb.mark_all_executable();
             }
+        });
+    }
+}
+
+c_callable! {
+    pub(crate) fn exit_block_arg_refinements(iseq_raw: VALUE) {
+        with_vm_lock(src_loc!(), || {
+            get_or_create_iseq_payload(iseq_raw.as_iseq()).exited_for_block_arg_refinements = true;
         });
     }
 }
