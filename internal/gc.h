@@ -187,6 +187,8 @@ struct rb_gc_object_metadata_entry {
 RUBY_ATTR_MALLOC void *ruby_mimmalloc(size_t size);
 RUBY_ATTR_MALLOC void *ruby_mimcalloc(size_t num, size_t size);
 void ruby_mimfree(void *ptr);
+void rb_malloc_cap_arenas(void);
+void rb_malloc_uncap_arenas(void);
 void rb_gc_prepare_heap(void);
 VALUE rb_wmap_new_hidden(void);
 VALUE rb_wmap_new_hidden_shareable(void);

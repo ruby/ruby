@@ -6970,6 +6970,33 @@ rb_xcalloc_mul_add_mul(size_t x, size_t y, size_t z, size_t w) /* x * y + z * w 
 # define free(p) mi_free(p)
 #endif
 
+#if defined(__GLIBC__) && defined(M_ARENA_MAX)
+static bool malloc_arenas_capped;
+
+void
+rb_malloc_cap_arenas(void)
+{
+    const char *tunables = getenv("GLIBC_TUNABLES");
+
+    if (getenv("MALLOC_ARENA_MAX")) return;
+    if (tunables && strstr(tunables, "glibc.malloc.arena_max")) return;
+    malloc_arenas_capped = mallopt(M_ARENA_MAX, 2);
+}
+
+void
+rb_malloc_uncap_arenas(void)
+{
+    if (malloc_arenas_capped) {
+        long ncpus = sysconf(_SC_NPROCESSORS_ONLN);
+        mallopt(M_ARENA_MAX, (int)(ncpus > 0 ? ncpus : 1) * (sizeof(long) == 4 ? 2 : 8));
+        malloc_arenas_capped = false;
+    }
+}
+#else
+void rb_malloc_cap_arenas(void) {}
+void rb_malloc_uncap_arenas(void) {}
+#endif
+
 /* Mimic ruby_xmalloc, but need not rb_objspace.
  * should return pointer suitable for ruby_xfree
  */
