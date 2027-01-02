@@ -146,6 +146,22 @@ class TestRubyLiteral < Test::Unit::TestCase
     end;
   end
 
+  def test_unused_interpolation_raises
+    # [Bug #22799]
+    a = "\u3042"
+    b = "\xff".b
+    ['"#{a}#{b}"', ':"#{a}#{b}"', '["#{a}#{b}"]', '%W[#{a}#{b}]', '{k: "#{a}#{b}"}'].each do |expr|
+      code = "#{expr}; nil"
+      assert_raise(Encoding::CompatibilityError, code) { eval(code) }
+    end
+
+    invalid = "\xff".dup.force_encoding(Encoding::UTF_8)
+    [':"x#{invalid}"', '%I[x#{invalid}]'].each do |expr|
+      code = "#{expr}; nil"
+      assert_raise(EncodingError, code) { eval(code) }
+    end
+  end
+
   def test_xstring
     assert_equal "foo\n", `echo foo`
     s = 'foo'

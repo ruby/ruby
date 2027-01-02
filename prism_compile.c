@@ -9984,12 +9984,10 @@ pm_compile_node(rb_iseq_t *iseq, const pm_node_t *node, LINK_ANCHOR *const ret, 
         const pm_interpolated_symbol_node_t *cast = (const pm_interpolated_symbol_node_t *) node;
         pm_interpolated_node_compile(iseq, node, &cast->parts, &location, ret, scope_node);
 
-        if (!popped) {
-            PUSH_INSN(ret, location, intern);
-        }
-        else {
-            PUSH_INSN(ret, location, pop);
-        }
+        // intern raises EncodingError for an invalid symbol, even when the
+        // symbol is not used. [Bug #22799]
+        PUSH_INSN(ret, location, intern);
+        if (popped) PUSH_INSN(ret, location, pop);
 
         return;
       }
