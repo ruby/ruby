@@ -14,4 +14,13 @@ class Test_RegexpPrepareRe < Test::Unit::TestCase
     GC.start
     assert_equal 1, re =~ str
   end
+
+  def test_place_without_region
+    re = /\s*b+/
+    str = "a  bb"
+    20.times do
+      assert_equal true, re.match?(str)
+      assert_equal [1, false], Bug::Regexp.legacy_prepare_re(re, str)
+    end
+  end
 end

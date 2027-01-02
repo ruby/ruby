@@ -2878,12 +2878,12 @@ class TestString < Test::Unit::TestCase
 
   def test_scan_timeout
     re = Regexp.new('B{10}|(a|aa)+\\1Z', timeout: 0.01)
-    s = S("x" * 15 + "B" * 10 + "a" * 5000)
+    s = S("x" * 15 + "B" * 10 + "a" * 5000 + "bZ")
     /(A)/ =~ "A" * 1000
     assert_raise(Regexp::TimeoutError) { s.scan(re) }
     assert_equal("B" * 10, $&)
 
-    s = S("x" * 15 + "B" * 20 + "a" * 5000)
+    s = S("x" * 15 + "B" * 20 + "a" * 5000 + "bZ")
     assert_raise(Regexp::TimeoutError) { s.scan(re) }
     assert_equal(MatchData, $~.class)
     assert_equal("B" * 10, $&)
@@ -2896,6 +2896,14 @@ class TestString < Test::Unit::TestCase
     assert_equal(true, S("abc").start_with?(/ab/))
     assert_equal(MatchData, $~.class)
     assert_equal("ab", $&)
+  end
+
+  def test_split_timeout
+    re = Regexp.new('B{10}|(a|aa)+\\1Z', timeout: 0.01)
+    s = S("x" * 15 + "B" * 10 + "a" * 5000 + "bZ")
+    /(A)/ =~ "A" * 1000
+    assert_raise(Regexp::TimeoutError) { s.split(re) }
+    assert_equal("B" * 10, $&)
   end
 
   def test_scan_gc_compact_stress
