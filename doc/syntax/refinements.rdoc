@@ -262,9 +262,37 @@ You cannot use refinements to insert into the middle of a method
 lookup chain, only to insert at the start of a method lookup chain,
 unless you control the +super+ call sites.
 
-Note that if you refine a module, the refinement method can call +super+
-to call the method in the module, but the method in the module cannot
-call +super+ to continue the method lookup process to further ancestors.
+When a refinement of a module calls +super+, lookup can reach the original
+method in that module. Since Ruby 4.1, that method can itself call +super+
+to continue up the receiver's ancestor chain.
+
+For example, +super+ in the refinement calls <code>Wrapper#run</code>.
+The +super+ in <code>Wrapper#run</code> then calls <code>Job#run</code>:
+
+  module Wrapper
+    def run
+      [:module, *super]
+    end
+  end
+
+  class Job
+    prepend Wrapper
+
+    def run
+      [:class]
+    end
+  end
+
+  module Logging
+    refine Wrapper do
+      def run
+        [:refinement, *super]
+      end
+    end
+  end
+
+  using Logging
+  Job.new.run # => [:refinement, :module, :class]
 
 == Methods Introspection
 

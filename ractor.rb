@@ -211,6 +211,13 @@ class Ractor
   #    r.join
   #    # Prints "Hi, I am #<Ractor:#2 test.rb:1 running>"
   #
+  # If you pass a Method as the block, the method keeps its original receiver.
+  # Since Ruby 4.1, the receiver must be shareable or Ractor.new raises
+  # Ractor::IsolationError:
+  #
+  #    Ractor.new(&"ruby".freeze.method(:upcase)).value # => "RUBY"
+  #    Ractor.new(&"ruby".method(:upcase))              # Raises Ractor::IsolationError
+  #
   # Any +args+ passed are propagated to the block arguments by the same rules as
   # objects sent via #send/Ractor.receive. If an argument in +args+ is not shareable, it
   # will be deep copied, which might be inefficient.

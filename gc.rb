@@ -74,12 +74,34 @@ module GC
   # call-seq:
   #   GC.enable -> true or false
   #
-  # Enables garbage collection;
-  # returns whether garbage collection was disabled:
+  # Enables automatic garbage collection.
+  # Returns +true+ if the calling Ractor had disabled it, +false+ otherwise:
   #
   #   GC.disable
   #   GC.enable # => true
   #   GC.enable # => false
+  #
+  # GC.disable stops automatic collection for the entire process.
+  # GC.enable cancels only the calling Ractor's request to disable it.
+  # If several Ractors call GC.disable, automatic collection resumes only
+  # after each of them calls GC.enable or terminates.
+  #
+  # In this example, the main Ractor waits until the worker has also
+  # enabled automatic collection:
+  #
+  #   ready = Ractor::Port.new
+  #   GC.disable
+  #   worker = Ractor.new(ready) do |port|
+  #     GC.disable
+  #     port << :disabled
+  #     Ractor.receive
+  #     GC.enable
+  #   end
+  #
+  #   ready.receive # => :disabled
+  #   GC.enable     # => true, but automatic collection is still disabled
+  #   worker.send(:resume)
+  #   worker.value  # => true, automatic collection has resumed
   #
   def self.enable
     Primitive.gc_enable
@@ -88,8 +110,15 @@ module GC
   # call-seq:
   #    GC.disable -> true or false
   #
-  # Disables garbage collection (but GC.start remains potent):
-  # returns whether garbage collection was already disabled.
+  # Disables automatic garbage collection for the entire process.
+  # GC.start can still trigger a collection.
+  #
+  # Each Ractor that calls GC.disable must call GC.enable or terminate
+  # before automatic collection can resume. Repeated calls from the same
+  # Ractor require only one call to GC.enable.
+  #
+  # Returns +true+ if the calling Ractor had already disabled automatic
+  # collection, +false+ otherwise:
   #
   #   GC.enable
   #   GC.disable # => false

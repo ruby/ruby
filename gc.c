@@ -2220,6 +2220,10 @@ os_each_obj(int argc, VALUE *argv, VALUE os)
  *  ObjectSpace.define_finalizer, and returns +obj+.
  *
  *  Does nothing if +obj+ has no finalizers.
+ *
+ *  With the default GC, raises Ractor::IsolationError if +obj+ belongs
+ *  to another Ractor, even if it is shareable. If +obj+ is frozen,
+ *  raises FrozenError instead.
  */
 
 static VALUE
@@ -2269,7 +2273,11 @@ rb_gc_copy_finalizer(VALUE dest, VALUE obj)
  *     ObjectSpace.define_finalizer(obj, finalizer) -> array
  *
  *  Adds a new finalizer for +obj+ that is called when +obj+ is destroyed
- *  by the garbage collector or when Ruby shuts down (which ever comes first).
+ *  by the garbage collector or when Ruby shuts down (whichever comes first).
+ *
+ *  With the default GC, raises Ractor::IsolationError if +obj+ belongs
+ *  to another Ractor, even if it is shareable. If +obj+ is frozen,
+ *  raises FrozenError instead.
  *
  *  With a block given, uses the block as the callback. Without a block given,
  *  uses a callable object +finalizer+ as the callback. The callback is called

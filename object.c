@@ -2206,7 +2206,6 @@ rb_mod_initialize_clone(int argc, VALUE* argv, VALUE clone)
  *  want to treat it like a regular class.
  */
 
-/* :nodoc: */
 static VALUE
 rb_class_s_new(int argc, VALUE *argv, VALUE self)
 {
@@ -2267,9 +2266,10 @@ static VALUE class_call_alloc_func(rb_alloc_func_t allocator, VALUE klass);
  *  call-seq:
  *     class.allocate()   ->   obj
  *
- *  Allocates space for a new object of <i>class</i>'s class and does not
- *  call initialize on the new instance. The returned object must be an
- *  instance of <i>class</i>.
+ *  Allocates an instance of <i>class</i> without calling +initialize+.
+ *
+ *  Since Ruby 4.1, calling this method on Class itself raises TypeError.
+ *  Use {Class.new}[rdoc-ref:Class::new] to create a class.
  *
  *      klass = Class.new do
  *        def initialize(*args)

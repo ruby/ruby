@@ -26,8 +26,8 @@ When in doubt, consider anything not listed as safe below as being
 unsafe.
 
 * Mutex#lock, Mutex#synchronize and any code using them are explicitly
-  unsafe.  This includes Monitor in the standard library which uses
-  Mutex to provide reentrancy.
+  unsafe.  This includes Thread::Monitor, which uses a mutex to provide
+  reentrancy.
 
 * Dir.chdir with block
 

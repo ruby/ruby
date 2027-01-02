@@ -38,6 +38,10 @@ Instances of these Ruby classes are always frozen:
 - `FalseClass`; has one instance: `false`.
 - `NilClass`; has one instance: `nil`.
 
+Range and regexp literals are frozen, as are objects created by
+Range.new and Regexp.new. Instances of their subclasses are not
+automatically frozen. A copy made with Range#dup is not frozen.
+
 Other Ruby classes, including container classes (such as Array, Hash, and Set)
 are by default not frozen.
 

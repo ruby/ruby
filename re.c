@@ -5139,6 +5139,9 @@ static VALUE reg_extract_args(int argc, VALUE *argv, struct reg_init_args *args)
  *    Regexp.new(string, options = 0, timeout: nil) -> regexp
  *    Regexp.new(regexp, timeout: nil) -> regexp
  *
+ *  Since Ruby 4.1, Regexp.new returns a frozen regexp, but instances of
+ *  subclasses of Regexp are not automatically frozen.
+ *
  *  With argument +string+ given, returns a new regexp with the given string
  *  and options:
  *

@@ -23,8 +23,9 @@ module RubyVM::AbstractSyntaxTree
   #  call-seq:
   #     RubyVM::AbstractSyntaxTree.parse(string, keep_script_lines: RubyVM.keep_script_lines, error_tolerant: false, keep_tokens: false) -> RubyVM::AbstractSyntaxTree::Node
   #
-  #  Parses the given _string_ into an abstract syntax tree,
-  #  returning the root node of that tree.
+  #  Parses the given _string_ with parse.y and returns the root node of
+  #  the resulting abstract syntax tree. This works regardless of which
+  #  parser compiled the running program.
   #
   #    RubyVM::AbstractSyntaxTree.parse("x = 1 + 2")
   #    # => #<RubyVM::AbstractSyntaxTree::Node:SCOPE@1:0-1:9>
@@ -78,20 +79,30 @@ module RubyVM::AbstractSyntaxTree
   end
 
   #  call-seq:
-  #     RubyVM::AbstractSyntaxTree.of(proc, keep_script_lines: RubyVM.keep_script_lines, error_tolerant: false, keep_tokens: false)   -> RubyVM::AbstractSyntaxTree::Node
-  #     RubyVM::AbstractSyntaxTree.of(method, keep_script_lines: RubyVM.keep_script_lines, error_tolerant: false, keep_tokens: false) -> RubyVM::AbstractSyntaxTree::Node
+  #     RubyVM::AbstractSyntaxTree.of(proc, keep_script_lines: RubyVM.keep_script_lines, error_tolerant: false, keep_tokens: false)   -> RubyVM::AbstractSyntaxTree::Node | nil
+  #     RubyVM::AbstractSyntaxTree.of(method, keep_script_lines: RubyVM.keep_script_lines, error_tolerant: false, keep_tokens: false) -> RubyVM::AbstractSyntaxTree::Node | nil
   #
-  #   Returns AST nodes of the given _proc_ or _method_.
+  #   Returns the AST node for the given _proc_ or _method_ compiled with
+  #   parse.y, or +nil+ if it has no Ruby instruction sequence.
   #
-  #     RubyVM::AbstractSyntaxTree.of(proc {1 + 2})
-  #     # => #<RubyVM::AbstractSyntaxTree::Node:SCOPE@1:35-1:42>
+  #   Raises RuntimeError if Prism, the default parser, compiled the code.
+  #   Use Proc#syntax_tree or Method#syntax_tree to inspect code compiled
+  #   with either parser.
+  #
+  #   Run these examples with <tt>--parser=parse.y</tt>:
+  #
+  #     RubyVM::AbstractSyntaxTree.of(proc { 1 + 2 })
+  #     # => #<RubyVM::AbstractSyntaxTree::Node:ITER@...>
   #
   #     def hello
   #       puts "hello, world"
   #     end
   #
   #     RubyVM::AbstractSyntaxTree.of(method(:hello))
-  #     # => #<RubyVM::AbstractSyntaxTree::Node:SCOPE@1:0-3:3>
+  #     # => #<RubyVM::AbstractSyntaxTree::Node:DEFN@...>
+  #
+  #     RubyVM::AbstractSyntaxTree.of(String.instance_method(:size))
+  #     # => nil
   #
   #   See ::parse for explanation of keyword argument meaning and usage.
   def self.of body, keep_script_lines: RubyVM.keep_script_lines, error_tolerant: false, keep_tokens: false

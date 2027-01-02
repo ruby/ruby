@@ -530,17 +530,21 @@ class Thread
     end
   end
 
-  # Use the Monitor class when you want to have a lock object for blocks with
-  # mutual exclusion.
+  # Use Thread::Monitor to run blocks with mutual exclusion.
   #
-  #   lock = Monitor.new
+  # Since Ruby 4.1, Thread::Monitor is a core class and Monitor is an alias
+  # for it. Both names are available without <tt>require "monitor"</tt>.
+  # To use MonitorMixin, require the +monitor+ library.
+  #
+  #   lock = Thread::Monitor.new
   #   lock.synchronize do
   #     # exclusive access
   #   end
   #
-  # Contrary to Mutex, Monitor is reentrant:
+  # Unlike Thread::Mutex, Thread::Monitor is reentrant. The same fiber
+  # can acquire the lock again while holding it:
   #
-  #   lock = Monitor.new
+  #   lock = Thread::Monitor.new
   #   lock.synchronize do
   #     lock.synchronize do
   #       # exclusive access
@@ -600,8 +604,8 @@ class Thread
       Primitive.rb_monitor_wait_for_cond(cond, timeout)
     end
 
-    # Creates a new Monitor::ConditionVariable associated with the
-    # Monitor object.
+    # Creates a new Thread::Monitor::ConditionVariable associated with
+    # this monitor.
     #
     def new_cond
       ConditionVariable.new(self)
