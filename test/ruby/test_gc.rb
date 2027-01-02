@@ -590,6 +590,24 @@ class TestGc < Test::Unit::TestCase
     RUBY
   end
 
+  def test_page_pool_reuses_discarded_pages
+    omit 'default GC only' unless GC.config[:implementation] == 'default'
+    omit 'needs the mmap page pool' if GC.stat(:page_pool_arenas, process: true) == 0
+
+    # Windows decommits discarded pages, which must be committed again before reuse.
+    assert_separately([], __FILE__, __LINE__, <<~RUBY, timeout: 60)
+      ary = 600_000.times.map { "x" * 40 }
+      ary = nil
+      Process.warmup
+      discarded = GC.stat(:page_pool_discarded_pages, process: true)
+      assert_operator discarded, :>, 0
+
+      ary = 600_000.times.map { "x" * 40 }
+      assert_operator GC.stat(:page_pool_discarded_pages, process: true), :<, discarded
+      assert_equal 600_000, ary.count { |s| s == "x" * 40 }
+    RUBY
+  end
+
   def test_measure_total_time
     assert_separately([], __FILE__, __LINE__, <<~RUBY, timeout: 60)
       GC.measure_total_time = false
