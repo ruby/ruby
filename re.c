@@ -3930,6 +3930,42 @@ fix_comment_encoding(rb_encoding *enc, rb_encoding **encp, onig_errmsg_buffer er
     return 0;
 }
 
+/* The length of the ASCII text at +p+ that unescape_nonascii0 only copies. */
+static size_t
+plain_span(const char *p, const char *end, int *in_char_class, int extended_mode, int recurse)
+{
+    const char *s;
+    for (s = p; s < end && ISASCII(*s); s++) {
+        switch (*s) {
+          case '[':
+            ++*in_char_class;
+            break;
+          case ']':
+            if (*in_char_class) --*in_char_class;
+            break;
+          case '#':
+            if (extended_mode && !*in_char_class) return s - p;
+            break;
+          case '(':
+            if (!*in_char_class && (recurse || (end - s > 1 && s[1] == '?'))) return s - p;
+            break;
+          case ')':
+            if (!*in_char_class && recurse) return s - p;
+            break;
+          case '\\':
+            if (end - s < 2 || !ISASCII(s[1])) return s - p;
+            switch (s[1]) {
+              case '0': case '1': case '2': case '3': case '4': case '5': case '6': case '7':
+              case 'x': case 'c': case 'C': case 'M': case 'u': case 'p': case 'P':
+                return s - p;
+            }
+            s++;
+            break;
+        }
+    }
+    return s - p;
+}
+
 static int
 unescape_nonascii0(const char **pp, const char *end, rb_encoding *enc,
         VALUE buf, rb_encoding **encp, int *has_property,
@@ -3945,6 +3981,12 @@ unescape_nonascii0(const char **pp, const char *end, rb_encoding *enc,
 
 begin_scan:
     while (p < end) {
+        size_t plain = rb_enc_asciicompat(enc) ? plain_span(p, end, &in_char_class, extended_mode, recurse) : 0;
+        if (plain) {
+            rb_str_buf_cat(buf, p, plain);
+            p += plain;
+            continue;
+        }
         int chlen = rb_enc_precise_mbclen(p, end, enc);
         if (!MBCLEN_CHARFOUND_P(chlen)) {
           invalid_multibyte:
@@ -4237,7 +4279,18 @@ rb_reg_preprocess(const char *p, const char *end, rb_encoding *enc,
 
     if (has_trailing_comment) *has_trailing_comment = 0;
 
-    buf = rb_str_buf_new(0);
+    /* A plain ASCII span needs neither escape handling nor comment removal. */
+    if (end - p >= 32 && rb_enc_asciicompat(enc) &&
+        !memchr(p, '\\', end - p) && !memchr(p, '#', end - p)) {
+        int cr = ENC_CODERANGE_UNKNOWN;
+        rb_str_coderange_scan_restartable(p, end, enc, &cr);
+        if (cr == ENC_CODERANGE_7BIT) {
+            *fixed_enc = NULL;
+            return rb_str_new(p, end - p);
+        }
+    }
+
+    buf = rb_str_buf_new(end - p);
 
     if (rb_enc_asciicompat(enc))
         *fixed_enc = 0;
