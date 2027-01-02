@@ -1565,6 +1565,15 @@ rb_match_init_copy(VALUE obj, VALUE orig)
         MEMCPY(rm->char_offset, orig_offsets, struct rmatch_offset, rm->num_regs);
         RB_GC_GUARD(orig);
     }
+    else {
+        /* Source has no offset cache; drop the receiver's possibly-stale,
+         * smaller cache so it is rebuilt for the new num_regs on next use. */
+        if (rm->char_offset) {
+            ruby_xfree(rm->char_offset);
+            rm->char_offset = NULL;
+            rm->char_offset_num_allocated = 0;
+        }
+    }
 
     return obj;
 }
