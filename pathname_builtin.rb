@@ -493,10 +493,19 @@ class Pathname
     elsif has_separator?(prefix)
       add_trailing_separator(File.dirname(prefix)) + relpath
     else
-      prefix + relpath
+      prefix + keep_relative(prefix, relpath)
     end
   end
   private :prepend_prefix
+
+  def keep_relative(prefix, relpath) # :nodoc:
+    if prefix.empty? && File.dirname(relpath[0, 2]) != '.'
+      File.join('.', relpath)
+    else
+      relpath
+    end
+  end
+  private :keep_relative
 
   # :markup: markdown
   #
@@ -948,7 +957,7 @@ class Pathname
     end
     if !basename_list2.empty?
       suffix2 = path2[index_list2.first..-1]
-      r1 ? File.join(prefix1, suffix2) : prefix1 + suffix2
+      r1 ? File.join(prefix1, suffix2) : prefix1 + keep_relative(prefix1, suffix2)
     else
       r1 ? prefix1 : File.dirname(prefix1)
     end
@@ -977,15 +986,15 @@ class Pathname
   #
   def join(*args)
     return self if args.empty?
-    result = args.pop
-    result = Pathname.new(result) unless Pathname === result
-    return result if result.absolute?
+    paths = []
     args.reverse_each {|arg|
       arg = Pathname.new(arg) unless Pathname === arg
-      result = arg + result
-      return result if result.absolute?
+      return arg if paths.empty? && arg.absolute?
+      paths.unshift arg
+      break if arg.absolute?
     }
-    self + result
+    paths.unshift self unless paths.first.absolute?
+    paths.inject {|result, arg| result + arg }
   end
 
   # :markup: markdown
@@ -1132,7 +1141,7 @@ class Pathname
     if relpath_names.empty?
       Pathname.new('.')
     else
-      Pathname.new(File.join(*relpath_names))
+      Pathname.new(keep_relative('', File.join(*relpath_names)))
     end
   end
 end

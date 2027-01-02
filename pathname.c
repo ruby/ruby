@@ -311,6 +311,29 @@ path_sub_ext(VALUE self, VALUE repl)
     return rb_class_new_instance(1, &path, rb_obj_class(self));
 }
 
+static const char *
+scan_names(VALUE path, VALUE names)
+{
+    rb_encoding *enc = rb_enc_get(path);
+    const char *beg = RSTRING_PTR(path), *end = RSTRING_END(path);
+    const char *top = rb_enc_path_skip_prefix(beg, end, enc);
+    const char *ptr = rb_enc_path_skip_prefix_root(beg, end, enc);
+    const char *root = ptr, *from = ptr > top ? ptr - 1 : beg;
+    while (ptr < end) {
+        const char *next = rb_enc_path_next(ptr, end, enc);
+        while (next < end && isdirsep(*next)) ++next;
+        rb_len_t baselen, alllen = next - from;
+        const char *base = ruby_enc_find_basename(from, &baselen, &alllen, enc);
+        if (baselen < 1 || (baselen == 1 && isdirsep(*base))) {
+            rb_raise(rb_eArgError, "path has an empty name: %+"PRIsVALUE, path);
+        }
+        if (!NIL_P(names)) rb_ary_push(names, rb_enc_str_new(base, alllen, enc));
+        from = next - 1;
+        ptr = next;
+    }
+    return root;
+}
+
 /* :nodoc: */
 /* chop_basename(path) -> [pre-basename, basename] or nil */
 static VALUE
@@ -320,6 +343,7 @@ chop_basename(VALUE self, VALUE path)
     if (alllen <= 0) return Qnil;
     rb_encoding *enc = rb_enc_get(path);
     const char *name = RSTRING_PTR(path);
+    scan_names(path, Qnil);
     const char *base = ruby_enc_find_basename(name, &baselen, &alllen, enc);
     if (baselen < 1) return Qnil;
     if (baselen == 1 && isdirsep(*base)) return Qnil;
@@ -336,28 +360,9 @@ chop_basename(VALUE self, VALUE path)
 static VALUE
 split_names(VALUE self, VALUE path)
 {
-    rb_encoding *enc = rb_enc_get(check_strpath(path));
-    const char *beg = RSTRING_PTR(path), *end = RSTRING_END(path);
-    const char *top = rb_enc_path_skip_prefix(beg, end, enc);
-    const char *ptr = rb_enc_path_skip_prefix_root(beg, end, enc);
-    const char *pre = ptr, *from = ptr > top ? ptr - 1 : beg;
     VALUE names = rb_ary_new();
-    while (ptr < end) {
-        const char *next = rb_enc_path_next(ptr, end, enc);
-        while (next < end && isdirsep(*next)) ++next;
-        rb_len_t baselen, alllen = next - from;
-        const char *base = ruby_enc_find_basename(from, &baselen, &alllen, enc);
-        if (baselen < 1 || (baselen == 1 && isdirsep(*base))) {
-            rb_ary_clear(names);
-            pre = next;
-        }
-        else {
-            rb_ary_push(names, rb_enc_str_new(base, alllen, enc));
-        }
-        from = next - 1;
-        ptr = next;
-    }
-    return rb_assoc_new(rb_str_subseq(path, 0, pre - beg), names);
+    const char *root = scan_names(check_strpath(path), names);
+    return rb_assoc_new(rb_str_subseq(path, 0, root - RSTRING_PTR(path)), names);
 }
 
 /* :nodoc: */
