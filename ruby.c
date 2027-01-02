@@ -800,25 +800,6 @@ require_libraries(VALUE *req_list)
     *req_list = 0;
 }
 
-static void
-require_libraries_in_main_box(VALUE *req_list)
-{
-    const rb_box_t *main_box = rb_main_box();
-    VALUE list = *req_list;
-    ID require;
-    rb_encoding *extenc = rb_default_external_encoding();
-
-    CONST_ID(require, "require");
-    while (list && RARRAY_LEN(list) > 0) {
-        VALUE feature = rb_ary_shift(list);
-        rb_enc_associate(feature, extenc);
-        RBASIC_SET_CLASS_RAW(feature, rb_cString);
-        OBJ_FREEZE(feature);
-        rb_funcallv(main_box->box_object, require, 1, &feature);
-    }
-    *req_list = 0;
-}
-
 static const struct rb_block*
 toplevel_context(rb_binding_t *bind)
 {
@@ -1891,12 +1872,7 @@ ruby_opt_init(ruby_cmdline_options_t *opt)
 #endif
 
     ruby_set_script_name(opt->script_name);
-    if (rb_box_available()) {
-        require_libraries_in_main_box(&opt->req_list);
-    }
-    else {
-        require_libraries(&opt->req_list);
-    }
+    require_libraries(&opt->req_list);
 }
 
 static int
