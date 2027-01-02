@@ -192,6 +192,16 @@ class TestArithmeticSequence < Test::Unit::TestCase
     assert_equal([1.0, 2.0, 3.0, 4.0, 5.0], seq.first(5), bug15518)
   end
 
+  def test_first_with_rational_begin
+    res = (1r..).step(1).first(3)
+    assert_equal([1r, 2r, 3r], res)
+    assert_equal([Rational] * 3, res.map(&:class))
+
+    res = 1r.step(nil, 1).first(3)
+    assert_equal([1r, 2r, 3r], res)
+    assert_equal([Rational] * 3, res.map(&:class))
+  end
+
   def test_last
     seq = 1.step(10)
     assert_equal(10, seq.last)
@@ -250,6 +260,14 @@ class TestArithmeticSequence < Test::Unit::TestCase
     assert_equal([1, 3], res)
     assert_instance_of Integer, res[0]
     assert_instance_of Integer, res[1]
+  end
+
+  def test_last_with_rational_elements
+    [(1r..10).step(1), (1..10).step(1r), (1r..10).step(1r)].each do |seq|
+      res = seq.last(2)
+      assert_equal([9r, 10r], res)
+      assert_equal([Rational] * 2, res.map(&:class), seq.inspect)
+    end
   end
 
   def test_last_with_rational
