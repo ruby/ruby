@@ -905,6 +905,8 @@ rb_transcoding_memsize(rb_transcoding *tc)
     return size;
 }
 
+/* The analyzer must also pair this internal allocation with rb_econv_close. */
+RBIMPL_ATTR_OWNERSHIP_RETURNS((ruby_econv))
 static rb_econv_t *
 rb_econv_alloc(int n_hint)
 {

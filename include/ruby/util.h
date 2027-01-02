@@ -166,6 +166,8 @@ void ruby_unsetenv(const char *key);
 
 RBIMPL_ATTR_NODISCARD()
 RBIMPL_ATTR_RESTRICT()
+RBIMPL_ATTR_XFREE()
+RBIMPL_ATTR_OWNERSHIP_RETURNS((ruby_heap))
 RBIMPL_ATTR_RETURNS_NONNULL()
 RBIMPL_ATTR_NONNULL(())
 /**
@@ -191,6 +193,8 @@ char *ruby_strdup(const char *str);
 
 RBIMPL_ATTR_NODISCARD()
 RBIMPL_ATTR_RESTRICT()
+RBIMPL_ATTR_XFREE()
+RBIMPL_ATTR_OWNERSHIP_RETURNS((ruby_heap))
 RBIMPL_ATTR_RETURNS_NONNULL()
 /**
  * This is our  own version of `getcwd(3)` that uses  ruby_xmalloc() instead of
