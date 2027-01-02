@@ -1868,6 +1868,31 @@ class TestSetTraceFunc < Test::Unit::TestCase
     assert_equal([:call, :call, :return, :return], evs)
   end
 
+  def test_fiber_created_in_hook
+    # [Bug #22794]
+    fiber = nil
+    TracePoint.new(:b_call) {|tp|
+      next unless target_thread?
+      fiber ||= Fiber.new { [tp.event, tp.self] }
+    }.enable {}
+    # The hook has returned, so its trace arg must not be reachable from the fiber.
+    assert_raise_with_message(RuntimeError, "access from outside") { fiber.resume }
+
+    obj = Object.new
+    def obj.foo = :foo
+    def obj.bar = :bar
+    events = []
+    fiber = nil
+    tp = TracePoint.new(:call) {|t|
+      next unless target_thread? && t.self.equal?(obj)
+      fiber ||= Fiber.new { obj.foo }
+      events << t.method_id
+    }
+    tp.enable { obj.bar }
+    tp.enable { fiber.resume }
+    assert_equal [:bar, :foo], events, "hooks must run in a fiber created in a hook"
+  end
+
   require 'fiber'
   def test_fiber_switch
     # test for resume/yield
