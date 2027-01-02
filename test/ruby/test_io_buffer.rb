@@ -2945,4 +2945,25 @@ class TestIOBuffer < Test::Unit::TestCase
       refute_predicate buffer, :locked?
     end
   end
+
+  def test_bitwise_operations_non_power_of_two_masks
+    data = (0..255).to_a.pack("C*")
+    [1, 2, 3, 4, 5, 17].each do |mask_len|
+      mask_bytes = Array.new(mask_len) { |i| ((i * 73) + 19) & 0xff }
+      mask = IO::Buffer.for(mask_bytes.pack("C*"))
+      buf = IO::Buffer.for(data)
+
+      expected_and = data.bytes.each_with_index.map { |b, i| b & mask_bytes[i % mask_len] }.pack("C*")
+      expected_or  = data.bytes.each_with_index.map { |b, i| b | mask_bytes[i % mask_len] }.pack("C*")
+      expected_xor = data.bytes.each_with_index.map { |b, i| b ^ mask_bytes[i % mask_len] }.pack("C*")
+
+      assert_equal expected_and, (buf & mask).get_string
+      assert_equal expected_or,  (buf | mask).get_string
+      assert_equal expected_xor, (buf ^ mask).get_string
+
+      assert_equal expected_and, buf.dup.and!(mask).get_string
+      assert_equal expected_or,  buf.dup.or!(mask).get_string
+      assert_equal expected_xor, buf.dup.xor!(mask).get_string
+    end
+  end
 end
