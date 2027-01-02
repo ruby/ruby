@@ -82,6 +82,36 @@ scheduler_blocking_loop(VALUE self, VALUE notify)
     return Qnil;
 }
 
+static void *
+execute_operation(void *argument)
+{
+    rb_fiber_scheduler_blocking_operation_execute(argument);
+
+    return NULL;
+}
+
+static void
+execute_operation_unblock(void *argument)
+{
+    // The operation is interrupted by the thread waiting for it.
+}
+
+/*
+ * Execute a blocking operation without the GVL, like a native worker pool.
+ */
+static VALUE
+scheduler_execute_operation(VALUE self, VALUE operation)
+{
+    rb_thread_call_without_gvl(
+        execute_operation, rb_fiber_scheduler_blocking_operation_extract(operation),
+        execute_operation_unblock, NULL
+    );
+
+    RB_GC_GUARD(operation);
+
+    return Qnil;
+}
+
 void
 Init_scheduler(void)
 {
@@ -89,4 +119,5 @@ Init_scheduler(void)
     VALUE mScheduler = rb_define_module_under(mBug, "Scheduler");
 
     rb_define_module_function(mScheduler, "blocking_loop", scheduler_blocking_loop, 1);
+    rb_define_module_function(mScheduler, "execute_operation", scheduler_execute_operation, 1);
 }
