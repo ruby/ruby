@@ -527,8 +527,18 @@ args_setup_block_parameter(const rb_execution_context_t *ec, struct rb_calling_i
     *locals = rb_vm_bh_to_procval(ec, block_handler);
 }
 
+static void
+vm_calling_keep_cme(struct rb_calling_info *calling)
+{
+    const struct rb_callcache *cc = calling->cc;
+
+    if (cc && vm_cc_markable(cc)) {
+        calling->cc = vm_cc_new(CLASS_OF(calling->recv), vm_cc_cme(cc), vm_cc_call(cc), cc_type_super);
+    }
+}
+
 static inline int
-ignore_keyword_hash_p(VALUE keyword_hash, const rb_iseq_t * const iseq, unsigned int * kw_flag, VALUE * converted_keyword_hash)
+ignore_keyword_hash_p(struct rb_calling_info *calling, VALUE keyword_hash, const rb_iseq_t * const iseq, unsigned int * kw_flag, VALUE * converted_keyword_hash)
 {
     const struct rb_iseq_param_flags flags = iseq_param_flags(ISEQ_BODY(iseq));
 
@@ -536,6 +546,7 @@ ignore_keyword_hash_p(VALUE keyword_hash, const rb_iseq_t * const iseq, unsigned
         goto ignore;
     }
     else if (!RB_TYPE_P(keyword_hash, T_HASH)) {
+        vm_calling_keep_cme(calling);
         keyword_hash = rb_to_hash_type(keyword_hash);
     }
     else if (UNLIKELY(flags.anon_kwrest)) {
@@ -706,7 +717,7 @@ setup_parameters_complex(rb_execution_context_t * const ec, const rb_iseq_t * co
         keyword_hash = locals[--args->argc];
         args->rest = locals[--args->argc];
 
-        if (ignore_keyword_hash_p(keyword_hash, iseq, &kw_flag, &converted_keyword_hash)) {
+        if (ignore_keyword_hash_p(calling, keyword_hash, iseq, &kw_flag, &converted_keyword_hash)) {
             keyword_hash = Qnil;
         }
         else if (UNLIKELY(flags.ruby2_keywords)) {
@@ -772,7 +783,7 @@ setup_parameters_complex(rb_execution_context_t * const ec, const rb_iseq_t * co
                 // Unset rest_dupped set by anon_rest as we may need to modify splat in this case
                 args->rest_dupped = false;
 
-                if (ignore_keyword_hash_p(rest_last, iseq, &kw_flag, &converted_keyword_hash)) {
+                if (ignore_keyword_hash_p(calling, rest_last, iseq, &kw_flag, &converted_keyword_hash)) {
                     if (flags.has_rest) {
                         // Only duplicate/modify splat array if it will be used
                         arg_rest_dup(args);
@@ -829,7 +840,7 @@ setup_parameters_complex(rb_execution_context_t * const ec, const rb_iseq_t * co
         if (args->argc > 0 && (kw_flag & VM_CALL_KW_SPLAT)) {
             // f(**kw)
             VALUE last_arg = args->argv[args->argc-1];
-            if (ignore_keyword_hash_p(last_arg, iseq, &kw_flag, &converted_keyword_hash)) {
+            if (ignore_keyword_hash_p(calling, last_arg, iseq, &kw_flag, &converted_keyword_hash)) {
                 args->argc--;
                 given_argc--;
             }
@@ -957,6 +968,9 @@ setup_parameters_complex(rb_execution_context_t * const ec, const rb_iseq_t * co
             if (flags.has_kwrest) {
                 keyword_hash = check_kwrestarg(keyword_hash, &kw_flag);
                 remove_hash_value = true;
+            }
+            if (!BASIC_OP_UNREDEFINED_P(BOP_EQ, ANY_REDEFINED_OP_FLAG)) {
+                vm_calling_keep_cme(calling);
             }
             args_setup_kw_parameters_from_kwsplat(ec, iseq, cme, keyword_hash, klocals, remove_hash_value);
         }

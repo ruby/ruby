@@ -2974,11 +2974,12 @@ vm_caller_setup_arg_kw(rb_control_frame_t *cfp, struct rb_calling_info *calling,
 }
 
 static inline VALUE
-vm_caller_setup_keyword_hash(const struct rb_callinfo *ci, VALUE keyword_hash)
+vm_caller_setup_keyword_hash(struct rb_calling_info *calling, const struct rb_callinfo *ci, VALUE keyword_hash)
 {
     if (UNLIKELY(!RB_TYPE_P(keyword_hash, T_HASH))) {
         if (keyword_hash != Qnil) {
             /* Convert a non-hash keyword splat to a new hash */
+            vm_calling_keep_cme(calling);
             keyword_hash = rb_hash_dup(rb_to_hash_type(keyword_hash));
         }
     }
@@ -3006,7 +3007,7 @@ CALLER_SETUP_ARG(struct rb_control_frame_struct *restrict cfp,
             cfp->sp -= 2;
             calling->argc -= 2;
             VALUE ary = cfp->sp[0];
-            VALUE kwh = vm_caller_setup_keyword_hash(ci, cfp->sp[1]);
+            VALUE kwh = vm_caller_setup_keyword_hash(calling, ci, cfp->sp[1]);
 
             // splat a
             if (vm_caller_setup_arg_splat(cfp, calling, ary, max_args)) return;
@@ -3081,7 +3082,7 @@ check_keyword:
     else if (UNLIKELY(IS_ARGS_KW_SPLAT(ci))) {
         // f(**kw)
         VM_ASSERT(calling->kw_splat == 1);
-        VALUE kwh = vm_caller_setup_keyword_hash(ci, cfp->sp[-1]);
+        VALUE kwh = vm_caller_setup_keyword_hash(calling, ci, cfp->sp[-1]);
 
         if (kwh == Qnil || RHASH_EMPTY_P(kwh)) {
             cfp->sp--;
@@ -3292,7 +3293,7 @@ vm_call_single_noarg_leaf_builtin(rb_execution_context_t *ec, rb_control_frame_t
 VALUE rb_gen_method_name(VALUE owner, VALUE name); // in vm_backtrace.c
 
 static void
-warn_unused_block(const rb_callable_method_entry_t *cme, const rb_iseq_t *iseq, void *pc)
+warn_unused_block(struct rb_calling_info *calling, const rb_callable_method_entry_t *cme, const rb_iseq_t *iseq, void *pc)
 {
     rb_vm_t *vm = GET_VM();
     set_table *dup_check_table = &vm->unused_block_warning_table;
@@ -3339,12 +3340,17 @@ warn_unused_block(const rb_callable_method_entry_t *cme, const rb_iseq_t *iseq, 
         VALUE m_loc = rb_method_entry_location((const rb_method_entry_t *)cme);
         VALUE name = rb_gen_method_name(cme->defined_class, rb_iseq_base_label(iseq));
 
+        const struct rb_callcache *cc = calling->cc;
+        vm_calling_keep_cme(calling);
         if (!NIL_P(m_loc)) {
             rb_warn("the block passed to '%"PRIsVALUE"' defined at %"PRIsVALUE":%"PRIsVALUE" may be ignored",
                     name, RARRAY_AREF(m_loc, 0), RARRAY_AREF(m_loc, 1));
         }
         else {
             rb_warn("the block may be ignored because '%"PRIsVALUE"' does not use a block", name);
+        }
+        if (!vm_cc_invalidated_p(cc)) {
+            calling->cc = cc; /* so that later calls get the fastpath and don't warn again */
         }
     }
 }
@@ -3354,18 +3360,19 @@ vm_callee_setup_arg(rb_execution_context_t *ec, struct rb_calling_info *calling,
                     const rb_iseq_t *iseq, VALUE *argv, int param_size, int local_size)
 {
     const struct rb_callinfo *ci = calling->cd->ci;
-    const struct rb_callcache *cc = calling->cc;
 
     VM_ASSERT((vm_ci_argc(ci), 1));
-    VM_ASSERT(vm_cc_cme(cc) != NULL);
+    VM_ASSERT(vm_cc_cme(calling->cc) != NULL);
 
     vm_check_stack_overflow(ec->cfp, ISEQ_BODY(iseq), argv);
 
     if (UNLIKELY(!iseq_param_flags(ISEQ_BODY(iseq)).use_block &&
                  calling->block_handler != VM_BLOCK_HANDLER_NONE &&
                  !(vm_ci_flag(calling->cd->ci) & (VM_CALL_OPT_SEND | VM_CALL_SUPER)))) {
-        warn_unused_block(vm_cc_cme(cc), iseq, (void *)CFP_PC(ec->cfp));
+        warn_unused_block(calling, vm_cc_cme(calling->cc), iseq, (void *)CFP_PC(ec->cfp));
     }
+
+    const struct rb_callcache *cc = calling->cc;
 
     if (LIKELY(!(vm_ci_flag(ci) & VM_CALL_KW_SPLAT))) {
         if (LIKELY(rb_simple_iseq_p(iseq))) {
@@ -5166,6 +5173,10 @@ NOINLINE(static VALUE vm_call_optimized(rb_execution_context_t *ec, rb_control_f
 
 #define VM_CALL_METHOD_ATTR(var, func, nohook) \
     if (UNLIKELY(ruby_vm_c_events_enabled > 0)) { \
+        if (cc == calling->cc) { /* cc may be a local copy of an unmarkable cache */ \
+            vm_calling_keep_cme(calling); \
+            cc = calling->cc; \
+        } \
         EXEC_EVENT_HOOK(ec, RUBY_EVENT_C_CALL, calling->recv, vm_cc_cme(cc)->def->original_id, \
                         vm_ci_mid(ci), vm_cc_cme(cc)->owner, Qundef); \
         var = func; \
@@ -5193,6 +5204,7 @@ vm_call_optimized(rb_execution_context_t *ec, rb_control_frame_t *cfp, struct rb
         return vm_call_opt_block_call(ec, cfp, calling);
       case OPTIMIZED_METHOD_TYPE_STRUCT_AREF: {
         CALLER_SETUP_ARG(cfp, calling, ci, 0);
+        cc = calling->cc;
         rb_check_arity(calling->argc, 0, 0);
 
         VALUE v;
@@ -5204,6 +5216,7 @@ vm_call_optimized(rb_execution_context_t *ec, rb_control_frame_t *cfp, struct rb
       }
       case OPTIMIZED_METHOD_TYPE_STRUCT_ASET: {
         CALLER_SETUP_ARG(cfp, calling, ci, 1);
+        cc = calling->cc;
         rb_check_arity(calling->argc, 1, 1);
 
         VALUE v;
@@ -5246,6 +5259,7 @@ vm_call_method_each_type(rb_execution_context_t *ec, rb_control_frame_t *cfp, st
 
       case VM_METHOD_TYPE_ATTRSET:
         CALLER_SETUP_ARG(cfp, calling, ci, 1);
+        cc = calling->cc;
 
         rb_check_arity(calling->argc, 1, 1);
 
@@ -5281,6 +5295,7 @@ vm_call_method_each_type(rb_execution_context_t *ec, rb_control_frame_t *cfp, st
 
       case VM_METHOD_TYPE_IVAR:
         CALLER_SETUP_ARG(cfp, calling, ci, 0);
+        cc = calling->cc;
         rb_check_arity(calling->argc, 0, 0);
         vm_cc_attr_index_set(cc, rb_getivar_cache_pack(ROOT_SHAPE_ID, ATTR_INDEX_NOT_SET));
         const unsigned int ivar_mask = (VM_CALL_ARGS_SPLAT | VM_CALL_KW_SPLAT | VM_CALL_FORWARDING);
