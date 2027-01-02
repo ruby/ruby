@@ -1148,6 +1148,33 @@ class TestProcess < Test::Unit::TestCase
     }
   end
 
+  def test_execopts_close_others_keeps_redirected_fds
+    with_pipe {|r, w|
+      others = Array.new(8) { w.dup }
+      begin
+        others.each {|io| io.close_on_exec = false}
+        fds = others.map(&:fileno).sort
+        # Leave gaps, adjacent descriptors and a tail around the kept ones.
+        kept = fds.values_at(1, 3, 4)
+        opts = kept.to_h {|fd| [fd, fd]}
+        script = <<~'End'
+          print ARGV.select {|fd|
+            begin
+              IO.for_fd(fd.to_i, "w", autoclose: false)
+            rescue Errno::EBADF
+              false
+            end
+          }.join(" ")
+        End
+        out = IO.popen([RUBY, "--disable=gems", "-e", script, *fds.map(&:to_s),
+                        **opts, close_others: true], &:read)
+        assert_equal(kept.join(" "), out)
+      ensure
+        others.each(&:close)
+      end
+    }
+  end unless windows? # passing non-stdio fds is not supported on Windows
+
   def test_close_others_default_false
     IO.pipe do |r,w|
       w.close_on_exec = false
