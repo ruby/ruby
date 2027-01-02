@@ -3948,7 +3948,7 @@ method_uncached(VALUE klass, const char *name)
 void
 Init_uncached_methods(void)
 {
-    static const char *const names[] = {
+    static const char *const module_methods[] = {
         "public", "protected", "private", "module_function", "ruby2_keywords",
         "public_class_method", "private_class_method",
         "define_method", "alias_method", "undef_method", "remove_method",
@@ -3959,9 +3959,15 @@ Init_uncached_methods(void)
         "instance_methods", "public_instance_methods", "protected_instance_methods",
         "private_instance_methods", "undefined_instance_methods",
     };
+    static const char *const kernel_methods[] = {
+        "extend", "define_singleton_method",
+    };
 
-    for (int i = 0; i < numberof(names); i++) {
-        method_uncached(rb_cModule, names[i]);
+    for (int i = 0; i < numberof(module_methods); i++) {
+        method_uncached(rb_cModule, module_methods[i]);
+    }
+    for (int i = 0; i < numberof(kernel_methods); i++) {
+        method_uncached(rb_mKernel, kernel_methods[i]);
     }
 }
 

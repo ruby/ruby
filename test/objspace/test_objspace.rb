@@ -777,10 +777,12 @@ class TestObjSpace < Test::Unit::TestCase
   def test_uncached_methods_do_not_create_callcaches
     assert_separately(%w[-W0 -robjspace --disable-gems], "#{<<-"begin;"}\n#{<<-'end;'}")
     begin;
-      klass = Class.new { def self.foo; end }
+      klass = Class.new
       metaclass = class << klass; self; end
 
       klass.name # not an uncached method, so the only one expected to get a callcache
+      klass.extend(Module.new)
+      klass.define_singleton_method(:foo) {}
       klass.define_method(:bar) {}
       klass.class_eval {}
       klass.module_eval {}
