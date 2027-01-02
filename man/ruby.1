@@ -642,6 +642,13 @@ where R is this factor and N is the number of old objects after the
 last full GC.
 Introduced in Ruby 2.1.1, default: 2.0
 .Pp
+.It Ev RUBY_GC_HEAP_OLDOBJECT_MIN_RECLAIM_RATIO
+Grow the heap instead of performing a full GC for lack of free slots
+when the last full GC reclaimed fewer than R * N old objects, where R
+is this ratio and N is the number of old objects before that GC.
+Set to 0 to disable.
+Introduced in Ruby 4.1, default: 0.05
+.Pp
 .It Ev RUBY_GC_HEAP_REMEMBERED_WB_UNPROTECTED_OBJECTS_LIMIT_RATIO
 Used to calculate the
 .Li remembered_wb_unprotected_objects_limit
