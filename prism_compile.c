@@ -5904,6 +5904,8 @@ pm_compile_shareable_constant_literal(rb_iseq_t *iseq, const pm_node_t *node, pm
       case PM_IMAGINARY_NODE:
       case PM_SOURCE_ENCODING_NODE:
         return pm_static_literal_value(iseq, node, scope_node);
+      case PM_SOURCE_FILE_NODE:
+        return rb_iseq_path(iseq);
       case PM_INTERPOLATED_STRING_NODE:
         if (!PM_NODE_FLAG_P(node, PM_INTERPOLATED_STRING_NODE_FLAGS_LITERAL_CONTENT)) return Qundef;
         /* fall through */

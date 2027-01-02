@@ -361,6 +361,22 @@ module Prism
       end
     end
 
+    def test_shareable_constant_source_file
+      %w[literal experimental_copy experimental_everything].each do |mode|
+        source = "# shareable_constant_value: #{mode}\n" + <<~'RUBY'
+          scope = Module.new
+          scope::A = __FILE__
+          scope::B = [__FILE__]
+          scope
+        RUBY
+        scope = RubyVM::InstructionSequence.compile_prism(source).eval
+        assert_equal("<compiled>", scope::A, mode)
+        assert_equal(["<compiled>"], scope::B, mode)
+        assert Ractor.shareable?(scope::A), mode
+        assert Ractor.shareable?(scope::B), mode
+      end
+    end
+
     def test_ConstantPathAndWriteNode
       assert_prism_eval("Prism::CPAWN = 1; Prism::CPAWN &&= 2")
       assert_prism_eval("Prism::CPAWN &&= 1")
