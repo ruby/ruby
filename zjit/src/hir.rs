@@ -8062,6 +8062,10 @@ impl Function {
                             _ => insn_id,
                         }
                     }
+                    &Insn::ToArray { val, .. } if self.is_a(val, types::Array) => {
+                        self.make_equal_to(insn_id, val);
+                        continue;
+                    }
                     &Insn::HashAref { hash, key, .. } => {
                         match (self.type_of(hash).ruby_object(), self.type_of(key).ruby_object()) {
                             (Some(hash_obj), Some(key_obj)) if hash_obj.is_frozen() => {
