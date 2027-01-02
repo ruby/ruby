@@ -1980,6 +1980,22 @@ x = __ENCODING__
     assert_equal(1, a)
   end
 
+  def test_shareable_constant_value_interpolated_string
+    source = <<~'RUBY'
+      # shareable_constant_value: MODE
+      x = +"xy"
+      A = "a#{x}"
+      B = "a#{1}"
+      C = ["a#{x}", {k: "b#{x}"}]
+      raise A.inspect unless A == "axy" && A.frozen? && Ractor.shareable?(A)
+      raise B.inspect unless B == "a1" && B.frozen? && Ractor.shareable?(B)
+      raise C.inspect unless C == ["axy", {k: "bxy"}] && C.frozen? && Ractor.shareable?(C)
+    RUBY
+    %w[experimental_copy experimental_everything].each do |mode|
+      assert_separately(%w[--parser=parse.y], source.sub('MODE', mode))
+    end
+  end
+
   def test_if_after_class
     assert_valid_syntax('module if true; Object end::Kernel; end')
     assert_valid_syntax('module while true; break Object end::Kernel; end')
