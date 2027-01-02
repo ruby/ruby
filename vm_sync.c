@@ -236,7 +236,8 @@ rb_vm_barrier(void)
         rb_ractor_t *cr = vm->ractor.sync.lock_owner;
 
         ASSERT_vm_locking();
-        VM_ASSERT(cr == GET_RACTOR());
+        // A GC worker thread has no EC. The Ractor that started the GC holds the barrier for it.
+        VM_ASSERT(rb_current_execution_context(false) ? cr == GET_RACTOR() : vm_barrier_acquired_p(vm, cr));
         VM_ASSERT(rb_ractor_status_p(cr, ractor_running));
 
         if (vm_barrier_acquired_p(vm, cr)) {
