@@ -3541,7 +3541,10 @@ vm_exec_handle_exception(rb_execution_context_t *ec, enum ruby_tag_type state, V
                         cont_sp = entry->sp;
                         break;
                     }
-                    else if (entry->type == type) {
+                    else if (entry->type == type &&
+                             (type != CATCH_TYPE_BREAK || entry->iseq == NULL)) {
+                        /* Without escape_cfp, break leaves a while loop. The break
+                         * entry of a call with a block has the iseq of that block. */
                         rb_zjit_materialize_frames(ec, cfp);
                         cfp->pc = ISEQ_BODY(CFP_ISEQ(cfp))->iseq_encoded + entry->cont;
                         cfp->sp = vm_base_ptr(cfp) + entry->sp;

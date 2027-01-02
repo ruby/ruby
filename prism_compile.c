@@ -1355,6 +1355,7 @@ pm_compile_loop(rb_iseq_t *iseq, const pm_node_location_t *node_location, pm_nod
     LABEL *prev_start_label = ISEQ_COMPILE_DATA(iseq)->start_label;
     LABEL *prev_end_label = ISEQ_COMPILE_DATA(iseq)->end_label;
     LABEL *prev_redo_label = ISEQ_COMPILE_DATA(iseq)->redo_label;
+    unsigned int prev_loop_jumps = ISEQ_COMPILE_DATA(iseq)->loop_jumps;
 
     LABEL *next_label = ISEQ_COMPILE_DATA(iseq)->start_label = NEW_LABEL_WITH_BACKEDGE(location.line); /* next  */
     LABEL *redo_label = ISEQ_COMPILE_DATA(iseq)->redo_label = NEW_LABEL_WITH_BACKEDGE(location.line);  /* redo  */
@@ -1424,6 +1425,7 @@ pm_compile_loop(rb_iseq_t *iseq, const pm_node_location_t *node_location, pm_nod
     ISEQ_COMPILE_DATA(iseq)->start_label = prev_start_label;
     ISEQ_COMPILE_DATA(iseq)->end_label = prev_end_label;
     ISEQ_COMPILE_DATA(iseq)->redo_label = prev_redo_label;
+    ISEQ_COMPILE_DATA(iseq)->loop_jumps = prev_loop_jumps;
     ISEQ_COMPILE_DATA(iseq)->ensure_node_stack = ISEQ_COMPILE_DATA(iseq)->ensure_node_stack->prev;
 
     return;
@@ -4813,7 +4815,10 @@ static void
 pm_defined_expr(rb_iseq_t *iseq, const pm_node_t *node, const pm_node_location_t *node_location, LINK_ANCHOR *const ret, bool popped, pm_scope_node_t *scope_node, bool in_condition, LABEL **lfinish)
 {
     LINK_ELEMENT *lcur = ret->last;
+    bool prev_in_rescue = ISEQ_COMPILE_DATA(iseq)->in_rescue;
+    ISEQ_COMPILE_DATA(iseq)->in_rescue = true;
     pm_compile_defined_expr0(iseq, node, node_location, ret, popped, scope_node, in_condition, lfinish, false);
+    ISEQ_COMPILE_DATA(iseq)->in_rescue = prev_in_rescue;
 
     if (lfinish[1]) {
         LABEL *lstart = NEW_LABEL(node_location->line);
@@ -7602,9 +7607,10 @@ pm_compile_break_node(rb_iseq_t *iseq, const pm_break_node_t *node, const pm_nod
 {
     unsigned long throw_flag = 0;
 
-    if (ISEQ_COMPILE_DATA(iseq)->redo_label != 0 && can_add_ensure_iseq(iseq)) {
+    if (ISEQ_COMPILE_DATA(iseq)->redo_label != 0 && can_inline_jump(iseq, node->arguments != NULL)) {
         /* while/until */
         LABEL *splabel = NEW_LABEL(0);
+        ISEQ_COMPILE_DATA(iseq)->loop_jumps++;
         PUSH_LABEL(ret, splabel);
         PUSH_ADJUST(ret, *location, ISEQ_COMPILE_DATA(iseq)->redo_label);
 
@@ -7631,6 +7637,7 @@ pm_compile_break_node(rb_iseq_t *iseq, const pm_break_node_t *node, const pm_nod
 
             if (ISEQ_COMPILE_DATA(ip)->redo_label != 0) {
                 throw_flag = VM_THROW_NO_ESCAPE_FLAG;
+                ISEQ_COMPILE_DATA(ip)->loop_jumps++;
             }
             else if (ISEQ_BODY(ip)->type == ISEQ_TYPE_BLOCK) {
                 throw_flag = 0;
@@ -8552,6 +8559,7 @@ pm_compile_next_node(rb_iseq_t *iseq, const pm_next_node_t *node, const pm_node_
 {
     if (ISEQ_COMPILE_DATA(iseq)->redo_label != 0 && can_add_ensure_iseq(iseq)) {
         LABEL *splabel = NEW_LABEL(0);
+        ISEQ_COMPILE_DATA(iseq)->loop_jumps++;
         PUSH_LABEL(ret, splabel);
 
         if (node->arguments) {
@@ -8568,7 +8576,7 @@ pm_compile_next_node(rb_iseq_t *iseq, const pm_next_node_t *node, const pm_node_
         PUSH_ADJUST_RESTORE(ret, splabel);
         if (!popped) PUSH_INSN(ret, *location, putnil);
     }
-    else if (ISEQ_COMPILE_DATA(iseq)->end_label && can_add_ensure_iseq(iseq)) {
+    else if (ISEQ_COMPILE_DATA(iseq)->end_label && can_inline_jump(iseq, node->arguments != NULL)) {
         LABEL *splabel = NEW_LABEL(0);
 
         PUSH_LABEL(ret, splabel);
@@ -8664,6 +8672,7 @@ pm_compile_redo_node(rb_iseq_t *iseq, const pm_node_location_t *location, LINK_A
     if (ISEQ_COMPILE_DATA(iseq)->redo_label && can_add_ensure_iseq(iseq)) {
         LABEL *splabel = NEW_LABEL(0);
 
+        ISEQ_COMPILE_DATA(iseq)->loop_jumps++;
         PUSH_LABEL(ret, splabel);
         PUSH_ADJUST(ret, *location, ISEQ_COMPILE_DATA(iseq)->redo_label);
         pm_add_ensure_iseq(ret, iseq, 0, scope_node);
@@ -8817,7 +8826,8 @@ pm_compile_return_node(rb_iseq_t *iseq, const pm_return_node_t *node, const pm_n
 {
     const pm_arguments_node_t *arguments = node->arguments;
     enum rb_iseq_type type = ISEQ_BODY(iseq)->type;
-    LABEL *splabel = 0;
+    const unsigned int loop_jumps = ISEQ_COMPILE_DATA(iseq)->loop_jumps;
+    DECL_ANCHOR(value);
 
     const rb_iseq_t *parent_iseq = iseq;
     enum rb_iseq_type parent_type = ISEQ_BODY(parent_iseq)->type;
@@ -8840,21 +8850,19 @@ pm_compile_return_node(rb_iseq_t *iseq, const pm_return_node_t *node, const pm_n
         break;
     }
 
-    bool direct_return = can_inline_return(iseq, type);
-    if (direct_return) {
-        splabel = NEW_LABEL(0);
-        PUSH_LABEL(ret, splabel);
-        PUSH_ADJUST(ret, *location, 0);
-    }
-
     if (arguments != NULL) {
-        PM_COMPILE_NOT_POPPED((const pm_node_t *) arguments);
+        pm_compile_node(iseq, (const pm_node_t *) arguments, value, false, scope_node);
     }
     else {
-        PUSH_INSN(ret, *location, putnil);
+        PUSH_INSN(value, *location, putnil);
     }
 
-    if (direct_return) {
+    /* A jump in the value resumes the loop with the pending operands. */
+    if (can_inline_return(iseq, type) && ISEQ_COMPILE_DATA(iseq)->loop_jumps == loop_jumps) {
+        LABEL *splabel = NEW_LABEL(0);
+        PUSH_LABEL(ret, splabel);
+        PUSH_ADJUST(ret, *location, 0);
+        PUSH_SEQ(ret, value);
         pm_add_ensure_iseq(ret, iseq, 1, scope_node);
         PUSH_TRACE(ret, RUBY_EVENT_RETURN);
         PUSH_INSN(ret, *location, leave);
@@ -8862,6 +8870,7 @@ pm_compile_return_node(rb_iseq_t *iseq, const pm_return_node_t *node, const pm_n
         if (!popped) PUSH_INSN(ret, *location, putnil);
     }
     else {
+        PUSH_SEQ(ret, value);
         PUSH_INSN1(ret, *location, throw, INT2FIX(TAG_RETURN));
         if (popped) PUSH_INSN(ret, *location, pop);
     }
@@ -8921,11 +8930,14 @@ pm_compile_super_node(rb_iseq_t *iseq, const pm_super_node_t *node, const pm_nod
 
     }
 
-    pm_compile_retry_end_label(iseq, ret, retry_end_l);
+    // Without a block, the entry would be taken for the entry of a loop.
+    if (current_block != NULL) {
+        pm_compile_retry_end_label(iseq, ret, retry_end_l);
+        PUSH_CATCH_ENTRY(CATCH_TYPE_BREAK, retry_label, retry_end_l, current_block, retry_end_l);
+    }
 
     if (popped) PUSH_INSN(ret, *location, pop);
     ISEQ_COMPILE_DATA(iseq)->current_block = previous_block;
-    PUSH_CATCH_ENTRY(CATCH_TYPE_BREAK, retry_label, retry_end_l, current_block, retry_end_l);
 }
 
 static inline void
