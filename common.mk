@@ -307,6 +307,13 @@ ZJIT_RUSTC_ARGS = --crate-name=zjit \
 	'--out-dir=$(CARGO_TARGET_DIR)/release/' \
 	'$(top_srcdir)/zjit/src/lib.rs'
 
+ONIGAWARA_RUSTC_ARGS = --crate-name=onigawara \
+	$(JIT_RUST_FLAGS) \
+	$(RUSTC_FLAGS) -C overflow-checks=off \
+	--edition=2024 \
+	'--out-dir=$(CARGO_TARGET_DIR)/release/' \
+	'$(top_srcdir)/onigawara/src/lib.rs'
+
 all: $(SHOWFLAGS) main
 
 main: $(SHOWFLAGS) exts $(ENCSTATIC:static=lib)encs

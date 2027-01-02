@@ -263,6 +263,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
+name = "onigawara"
+version = "0.0.1"
+
+[[package]]
 name = "prettyplease"
 version = "0.2.37"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -326,6 +330,7 @@ dependencies = [
 name = "ruby"
 version = "0.0.0"
 dependencies = [
+ "onigawara",
  "yjit",
  "zjit",
 ]
