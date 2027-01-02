@@ -1185,19 +1185,24 @@ rb_method_definition_set(const rb_method_entry_t *me, rb_method_definition_t *de
           case VM_METHOD_TYPE_ISEQ:
             {
                 rb_method_iseq_t *iseq_body = (rb_method_iseq_t *)opts;
-                const rb_iseq_t *iseq = rb_iseq_check(iseq_body->iseqptr);
+                const rb_iseq_t *iseq = iseq_body->iseqptr;
                 rb_cref_t *method_cref, *cref = iseq_body->cref;
 
                 /* setup iseq first (before invoking GC) */
                 RB_OBJ_WRITE(me, &def->body.iseq.iseqptr, iseq);
+                /* NULL for a lazily loaded ISeq, see def_iseq_body() */
                 def->body.iseq.body = ISEQ_BODY(iseq);
 
-                // Methods defined in `with_jit` should be considered METHOD_ENTRY_BASIC
-                if (rb_iseq_attr_p(iseq, BUILTIN_ATTR_C_TRACE)) {
-                    METHOD_ENTRY_BASIC_SET((rb_method_entry_t *)me, TRUE);
-                }
+                /* A lazily loaded ISeq is left unloaded until it is called;
+                 * it is never builtin, so it has no attrs or overload. */
+                if (ISEQ_BODY(iseq)) {
+                    // Methods defined in `with_jit` should be considered METHOD_ENTRY_BASIC
+                    if (rb_iseq_attr_p(iseq, BUILTIN_ATTR_C_TRACE)) {
+                        METHOD_ENTRY_BASIC_SET((rb_method_entry_t *)me, TRUE);
+                    }
 
-                if (ISEQ_MANDATORY_ONLY_ISEQ(iseq)) def->iseq_overload = 1;
+                    if (ISEQ_MANDATORY_ONLY_ISEQ(iseq)) def->iseq_overload = 1;
+                }
 
                 if (0) vm_cref_dump("rb_method_definition_create", cref);
 
@@ -1930,6 +1935,16 @@ rb_add_method(VALUE klass, ID mid, rb_method_type_t type, void *opts, rb_method_
         method_added(klass, mid, me);
     }
 }
+
+#if USE_LAZY_LOAD
+const struct rb_iseq_constant_body *
+rb_method_def_iseq_body_load(const rb_method_definition_t *def)
+{
+    const struct rb_iseq_constant_body *body = ISEQ_BODY(rb_iseq_check(def->body.iseq.iseqptr));
+    ((rb_method_definition_t *)def)->body.iseq.body = body;
+    return body;
+}
+#endif
 
 void
 rb_add_method_iseq(VALUE klass, ID mid, const rb_iseq_t *iseq, rb_cref_t *cref, rb_method_visibility_t visi)
@@ -3081,7 +3096,9 @@ rb_hash_method_definition(st_index_t hash, const rb_method_definition_t *def)
 
     switch (def->type) {
       case VM_METHOD_TYPE_ISEQ:
-        return rb_hash_uint(hash, (st_index_t)def->body.iseq.iseqptr->body);
+        /* The body pointer is stable across compaction, but a lazily
+         * loaded ISeq gets it only on completion. */
+        return rb_hash_uint(hash, (st_index_t)ISEQ_BODY(rb_iseq_check(def->body.iseq.iseqptr)));
       case VM_METHOD_TYPE_CFUNC:
         hash = rb_hash_uint(hash, (st_index_t)def->body.cfunc.func);
         return rb_hash_uint(hash, def->body.cfunc.argc);
@@ -3490,6 +3507,7 @@ rb_mod_ruby2_keywords(int argc, VALUE *argv, VALUE module)
         if (module == defined_class || origin_class == defined_class) {
             switch (me->def->type) {
               case VM_METHOD_TYPE_ISEQ: {
+                rb_iseq_check(me->def->body.iseq.iseqptr);
                 const struct rb_iseq_param_flags flags = iseq_param_flags(ISEQ_BODY(me->def->body.iseq.iseqptr));
                 if (flags.has_rest &&
                         !flags.has_post &&

@@ -272,10 +272,55 @@ rb_get_mct_func(const rb_method_cfunc_t *mct)
     return (void*)(uintptr_t)mct->func; // this field is defined as type VALUE (*func)(ANYARGS)
 }
 
+// Complete a lazily loaded ISeq (see rb_iseq_check()) from JIT compilation.
+// The JITs hold object references in Rust data structures while compiling,
+// so keep GC from running while the body is loaded.
+const rb_iseq_t *
+rb_jit_iseq_check(const rb_iseq_t *iseq)
+{
+    if (RB_UNLIKELY(ISEQ_BODY(iseq) == NULL)) {
+        VALUE gc_disabled = rb_gc_disable_no_rest();
+        rb_iseq_check(iseq);
+        if (!RTEST(gc_disabled)) rb_gc_enable();
+    }
+    return iseq;
+}
+
+// Complete the ISeq operands (literal blocks, class bodies, ...) of a loaded
+// ISeq, so that JIT analysis can read their bodies.
+void
+rb_jit_iseq_check_children(const rb_iseq_t *iseq)
+{
+    const struct rb_iseq_constant_body *body = ISEQ_BODY(iseq);
+    const VALUE *code = body->iseq_encoded;
+
+    for (unsigned int pc = 0; pc < iseq_body_iseq_size(body);) {
+        int insn = rb_vm_insn_addr2opcode((const void *)code[pc]);
+        const char *types = insn_op_types(insn);
+        for (int j = 0; types[j]; j++) {
+            if (types[j] == TS_ISEQ && code[pc + j + 1]) {
+                rb_jit_iseq_check((const rb_iseq_t *)code[pc + j + 1]);
+            }
+        }
+        pc += insn_len(insn);
+    }
+}
+
+// rb_iseq_outer_variables() from JIT compilation. It walks nested blocks, which
+// may be lazily loaded, so keep GC from running as rb_jit_iseq_check() does.
+struct rb_id_table
+rb_jit_iseq_outer_variables(const rb_iseq_t *iseq)
+{
+    VALUE gc_disabled = rb_gc_disable_no_rest();
+    struct rb_id_table tbl = rb_iseq_outer_variables(iseq);
+    if (!RTEST(gc_disabled)) rb_gc_enable();
+    return tbl;
+}
+
 const rb_iseq_t *
 rb_get_def_iseq_ptr(rb_method_definition_t *def)
 {
-    return def_iseq_ptr(def);
+    return rb_jit_iseq_check(def->body.iseq.iseqptr);
 }
 
 const rb_iseq_t *
