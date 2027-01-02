@@ -2471,7 +2471,7 @@ rb_ary_set_len(VALUE ary, rb_len_t len)
 
     rb_ary_modify_check(ary);
     if (ARY_SHARED_P(ary)) {
-        rb_raise(rb_eRuntimeError, "can't set length of shared ");
+        rb_raise(rb_eRuntimeError, "can't set length of shared");
     }
     if (len > (capa = (rb_len_t)ARY_CAPA(ary))) {
         rb_bug("probable buffer overflow: %"PRIdLEN" for %"PRIdLEN, len, capa);
@@ -2488,7 +2488,7 @@ rb_ary_modify_expand(VALUE ary, rb_len_t expand)
         rb_raise(rb_eArgError, "negative expanding array size");
     }
     if (expand >= ARY_MAX_SIZE - len) {
-        rb_raise(rb_eArgError, " size too big");
+        rb_raise(rb_eArgError, "size too big");
     }
     rb_ary_modify_check(ary);
     if (len + expand > ARY_CAPA(ary)) {
