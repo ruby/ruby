@@ -16,7 +16,7 @@
 
 struct rb_regexp_variant {
     struct rb_regexp_variant *next;
-    struct re_pattern_buffer reg;
+    struct re_pattern_buffer reg; /* cut to RB_REG_SIZE */
 };
 
 #define RMATCH_ONIG FL_USER1
@@ -65,7 +65,36 @@ RMATCH_NREGS(VALUE match)
 VALUE rb_reg_s_alloc(VALUE klass);
 VALUE rb_reg_compile(VALUE str, int options, const char *sourcefile, int sourceline);
 VALUE rb_reg_check_preprocess(VALUE);
-rb_len_t rb_reg_search0(VALUE, VALUE, rb_len_t, int, int, VALUE *);
+#if USE_ONIGAWARA
+/* Matches found ahead of the others, for methods that go through them all. */
+struct rb_reg_batch {
+    int count;  /* how many there are, or -1 to search for each instead */
+    int at;     /* the current one */
+    int nregs;  /* the registers of each */
+    int wait, next_wait; /* how many to search for after a failure */
+    bool last;  /* there are no more after these */
+    OnigPosition beg[32], end[32];
+};
+
+static inline void
+rb_reg_batch_init(struct rb_reg_batch *batch)
+{
+    batch->count = batch->at = batch->nregs = batch->wait = batch->next_wait = 0;
+    batch->last = false;
+}
+
+int rb_reg_batch_next(VALUE re, VALUE str, rb_len_t start, struct rb_reg_batch *batch, bool empty);
+VALUE rb_reg_batch_match(VALUE re, VALUE subject, const struct rb_reg_batch *batch);
+int rb_reg_onigawara_batch(regex_t *reg, VALUE str, rb_len_t start, OnigPosition *beg, OnigPosition *end, int n, bool empty);
+#endif
+struct rb_reg_search_cache {
+    VALUE subject;
+    VALUE bits;
+    const void *reg;
+    size_t size;
+};
+rb_len_t rb_reg_search0(VALUE, VALUE, rb_len_t, int, int, VALUE *, struct rb_reg_search_cache *);
+VALUE rb_reg_match_data(VALUE re, VALUE str);
 VALUE rb_reg_match_p(VALUE re, VALUE str, rb_len_t pos);
 VALUE rb_reg_regsub_match(VALUE str, VALUE src, VALUE match);
 VALUE rb_reg_init_copy(VALUE copy, VALUE re);
@@ -88,5 +117,38 @@ VALUE rb_reg_last_defined(VALUE match);
     (ONIG_OPTION_IGNORECASE|ONIG_OPTION_MULTILINE|ONIG_OPTION_EXTEND)
 #define ARG_ENCODING_FIXED    16
 #define ARG_ENCODING_NONE     32
+
+#ifndef USE_ONIGAWARA
+# define USE_ONIGAWARA 0
+#endif
+
+/* The engine that compiles new Regexp objects (re_engine.c). */
+typedef enum {
+    RB_REGEXP_ENGINE_ONIGMO,
+    RB_REGEXP_ENGINE_ONIGAWARA,
+} rb_regexp_engine_t;
+
+RUBY_SYMBOL_EXPORT_BEGIN
+/* exported for ext/-test-/regexp */
+rb_regexp_engine_t rb_reg_default_engine(void);
+bool rb_reg_default_engine_set(rb_regexp_engine_t engine);
+RUBY_SYMBOL_EXPORT_END
+
+/*
+ * A regexp for one call of the match function of rb_reg_onig_match. It has
+ * only the members that RB_REG_SIZE covers, with RB_REG_SUBJECT_OPTION.
+ * Onigawara locks str before an interrupt check may run other threads, so a
+ * match without one needs no rb_ensure. The option also tells Onigawara that
+ * str is not broken.
+ */
+struct rb_reg_subject {
+    VALUE str;
+    struct re_pattern_buffer reg;
+};
+#define RB_REG_SUBJECT_OPTION (ONIG_OPTION_MAXBIT << 1)
+/* For rb_reg_onigawara_search: the result can be any place if there is a match. */
+#define RB_REG_ANY_PLACE_OPTION (RB_REG_SUBJECT_OPTION << 1)
+
+#define rb_reg_onigawara_engine_p() (rb_reg_default_engine() == RB_REGEXP_ENGINE_ONIGAWARA)
 
 #endif /* INTERNAL_RE_H */

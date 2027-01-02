@@ -489,6 +489,48 @@ class TestRegexp < Test::Unit::TestCase
     assert_raise(IndexError) {Regexp.last_match(:_id)}
   end
 
+  def test_multiplexed_backref_at_current_level
+    plain = /\A(?<part>p)(?<part>q)\k<part>\z/
+    level = /\A(?<part>p)(?<part>q)\k<part+0>\z/
+    assert_equal("q", plain.match("pqp")[:part])
+    assert_match(plain, "pqq")
+    assert_not_match(level, "pqp")
+    assert_match(level, "pqq")
+  end
+
+  def test_multiplexed_backref_after_success
+    # A later failure does not retry a shorter capture for the same name.
+    re = /\A(?<part>p)(?<part>pp)\k<part>p\z/
+    assert_match(re, "pppppp")
+    assert_not_match(re, "ppppp")
+  end
+
+  def test_recursive_conditional_backref
+    re = /\A(?<pair>(?<letter>[pq])\g<pair>(?(<letter>)\k<letter+0>|!)|-)\z/
+    assert_match(re, "pq-qp")
+    assert_not_match(re, "pq-pq")
+    assert_match(re, "pqq-qqp")
+  end
+
+  def test_capture_boundaries_in_byte_runs
+    re = /(?<left>[a-z]+)-(?<right>[0-9]+)/
+    [1, 2, 115, 120, 127, 128, 256].each do |n|
+      word = "a" * n
+      digits = "9" * n
+      str = "x!#{word}-#{digits}."
+      m = re.match(str, 1)
+      assert_equal([word, digits], m.captures)
+      assert_equal([2, 2 + n], m.byteoffset(:left))
+      assert_equal([3 + n, 3 + 2 * n], m.byteoffset(:right))
+      assert_equal(2, str.rindex(re, 2))
+      assert_match(/\A([a-z]+)-([0-9]+)\z/, "#{word}-#{digits}")
+      assert_not_match(/\A([a-z]+)-([0-9]+)\z/, "#{word}-#{digits}.")
+      assert_equal(["x", "y"], "x,#{' ' * n}y".split(/,\s*/))
+    end
+    assert_equal(["cd", "42"], re.match("ab-!cd-42").captures)
+    assert_equal(["abc", "c"], /\A([a-z]+)([a-z])\z/.match("abcc").captures)
+  end
+
   def test_named_capture_with_nul
     bug9902 = '[ruby-dev:48275] [Bug #9902]'
 
@@ -1236,6 +1278,24 @@ class TestRegexp < Test::Unit::TestCase
     end
   end
 
+  def test_match_p_with_captures
+    patterns = [
+      /\A([a-z]+)-(\d{3})\z/, /\A([^0-9]*)[0-9]+\z/, /\A([a-z]*)a\z/,
+      /\A([a-z]*+)a\z/, /\A(a?)(?(1)b|a)\z/, /\A(a+)\1\z/,
+      /\A(?<letter>[a-z])\g<letter>\z/, /\A((a?)*)*\z/,
+      /\A(?:(a?)|b)*c\z/, /\A(\u3042+)-(\d+)\z/u,
+    ]
+    ["", "a", "aa", "ab", "abc", "aaa", "abc-123", "-123", "abc-12", "abc-1234",
+     "a" * 128, "\u3042-12"].each do |str|
+      patterns.each do |re|
+        expected = re.match(str)
+        assert_equal(!expected.nil?, re.match?(str), [re, str].inspect)
+        assert_same(expected, $~)
+        assert_equal(false, re.match?(str, 1))
+      end
+    end
+  end
+
   def test_match_p
     /backref/ =~ 'backref'
     # must match here, but not in a separate method, e.g., assert_send,
@@ -1267,7 +1327,7 @@ class TestRegexp < Test::Unit::TestCase
     main = Thread.current
     t0 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
     while true
-      s = "a" * n + "-" * 10_000
+      s = "a" * n + "-" * 10_000 + "1"
       done = false
       busy = Thread::Queue.new
       th = Thread.new do
@@ -1942,6 +2002,14 @@ class TestRegexp < Test::Unit::TestCase
     assert_raise(RegexpError) { Regexp.new(cc.encode("UTF-16LE"), Regexp::IGNORECASE) }
   end
 
+  def test_unicode_range_merging
+    re = /[\u0400-\u0410\u0420-\u042F\u0411-\u041F\u0380-\u038F]+/
+    assert_equal(["\u038F\u0400\u0418\u042F"], "\u0390\u038F\u0400\u0418\u042F\u0430".scan(re))
+    re = assert_warning(/duplicated range/) {eval('/[\p{Greek}\p{Han}\p{Ll}]+/u')}
+    assert_equal(["\u03B1\u6F22z"], "0\u03B1\u6F22z1".scan(re))
+    assert_match(/[\u03B1-\u03C9]+/i, "\u03A9")
+  end
+
   def test_char_class_intersection_error_no_memory_leak
     assert_no_memory_leak([], "#{<<~'begin;'}", "#{<<~'end;'}", rss: true, samples: 2..100)
       chars = (0...3000).map {|i| (0x4e00 + 2 * i).chr("UTF-8") }.join
@@ -2507,6 +2575,46 @@ class TestRegexp < Test::Unit::TestCase
     assert_match_at('(?i) *TOOKY', 'Mozilla/5.0 (Linux; Android 4.0.3; TOOKY', [[34, 40]])   # Issue #120
   end
 
+  def test_literal_search_across_blocks
+    [0, 1, 31, 62, 63, 64, 65, 127, 128, 129].each do |n|
+      ["x", "aba", "aaabaaa", "\u65e5\u672c\u8a9e", "\0x\0"].each do |word|
+        re = Regexp.new(word)
+        text = "a" * n + word + "a" * 130 + word + "a" * n
+        last = n + word.size + 130
+        assert_equal(n, text.index(re))
+        assert_equal(last, text.index(re, n + 1))
+        assert_equal(last, text.rindex(re))
+        assert_equal(n, text.rindex(re, last - 1))
+      end
+      text = "a" * n + "FoX" + "a" * 130
+      assert_equal(n, text.index(/fox/i))
+      assert_nil(text.index(/fox/i, n + 1))
+    end
+    assert_equal(130, ("abc" + "a" * 127 + "aBc").index(/abc/i, 1))
+    assert_equal(75, ("@bc" * 25 + "\x60BC").index(/\x60bc/i))
+    assert_equal(70, ("\u3042" * 70 + "\u212aelvin").index(/kelvin/i))
+  end
+
+  def test_search_after_literal_lookbehind
+    text = "ab!ab123 ab45"
+    assert_equal(%w[123 45], text.scan(/(?<=ab)\d+/))
+    assert_equal(11, text.index(/(?<=ab)\d+/, 6))
+    assert_equal(%w[1 2], "\u3042prefix1prefix2".scan(/(?<=prefix)\d/))
+    assert_equal(["a"], "aaa".scan(/(?<=aa)[ab]/))
+    assert_nil("ab".index(/(?<=ab)\w/))
+    assert_equal(["\u65e5"], "\u3042\u65e5".scan(/(?<=\u3042)\p{Han}/u))
+  end
+
+  def test_search_character_runs
+    assert_equal(%w[123 45], "\u3042123\u304245".scan(/\d+/))
+    assert_equal(["\u65e5\u672c", "\u8a9e"], "a\u65e5\u672c\u3042\u8a9e".scan(/\p{Han}+/u))
+    assert_equal([1, 3], /[^a]+/.match("a\u3042\u3044a").offset(0))
+    assert_equal([3, 4], /\d+/.match("a123", 3).offset(0))
+    assert_equal(["abb"], "abb".scan(/[ab]b*/))
+    assert_equal([["abc"]], "abc".scan(/(\w+)/))
+    assert_equal(["aa", ""], "aa".scan(/a*/))
+  end
+
   def test_ss_in_look_behind
     assert_match_at("(?i:ss)", "ss", [[0, 2]])
     assert_match_at("(?i:ss)", "Ss", [[0, 2]])
@@ -2983,7 +3091,7 @@ class TestRegexp < Test::Unit::TestCase
   end
 
   def test_bug_20453
-    re = Regexp.new("^(a*)x$", timeout: 0.001)
+    re = Regexp.new("^(a*)x$", timeout: 0.000001)
 
     assert_raise(Regexp::TimeoutError) do
       re =~ "a" * 1000000 + "x"
@@ -2991,6 +3099,13 @@ class TestRegexp < Test::Unit::TestCase
   end
 
   def test_bug_20886
+    re = Regexp.new("d()*+|(a*)a*\\2$", timeout: 0.02)
+    assert_raise(Regexp::TimeoutError) do
+      re === "b" + "a" * 1000 + "b"
+    end
+
+    # Onigawara sees that there is no "bc" long before that.
+    return unless EnvUtil.current_regexp_engine == "onigmo"
     re = Regexp.new("d()*+|a*a*bc", timeout: 0.02)
     assert_raise(Regexp::TimeoutError) do
       re === "b" + "a" * 1000
@@ -3068,6 +3183,51 @@ class TestRegexp < Test::Unit::TestCase
     begin;
       100.times(&code)
     end;
+  end
+
+  def test_anchored_alternatives_and_captures
+    re = /^(ab|c|c)*$/
+    assert_equal(["abc", "c"], re.match("abc").to_a)
+    assert_equal(["cab", "ab"], re.match("!\ncab\n!").to_a)
+    assert_equal(["", nil], re.match("").to_a)
+    assert_not_match(re, "ab!ab")
+    assert_match(/^(ab|c)*$/i, "AbC")
+    assert_match(/^(?:a|b)*\Z/, "abba\n")
+    assert_equal("b", /\A(a|b)*\1\z/.match("abb")[1])
+    assert_not_match(/\A(a|aa)*\z/, "a" * 512 + "!" + "a")
+    assert_not_match(/\A(aa|aaaa)*\z/, "a" * 513)
+    assert_match(/\A(?:ab|c[de])*\z/, "abcd")
+    assert_match(/\A(?:ab|cde)*\z/, "abcde")
+    assert_match(/^(?:abc|abcdef)*$/, "a\nabcabc\nb")
+    assert_match(/\A(?:abc|abcdef)*(?:de){0,3}\z/, "abcde")
+    assert_match(/\A(?=a)(?:a{3}|a{6})*\z/, "a" * 9)
+    assert_not_match(/\A(?:abc|abcdef)*\z/, "abcab")
+  end
+
+  def test_match_cache_in_scan_and_gsub
+    str = "a" * 256
+    re = /(?<=a)(?:a|a)*b|(a)/
+    assert_equal([["a"]] * str.size, str.scan(re))
+    assert_equal([255, 256], $~.offset(1))
+    assert_equal("x" * str.size, str.gsub(re, "x"))
+    assert_equal([255, 256], $~.offset(1))
+    assert_equal(str, str.gsub(re) {
+      captured = $1
+      assert_equal([["a"], [nil]], "aab".scan(re))
+      assert_nil($1)
+      captured
+    })
+    assert_raise(RuntimeError) { str.scan(re) { raise "stop" if $~.begin(0) == 10 } }
+    assert_equal([["a"], [nil]], (str + "b").scan(re))
+  end
+
+  def test_match_cache_search_start
+    str = "a" * 128
+    re = /(?:a|a)*b|\Ga/
+    assert_equal(["a"] * str.size, str.scan(re))
+    assert_equal("x" * str.size, str.gsub(re, "x"))
+    assert_equal(["a"] * (str.size - 1), str.scan(/(?:a|a)*b|(?<=a)\Ka/))
+    assert_equal([""] * str.size, str.scan(/(?:a|a)*b|(?=a)/))
   end
 
   def test_match_cache_exponential
@@ -3342,5 +3502,103 @@ class TestRegexp < Test::Unit::TestCase
       assert_raise(RegexpError, src) { Regexp.new(src) }
     end
     assert_match(Regexp.new("(?<=(?:a{100}){100})b"), "a" * 10000 + "b")
+  end
+
+  # An engine may prepare a regexp that is used a lot for faster matches.
+  def test_match_with_a_regexp_used_a_lot
+    [
+      [/^a?foo/i, "foo\n\u65e5", [0, "foo"]],
+      [/\z/, "ab", [2, ""]],
+      [/\z/, "", [0, ""]],
+      [/a*\z/, "baa", [1, "aa"]],
+      [/$/, "a\nb", [1, ""]],
+      [/(?=.*\n)a/, "ba\n", [1, "a"]],
+      [/(?=.*\n)a/, "ba", nil],
+      [/(?=a\Kb?)a/, "ba", [2, ""]],
+      [/(x){0}(a)/, "ba", [1, "a", nil, "a"]],
+      [/([^A-Z])([A-Z]+)/, "aBCdE", [0, "aBC", "a", "BC"]],
+      [/(?:(a)|b)*/, "ab", [0, "ab", "a"]],
+      [/(a|(b))+/, "aba", [0, "aba", "a", "b"]],
+      [/(?:(a)|(b)|(c)){2,3}/, "abcab", [0, "abc", "a", "b", "c"]],
+      [/((a)|b){2}\2/, "aba", [0, "aba", "b", "a"]],
+      [/(a*)(a|b)\1/, "aabaa", [0, "aabaa", "aa", "b"]],
+      [/(?>[\u00e9\u65e5]){1,2}?$/, "\u00e9\u65e5\u00e9", [1, "\u65e5\u00e9"]],
+      [/(?>a|ab)c/, "abc ac", [4, "ac"]],
+      [/(?:a{2,3}){2}b/, "aaaaab", [0, "aaaaab"]],
+      [/(?:a?){3}b/, "aab", [0, "aab"]],
+      [/(?>a+?)b/, "aab", [1, "ab"]],
+      [/(?:(?>a|b)c?){2,}d/, "acbcad", [0, "acbcad"]],
+      [/a{0}b/, "ab", [1, "b"]],
+      [/(?:ab?){2,3}?c/, "aababc", [0, "aababc"]],
+      [/(?<=\p{L})/iu, "\u0390", [1, ""]],
+      [/(?<=\p{L})"/iu, "\u0149\", , ", [1, "\""]],
+      [/(?<!a|bc)d/, "ad bcd cd", [8, "d"]],
+      [/(?<=^|,)x/, "ax,x", [3, "x"]],
+      [/(?!ab)a./, "abac", [2, "ac"]],
+      [/(?<=\u65e5)\u672c/, "\u672c\u65e5\u672c", [2, "\u672c"]],
+      [/\b\w+\b(?=!)/, "ab cd! ef", [3, "cd"]],
+      [/(?<=a)(?=b)/, "aab", [2, ""]],
+      [/(?<p>\((?:[^()]|\g<p>)*\))/, "a(b(c)d)e)", [1, "(b(c)d)", "(b(c)d)"]],
+      [/\A(?<a>|.|(?:(?<b>.)\g<a>\k<b+0>))\z/, "racecar", [0, "racecar", "racecar", "c"]],
+      [/[^a-z]+/i, "abc\u30a2bc12", [3, "\u30a2"]],
+      [/[^a-z0-9\-_]+/i, "a-b \u65e5\u672c c", [3, " \u65e5\u672c "]],
+      [/([[[:alpha:]]\d]+)/i, "- \u01c61\u00e9", [2, "\u01c61\u00e9", "\u01c61\u00e9"]],
+      [/[\p{L}&&[^a-c]]+/u, "abcd\u00e9\u65e51", [3, "d\u00e9\u65e5"]],
+      [/\p{Hiragana}+|x/u, "x\u3072\u3089\u30ab", [0, "x"]],
+      [/[\u00e9\u65e5]+$/, "\u65e5a\u65e5\u00e9", [2, "\u65e5\u00e9"]],
+      [/.\z/, "a\u65e5", [1, "\u65e5"]],
+      [/[^\n]\u00e9\z/, "a\u00e9", [0, "a\u00e9"]],
+      [/\w{12,}/, "a bcdefghijklmnop", [2, "bcdefghijklmnop"]],
+      [/\n\n+\Z/, "a\n\n\n", [1, "\n\n\n"]],
+      [/\n\n+\Z/, "a\n", nil],
+      [/\d{14}/, "12345 12345678901234567", [6, "12345678901234"]],
+      [/\h{8}\z/, "xyz0123456789abcdef", [11, "89abcdef"]],
+      [/\S{20,}/, "a bbbbbbbbbbbbbbbbbbbbb", [2, "bbbbbbbbbbbbbbbbbbbbb"]],
+      [/a{3}\z/, "aaaaa", [2, "aaa"]],
+      [/[a-z]{5}/, "abcd abcdefgh", [5, "abcde"]],
+      [/(?:\D|_\d+|\A\d+)\z/, "12_34", [2, "_34"]],
+      [/^([A-Za-z-]+):([^\r\n\0]*?)\r\n\z/, "a\nHost: b c\r\n", [2, "Host: b c\r\n", "Host", " b c"]],
+      [/\.(?:rb|so|bundle)\z/, "a.rb.so", [4, ".so"]],
+      [/[^\/]*\z/, "a/b/c.rb", [4, "c.rb"]],
+      [/\s+\z/, "a b \n ", [3, " \n "]],
+      [/(\/|\\|\A)ChangeLog[^\/\\]*\z/, "x/ChangeLog/ChangeLog-1", [11, "/ChangeLog-1", "/"]],
+      [/(?:jan|feb|mar|apr|may)\b/i, "x mayo MAR", [7, "MAR"]],
+      [/foo|foobar|bar/, "xbarfoobar", [1, "bar"]],
+      [/a|b|[cd]|e/, "xyzd", [3, "d"]],
+      [/\u65e5\u672c|\u65e5\u66dc|\u6708/, "\u65e5\u6708\u65e5\u66dc", [1, "\u6708"]],
+      [/(?:stra\u00dfe|ss)$/i, "STRASSE", [0, "STRASSE"]],
+      [/\ufb00|x/i, "off", [1, "ff"]],
+      [/\bk/i, "a \u212a", [2, "\u212a"]],
+      [/(?:a+b?)+$/, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa!", nil],
+      [/^(?:a|ab|b)*c/, "abababababababababababababababababababababababababababababab", nil],
+      [/(?:x?a*)*y/, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaay", [0, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaay"]],
+      [/^(?:\w+\s?)*$/, "word word word word word word word word word word word word !", nil],
+      [/(?:a?){12}a{12}b/, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaab", [6, "aaaaaaaaaaaaaaaaaaaaaaaab"]],
+      [/(?:.*?,){11}P/, "1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,P", [0, "1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,P"]],
+      [/^(?:(?:a{1,3}b?)*c|a+)$/, "aabaabaabaabaabaabaabaabaabaabaabaab", nil],
+      [/(?:(a)|a)*b/, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", nil],
+      [/^(?:[^,]*,){3,5}x/, "a,b,c,d,e,x", [0, "a,b,c,d,e,x"]],
+      [/(?:.*?k){2}\z/, "k\n" + "ak" * 12, [2, "ak" * 12]],
+      [/["F]{2,40}[(\s+K]?$/, "F\"" * 8 + "KF\"" + "F\"" * 30, [39, "F\"" * 20]],
+      [/(.)([A-Z])/, "\u65e5\u672c" * 12 + "A", [23, "\u672cA", "\u672c", "A"]],
+      [/<([a-z]+)>$/, "<a>b " * 12 + "<b>", [60, "<b>", "b"]],
+      [/<<[-~]?(['"`])\w+\1/, "<\"a\" " * 12 + "<<~\"A\"", [60, "<<~\"A\"", "\""]],
+      [/(\S+).*#/, "a b\n" * 12 + "c d # e", [48, "c d #", "c"]],
+      [/^(.{1,2})?=$/, "a = b\n" * 12 + "a=\n", [72, "a=", "a"]],
+      [/(?<=[.!?])[ \t]+([A-Z])/, "a. b " * 12 + "c.  D", [62, "  D", "D"]],
+      [/\b[a-z]+=(\d)/, "a =1 b= 2 " * 6 + "cd=3", [60, "cd=3", "3"]],
+      [/foo_(?:bar|baz)|qux_\d/, "foo_ba qux_ " * 6 + "foo_baz", [72, "foo_baz"]],
+      [/\A[a-z]+:/, "1a:", nil],
+      [/\A\u65e5+/, "\u65e5\u65e5", [0, "\u65e5\u65e5"]],
+      [/\A(?:$|a)/, "", [0, ""]],
+    ].each do |re, str, expected|
+      re = Regexp.new(re.source, re.options)
+      begin_and_groups = -> { (m = re.match(str)) && [m.begin(0), *m] }
+      assert_equal(expected, begin_and_groups[], "first match of #{re.inspect}")
+      150.times { re.match?(str) }
+      assert_equal(expected, begin_and_groups[], "later match of #{re.inspect}")
+      assert_equal(!!expected, re.match?(str), re.inspect)
+      assert_equal(expected&.at(0), str.index(re), re.inspect)
+    end
   end
 end

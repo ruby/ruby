@@ -757,30 +757,39 @@ extern void onig_null_warn(const char* s);
 #define ONIG_CHAR_TABLE_SIZE   256
 
 typedef struct re_pattern_buffer {
+  /* The members before p are all that a Regexp compiled by Onigawara has. */
+  OnigEncoding      enc;
+  const OnigSyntaxType* syntax;
+  OnigOptionType    options;
+  OnigCaseFoldType  case_fold_flag;
+  int num_mem;                   /* used memory(...) num counted from 1 */
+  unsigned int capture_history;  /* (?@...) flag (1-31) */
+  int           *reserved1;
+
+  /* rb_hrtime_t from hrtime.h */
+#ifdef MY_RUBY_BUILD_MAY_TIME_TRAVEL
+  int128_t timelimit;
+#else
+  uint64_t timelimit;
+#endif
+
   /* common members of BBuf(bytes-buffer) */
   unsigned char* p;         /* compiled pattern */
   unsigned int used;        /* used space for p */
   unsigned int alloc;       /* allocated space for p */
 
-  int num_mem;                   /* used memory(...) num counted from 1 */
   int num_repeat;                /* OP_REPEAT/OP_REPEAT_NG id-counter */
   int num_null_check;            /* OP_NULL_CHECK_START/END id counter */
   int num_comb_exp_check;        /* combination explosion check */
   int num_call;                  /* number of subexp call */
-  unsigned int capture_history;  /* (?@...) flag (1-31) */
   unsigned int bt_mem_start;     /* need backtrack flag */
   unsigned int bt_mem_end;       /* need backtrack flag */
   int stack_pop_level;
   int repeat_range_alloc;
 
-  OnigOptionType    options;
-
   OnigRepeatRange* repeat_range;
 
-  OnigEncoding      enc;
-  const OnigSyntaxType* syntax;
   void*             name_table;
-  OnigCaseFoldType  case_fold_flag;
 
   /* optimization info (string search, char-map and anchors) */
   int            optimize;          /* optimize flag */
@@ -792,17 +801,9 @@ typedef struct re_pattern_buffer {
   unsigned char *exact;
   unsigned char *exact_end;
   unsigned char  map[ONIG_CHAR_TABLE_SIZE]; /* used as BM skip or char-map */
-  int           *reserved1;
   int           *reserved2;
   OnigDistance   dmin;                      /* min-distance of exact or map */
   OnigDistance   dmax;                      /* max-distance of exact or map */
-
-  /* rb_hrtime_t from hrtime.h */
-#ifdef MY_RUBY_BUILD_MAY_TIME_TRAVEL
-  int128_t timelimit;
-#else
-  uint64_t timelimit;
-#endif
 
   /* regex_t link chain */
   struct re_pattern_buffer* chain;  /* escape compile-conflict */

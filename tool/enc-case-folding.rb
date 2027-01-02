@@ -19,15 +19,17 @@ class CaseFolding
       v.map { |i| "0x%04x" % i }.join(", ")
     end
 
+    def ordered_unfold(mapping_data, code, values)
+      return values if values.length <= 1
+      # Put the uppercase mapping first for U+03B9, U+03BC and U+A64B.
+      upper = mapping_data.map("%04X" % code)&.upper
+      values.sort_by {|i| ("%04X" % i) == upper ? 0 : 1}
+    end
+
     def print_table_1(dest, type, mapping_data, data)
       for k, v in data = data.sort
         sk = (Array === k and k.length > 1) ? "{#{hex_seq(k)}}" : ("0x%04x" % k)
-        if type=='CaseUnfold_11' and v.length>1
-          # reorder CaseUnfold_11 entries to avoid special treatment for U+03B9/U+03BC/U+A64B
-          item = mapping_data.map("%04X" % k[0])
-          upper = item.upper if item
-          v = v.sort_by { |i| ("%04X"%i) == upper ? 0 : 1 }
-        end
+        v = ordered_unfold(mapping_data, k[0], v) if type == 'CaseUnfold_11'
         ck = @debug ? ' /* ' + Array(k).pack("U*") + ' */' : ''
         cv = @debug ? ' /* ' + Array(v).map{|c|[c].pack("U*")}.join(", ") + ' */' : ''
         dest.print("  {#{sk}#{ck}, {#{v.length}#{mapping_data.flags(k, type, v)}, {#{hex_seq(v)}#{cv}}}},\n")
