@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require_relative "../vendored_tsort"
 require_relative "../worker"
 require_relative "gem_installer"
 
@@ -69,11 +70,14 @@ module Bundler
       @specs = all_specs.map {|s| SpecInstallation.new(s) }
       specs_by_name = @specs.to_h {|s| [s.name, s] }
       @specs.each do |spec_install|
-        dependencies = Override.rewrite_dependencies(installer.definition.overrides, spec_install.name, spec_install.spec.dependencies)
+        dependencies = Override.rewrite_dependencies(installer.definition.overrides, spec_install.name, spec_install.spec.runtime_dependencies)
         spec_install.dependencies = dependencies.filter_map do |dep|
-          specs_by_name[dep.name] unless dep.type == :development || dep.name == spec_install.name
+          specs_by_name[dep.name] unless dep.name == spec_install.name
         end
       end
+      # The specs are sorted by the dependencies in the gemspecs, which don't have
+      # the gems that an override adds, but each gem has to come after the ones it waits for.
+      @specs = Gem::TSort.strongly_connected_components(@specs.method(:each), ->(s, &block) { s.dependencies.each(&block) }).flatten
       @specs.each do |spec_install|
         spec_install.state = :installed if skip.include?(spec_install.name)
       end if skip

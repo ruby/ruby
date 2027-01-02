@@ -479,6 +479,86 @@ Bundler::TestCase.describe "override DSL" do
       expect(lockfile).not_to match(/^    b \(/)
     end
 
+    it "reports a replacement that fails to build while a gem with an extension waits for it" do
+      update_repo2 do
+        build_gem "a", "1.0" do |s|
+          s.add_dependency "b"
+          s.add_c_extension
+        end
+        build_gem "c", "3.0" do |s|
+          s.add_c_extension
+          s.write "ext/extconf.rb", "abort 'c is broken'"
+        end
+      end
+
+      install_gemfile <<-G, jobs: 4, raise_on_error: false
+        source "https://gem.repo2"
+        override "b", with: "c", in: "a"
+        gem "a"
+      G
+
+      expect(err).to include("c is broken")
+      expect(err).to include("An error occurred while installing c (3.0), and Bundler cannot continue.")
+      expect(the_bundle).not_to include_gems "a 1.0"
+    end
+
+    it "installs the replacement before a gem with an extension that needs it when installing serially" do
+      update_repo2 do
+        build_gem "a", "1.0" do |s|
+          s.add_dependency "b"
+          s.add_c_extension
+          s.write "ext/extconf.rb", <<-RUBY
+            require "b"
+            require "mkmf"
+            create_makefile "a_c"
+          RUBY
+        end
+      end
+
+      install_gemfile <<-G, jobs: 1
+        source "https://gem.repo2"
+        override "b", with: "c", in: "a"
+        gem "a"
+      G
+
+      expect(the_bundle).to include_gems "a 1.0", "c 2.0"
+    end
+
+    [1, 4].each do |jobs|
+      it "ignores a replaced development dependency of a cached gem when installing with #{jobs} jobs" do
+        update_repo2 do
+          build_gem "a", "1.0" do |s|
+            s.add_development_dependency "b"
+            s.add_c_extension
+          end
+          build_gem "m", "1.0" do |s|
+            s.add_dependency "a"
+            s.add_c_extension
+          end
+          build_gem "c", "3.0" do |s|
+            s.add_dependency "m"
+            s.add_c_extension
+            s.write "ext/extconf.rb", <<-RUBY
+              require "m"
+              require "mkmf"
+              create_makefile "c_c"
+            RUBY
+          end
+        end
+
+        gemfile <<-G
+          source "https://gem.repo2"
+          override "b", with: "c", in: "a"
+          gem "a"
+          gem "c"
+        G
+        bundle "cache --no-install"
+        bundle "install --local", jobs: jobs
+
+        expect(the_bundle).to include_gems "a 1.0", "m 1.0", "c 3.0"
+      end
+    end
+
     it "applies version: to the replacement" do
       install_gemfile <<-G
         source "https://gem.repo2"
