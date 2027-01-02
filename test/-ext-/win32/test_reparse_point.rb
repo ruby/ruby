@@ -59,18 +59,10 @@ if /mswin|mingw/ =~ RUBY_PLATFORM
         assert_equal(["link"], Dir.children(@root))
       end
 
-      def assert_not_link
-        assert_raise(Errno::EINVAL) {File.readlink(@link)}
-        assert_not_send([File, :symlink?, @link])
-        assert_equal("directory", File.lstat(@link).ftype)
-        assert_equal(["link"], Dir.children(@root))
-        assert_equal([@link], Dir.glob("#{@root}/*"))
-      end
-
       def test_junction_without_prefix
         ["C:\\foo", "abcdefgh", "\\DosDevices\\C:\\foo", "\\\\?\\C:\\foo"].each do |substitute|
           set_junction(substitute, "C:\\foo")
-          assert_not_link
+          assert_link(substitute.tr("\\", "/"))
           Dir.rmdir(@link)
         end
       end
@@ -79,7 +71,7 @@ if /mswin|mingw/ =~ RUBY_PLATFORM
         ["", "\\", "\\?", "\\??"].each do |substitute|
           ["C:\\foo", "C:\\" + "p" * 147].each do |print|
             set_junction(substitute, print)
-            assert_not_link
+            assert_link(substitute.tr("\\", "/"))
             Dir.rmdir(@link)
           end
         end
