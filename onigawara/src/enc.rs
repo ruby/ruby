@@ -768,6 +768,18 @@ pub static ASCII_CTYPE_TABLE: [u16; 256] = {
     t
 };
 
+/// The characters of each type.
+pub static ASCII_TYPES: [crate::ast::BitSet; CTYPE_ASCII as usize + 1] = {
+    let mut sets = [crate::ast::BitSet([0; 8]); CTYPE_ASCII as usize + 1];
+    let mut i = 0;
+    while i < 128 * sets.len() {
+        let (c, ctype) = (i / sets.len(), i % sets.len());
+        sets[ctype].0[c / 32] |= ((ASCII_CTYPE_TABLE[c] as u32 >> ctype) & 1) << (c % 32);
+        i += 1;
+    }
+    sets
+};
+
 /// `ONIGENC_ASCII_CODE_TO_LOWER_CASE`.
 #[inline]
 pub fn ascii_to_lower(c: u8) -> u8 {

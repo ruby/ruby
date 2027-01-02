@@ -9,7 +9,11 @@
 // side by side, which these lints would rewrite.
 #![allow(clippy::collapsible_match, clippy::needless_late_init)]
 
+pub mod ast;
 pub mod enc;
 pub mod error;
+pub mod names;
+pub mod parser;
+pub mod syntax;
 mod unicode;
 mod utf8;
