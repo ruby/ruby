@@ -195,6 +195,11 @@ STATIC_ASSERT(iseq_trace_events_fit_in_iseq_events_t, (rb_iseq_events_t)ISEQ_TRA
  * iseqs and envs under it once built */
 #define ISEQ_WEAKLY_REFERENCED FL_USER13
 
+/* set on every iseq of a method imported by Refinement#import_methods. It runs
+ * with several crefs, so its call caches must not hold methods resolved with
+ * the refinements of one of them. */
+#define ISEQ_IMPORTED_METHOD FL_USER15
+
 #define ISEQ_EXECUTABLE_P(iseq) (FL_TEST_RAW(((VALUE)iseq), ISEQ_NOT_LOADED_YET | ISEQ_USE_COMPILE_DATA) == 0)
 
 #if USE_YJIT || USE_ZJIT
@@ -214,7 +219,7 @@ STATIC_ASSERT(iseq_trace_events_fit_in_iseq_events_t, (rb_iseq_events_t)ISEQ_TRA
 STATIC_ASSERT(iseq_self_is_heap_object_distinct,
     (ISEQ_SELF_IS_HEAP_OBJECT & (IMEMO_MASK | IMEMO_FL_HAS_GEN_FIELDS | ISEQ_JIT_EP_ESCAPE_RECORDED |
      ISEQ_NOT_LOADED_YET | ISEQ_USE_COMPILE_DATA | ISEQ_TRANSLATED | ISEQ_REFINED_COPY |
-     ISEQ_CREF_BOUND | ISEQ_CREF_REBOUND | ISEQ_WEAKLY_REFERENCED)) == 0);
+     ISEQ_CREF_BOUND | ISEQ_CREF_REBOUND | ISEQ_WEAKLY_REFERENCED | ISEQ_IMPORTED_METHOD)) == 0);
 #endif
 
 #if USE_YJIT || USE_ZJIT
@@ -335,6 +340,7 @@ const rb_iseq_t *rb_iseq_ibf_load(VALUE str, VALUE fname, VALUE path);
 const rb_iseq_t *rb_iseq_ibf_load_bytes(const char *cstr, size_t, VALUE, VALUE);
 VALUE rb_iseq_ibf_load_extra_data(VALUE str);
 const rb_iseq_t *rb_iseq_dup_with_independent_caches(const rb_iseq_t *iseq);
+void rb_iseq_mark_imported_method(const rb_iseq_t *iseq);
 void rb_iseq_init_trace(rb_iseq_t *iseq);
 int rb_iseq_add_local_tracepoint_recursively(const rb_iseq_t *iseq, rb_iseq_events_t turnon_events, VALUE tpval, unsigned int target_line, bool target_bmethod);
 int rb_iseq_remove_local_tracepoint_recursively(const rb_iseq_t *iseq, VALUE tpval, rb_ractor_t *r);
