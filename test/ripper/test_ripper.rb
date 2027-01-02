@@ -257,6 +257,21 @@ end
     };
   end
 
+  def test_parse_after_exception_in_delayed_token_event
+    # [Bug #22823]
+    ripper = Class.new(Ripper) {
+      def on_words_sep(tok)
+        unless @raised
+          @raised = true
+          raise "boom"
+        end
+        tok
+      end
+    }.new("%w[a\nb]\n")
+    assert_raise_with_message(RuntimeError, "boom") {ripper.parse}
+    assert_nothing_raised {ripper.parse}
+  end
+
   class TestInput < self
     Input = Struct.new(:lines) do
       def gets
