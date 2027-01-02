@@ -2616,6 +2616,50 @@ eom
     assert_equal 0...1, exp.call(a: 0)
   end
 
+  def test_argument_forwarding_with_post_arguments
+    bug22898 = '[Bug #22898]'
+    base = Class.new do
+      def bar(*args, **kws, &block) = [args, kws, block&.call]
+      def sup(*args, **kws, &block) = bar(*args, **kws, &block)
+      def zsup(*args, **kws, &block) = bar(*args, **kws, &block)
+    end
+    klass = Class.new(base)
+    klass.class_eval(<<~RUBY, __FILE__, __LINE__ + 1)
+      def foo(a = :a, b, ...) = [a, b, bar(...)]
+      def lead(a, b = :b, c, d, ...) = [a, b, c, d, bar(...)]
+      def destructured(a = :a, (b, *c), d, ...) = [a, b, c, d, bar(...)]
+      def underscores(_, _ = :b, _, _, ...) = bar(...)
+      def sup(a = :a, b, ...) = super(b, ...)
+      def zsup(a = :a, b, ...) = super
+      def in_block(a = :a, b, ...) = [1].map { [a, b, bar(...)] }.first
+    RUBY
+    obj = klass.new
+
+    assert_raise(ArgumentError, bug22898) {obj.foo}
+    assert_equal([:a, 1, [[], {}, nil]], obj.foo(1), bug22898)
+    assert_equal([1, 2, [[], {}, nil]], obj.foo(1, 2), bug22898)
+    assert_equal([1, 4, [[2, 3], {}, nil]], obj.foo(1, 2, 3, 4), bug22898)
+    assert_equal([1, 3, [[2], {k: 4}, 5]], obj.foo(1, 2, 3, k: 4) {5}, bug22898)
+    assert_equal([1, 3, [[2], {k: 4}, 5]], obj.in_block(1, 2, 3, k: 4) {5}, bug22898)
+
+    assert_equal([1, :b, 2, 3, [[], {}, nil]], obj.lead(1, 2, 3), bug22898)
+    assert_equal([1, 2, 5, 6, [[3, 4], {k: 7}, 8]], obj.lead(1, 2, 3, 4, 5, 6, k: 7) {8}, bug22898)
+
+    assert_equal([:a, 1, [2, 3], 4, [[], {}, nil]], obj.destructured([1, 2, 3], 4), bug22898)
+    assert_equal([1, 3, [4, 5], 6, [[2], {k: 7}, 8]], obj.destructured(1, 2, [3, 4, 5], 6, k: 7) {8}, bug22898)
+    assert_equal([[3], {k: 6}, 7], obj.underscores(1, 2, 3, 4, 5, k: 6) {7}, bug22898)
+
+    assert_equal([[3, 2], {k: 4}, 5], obj.sup(1, 2, 3, k: 4) {5}, bug22898)
+    assert_equal([[1, 2, 3], {k: 4}, 5], obj.zsup(1, 2, 3, k: 4) {5}, bug22898)
+
+    assert_equal([[:opt, :a], [:rest, :*], [:req, :b], [:keyrest, :**], [:block, :&]],
+                 klass.instance_method(:foo).parameters, bug22898)
+    assert_equal(-2, klass.instance_method(:foo).arity, bug22898)
+
+    assert_syntax_error('->(a = 1, b, ...) {}', /unexpected \.{3}/)
+    assert_syntax_error('def foo(a = 1, *b, c, ...) end', /\.{3} after rest argument/)
+  end
+
   def test_argument_forwarding_twice_does_not_share_mutable_splat
     bug22816 = '[Bug #22816]'
     base = Class.new do

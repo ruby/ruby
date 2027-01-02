@@ -1687,6 +1687,7 @@ static void numparam_pop(struct parser_params *p, struct numparam_save *save);
 
 #define METHOD_NOT '!'
 
+#define FWD_ARGS_NUM 4 /* the variables add_forwarding_args() adds */
 #define idFWD_REST   '*'
 #define idFWD_KWREST idPow /* Use simple "**", as tDSTAR is "**arg" */
 #define idFWD_BLOCK  '&'
@@ -14908,6 +14909,25 @@ args_info_empty_p(struct rb_args_info *args)
     return true;
 }
 
+/*
+ * def foo(a, b = 1, c, d, ...)
+ * variable order: a, b, c, d, *, **, &, ...
+ * #=> <reorder>
+ * variable order: a, b, *, c, d, **, &, ...
+ */
+static void
+move_forwarding_rest_before_post_args(struct parser_params *p, int post_num)
+{
+    struct vtable *args = p->lvtbl->args;
+    int rest = args->pos - FWD_ARGS_NUM;
+
+    /* `...` adds no variables when it is an error, as in a lambda */
+    if (rest < post_num || args->tbl[rest] != idFWD_REST) return;
+
+    MEMMOVE(&args->tbl[rest - post_num + 1], &args->tbl[rest - post_num], ID, post_num);
+    args->tbl[rest - post_num] = idFWD_REST;
+}
+
 static rb_node_args_t *
 new_args(struct parser_params *p, rb_node_args_aux_t *pre_args, rb_node_opt_arg_t *opt_args, ID rest_arg, rb_node_args_aux_t *post_args, rb_node_args_t *tail, const YYLTYPE *loc)
 {
@@ -14919,6 +14939,7 @@ new_args(struct parser_params *p, rb_node_args_aux_t *pre_args, rb_node_opt_arg_
             return tail;
         }
         rest_arg = idFWD_REST;
+        if (post_args) move_forwarding_rest_before_post_args(p, post_args->nd_plen);
     }
 
     args->pre_args_num   = pre_args ? pre_args->nd_plen : 0;
