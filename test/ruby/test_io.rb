@@ -4736,6 +4736,60 @@ __END__
     }
   end
 
+  def test_pread_pwrite_pos_in_append_mode
+    mkcdtmpdir {
+      %w[a+ a+b].each do |mode|
+        File.binwrite("log", "abcdef")
+        File.open("log", mode) do |f|
+          f.sync = true
+          f.pos = 2
+          assert_equal("a", f.pread(1, 0), mode)
+          assert_equal(2, f.pos, mode)
+          assert_equal(1, f.pwrite("X", 0), mode)
+          assert_equal(2, f.pos, mode)
+          assert_equal("cdef", f.read(4), mode)
+          f.pos = 2
+          f.write("Z")
+        end
+        assert_send([File.binread("log"), :end_with?, "Z"], mode)
+      end
+    }
+  end
+
+  def test_pread_pos_at_eof
+    mkcdtmpdir {
+      File.binwrite("log", "abcdef")
+      %w[rb r+b a+b].each do |mode|
+        [6, 100].each do |offset|
+          File.open("log", mode) do |f|
+            f.pos = 2
+            assert_raise(EOFError) { f.pread(1, offset) }
+            assert_equal(2, f.pos, "#{mode} #{offset}")
+          end
+        end
+      end
+    }
+  end
+
+  def test_pread_pwrite_pos_in_locked_region
+    omit "flock is not mandatory" unless /mswin|mingw/ =~ RUBY_PLATFORM
+    mkcdtmpdir {
+      File.binwrite("log", "abcdef")
+      File.open("log", "r+b") do |locker|
+        locker.flock(File::LOCK_EX)
+        %w[r+b a+b].each do |mode|
+          File.open("log", mode) do |f|
+            f.pos = 2
+            assert_raise(Errno::EACCES) { f.pread(1, 4) }
+            assert_equal(2, f.pos, mode)
+            assert_raise(Errno::EACCES) { f.pwrite("X", 4) }
+            assert_equal(2, f.pos, mode)
+          end
+        end
+      end
+    }
+  end
+
   def test_pwrite
     make_tempfile { |t|
       open(t.path, IO::RDWR) do |f|

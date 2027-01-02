@@ -7608,7 +7608,7 @@ setup_overlapped(OVERLAPPED *ol, int fd, int iswrite, rb_off_t *_offset)
 
         // Update _offset with the current offset:
         LARGE_INTEGER seek_offset = {0}, current_offset = {0};
-        if (!SetFilePointerEx((HANDLE)_osfhnd(fd), seek_offset, &current_offset, seek_method)) {
+        if (!SetFilePointerEx((HANDLE)_osfhnd(fd), seek_offset, &current_offset, FILE_CURRENT)) {
             DWORD last_error = GetLastError();
             if (last_error != NO_ERROR) {
                 errno = map_errno(last_error);
@@ -7650,14 +7650,9 @@ finish_overlapped(OVERLAPPED *ol, int fd, DWORD size, rb_off_t *_offset)
 
     if (_offset) {
         // If we were doing a `pread`/`pwrite`, we need to restore the current that was saved in setup_overlapped:
-        DWORD seek_method = (_osfile(fd) & FAPPEND) ? FILE_END : FILE_BEGIN;
-
-        LARGE_INTEGER seek_offset = {0};
-        if (seek_method == FILE_BEGIN) {
-            seek_offset.QuadPart = *_offset;
-        }
-
-        SetFilePointerEx((HANDLE)_osfhnd(fd), seek_offset, NULL, seek_method);
+        LARGE_INTEGER seek_offset;
+        seek_offset.QuadPart = *_offset;
+        SetFilePointerEx((HANDLE)_osfhnd(fd), seek_offset, NULL, FILE_BEGIN);
     }
     else if (!(_osfile(fd) & (FDEV | FPIPE))) {
         LONG high = ol->OffsetHigh;
@@ -7729,7 +7724,7 @@ rb_w32_read_internal(int fd, void *buf, size_t size, rb_off_t *offset)
             return -1;
         }
         else if (err != ERROR_IO_PENDING) {
-            CloseHandle(ol.hEvent);
+            finish_overlapped(&ol, fd, 0, offset);
             if (err == ERROR_ACCESS_DENIED)
                 errno = EBADF;
             else if (err == ERROR_BROKEN_PIPE || err == ERROR_HANDLE_EOF) {
@@ -7754,7 +7749,7 @@ rb_w32_read_internal(int fd, void *buf, size_t size, rb_off_t *offset)
              * writes ol and buf until it ends either way */
             GetOverlappedResult((HANDLE)_osfhnd(fd), &ol, &read, TRUE);
             if (!read) {
-                CloseHandle(ol.hEvent);
+                finish_overlapped(&ol, fd, 0, offset);
                 rb_acrt_lowio_unlock_fh(fd);
                 return -1;
             }
@@ -7766,7 +7761,7 @@ rb_w32_read_internal(int fd, void *buf, size_t size, rb_off_t *offset)
                 errno = map_errno(err);
                 ret = -1;
             }
-            CloseHandle(ol.hEvent);
+            finish_overlapped(&ol, fd, 0, offset);
             CancelIo((HANDLE)_osfhnd(fd));
             rb_acrt_lowio_unlock_fh(fd);
             return ret;
@@ -7850,7 +7845,7 @@ rb_w32_write_internal(int fd, const void *buf, size_t size, rb_off_t *offset)
     if (!WriteFile((HANDLE)_osfhnd(fd), buf, len, &written, &ol)) {
         err = GetLastError();
         if (err != ERROR_IO_PENDING) {
-            CloseHandle(ol.hEvent);
+            finish_overlapped(&ol, fd, 0, offset);
             if (err == ERROR_ACCESS_DENIED)
                 errno = EBADF;
             else
@@ -7869,14 +7864,14 @@ rb_w32_write_internal(int fd, const void *buf, size_t size, rb_off_t *offset)
             CancelIo((HANDLE)_osfhnd(fd));
             GetOverlappedResult((HANDLE)_osfhnd(fd), &ol, &written, TRUE);
             if (!written) {
-                CloseHandle(ol.hEvent);
+                finish_overlapped(&ol, fd, 0, offset);
                 rb_acrt_lowio_unlock_fh(fd);
                 return -1;
             }
         }
         else if (!GetOverlappedResult((HANDLE)_osfhnd(fd), &ol, &written, TRUE)) {
             errno = map_errno(GetLastError());
-            CloseHandle(ol.hEvent);
+            finish_overlapped(&ol, fd, 0, offset);
             CancelIo((HANDLE)_osfhnd(fd));
             rb_acrt_lowio_unlock_fh(fd);
             return -1;
