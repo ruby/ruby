@@ -525,4 +525,47 @@ class TestDefined < Test::Unit::TestCase
   def test_defined_refined_vcall_with_using
     assert(RefiningModule.vcall_with_using, "refined private method with using")
   end
+
+  def test_defined_safe_navigation
+    a = nil
+    assert_equal("expression", defined?(a&.to_s))
+    assert_equal("expression", defined?(a&.no_such))
+    assert_equal("method", defined?(a&.no_such.to_s))
+    assert_equal("expression", defined?(a&.no_such&.to_s))
+
+    b = 1
+    assert_equal("expression", defined?(b&.to_s))
+    assert_equal("expression", defined?(b&.no_such))
+    assert_nil(defined?(b&.no_such.to_s))
+    assert_nil(defined?(b&.to_s.no_such))
+    assert_equal("expression", defined?(b&.to_s&.no_such))
+    assert_equal("expression", defined?(b.to_s&.no_such))
+    assert_equal("expression", defined?(b&.to_s(no_such)))
+    assert_equal("expression", defined?(b&.to_s(&no_such)))
+    assert_equal("expression", defined?(b&.to_s { }))
+    assert_equal("expression", defined?(a&.[](0)))
+    assert_equal("expression", defined?(a&.[]=(0, 1)))
+    assert_equal("expression", defined?(no_such&.to_s))
+
+    s = Struct.new(:foo).new
+    assert_equal("method", defined?(s&.foo = 1))
+    assert_nil(defined?(a&.foo = 1))
+    assert_nil(defined?(s&.foo = no_such))
+    assert_equal("assignment", defined?(s&.foo += 1))
+    assert_equal("assignment", defined?(s&.foo ||= 1))
+    assert_equal("assignment", defined?(s&.foo &&= 1))
+
+    called = 0
+    obj = Object.new
+    obj.define_singleton_method(:recv) do
+      called += 1
+      nil
+    end
+    assert_equal("expression", defined?(obj.recv&.to_s))
+    assert_equal(0, called)
+    assert_equal("expression", defined?(obj.recv&.no_such))
+    assert_equal(0, called)
+    assert_equal("method", defined?(obj.recv&.no_such.to_s))
+    assert_equal(1, called)
+  end
 end

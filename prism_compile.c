@@ -4641,12 +4641,13 @@ pm_compile_defined_expr0(rb_iseq_t *iseq, const pm_node_t *node, const pm_node_l
       }
       case PM_CALL_NODE: {
 #define BLOCK_P(cast) ((cast)->block != NULL && PM_NODE_TYPE_P((cast)->block, PM_BLOCK_NODE))
+#define SAFE_NAV_P(cast) (PM_NODE_FLAG_P((cast), PM_CALL_NODE_FLAGS_SAFE_NAVIGATION) && !PM_NODE_FLAG_P((cast), PM_CALL_NODE_FLAGS_ATTRIBUTE_WRITE))
 
         // defined?(a(1, 2, 3))
         //          ^^^^^^^^^^
         const pm_call_node_t *cast = ((const pm_call_node_t *) node);
 
-        if (BLOCK_P(cast)) {
+        if (BLOCK_P(cast) || SAFE_NAV_P(cast)) {
             dtype = DEFINED_EXPR;
             break;
         }
@@ -4667,7 +4668,9 @@ pm_compile_defined_expr0(rb_iseq_t *iseq, const pm_node_t *node, const pm_node_l
         }
 
         if (cast->receiver) {
-            if (PM_NODE_TYPE_P(cast->receiver, PM_CALL_NODE) && !BLOCK_P((const pm_call_node_t *) cast->receiver)) {
+            if (PM_NODE_TYPE_P(cast->receiver, PM_CALL_NODE) &&
+                !BLOCK_P((const pm_call_node_t *) cast->receiver) &&
+                !SAFE_NAV_P((const pm_call_node_t *) cast->receiver)) {
                 // Special behavior here where we chain calls together. This is
                 // the only path that sets explicit_receiver to true.
                 pm_compile_defined_expr0(iseq, cast->receiver, node_location, ret, popped, scope_node, true, lfinish, true);
@@ -4701,6 +4704,7 @@ pm_compile_defined_expr0(rb_iseq_t *iseq, const pm_node_t *node, const pm_node_l
 
         return;
 
+#undef SAFE_NAV_P
 #undef BLOCK_P
       }
       case PM_ARGUMENTS_NODE: {
