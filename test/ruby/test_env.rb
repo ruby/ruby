@@ -544,6 +544,19 @@ class TestEnv < Test::Unit::TestCase
     check(ENV.to_hash.to_a, [%w(Foo Bar), %w(Baz Qux)])
   end
 
+  def test_replace_nonascii_case
+    # U+023A and U+2C65 differ in length in UTF-8
+    [["\u00C4", "\u00E4"], ["\u023A", "\u2C65"]].each do |upper, lower|
+      [[upper, lower], [lower, upper]].each do |old, new|
+        ENV.replace("test#{old}"=>"foo")
+        ENV.replace("test#{new}"=>"bar")
+        assert_equal(["bar"], ENV.values)
+        assert_equal("bar", ENV["test#{new}"])
+        assert_equal(IGNORE_CASE ? "bar" : nil, ENV["test#{old}"])
+      end
+    end
+  end
+
   def test_update
     ENV.clear
     ENV["foo"] = "bar"
