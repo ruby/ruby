@@ -2488,6 +2488,11 @@ unsafe extern "C" {
         block_iseq: *const rb_iseq_t,
         epc: ::std::os::raw::c_uint,
     ) -> bool;
+    pub fn rb_zjit_new_packed_callinfo(
+        mid: ID,
+        flags: ::std::os::raw::c_uint,
+        argc: ::std::os::raw::c_uint,
+    ) -> *const rb_callinfo;
     pub fn rb_zjit_cme_is_cfunc(
         me: *const rb_callable_method_entry_t,
         func: *const ::std::os::raw::c_void,
@@ -2591,6 +2596,7 @@ unsafe extern "C" {
     pub fn rb_get_iseq_flags_ambiguous_param0(iseq: *const rb_iseq_t) -> bool;
     pub fn rb_get_iseq_flags_accepts_no_kwarg(iseq: *const rb_iseq_t) -> bool;
     pub fn rb_get_iseq_flags_forwardable(iseq: *const rb_iseq_t) -> bool;
+    pub fn rb_get_symbol_id(namep: VALUE) -> ID;
     pub fn rb_get_iseq_body_param_kw_num(iseq: *const rb_iseq_t) -> ::std::os::raw::c_int;
     pub fn rb_get_iseq_body_param_kw_required_num(iseq: *const rb_iseq_t) -> ::std::os::raw::c_int;
     pub fn rb_get_iseq_body_param_kw_bits_start(iseq: *const rb_iseq_t) -> ::std::os::raw::c_int;

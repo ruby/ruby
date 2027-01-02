@@ -1049,13 +1049,8 @@ pub fn ruby_sym_to_rust_string(v: VALUE) -> String {
     ruby_str_to_rust_string(ruby_str)
 }
 
-pub fn ruby_call_method_id(cd: *const rb_call_data) -> ID {
-    let call_info = unsafe { (*cd).ci };
-    unsafe { rb_vm_ci_mid(call_info) }
-}
-
-pub fn ruby_call_method_name(cd: *const rb_call_data) -> String {
-    let mid = ruby_call_method_id(cd);
+pub fn ruby_call_method_name(ci: *const rb_callinfo) -> String {
+    let mid = unsafe { rb_vm_ci_mid(ci) };
     mid.contents_lossy().to_string()
 }
 

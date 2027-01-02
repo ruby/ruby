@@ -423,6 +423,16 @@ rb_zjit_iseq_break_lands_p(const rb_iseq_t *iseq, const rb_iseq_t *block_iseq, u
     return false;
 }
 
+// Make a packed callinfo for a synthesized `recv.send(:mid, args...)` call.
+// Return NULL if `mid`, `flags`, or `argc` doesn't fit the packed encoding.
+// A packed callinfo is an immediate, so it needs no allocation or GC marking.
+const struct rb_callinfo *
+rb_zjit_new_packed_callinfo(ID mid, unsigned int flags, unsigned int argc)
+{
+    if (!USE_EMBED_CI || !VM_CI_EMBEDDABLE_P(mid, flags, argc, NULL)) return NULL;
+    return vm_ci_new_id(mid, flags, argc, NULL);
+}
+
 bool rb_zjit_cme_is_cfunc(const rb_callable_method_entry_t *me, const void *func);
 
 const struct rb_callable_method_entry_struct *

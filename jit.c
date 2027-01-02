@@ -386,6 +386,8 @@ rb_get_iseq_flags_forwardable(const rb_iseq_t *iseq)
     return iseq_param_flags(ISEQ_BODY(iseq)).forwardable;
 }
 
+ID rb_get_symbol_id(VALUE namep);
+
 int
 rb_get_iseq_body_param_kw_num(const rb_iseq_t *iseq)
 {
