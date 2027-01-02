@@ -1710,6 +1710,82 @@ class TestIO < Test::Unit::TestCase
     end
   end
 
+  def test_write_append_from_multiple_processes
+    writers, lines = 4, 1000
+    mkcdtmpdir {
+      %w[a ab].each do |mode|
+        IO.pipe do |go_r, go_w|
+          IO.pipe do |ready_r, ready_w|
+            pids = writers.times.map do |n|
+              spawn(EnvUtil.rubybin, "--disable=gems", "-e", <<~'RUBY', mode, n.to_s, lines.to_s, in: go_r, out: ready_w, err: "err_#{n}")
+                mode, tag, lines = ARGV
+                File.open("log_#{mode}", mode) do |f|
+                  f.sync = true
+                  $stdout.syswrite(".")
+                  $stdout.reopen(IO::NULL) # lets the parent see EOF even if another writer died
+                  $stdin.read
+                  lines.to_i.times {|i| f.write("#{tag} #{i}\n")}
+                end
+              RUBY
+            end
+            ready_w.close
+            ready_r.read(writers)
+            go_w.close
+            pids.map {|pid| Process.wait2(pid)[1]}.each_with_index do |status, n|
+              assert_predicate(status, :success?, File.read("err_#{n}"))
+            end
+          end
+        end
+        expected = writers.times.flat_map {|n| lines.times.map {|i| "#{n} #{i}\n"}}
+        written = File.readlines("log_#{mode}")
+        assert_equal(expected.size, written.size, mode)
+        assert_equal(expected.sort, written.sort, mode)
+      end
+    }
+  end
+
+  def test_write_append_large_text
+    mkcdtmpdir {
+      data = "x\n" * 600_000
+      newline = /mswin|mingw/ =~ RUBY_PLATFORM ? "\r\n" : "\n"
+      %i[write syswrite].each do |meth|
+        File.open("log_#{meth}", "a") {|f| assert_equal(data.bytesize, f.__send__(meth, data))}
+        assert_equal(data.gsub("\n", newline), File.binread("log_#{meth}"), meth)
+      end
+    }
+  end
+
+  def test_pos_after_append
+    mkcdtmpdir {
+      %w[a+ a+b].each do |mode|
+        File.binwrite("log", "abc")
+        File.open("log", mode) do |f|
+          f.sync = true
+          f.write("x\n")
+          assert_equal(File.size("log"), f.pos, mode)
+          File.open("log", "ab") {|g| g.write("yy")}
+          f.write("z")
+          assert_equal(File.size("log"), f.pos, mode)
+          f.rewind
+          assert_equal("abcx\nyyz", f.read, mode)
+        end
+      end
+    }
+  end
+
+  def test_read_after_append_past_ctrl_z
+    mkcdtmpdir {
+      File.binwrite("log", "abc\x1Adef\n")
+      File.open("log", "a+") do |f|
+        nil while f.gets
+        f.write("x\n")
+        f.flush
+        File.open("log", "ab") {|g| g.write("zzz\n")}
+        assert_equal("zzz\n", f.gets)
+      end
+    }
+  end
+
   def test_dup
     ruby do |f|
       begin
