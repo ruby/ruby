@@ -13339,6 +13339,65 @@ fn test_string_setbyte_chilled_literal() {
 }
 
 #[test]
+fn test_string_setbyte_inline_edge_cases() {
+    assert_snapshot!(inspect(r#"
+        def test(s, idx, val)
+          s.setbyte(idx, val)
+        end
+        s_embed = +"hello"
+        s_heap = +"a" * 1024
+        s_heap.ascii_only? # populate ENC_CODERANGE_7BIT
+        # Warm up and compile
+        r1 = test(s_embed, 0, 0x148) # 'H', returns 0x148
+        r2 = test(s_embed, -1, 0x21) # '!', returns 0x21
+        r3 = test(s_heap, 32, -1)    # 0xFF, returns -1
+        [r1, r2, s_embed, r3, s_heap.getbyte(32), s_heap.ascii_only?, s_heap.valid_encoding?]
+    "#), @r#"[328, 33, "Hell!", -1, 255, false, false]"#);
+}
+
+#[test]
+fn test_string_setbyte_heap_coderange() {
+    eval(r#"
+        def test(s, idx, val) = s.setbyte(idx, val)
+        2.times { test(+"hello", 0, 98) }
+
+        def ascii = ("a" * 1024).tap(&:ascii_only?)
+        def multibyte = ("\u3042" * 1024).tap(&:valid_encoding?)
+        def unknown = multibyte.force_encoding("BINARY")
+    "#);
+    let coderange = |setup: &str| {
+        let string = eval(setup);
+        let flags = unsafe { *string.as_ptr::<usize>() };
+        flags & RUBY_ENC_CODERANGE_MASK.to_usize()
+    };
+    // A known coderange survives when rb_str_setbyte can keep it
+    assert_eq!(coderange("ascii.tap { test(it, 1000, 98) }"), RUBY_ENC_CODERANGE_7BIT.to_usize());
+    assert_eq!(coderange("ascii.tap { test(it, -1, 0xFF) }"), RUBY_ENC_CODERANGE_BROKEN.to_usize());
+    assert_eq!(coderange("multibyte.tap { test(it, 2, 0x84) }"), RUBY_ENC_CODERANGE_VALID.to_usize());
+    // An unknown coderange stays unknown
+    assert_eq!(coderange("unknown.tap { test(it, 0, 98) }"), RUBY_ENC_CODERANGE_UNKNOWN.to_usize());
+}
+
+#[test]
+fn test_string_setbyte_constant_operands() {
+    assert_snapshot!(inspect(r#"
+        STR = +"hello"
+        def test = STR.setbyte(-1, 0x121)
+        test
+        STR.ascii_only? # populate ENC_CODERANGE_7BIT
+        [test, STR, STR.setbyte(0, 0xFF), test, STR.ascii_only?]
+    "#), @r#"[289, "\xFFell!", 255, 289, false]"#);
+}
+
+#[test]
+fn test_string_setbyte_frozen_literal() {
+    assert_snapshot!(inspect(r#"
+        def test = "a".freeze.setbyte(0, 0)
+        2.times.map { test rescue $!.class }
+    "#), @"[FrozenError, FrozenError]");
+}
+
+#[test]
 fn test_spilled_vreg_parallel_copy_cycle() {
     assert_snapshot!(assert_compiles(r#"
         def test(a, b, c, n)
