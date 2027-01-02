@@ -3765,7 +3765,9 @@ push_glob(VALUE ary, VALUE str, VALUE base, int flags)
 #endif
             base = dirp->path;
         }
-        args.base = RSTRING_PTR(base);
+        if (!NIL_P(base)) {
+            args.base = RSTRING_PTR(base);
+        }
     }
 #if defined _WIN32 || defined __APPLE__
     enc = rb_utf8_encoding();
