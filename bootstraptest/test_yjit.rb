@@ -5839,3 +5839,53 @@ assert_equal '2', %q{
   class Foo; def foo(x) = x + 1; end
   check(Foo.new)
 }
+
+# Calls that pass on `...` are specialized on the callinfo of the caller.
+# Different kinds of calls to the same method must not be mixed up.
+assert_equal '[[1, 9], [1, 2], [{k: 3}, 9], [4, 5], [6, 9], [7, 8], :error, :block]', %q{
+  def callee(a, b = 9) = block_given? ? yield : [a, b]
+  def forward(...) = callee(...)
+  def forward_twice(...) = forward(...)
+
+  def test
+    ary = [4, 5]
+    [
+      forward(1), forward(1, 2), forward(k: 3), forward(*ary), forward_twice(6), forward_twice(7, 8),
+      (forward(1, 2, 3) rescue :error), forward(1) { :block },
+    ]
+  end
+
+  10.times { test }
+  test
+}
+
+# The arguments that `...` stands for are found from a block, and after the
+# environment escaped to the heap
+assert_equal '[[1, 2], [1, 2], [1, 2]]', %q{
+  class A
+    def foo(*args) = args
+  end
+
+  class B < A
+    def foo(...)
+      local = proc { super }
+      binding
+      GC.start
+      [local.call, [0].flat_map { super(...) }, super]
+    end
+  end
+
+  5.times { B.new.foo(1, 2) }
+  B.new.foo(1, 2)
+}
+
+# Many forwarded arguments must not be written over the control frame at the
+# end of the VM stack
+assert_equal 'ok', %q{
+  def forward(...) = forward(...)
+  begin
+    forward(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16)
+  rescue SystemStackError
+    :ok
+  end
+}

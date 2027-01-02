@@ -68,6 +68,10 @@ pub struct JITState<'a> {
     /// stack_size when it started to compile the current instruction.
     stack_size_for_pc: u8,
 
+    /// Compile-time values of the arguments that gen_push_forwarded_args() has pushed for the
+    /// current instruction. They are not on the stack for peek_at_stack() to find.
+    forwarded_args: Vec<VALUE>,
+
     /// Execution context when compilation started
     /// This allows us to peek at run-time values
     ec: EcPtr,
@@ -137,6 +141,7 @@ impl<'a> JITState<'a> {
             opcode: 0,
             pc: ptr::null_mut::<VALUE>(),
             stack_size_for_pc: starting_ctx.get_stack_size(),
+            forwarded_args: vec![],
             pending_outgoing: vec![],
             ec,
             outlined_code_block: ocb,
@@ -298,6 +303,12 @@ impl<'a> JITState<'a> {
     pub fn peek_at_stack(&self, ctx: &Context, n: isize) -> VALUE {
         assert!(self.at_compile_target());
         assert!(n < ctx.get_stack_size() as isize);
+
+        let num_forwarded = self.forwarded_args.len() as isize;
+        if n < num_forwarded {
+            return self.forwarded_args[(num_forwarded - 1 - n) as usize];
+        }
+        let n = n - num_forwarded;
 
         // Note: this does not account for ctx->sp_offset because
         // this is only available when hitting a stub, and while
@@ -1356,6 +1367,7 @@ pub fn gen_single_block(
         jit.opcode = opcode;
         jit.pc = pc;
         jit.stack_size_for_pc = asm.ctx.get_stack_size();
+        jit.forwarded_args.clear();
         asm.set_side_exit_context(pc, asm.ctx.get_stack_size());
 
         // stack_pop doesn't immediately deallocate a register for stack temps,
@@ -2459,15 +2471,20 @@ fn gen_get_lep(jit: &JITState, asm: &mut Assembler) -> Opnd {
     // GET_LEP() chases the parent environment pointer to reach the local environment. Inside
     // a descendant of ISEQ_TYPE_METHOD, it chases the same number of times as chasing
     // the parent iseq pointer to reach the local iseq. See get_lvar_level() in compile.c
-    let mut iseq = jit.get_iseq();
+    let level = get_lvar_level(jit.get_iseq());
+    asm_comment!(asm, "get_lep(level: {level})");
+    gen_get_ep(asm, level)
+}
+
+/// Number of environments between that of an ISEQ and the local one
+fn get_lvar_level(mut iseq: IseqPtr) -> u32 {
     let local_iseq = unsafe { rb_get_iseq_body_local_iseq(iseq) };
     let mut level = 0;
     while iseq != local_iseq {
         iseq = unsafe { rb_get_iseq_body_parent_iseq(iseq) };
         level += 1;
     }
-    asm_comment!(asm, "get_lep(level: {level})");
-    gen_get_ep(asm, level)
+    level
 }
 
 /// Load the value in the ME_CREF slot of the EP that contains the running CME.
@@ -2923,6 +2940,9 @@ pub const EXPANDARRAY_MAX_CHAIN_DEPTH: u16 = 4;
 
 // up to 5 different methods for send
 pub const SEND_MAX_DEPTH: u16 = 5;
+
+// arguments to push for a call that passes on `...`
+const FORWARDED_ARGC_MAX: i32 = 16;
 
 // Specialize every value of a byte-sized case expression
 pub const CASE_WHEN_MAX_DEPTH: u16 = 256;
@@ -7687,7 +7707,7 @@ fn gen_send_iseq(
     }
     exit_if_doing_kw_and_opts_missing(jit, asm, doing_kw_call, opts_missing)?;
     exit_if_has_rest_and_optional_and_block(jit, asm, iseq_has_rest, opt_num, iseq, block_arg)?;
-    if forwarding && flags & VM_CALL_OPT_SEND != 0 {
+    if forwarding && flags & VM_CALL_OPT_SEND != 0 && flags & VM_CALL_FORWARDING == 0 {
         gen_counter_incr(jit, asm, Counter::send_iseq_send_forwarding);
         return None;
     }
@@ -9187,7 +9207,7 @@ fn gen_send_general(
     jit: &mut JITState,
     asm: &mut Assembler,
     cd: *const rb_call_data,
-    block: Option<BlockHandler>,
+    mut block: Option<BlockHandler>,
 ) -> Option<CodegenStatus> {
     // Relevant definitions:
     // rb_execution_context_t       : vm_core.h
@@ -9199,7 +9219,7 @@ fn gen_send_general(
     // For a general overview for how the interpreter calls methods,
     // see vm_call_method().
 
-    let ci = unsafe { get_call_data_ci(cd) }; // info about the call site
+    let mut ci = unsafe { get_call_data_ci(cd) }; // info about the call site
     let mut argc: i32 = unsafe { vm_ci_argc(ci) }.try_into().unwrap();
     let mut mid = unsafe { vm_ci_mid(ci) };
     let mut flags = unsafe { vm_ci_flag(ci) };
@@ -9211,14 +9231,20 @@ fn gen_send_general(
 
     let ci_flags = unsafe { vm_ci_flag(ci) };
 
-    // Dynamic stack layout. No good way to support without inlining.
+    let mut recv_idx = argc + if flags & VM_CALL_ARGS_BLOCKARG != 0 { 1 } else { 0 };
+    let comptime_recv;
     if ci_flags & VM_CALL_FORWARDING != 0 {
-        gen_counter_incr(jit, asm, Counter::send_forwarding);
-        return None;
+        // The receiver is below the callinfo. Peek before pushing onto the stack.
+        comptime_recv = jit.peek_at_stack(&asm.ctx, 1);
+        ci = gen_push_forwarded_args(jit, asm, ci, Counter::send_forwarding)?;
+        argc = unsafe { vm_ci_argc(ci) }.try_into().unwrap();
+        flags = forwarded_call_flags(ci_flags, ci);
+        recv_idx = argc + 1;
+        // `foo(...)` passes on the block as well
+        block = Some(BlockHandler::FindFromCurrentFrame);
+    } else {
+        comptime_recv = jit.peek_at_stack(&asm.ctx, recv_idx as isize);
     }
-
-    let recv_idx = argc + if flags & VM_CALL_ARGS_BLOCKARG != 0 { 1 } else { 0 };
-    let comptime_recv = jit.peek_at_stack(&asm.ctx, recv_idx as isize);
     let comptime_recv_klass = comptime_recv.class_of();
     assert_eq!(RUBY_T_CLASS, comptime_recv_klass.builtin_type(),
         "objects visible to ruby code should have a T_CLASS in their klass field");
@@ -9680,6 +9706,93 @@ fn handle_opt_send_shift_stack(asm: &mut Assembler, argc: i32) {
     asm.shift_stack(argc as usize);
 }
 
+/// Set up the stack for a call that passes on `...`, like `foo(...)`.
+///
+/// The `...` local is the callinfo of the call to the current method, and the arguments of
+/// that call are below the locals. Guard that it's the same callinfo as at compile time, so
+/// that the number and kind of the arguments is known, and push them:
+///
+///   [recv, callinfo] => [recv, callinfo, arg0, arg1, ...]
+///
+/// This is the layout of `recv.send(:name, arg0, arg1, ...)`, and forwarded_call_flags() has
+/// VM_CALL_OPT_SEND to get the callinfo removed in the same way as `:name`. That is after the
+/// last side exit, so exits find the original operands.
+///
+/// Returns the callinfo, which describes the call to make except for its method name.
+fn gen_push_forwarded_args(
+    jit: &mut JITState,
+    asm: &mut Assembler,
+    site_ci: *const rb_callinfo,
+    unsupported: Counter,
+) -> Option<*const rb_callinfo> {
+    // Arguments in addition to `...` are not supported yet
+    let site_flags = unsafe { vm_ci_flag(site_ci) };
+    const COMPLEX: u32 = VM_CALL_ARGS_SPLAT | VM_CALL_KWARG | VM_CALL_KW_SPLAT | VM_CALL_ARGS_BLOCKARG;
+    if unsafe { vm_ci_argc(site_ci) } != 0 || site_flags & COMPLEX != 0 {
+        gen_counter_incr(jit, asm, unsupported);
+        return None;
+    }
+
+    let comptime_ci = jit.peek_at_stack(&asm.ctx, 0);
+    let caller_ci: *const rb_callinfo = comptime_ci.as_ptr();
+    let argc: i32 = unsafe { vm_ci_argc(caller_ci) }.try_into().unwrap();
+    if unsafe { vm_ci_flag(caller_ci) } & VM_CALL_KW_SPLAT != 0 || argc > FORWARDED_ARGC_MAX {
+        gen_counter_incr(jit, asm, unsupported);
+        return None;
+    }
+
+    // Too many kinds of calls to the current method. Use dynamic dispatch rather than a side exit.
+    if asm.ctx.get_chain_depth() >= SEND_MAX_DEPTH {
+        gen_counter_incr(jit, asm, unsupported);
+        return None;
+    }
+
+    asm_comment!(asm, "guard forwarded callinfo");
+    let ci_opnd = asm.stack_opnd(0);
+    asm.cmp(ci_opnd, comptime_ci.into());
+    jit_chain_guard(
+        JCC_JNE,
+        jit,
+        asm,
+        SEND_MAX_DEPTH,
+        Counter::guard_send_forwarded_callinfo,
+    );
+
+    // The stack_max of the current method does not account for these arguments. There is room
+    // for a control frame above it, since that was checked with a decremented CFP. Check for
+    // more here, as the check for the callee's frame comes after the arguments are written.
+    let cfp_slots = (RUBY_SIZEOF_CONTROL_FRAME / SIZEOF_VALUE) as i32;
+    if argc >= cfp_slots {
+        asm_comment!(asm, "stack overflow check for forwarded arguments");
+        let stack_limit = asm.lea(asm.ctx.sp_opnd(argc + cfp_slots));
+        asm.cmp(CFP, stack_limit);
+        asm.jbe(Target::side_exit(Counter::guard_send_se_cf_overflow));
+    }
+
+    if argc > 0 {
+        asm_comment!(asm, "push forwarded arguments");
+        // See vm_adjust_stack_forwarding()
+        let local_iseq = unsafe { rb_get_iseq_body_local_iseq(jit.iseq) };
+        let num_locals: i32 = unsafe { get_iseq_body_local_table_size(local_iseq) }.try_into().unwrap();
+        let arg0_idx = -(num_locals + argc + VM_ENV_DATA_SIZE as i32 - 1);
+        let comptime_lep = unsafe { get_cfp_ep_level(jit.get_cfp(), get_lvar_level(jit.iseq)) };
+        let lep = gen_get_lep(jit, asm);
+        for i in 0..argc {
+            let arg = asm.stack_push(Type::Unknown);
+            asm.mov(arg, Opnd::mem(64, lep, SIZEOF_VALUE_I32 * (arg0_idx + i)));
+            jit.forwarded_args.push(unsafe { *comptime_lep.offset((arg0_idx + i) as isize) });
+        }
+    }
+
+    Some(caller_ci)
+}
+
+/// The flags for the call that gen_push_forwarded_args() has set up
+fn forwarded_call_flags(site_flags: u32, caller_ci: *const rb_callinfo) -> u32 {
+    // The block of the call to the current method is in its frame rather than on the stack
+    site_flags | VM_CALL_OPT_SEND | (unsafe { vm_ci_flag(caller_ci) } & (VM_CALL_KWARG | VM_CALL_ARGS_SPLAT))
+}
+
 fn gen_opt_send_without_block(
     jit: &mut JITState,
     asm: &mut Assembler,
@@ -10044,8 +10157,8 @@ fn gen_invokesuper_specialized(
         return jit.defer_compilation(asm);
     }
 
-    let ci = unsafe { get_call_data_ci(cd) };
-    let ci_flags = unsafe { vm_ci_flag(ci) };
+    let mut ci = unsafe { get_call_data_ci(cd) };
+    let mut ci_flags = unsafe { vm_ci_flag(ci) };
     let block_arg = ci_flags & VM_CALL_ARGS_BLOCKARG != 0;
 
     // Handle the branches of vm_caller_setup_arg_block
@@ -10108,14 +10221,11 @@ fn gen_invokesuper_specialized(
         gen_counter_incr(jit, asm, Counter::invokesuper_kw_splat);
         return None;
     }
-    if ci_flags & VM_CALL_FORWARDING != 0 {
-        gen_counter_incr(jit, asm, Counter::invokesuper_forwarding);
-        return None;
-    }
+    let forwarding = ci_flags & VM_CALL_FORWARDING != 0;
 
-    let argc: i32 = unsafe { vm_ci_argc(ci) }.try_into().unwrap();
-    // The receiver is below the arguments and the block argument, if any.
-    let comptime_recv = jit.peek_at_stack(&asm.ctx, (argc + i32::from(block_arg)) as isize);
+    let mut argc: i32 = unsafe { vm_ci_argc(ci) }.try_into().unwrap();
+    // The receiver is below the arguments and the block argument or forwarded callinfo, if any.
+    let comptime_recv = jit.peek_at_stack(&asm.ctx, (argc + i32::from(block_arg || forwarding)) as isize);
 
     // Don't compile `super` on objects with singleton class to avoid retaining the receiver.
     if VALUE(0) != unsafe { FL_TEST(comptime_recv.class_of(), VALUE(RUBY_FL_SINGLETON as usize)) } {
@@ -10184,6 +10294,12 @@ fn gen_invokesuper_specialized(
         SEND_MAX_DEPTH,
         Counter::guard_invokesuper_me_changed,
     );
+
+    if forwarding {
+        ci = gen_push_forwarded_args(jit, asm, ci, Counter::invokesuper_forwarding)?;
+        argc = unsafe { vm_ci_argc(ci) }.try_into().unwrap();
+        ci_flags = forwarded_call_flags(ci_flags, ci);
+    }
 
     if let Some(klass) = self_check_class {
         // rb_obj_is_kind_of() can't raise, allocate, or call Ruby methods

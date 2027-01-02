@@ -440,6 +440,7 @@ make_counters! {
     guard_send_getter_splat_non_empty,
     guard_send_klass_megamorphic,
     guard_send_se_cf_overflow,
+    guard_send_forwarded_callinfo,
     guard_send_se_protected_check_failed,
     guard_send_splatarray_length_not_equal,
     guard_send_splatarray_last_ruby2_keywords,

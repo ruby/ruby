@@ -899,6 +899,32 @@ class TestYJIT < Test::Unit::TestCase
     )
   end
 
+  def test_forwarding_calls
+    assert_compiles(<<~'RUBY', insns: %i[sendforward invokesuperforward], result: [[1, 2], [1, 3], [1, 2], 5, [1, 2], [1, 3], [1, 2], [1, 2]], no_send_fallbacks: true)
+      class ForwardingBase
+        def foo(a, b) = [a, b]
+        def bar(a, k:) = [a, k]
+      end
+
+      class Forwarding < ForwardingBase
+        def foo(...) = super
+        def bar(...) = super
+        def explicit(...) = foo(...)
+        def positional(a, b) = [a, b]
+        def keyword(a, k:) = [a, k]
+        def block(a) = yield(a)
+
+        def to_positional(...) = positional(...)
+        def to_keyword(...) = keyword(...)
+        def to_block(...) = block(...)
+      end
+
+      f = Forwarding.new
+      [f.to_positional(1, 2), f.to_keyword(1, k: 3), f.foo(1, 2), f.to_block(4) { |x| x + 1 }, f.explicit(1, 2),
+        f.bar(1, k: 3), f.to_positional(*[1, 2]), f.foo(1, *[2])]
+    RUBY
+  end
+
   def test_send_block
     # Setlocal_wc_0 sometimes side-exits on write barrier
     assert_compiles(<<~'RUBY', result: "b:n/b:y/b:y/b:n")
