@@ -1112,6 +1112,19 @@ class TestRange < Test::Unit::TestCase
     assert_not_include(...10, 10)
   end
 
+  def test_cover_nan
+    nan = Float::NAN
+    assert_not_operator(1.0..2.0, :cover?, nan)
+    assert_not_operator(1.0...2.0, :cover?, nan)
+    assert_not_operator(1.0.., :cover?, nan)
+    assert_not_operator(..2.0, :cover?, nan)
+    assert_not_operator(1.0..2, :cover?, nan)
+    assert_not_operator(1..2, :cover?, nan)
+    assert_not_operator(1.0..2.0, :===, nan)
+    assert_not_operator(1.0..2.0, :include?, nan)
+    assert_not_operator(1.0..2.0, :member?, nan)
+  end
+
   def test_cover
     assert_operator("a".."z", :cover?, "c")
     assert_not_operator("a".."z", :cover?, "5")
