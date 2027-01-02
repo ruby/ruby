@@ -400,6 +400,10 @@ static OnigPosition count_num_cache_opcodes_inner(
         }
         GET_MEMNUM_INC(repeat_mem, p);
         p += SIZE_RELADDR;
+        if (lookaround_nesting != 0 && *p == OP_NULL_CHECK_START) {
+          // An OP_REPEAT with an empty loop check in a look-around or an atomic grouping is not supported.
+          goto impossible;
+        }
         if (reg->repeat_range[repeat_mem].lower == 0) {
           num_cache_opcodes++;
         }
@@ -1749,11 +1753,12 @@ stack_double(OnigStackType** arg_stk_base, OnigStackType** arg_stk_end,
   STACK_INC;\
 } while(0)
 
-#define STACK_PUSH_MATCH_CACHE_POINT(match_cache_point) do {\
+#define STACK_PUSH_MATCH_CACHE_POINT(match_cache_point, voidable) do {\
   STACK_ENSURE(1);\
   stk->type = STK_MATCH_CACHE_POINT;\
   stk->null_check = stk == stk_base ? 0 : (stk-1)->null_check;\
   stk->u.match_cache_point.bit = (match_cache_point);\
+  stk->u.match_cache_point.void_on_null_check = (voidable);\
   STACK_INC;\
 } while(0)
 
@@ -2555,6 +2560,23 @@ memoize_extended_match_cache_point(OnigMatchArg* msa, OnigPosition match_cache_p
   MATCH_CACHE_SET(msa, match_cache_point + 1);
 }
 
+/* The empty loop check ends the loop, as the current iteration started at the
+   current position.  An iteration that started before reaches the same points
+   at the same position, but goes on with the loop, so whether they fail or
+   match depends on where the iteration started, which is not a part of the
+   match cache.  Do not memoize the points of look-arounds, atomic groups and
+   counted repeats pushed in this iteration. */
+static void
+void_match_cache_points_in_empty_iteration(OnigStackType* stk, int id)
+{
+  for (stk--; stk->type != STK_NULL_CHECK_START || stk->u.null_check.num != id; stk--) {
+    if ((stk->type == STK_MATCH_CACHE_POINT || stk->type == STK_ATOMIC_MATCH_CACHE_POINT) &&
+        stk->u.match_cache_point.void_on_null_check) {
+      stk->type = STK_VOID;
+    }
+  }
+}
+
 #endif /* USE_MATCH_CACHE */
 
 /* match data(str - end) from position (sstart). */
@@ -2899,12 +2921,13 @@ match_at(regex_t* reg, const UChar* str, const UChar* end,
           if (check_extended_match_cache_point(msa, match_cache_point)) {\
             p = cache_opcode->match_addr;\
             MOP_OUT;\
-            JUMP;\
+            goto match_cache_jump;\
           }\
           else goto fail;\
         }\
       }\
-      STACK_PUSH_MATCH_CACHE_POINT(match_cache_point);\
+      STACK_PUSH_MATCH_CACHE_POINT(match_cache_point,\
+        cache_opcode->lookaround_nesting != 0 || cache_opcode->outer_repeat_mem != -1);\
     }\
   }\
 } while (0)
@@ -3948,6 +3971,11 @@ match_at(regex_t* reg, const UChar* str, const UChar* end,
                   (int )mem, (uintptr_t )s, s);
 #endif
         null_check_found:
+#ifdef USE_MATCH_CACHE
+          if (msa->match_cache_status == MATCH_CACHE_STATUS_ENABLED) {
+            void_match_cache_points_in_empty_iteration(stk, mem);
+          }
+#endif
           /* empty loop founded, skip next instruction */
           switch (*p++) {
           case OP_JUMP:
@@ -4456,6 +4484,14 @@ match_at(regex_t* reg, const UChar* str, const UChar* end,
       MOP_OUT;
       CHECK_INTERRUPT_IN_MATCH_AT;
       JUMP;
+
+#ifdef USE_MATCH_CACHE
+    match_cache_jump:
+      /* CHECK_MATCH_CACHE jumps here.  Without USE_TOKEN_THREADED_VM, JUMP is
+         `continue`, which in the macro would only leave its do-while, or go
+         on with the loop of an opcode such as OP_ANYCHAR_STAR. */
+      JUMP;
+#endif
 
     DEFAULT
       goto bytecode_error;
