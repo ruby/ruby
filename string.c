@@ -8122,92 +8122,14 @@ str_bit_region_read(const unsigned char *ptr, uint64_t beg, uint64_t len, bool l
     return result;
 }
 
-/*
- *  call-seq:
- *    bit_get(offset, lsb_first: true) -> 0, 1, or nil
- *    bit_get(offset, length, lsb_first: true) -> integer or nil
- *    bit_get(range, lsb_first: true) -> integer or nil
- *
- *  Returns +0+ or +1+ for the bit at zero-based bit +offset+:
- *
- *    s = "\xAA" # 0b10101010
- *    s.bit_get(0) # => 0
- *    s.bit_get(1) # => 1
- *
- *  Returns +nil+ if +offset+ is beyond the end of +self+:
- *
- *    s.bit_get(8) # => nil
- *
- *  With +offset+ and +length+, returns the +length+ bits beginning at +offset+ as
- *  a non-negative Integer; with a Range, returns the bits covered by +range+.
- *  This is the same extension that Integer#[] has for the bits of an Integer.
- *  By default, the first bit of the region is the least significant bit of the
- *  result, so a byte-aligned region reads as a little-endian number:
- *
- *    data = "\xF0\xAA"
- *    data.bit_get(0, 8)  # => 240
- *    data.bit_get(8, 8)  # => 170
- *    data.bit_get(0, 4)  # => 0
- *    data.bit_get(4, 4)  # => 15
- *    data.bit_get(4, 8)  # => 175
- *    data.bit_get(0..7)  # => 240
- *    data.bit_get(0, 16) # => 43760
- *
- *  A negative Range endpoint does not count from the end of +self+. Use an
- *  endless Range to read to the end:
- *
- *    data.bit_get(8..)   # => 170
- *    data.bit_get(8..-1) # Raises IndexError
- *
- *  A region that extends beyond the end of +self+ is not clamped, because a
- *  truncated value would be wrong; the method returns +nil+ instead. An empty
- *  region returns +0+, unless it begins beyond the end of +self+:
- *
- *    data.bit_get(8, 9)  # => nil
- *    data.bit_get(16, 1) # => nil
- *    data.bit_get(8, 0)  # => 0
- *    data.bit_get(5..2)  # => 0
- *    data.bit_get(16, 0) # => 0
- *    data.bit_get(17, 0) # => nil
- *
- *  The result has no width limit; a region wider than 64 bits returns a Bignum.
- *
- *  By default, bits within each byte are numbered from least-significant to
- *  most-significant. If +lsb_first+ is +false+, byte order is unchanged but bits
- *  within each byte are numbered from most-significant to least-significant:
- *
- *    s.bit_get(0, lsb_first: false) # => 1
- *    s.bit_get(1, lsb_first: false) # => 0
- *
- *  For a region, +lsb_first: false+ also makes the first bit of the region the
- *  most significant bit of the result. This is the order of RFC bit diagrams and
- *  of other MSB-first packed formats:
- *
- *    "\xAC".bit_get(0, 4, lsb_first: false) # => 10
- *    hdr = "\x12\x34\x81\x80"               # a DNS header
- *    hdr.bit_get(0, 16, lsb_first: false)   # => 0x1234
- *    hdr.bit_get(16, 16, lsb_first: false)  # => 0x8180
- *    hdr.bit_get(4, 12, lsb_first: false)   # => 0x234
- *
- *  The value is read from the bytes of +self+ and is independent of string
- *  encoding.
- *  Raises +IndexError+ if +offset+ or a Range endpoint is negative.
- *  Raises +ArgumentError+ if +length+ is negative.
- *  Raises +ArgumentError+ if a bit position is too large to be represented.
- *  Raises +ArgumentError+ if +lsb_first+ is neither +true+ nor +false+.
- *
- */
 static VALUE
-rb_str_bit_get(int argc, VALUE *argv, VALUE str)
+rb_str_bit_get(rb_execution_context_t *ec, VALUE str, VALUE v0, VALUE v1, VALUE vlsb_first)
 {
-    VALUE v0, v1, opts;
     uint64_t beg = 0, len = 0;
-
-    int nargs = rb_scan_args(argc, argv, "11:", &v0, &v1, &opts);
-    bool lsb_first = str_lsb_first_from_opts(opts);
+    bool lsb_first = rb_bool_expected(vlsb_first, "lsb_first", TRUE);
 
     bool is_range = rb_obj_is_kind_of(v0, rb_cRange);
-    if (!is_range && nargs == 1) {
+    if (!is_range && UNSET_P(v1)) {
         /* The one-bit form. */
         int bit = str_bit_get_at(str, str_bit_offset_from_index(v0), lsb_first);
         return bit < 0 ? Qnil : INT2FIX(bit);
@@ -8216,7 +8138,7 @@ rb_str_bit_get(int argc, VALUE *argv, VALUE str)
     /* The region form.  Coerce before the length is read: to_int may resize self. */
     struct str_bit_range range = {0};
     if (is_range) {
-        if (nargs == 2) {
+        if (!UNSET_P(v1)) {
             rb_raise(rb_eArgError, "bit length not allowed with a Range");
         }
         str_bit_range_to_offsets(v0, &range);
@@ -17295,7 +17217,6 @@ Init_String(void)
     rb_define_method(rb_cString, "chr", rb_str_chr, 0);
     rb_define_method(rb_cString, "getbyte", rb_str_getbyte, 1);
     rb_define_method(rb_cString, "setbyte", rb_str_setbyte, 2);
-    rb_define_method(rb_cString, "bit_get", rb_str_bit_get, -1);
     rb_define_method(rb_cString, "bit_set?", rb_str_bit_set_p, -1);
     rb_define_method(rb_cString, "bit_set", rb_str_bit_set, -1);
     rb_define_method(rb_cString, "bit_clear", rb_str_bit_clear, -1);
