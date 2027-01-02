@@ -133,9 +133,16 @@ struct rb_ast_local_table_link {
     struct rb_ast_local_table_link *next;
     // struct rb_ast_id_table {
     int size;
+
+    RUBYPARSER_ATTRIBUTE_COUNTED_BY(size)
     ID ids[FLEX_ARY_LEN];
     // }
 };
+
+/* The parser sees the tail of each link as an rb_ast_id_table_t. */
+STATIC_ASSERT(local_table_ids_offset,
+    offsetof(struct rb_ast_local_table_link, ids) ==
+    offsetof(struct rb_ast_local_table_link, size) + offsetof(rb_ast_id_table_t, ids));
 
 static void
 parser_string_free(rb_ast_t *ast, rb_parser_string_t *str)
@@ -291,6 +298,10 @@ rb_ast_resize_latest_local_table(rb_ast_t *ast, int size)
 {
     struct rb_ast_local_table_link *link = ast->node_buffer->local_tables;
     size_t alloc_size = sizeof(struct rb_ast_local_table_link) + size * sizeof(ID);
+
+    /* Lower the bound before shrinking the allocation. */
+    if (size < link->size) link->size = size;
+
     link = ruby_xrealloc(link, alloc_size);
     ast->node_buffer->local_tables = link;
     link->size = size;

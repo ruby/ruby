@@ -525,6 +525,8 @@ typedef struct parser_string_buffer_elem {
     struct parser_string_buffer_elem *next;
     long len;  /* Total length of allocated buf */
     long used; /* Current usage of buf */
+
+    RUBYPARSER_ATTRIBUTE_COUNTED_BY(len)
     rb_parser_string_t *buf[FLEX_ARY_LEN];
 } parser_string_buffer_elem_t;
 

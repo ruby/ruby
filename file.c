@@ -480,6 +480,8 @@ struct apply_arg {
     int errnum;
     int (*func)(const char *, void *);
     void *arg;
+
+    RBIMPL_ATTR_COUNTED_BY(argc)
     struct apply_filename fn[FLEX_ARY_LEN];
 };
 

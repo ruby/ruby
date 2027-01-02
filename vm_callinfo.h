@@ -50,6 +50,8 @@ enum vm_call_flag_bits {
 struct rb_callinfo_kwarg {
     int keyword_len;
     rb_atomic_t references;
+
+    RBIMPL_ATTR_COUNTED_BY(keyword_len)
     VALUE keywords[];
 };
 
@@ -618,6 +620,8 @@ struct rb_class_cc_entries {
     int capa;
     int len;
     const struct rb_callable_method_entry_struct *cme;
+
+    RBIMPL_ATTR_COUNTED_BY(len)
     struct rb_class_cc_entries_entry {
         const struct rb_callcache *cc;
         unsigned int argc;

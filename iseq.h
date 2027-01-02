@@ -491,6 +491,8 @@ struct iseq_catch_table_entry {
 RBIMPL_ATTR_PACKED_STRUCT_UNALIGNED_BEGIN()
 struct iseq_catch_table {
     unsigned int size;
+
+    RBIMPL_ATTR_COUNTED_BY(size)
     struct iseq_catch_table_entry entries[FLEX_ARY_LEN];
 } RBIMPL_ATTR_PACKED_STRUCT_UNALIGNED_END();
 
@@ -512,6 +514,8 @@ struct iseq_compile_data_storage {
     struct iseq_compile_data_storage *next;
     unsigned int pos;
     unsigned int size;
+
+    RBIMPL_ATTR_COUNTED_BY(size)
     char buff[FLEX_ARY_LEN];
 };
 

@@ -22,6 +22,19 @@
 
 #endif
 
+#if !defined(__STDC_VERSION__)
+# define RUBYPARSER_ATTRIBUTE_COUNTED_BY(n)
+#elif __STDC_VERSION__ < 199901L
+# define RUBYPARSER_ATTRIBUTE_COUNTED_BY(n)
+#elif defined(__has_attribute)
+# if __has_attribute(counted_by)
+#  define RUBYPARSER_ATTRIBUTE_COUNTED_BY(n) __attribute__((__counted_by__(n)))
+# endif
+#endif
+#ifndef RUBYPARSER_ATTRIBUTE_COUNTED_BY
+# define RUBYPARSER_ATTRIBUTE_COUNTED_BY(n)
+#endif
+
 #ifndef FLEX_ARY_LEN
 /* From internal/compilers.h */
 /* A macro for defining a flexible array, like: VALUE ary[FLEX_ARY_LEN]; */
@@ -196,6 +209,8 @@ enum node_type {
 
 typedef struct rb_ast_id_table {
     int size;
+
+    RUBYPARSER_ATTRIBUTE_COUNTED_BY(size)
     ID ids[FLEX_ARY_LEN];
 } rb_ast_id_table_t;
 

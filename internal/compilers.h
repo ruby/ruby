@@ -79,6 +79,17 @@ rb_obj_builtin_type(VALUE obj)
 }
 #endif
 
+/* Only C99 flexible array members accept counted_by, not the [0] or [1] fallbacks. */
+#if !defined(__STDC_VERSION__)
+# define RBIMPL_ATTR_COUNTED_BY(n)
+#elif __STDC_VERSION__ < 199901L
+# define RBIMPL_ATTR_COUNTED_BY(n)
+#elif __has_attribute(counted_by)
+# define RBIMPL_ATTR_COUNTED_BY(n) __attribute__((__counted_by__(n)))
+#else
+# define RBIMPL_ATTR_COUNTED_BY(n)
+#endif
+
 /* A macro for defining a flexible array, like: VALUE ary[FLEX_ARY_LEN]; */
 #if (defined(__STDC_VERSION__) && (__STDC_VERSION__ >= 199901L)) || defined(_MSC_VER)
 # define FLEX_ARY_LEN   /* VALUE ary[]; */
