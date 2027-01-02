@@ -5919,7 +5919,7 @@ onig_compile(regex_t* reg, const UChar* pattern, const UChar* pattern_end,
   if (reg->alloc == 0) {
     init_size = (pattern_end - pattern) * 2;
     if (init_size <= 0) init_size = COMPILE_INIT_SIZE;
-    r = BBUF_INIT(reg, init_size);
+    r = BBUF_INIT(&reg->p, init_size); /* p, used and alloc */
     if (r != 0) goto end;
   }
   else
