@@ -20,6 +20,7 @@
 # include <sys/types.h>                    /* ssize_t */
 #endif
 
+#include "ruby/internal/attr/access.h"     /* RBIMPL_ATTR_ACCESS */
 #include "ruby/internal/attr/pure.h"       /* RBIMPL_ATTR_PURE */
 #include "ruby/internal/core/rtypeddata.h" /* rb_data_type_t */
 #include "ruby/internal/dllexport.h"       /* RUBY_EXTERN */
@@ -208,6 +209,8 @@ RBIMPL_ATTR_PURE()
  */
 bool rb_memory_view_is_column_major_contiguous(const rb_memory_view_t *view);
 
+RBIMPL_ATTR_ACCESS((__read_only__, 3, 1))
+RBIMPL_ATTR_ACCESS((__write_only__, 5, 1))
 RBIMPL_ATTR_NOALIAS()
 /**
  * Fill the  `strides` array  with byte-Strides  of a  contiguous array  of the

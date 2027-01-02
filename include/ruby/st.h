@@ -14,6 +14,7 @@ extern "C" {
 #endif
 #endif
 
+#include "ruby/internal/attr/access.h"
 #include "ruby/defines.h"
 
 RUBY_SYMBOL_EXPORT_BEGIN
@@ -146,12 +147,16 @@ int rb_st_foreach(st_table *, st_foreach_callback_func *, st_data_t);
 #define st_foreach rb_st_foreach
 int rb_st_foreach_check(st_table *, st_foreach_check_callback_func *, st_data_t, st_data_t);
 #define st_foreach_check rb_st_foreach_check
+RBIMPL_ATTR_ACCESS((__write_only__, 2, 3))
 st_index_t rb_st_keys(st_table *table, st_data_t *keys, st_index_t size);
 #define st_keys rb_st_keys
+RBIMPL_ATTR_ACCESS((__write_only__, 2, 3))
 st_index_t rb_st_keys_check(st_table *table, st_data_t *keys, st_index_t size, st_data_t never);
 #define st_keys_check rb_st_keys_check
+RBIMPL_ATTR_ACCESS((__write_only__, 2, 3))
 st_index_t rb_st_values(st_table *table, st_data_t *values, st_index_t size);
 #define st_values rb_st_values
+RBIMPL_ATTR_ACCESS((__write_only__, 2, 3))
 st_index_t rb_st_values_check(st_table *table, st_data_t *values, st_index_t size, st_data_t never);
 #define st_values_check rb_st_values_check
 void rb_st_add_direct(st_table *, st_data_t, st_data_t);
@@ -168,14 +173,19 @@ CONSTFUNC(int rb_st_numcmp(st_data_t, st_data_t));
 #define st_numcmp rb_st_numcmp
 CONSTFUNC(st_index_t rb_st_numhash(st_data_t));
 #define st_numhash rb_st_numhash
+RBIMPL_ATTR_ACCESS((__read_only__, 1))
+RBIMPL_ATTR_ACCESS((__read_only__, 2))
 PUREFUNC(int rb_st_locale_insensitive_strcasecmp(const char *s1, const char *s2));
 #define st_locale_insensitive_strcasecmp rb_st_locale_insensitive_strcasecmp
+RBIMPL_ATTR_ACCESS((__read_only__, 1))
+RBIMPL_ATTR_ACCESS((__read_only__, 2))
 PUREFUNC(int rb_st_locale_insensitive_strncasecmp(const char *s1, const char *s2, size_t n));
 #define st_locale_insensitive_strncasecmp rb_st_locale_insensitive_strncasecmp
 #define st_strcasecmp rb_st_locale_insensitive_strcasecmp
 #define st_strncasecmp rb_st_locale_insensitive_strncasecmp
 PUREFUNC(size_t rb_st_memsize(const st_table *));
 #define st_memsize rb_st_memsize
+RBIMPL_ATTR_ACCESS((__read_only__, 1, 2))
 PUREFUNC(st_index_t rb_st_hash(const void *ptr, size_t len, st_index_t h));
 #define st_hash rb_st_hash
 CONSTFUNC(st_index_t rb_st_hash_uint32(st_index_t h, uint32_t i));

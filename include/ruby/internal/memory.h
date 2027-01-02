@@ -51,6 +51,7 @@
 # endif
 #endif
 
+#include "ruby/internal/attr/access.h"
 #include "ruby/internal/attr/alloc_size.h"
 #include "ruby/internal/attr/const.h"
 #include "ruby/internal/attr/constexpr.h"
@@ -706,6 +707,8 @@ rb_alloc_tmp_buffer2(volatile VALUE *store, rb_len_t count, size_t elsize)
 }
 
 RBIMPL_SYMBOL_EXPORT_BEGIN()
+RBIMPL_ATTR_ACCESS((__write_only__, 1, 3))
+RBIMPL_ATTR_ACCESS((__read_only__, 2, 3))
 RBIMPL_ATTR_NOALIAS()
 RBIMPL_ATTR_NONNULL((1))
 RBIMPL_ATTR_RETURNS_NONNULL()

@@ -20,6 +20,7 @@
  *             extension libraries.  They could be written in C++98.
  * @brief      Public APIs related to ::rb_cRegexp.
  */
+#include "ruby/internal/attr/access.h"
 #include "ruby/internal/attr/nonnull.h"
 #include "ruby/internal/dllexport.h"
 #include "ruby/internal/value.h"
@@ -41,6 +42,8 @@ RBIMPL_SYMBOL_EXPORT_BEGIN()
  */
 #define rb_memcmp memcmp
 
+RBIMPL_ATTR_ACCESS((__read_only__, 1, 3))
+RBIMPL_ATTR_ACCESS((__read_only__, 2, 3))
 /**
  * Identical to  st_locale_insensitive_strcasecmp(), except  it is  timing safe
  * and returns something different.

@@ -21,6 +21,7 @@
  * @brief      Routines to manipulate encodings of strings.
  */
 
+#include "ruby/internal/attr/access.h"
 #include "ruby/internal/dllexport.h"
 #include "ruby/internal/value.h"
 #include "ruby/internal/encoding/encoding.h"
@@ -162,6 +163,7 @@ char *rb_enc_nth(const char *head, const char *tail, rb_len_t nth, rb_encoding *
  */
 VALUE rb_obj_encoding(VALUE obj);
 
+RBIMPL_ATTR_ACCESS((__read_only__, 2, 3))
 /**
  * Identical to rb_str_cat(), except it additionally takes an encoding.
  *
@@ -343,6 +345,8 @@ rb_len_t rb_str_coderange_scan_restartable(const char *str, const char *end, rb_
  */
 int rb_enc_str_asciionly_p(VALUE str);
 
+RBIMPL_ATTR_ACCESS((__read_only__, 1, 2))
+RBIMPL_ATTR_ACCESS((__read_only__, 3, 4))
 RBIMPL_ATTR_NONNULL(())
 /**
  * Looks for the passed string in the passed buffer.

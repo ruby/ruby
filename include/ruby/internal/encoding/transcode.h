@@ -21,6 +21,7 @@
  * @brief      econv stuff
  */
 
+#include "ruby/internal/attr/access.h"
 #include "ruby/internal/dllexport.h"
 #include "ruby/internal/value.h"
 
@@ -213,6 +214,7 @@ rb_econv_result_t rb_econv_convert(rb_econv_t *ec,
  */
 void rb_econv_close(rb_econv_t *ec);
 
+RBIMPL_ATTR_ACCESS((__read_only__, 2, 3))
 /**
  * Assigns  the replacement  string.  The  string passed  here would  appear in
  * converted string when it cannot  represent its source counterpart.  This can
@@ -272,6 +274,7 @@ int rb_econv_decorate_at_last(rb_econv_t *ec, const char *decorator_name);
  */
 VALUE rb_econv_open_exc(const char *senc, const char *denc, int ecflags);
 
+RBIMPL_ATTR_ACCESS((__read_only__, 2, 3))
 /**
  * Appends the passed string to the passed converter's output buffer.  This can
  * be  handy  when an  encoding  needs  bytes out  of  thin  air; for  instance
@@ -331,6 +334,7 @@ VALUE rb_econv_make_exception(rb_econv_t *ec);
  */
 int rb_econv_putbackable(rb_econv_t *ec);
 
+RBIMPL_ATTR_ACCESS((__write_only__, 2, 3))
 /**
  * Puts  back the  bytes.  In  case of  ::econv_invalid_byte_sequence, some  of
  * those  invalid  bytes are  discarded  and  the  others  are buffered  to  be
@@ -427,6 +431,7 @@ VALUE rb_econv_str_append(rb_econv_t *ec, VALUE src, VALUE dst, int flags);
  */
 VALUE rb_econv_substr_append(rb_econv_t *ec, VALUE src, rb_len_t byteoff, rb_len_t bytesize, VALUE dst, int flags);
 
+RBIMPL_ATTR_ACCESS((__read_only__, 2, 3))
 /**
  * Converts  the passed  C's pointer  according to  the passed  converter, then
  * append the conversion  result to the passed Ruby's string.   This way buffer

@@ -20,6 +20,7 @@
  *             extension libraries.  They could be written in C++98.
  * @brief      Public APIs related to ::rb_cHash.
  */
+#include "ruby/internal/attr/access.h"
 #include "ruby/internal/attr/nonnull.h"
 #include "ruby/internal/dllexport.h"
 #include "ruby/internal/value.h"
@@ -240,6 +241,7 @@ VALUE rb_hash_delete_if(VALUE hash);
  */
 VALUE rb_hash_delete(VALUE hash, VALUE key);
 
+RBIMPL_ATTR_ACCESS((__read_only__, 2, 1))
 /**
  * Inserts  a list  of  key-value pairs  into  a  hash table  at  once.  It  is
  * semantically  identical to  repeatedly  calling rb_hash_aset(),  but can  be

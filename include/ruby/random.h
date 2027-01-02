@@ -14,6 +14,7 @@
  * `ext/-test-/random/loop.c`.
  */
 
+#include "ruby/internal/attr/access.h"
 #include "ruby/ruby.h"
 
 /*
@@ -299,6 +300,7 @@ void rb_random_base_init(rb_random_t *rnd);
  */
 double rb_int_pair_to_real(uint32_t a, uint32_t b, int excl);
 
+RBIMPL_ATTR_ACCESS((__write_only__, 3, 4))
 /**
  * Repeatedly calls  the passed function over  and over again until  the passed
  * buffer is filled with random bytes.

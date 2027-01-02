@@ -26,6 +26,7 @@
 # include <ctype.h>
 #endif
 
+#include "ruby/internal/attr/access.h"
 #include "ruby/internal/attr/artificial.h"
 #include "ruby/internal/attr/const.h"
 #include "ruby/internal/attr/constexpr.h"
@@ -113,6 +114,8 @@ RBIMPL_SYMBOL_EXPORT_BEGIN()
 /* In descriptions below, `the POSIX Locale` and `the "C" locale` are tactfully
  * used as to whether the described function mimics POSIX or C99. */
 
+RBIMPL_ATTR_ACCESS((__read_only__, 1))
+RBIMPL_ATTR_ACCESS((__read_only__, 2))
 RBIMPL_ATTR_NONNULL(())
 /**
  * Our  own locale-insensitive  version  of `strcasecmp(3)`.   The "case"  here
@@ -131,6 +134,8 @@ RBIMPL_ATTR_NONNULL(())
  */
 int st_locale_insensitive_strcasecmp(const char *s1, const char *s2);
 
+RBIMPL_ATTR_ACCESS((__read_only__, 1))
+RBIMPL_ATTR_ACCESS((__read_only__, 2))
 RBIMPL_ATTR_NONNULL(())
 /**
  * Our  own locale-insensitive  version of  `strcnasecmp(3)`.  The  "case" here

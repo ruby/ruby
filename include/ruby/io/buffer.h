@@ -14,6 +14,7 @@
 #pragma once
 
 #include "ruby/ruby.h"
+#include "ruby/internal/attr/access.h"
 #include "ruby/internal/config.h"
 
 RBIMPL_SYMBOL_EXPORT_BEGIN()
@@ -114,8 +115,14 @@ VALUE rb_io_buffer_free_locked(VALUE self);
 // returned base is NULL, the returned size is always zero.
 // The pointers may not remain valid if the source buffer is manipulated.
 // Consider using rb_io_buffer_lock if needed.
+RBIMPL_ATTR_ACCESS((__write_only__, 2))
+RBIMPL_ATTR_ACCESS((__write_only__, 3))
 enum rb_io_buffer_flags rb_io_buffer_get_bytes(VALUE self, void **base, size_t *size);
+RBIMPL_ATTR_ACCESS((__write_only__, 2))
+RBIMPL_ATTR_ACCESS((__write_only__, 3))
 void rb_io_buffer_get_bytes_for_reading(VALUE self, const void **base, size_t *size);
+RBIMPL_ATTR_ACCESS((__write_only__, 2))
+RBIMPL_ATTR_ACCESS((__write_only__, 3))
 void rb_io_buffer_get_bytes_for_writing(VALUE self, void **base, size_t *size);
 
 // Lock the backing allocation, invoke the callback with its readable bytes,

@@ -20,6 +20,7 @@
  *             extension libraries.  They could be written in C++98.
  * @brief      Public APIs related to ::rb_mEnumerable.
  */
+#include "ruby/internal/attr/access.h"
 #include "ruby/internal/dllexport.h"
 #include "ruby/internal/value.h"
 
@@ -27,6 +28,7 @@ RBIMPL_SYMBOL_EXPORT_BEGIN()
 
 /* enum.c */
 
+RBIMPL_ATTR_ACCESS((__read_only__, 2, 1))
 /**
  * Basically identical to rb_ary_new_form_values(), except it returns something
  * different when `argc` < 2.

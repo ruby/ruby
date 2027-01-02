@@ -34,6 +34,7 @@
 # include <stdint.h>
 #endif
 
+#include "ruby/internal/attr/access.h"
 #include "ruby/internal/attr/deprecated.h"
 #include "ruby/internal/attr/nonnull.h"
 #include "ruby/internal/attr/pure.h"
@@ -529,6 +530,7 @@ void rb_str_shared_replace(VALUE dst, VALUE src);
  */
 VALUE rb_str_buf_append(VALUE dst, VALUE src);
 
+RBIMPL_ATTR_ACCESS((__read_only__, 2, 3))
 /** @alias{rb_str_cat} */
 VALUE rb_str_buf_cat(VALUE, const char*, rb_len_t);
 
@@ -846,6 +848,7 @@ void rb_str_set_len(VALUE str, rb_len_t len);
  */
 VALUE rb_str_resize(VALUE str, rb_len_t len);
 
+RBIMPL_ATTR_ACCESS((__read_only__, 2, 3))
 /**
  * Destructively appends the passed contents to the string.
  *
@@ -917,6 +920,7 @@ VALUE rb_str_concat(VALUE dst, VALUE src);
 
 /* random.c */
 
+RBIMPL_ATTR_ACCESS((__read_only__, 1, 2))
 /**
  * This is a universal hash function.
  *

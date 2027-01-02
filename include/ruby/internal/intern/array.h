@@ -20,6 +20,7 @@
  *             extension libraries.  They could be written in C++98.
  * @brief      Public APIs related to ::rb_cArray.
  */
+#include "ruby/internal/attr/access.h"
 #include "ruby/internal/attr/noalias.h"
 #include "ruby/internal/attr/noexcept.h"
 #include "ruby/internal/attr/nonnull.h"
@@ -31,6 +32,7 @@ RBIMPL_SYMBOL_EXPORT_BEGIN()
 
 /* array.c */
 
+RBIMPL_ATTR_ACCESS((__write_only__, 1, 2))
 RBIMPL_ATTR_NONNULL(())
 RBIMPL_ATTR_NOALIAS()
 /**
@@ -277,6 +279,7 @@ VALUE rb_ary_to_ary(VALUE obj);
  */
 VALUE rb_ary_to_s(VALUE ary);
 
+RBIMPL_ATTR_ACCESS((__read_only__, 2, 3))
 /**
  * Destructively appends multiple elements at the end of the array.
  *
