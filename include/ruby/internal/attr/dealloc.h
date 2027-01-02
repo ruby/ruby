@@ -23,16 +23,18 @@
 #include "ruby/internal/compiler_since.h"
 
 /**
- * Associates  an allocation  with a  function that  frees its  first argument.
- * This    is     independent    of     the    non-aliasing     guarantee    of
- * RBIMPL_ATTR_RESTRICT(). A  return  value  of  a function  marked  with  this
- * attribute is expected to be reclaimed by the specified deallocator function.
+ * Associates  an allocator  with one  of its  permitted deallocators,  in GCC.
+ * This is independent of  the non-aliasing guarantee of #RBIMPL_ATTR_RESTRICT.
+ * A return value  of a function marked  with this attribute is  expected to be
+ * reclaimed by the specified deallocator function.
  *
- * @note  This attribute is  cumulative.  You can apply it  multiple times with
- *        different deallocator functions;  means that the return  value can be
- *        reclaimed by any of the specified deallocator functions.
- * @see   https://gcc.gnu.org/gcc-11/changes.html#c-family
- * @see   https://gcc.gnu.org/onlinedocs/gcc/Common-Attributes.html#index-malloc
+ * @param[in]  func  A previously  declared function that takes  the pointer to
+ *                   release as its first argument.
+ * @note       This attribute  is cumulative.   Repeat this attribute  for each
+ *             function that can release the returned storage.
+ * @see        #RBIMPL_ATTR_RESTRICT
+ * @see        https://gcc.gnu.org/gcc-11/changes.html#c-family
+ * @see        https://gcc.gnu.org/onlinedocs/gcc/Common-Attributes.html#index-malloc
  */
 #if RBIMPL_COMPILER_SINCE(GCC, 11, 1, 0)
 # /*
@@ -48,20 +50,43 @@
 # define RBIMPL_ATTR_DEALLOC(func) /* void */
 #endif
 
-/**
- * Clang's analyzer  matches allocations  and releases by  family name.   Use a
- * distinct name for  each family because 'malloc' also  permits system free().
+/*
  * Clang accepted these  attributes before its analyzer  learned to distinguish
  * custom families in Clang 20.  Apple Clang uses separate version numbers.
  *
- * The optional  second argument to  ownership_returns is  the index of  a byte
- * count.  Omit it when the size is a product of several arguments.
+ * https://releases.llvm.org/20.1.0/tools/clang/docs/ReleaseNotes.html#static-analyzer
+ */
+#if defined(__DOXYGEN__) || RBIMPL_COMPILER_SINCE(Clang, 20, 0, 0) || RBIMPL_COMPILER_SINCE(Apple, 21, 0, 0)
+
+/**
+ * Tells the Clang Static Analyzer that the caller owns the returned storage.
  *
- * @see https://releases.llvm.org/20.1.0/tools/clang/docs/ReleaseNotes.html#static-analyzer
+ * @param[in]  tuple  `(family)` or  `(family, size_index)`, where `size_index`
+ *                    is  the one-based  position of  the byte  count argument.
+ *                    Omit it for sizes computed from multiple arguments.
+ *
+ * For example, ruby_xmalloc() uses `(ruby_heap, 1)` because its first argument
+ * is a size in bytes.  Using the special family `malloc` here would also allow
+ * the caller to use the system free().
+ *
+ * @see #RBIMPL_ATTR_OWNERSHIP_TAKES
  * @see https://clang.llvm.org/docs/AttributeReference.html#ownership-holds-ownership-returns-ownership-takes-clang-static-analyzer
  */
-#if RBIMPL_COMPILER_SINCE(Clang, 20, 0, 0) || RBIMPL_COMPILER_SINCE(Apple, 21, 0, 0)
 # define RBIMPL_ATTR_OWNERSHIP_RETURNS(tuple) __attribute__((__ownership_returns__ tuple))
+
+/**
+ * Tells the Clang Static Analyzer that the function releases owned storage.
+ *
+ * @param[in]  tuple  `(family, ptr_index)`, where `ptr_index` is the one-based
+ *                    position of the pointer to release.
+ *
+ * Match the  family identifier used  by the allocator.  Both  ruby_xfree() and
+ * ruby_xfree_sized() use  `(ruby_heap, 1)` because the first  argument of each
+ * is the pointer to release.
+ *
+ * @see #RBIMPL_ATTR_OWNERSHIP_RETURNS
+ * @see https://clang.llvm.org/docs/AttributeReference.html#ownership-holds-ownership-returns-ownership-takes-clang-static-analyzer
+ */
 # define RBIMPL_ATTR_OWNERSHIP_TAKES(tuple)   __attribute__((__ownership_takes__ tuple))
 #else
 # define RBIMPL_ATTR_OWNERSHIP_RETURNS(tuple) /* void */
