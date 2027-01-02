@@ -591,6 +591,20 @@ class TestZJITCLI < Test::Unit::TestCase
     RUBY
   end
 
+  def test_proc_iseq_dynamic_compile_error_under_stats
+    assert_runs '[42, true]', <<~RUBY, call_threshold: 2, stats: true
+      def run(p, x)
+        p.call(a: x)
+      end
+
+      ok = ->(a:) { a + 1 }
+      big = eval("->(a:) { [\#{Array.new(130, 'a').join(',')}].last }")
+      5.times { run(ok, 1) }
+      5.times { big.call(a: 2) }
+      [run(big, 42), RubyVM::ZJIT.stats(:compile_error_iseq_stack_too_large) > 0]
+    RUBY
+  end
+
   private
 
   # Assert that every method call in `test_script` can be compiled by ZJIT
