@@ -5949,6 +5949,85 @@ pm_compile_shareable_constant_literal(rb_iseq_t *iseq, const pm_node_t *node, pm
 }
 
 /**
+ * Compile a shareable array literal, including splat elements. This mirrors
+ * the chunking logic in pm_compile_array_node() while routing elements through
+ * pm_compile_shareable_constant_value().
+ */
+static void
+pm_compile_shareable_constant_array(rb_iseq_t *iseq, const pm_array_node_t *node, const pm_node_flags_t shareability, VALUE path, LINK_ANCHOR *const ret, pm_scope_node_t *scope_node)
+{
+    const pm_node_location_t location = PM_NODE_START_LOCATION((const pm_node_t *) node);
+    const int max_new_array_size = 0x100;
+    int new_array_size = 0;
+    bool first_chunk = true;
+
+#define FLUSH_CHUNK \
+    if (new_array_size) {                                                                \
+        if (first_chunk) PUSH_INSN1(ret, location, newarray, INT2FIX(new_array_size));   \
+        else PUSH_INSN1(ret, location, pushtoarray, INT2FIX(new_array_size));            \
+        first_chunk = false;                                                             \
+        new_array_size = 0;                                                              \
+    }
+
+    for (uint32_t index = 0; index < node->elements.size; index++) {
+        const pm_node_t *element = node->elements.nodes[index];
+
+        if (PM_NODE_TYPE_P(element, PM_SPLAT_NODE)) {
+            FLUSH_CHUNK;
+
+            const pm_splat_node_t *splat_element = (const pm_splat_node_t *) element;
+            if (splat_element->expression) {
+                pm_compile_shareable_constant_value(iseq, splat_element->expression, shareability, path, ret, scope_node, false);
+            }
+            else {
+                pm_local_index_t local_index = pm_lookup_local_index(iseq, scope_node, PM_CONSTANT_MULT, 0);
+                PUSH_GETLOCAL(ret, location, local_index.index, local_index.level);
+            }
+
+            if (first_chunk) {
+                PUSH_INSN1(ret, location, splatarray, Qtrue);
+                first_chunk = false;
+            }
+            else {
+                PUSH_INSN(ret, location, concattoarray);
+            }
+        }
+        else if (PM_NODE_TYPE_P(element, PM_KEYWORD_HASH_NODE)) {
+            if (new_array_size == 0 && first_chunk) {
+                PUSH_INSN1(ret, location, newarray, INT2FIX(0));
+                first_chunk = false;
+            }
+            else {
+                FLUSH_CHUNK;
+            }
+
+            const pm_keyword_hash_node_t *keyword_hash = (const pm_keyword_hash_node_t *) element;
+            pm_compile_hash_elements(iseq, element, &keyword_hash->elements, shareability, path, false, ret, scope_node);
+
+            uint32_t splats = 0;
+            while (splats < keyword_hash->elements.size && PM_NODE_TYPE_P(keyword_hash->elements.nodes[splats], PM_ASSOC_SPLAT_NODE)) splats++;
+
+            if (keyword_hash->elements.size == splats) {
+                PUSH_INSN(ret, location, pushtoarraykwsplat);
+            }
+            else {
+                new_array_size++;
+            }
+        }
+        else {
+            pm_compile_shareable_constant_value(iseq, element, shareability, path, ret, scope_node, false);
+            if (++new_array_size >= max_new_array_size) FLUSH_CHUNK;
+        }
+    }
+
+    FLUSH_CHUNK;
+    if (first_chunk) {
+        PUSH_INSN1(ret, location, newarray, INT2FIX(0));
+    }
+#undef FLUSH_CHUNK
+}
+
+/**
  * Compile the instructions for pushing the value that will be written to a
  * shared constant.
  */
@@ -5971,11 +6050,7 @@ pm_compile_shareable_constant_value(rb_iseq_t *iseq, const pm_node_t *node, cons
             PUSH_INSN1(ret, location, putspecialobject, INT2FIX(VM_SPECIAL_OBJECT_VMCORE));
         }
 
-        for (uint32_t index = 0; index < cast->elements.size; index++) {
-            pm_compile_shareable_constant_value(iseq, cast->elements.nodes[index], shareability, path, ret, scope_node, false);
-        }
-
-        PUSH_INSN1(ret, location, newarray, INT2FIX(cast->elements.size));
+        pm_compile_shareable_constant_array(iseq, cast, shareability, path, ret, scope_node);
 
         if (top) {
             ID method_id = (shareability & PM_SHAREABLE_CONSTANT_NODE_FLAGS_EXPERIMENTAL_COPY) ? rb_intern("make_shareable_copy") : rb_intern("make_shareable");

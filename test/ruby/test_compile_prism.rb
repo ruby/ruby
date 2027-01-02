@@ -361,6 +361,45 @@ module Prism
       end
     end
 
+    def test_shareable_constant_array_splat
+      %w[experimental_copy experimental_everything].each do |mode|
+        source = "# shareable_constant_value: #{mode}\n" + <<~'RUBY'
+          scope = Module.new
+          x = [2]
+          h = {a: 1}
+          scope::A = [1, *x, 3]
+          scope::B = [*[4, 5]]
+          scope::C = [:default, labels: []]
+          scope::D = [1, **h]
+          scope::E = [[1, *x], *[4, 5]]
+          [scope, x]
+        RUBY
+        scope, x = RubyVM::InstructionSequence.compile_prism(source).eval
+        assert_equal([1, 2, 3], scope::A, mode)
+        assert_equal([4, 5], scope::B, mode)
+        assert_equal([:default, {labels: []}], scope::C, mode)
+        assert_equal([1, {a: 1}], scope::D, mode)
+        assert_equal([[1, 2], 4, 5], scope::E, mode)
+        [scope::A, scope::B, scope::C, scope::D, scope::E].each do |value|
+          assert Ractor.shareable?(value), mode
+        end
+        if mode == "experimental_copy"
+          refute x.frozen?, mode
+          refute Ractor.shareable?(x), mode
+        end
+      end
+
+      source = <<~'RUBY'
+        # shareable_constant_value: literal
+        scope = Module.new
+        scope::A = [1, *[2]]
+        scope
+      RUBY
+      scope = RubyVM::InstructionSequence.compile_prism(source).eval
+      assert_equal([1, 2], scope::A)
+      assert Ractor.shareable?(scope::A)
+    end
+
     def test_ConstantPathAndWriteNode
       assert_prism_eval("Prism::CPAWN = 1; Prism::CPAWN &&= 2")
       assert_prism_eval("Prism::CPAWN &&= 1")
