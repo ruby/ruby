@@ -5722,9 +5722,6 @@ rb_getpwdirnam_for_login(VALUE login_name)
         return Qnil;
     }
 
-    const char *login = RSTRING_PTR(login_name);
-
-
 # ifdef USE_GETPWNAM_R
 
     char *bufnm;
@@ -5738,16 +5735,19 @@ rb_getpwdirnam_for_login(VALUE login_name)
     bufnm = RSTRING_PTR(getpwnm_tmp);
     bufsizenm = rb_str_capacity(getpwnm_tmp);
     rb_str_set_len(getpwnm_tmp, bufsizenm);
-    struct getpwnam_r_args args = GETPWNAM_R_ARGS(login, bufnm, (size_t)bufsizenm);
+    VALUE login_tmp = rb_str_no_gvl_safe_acquire(login_name);
+    struct getpwnam_r_args args = GETPWNAM_R_ARGS(RSTRING_PTR(login_tmp), bufnm, (size_t)bufsizenm);
 
     int enm;
     while ((enm = IO_WITHOUT_GVL_INT(nogvl_getpwnam_r, &args)) != 0) {
         if (pwd_not_found(enm)) {
+            rb_str_no_gvl_safe_release(login_name, login_tmp);
             rb_str_resize(getpwnm_tmp, 0);
             return Qnil;
         }
 
         if (enm != ERANGE || args.bufsize >= GETPW_R_SIZE_LIMIT) {
+            rb_str_no_gvl_safe_release(login_name, login_tmp);
             rb_str_resize(getpwnm_tmp, 0);
             rb_syserr_fail(enm, "getpwnam_r");
         }
@@ -5756,6 +5756,7 @@ rb_getpwdirnam_for_login(VALUE login_name)
         args.buf = RSTRING_PTR(getpwnm_tmp);
         args.bufsize = (size_t)rb_str_capacity(getpwnm_tmp);
     }
+    rb_str_no_gvl_safe_release(login_name, login_tmp);
 
     if (args.result == NULL) {
         /* no record in the password database for the login name */
@@ -5770,6 +5771,7 @@ rb_getpwdirnam_for_login(VALUE login_name)
 
 # elif defined(USE_GETPWNAM)
 
+    const char *login = RSTRING_PTR(login_name);
     struct passwd *pwptr;
     errno = 0;
     if (!(pwptr = getpwnam(login))) {
@@ -5912,7 +5914,7 @@ obj2uid(VALUE id
         uid = NUM2UIDT(id);
     }
     else {
-        const char *usrname = StringValueCStr(id);
+        StringValueCStr(id);
         struct passwd *pwptr;
 #ifdef USE_GETPWNAM_R
         char *getpw_buf;
@@ -5927,10 +5929,12 @@ obj2uid(VALUE id
         getpw_buf_len = rb_str_capacity(*getpw_tmp);
         rb_str_set_len(*getpw_tmp, getpw_buf_len);
         errno = 0;
-        struct getpwnam_r_args args = GETPWNAM_R_ARGS((char *)usrname, getpw_buf, (size_t)getpw_buf_len);
+        VALUE name_tmp = rb_str_no_gvl_safe_acquire(id);
+        struct getpwnam_r_args args = GETPWNAM_R_ARGS(RSTRING_PTR(name_tmp), getpw_buf, (size_t)getpw_buf_len);
 
         while ((e = IO_WITHOUT_GVL_INT(nogvl_getpwnam_r, &args)) != 0) {
             if (e != ERANGE || args.bufsize >= GETPW_R_SIZE_LIMIT) {
+                rb_str_no_gvl_safe_release(id, name_tmp);
                 rb_str_resize(*getpw_tmp, 0);
                 rb_syserr_fail(e, "getpwnam_r");
             }
@@ -5938,9 +5942,10 @@ obj2uid(VALUE id
             args.buf = RSTRING_PTR(*getpw_tmp);
             args.bufsize = (size_t)rb_str_capacity(*getpw_tmp);
         }
+        rb_str_no_gvl_safe_release(id, name_tmp);
         pwptr = args.result;
 #else
-        pwptr = getpwnam(usrname);
+        pwptr = getpwnam(RSTRING_PTR(id));
 #endif
         if (!pwptr) {
 #ifndef USE_GETPWNAM_R
@@ -6011,7 +6016,7 @@ obj2gid(VALUE id
         gid = NUM2GIDT(id);
     }
     else {
-        const char *grpname = StringValueCStr(id);
+        StringValueCStr(id);
         struct group *grptr;
 #ifdef USE_GETGRNAM_R
         char *getgr_buf;
@@ -6026,10 +6031,12 @@ obj2gid(VALUE id
         getgr_buf_len = rb_str_capacity(*getgr_tmp);
         rb_str_set_len(*getgr_tmp, getgr_buf_len);
         errno = 0;
-        struct getgrnam_r_args args = GETGRNAM_R_ARGS(grpname, getgr_buf, (size_t)getgr_buf_len);
+        VALUE name_tmp = rb_str_no_gvl_safe_acquire(id);
+        struct getgrnam_r_args args = GETGRNAM_R_ARGS(RSTRING_PTR(name_tmp), getgr_buf, (size_t)getgr_buf_len);
 
         while ((e = IO_WITHOUT_GVL_INT(nogvl_getgrnam_r, &args)) != 0) {
             if (e != ERANGE || args.bufsize >= GETGR_R_SIZE_LIMIT) {
+                rb_str_no_gvl_safe_release(id, name_tmp);
                 rb_str_resize(*getgr_tmp, 0);
                 rb_syserr_fail(e, "getgrnam_r");
             }
@@ -6037,9 +6044,10 @@ obj2gid(VALUE id
             args.buf = RSTRING_PTR(*getgr_tmp);
             args.bufsize = (size_t)rb_str_capacity(*getgr_tmp);
         }
+        rb_str_no_gvl_safe_release(id, name_tmp);
         grptr = args.result;
 #elif defined(HAVE_GETGRNAM)
-        grptr = getgrnam(grpname);
+        grptr = getgrnam(RSTRING_PTR(id));
 #else
         grptr = NULL;
 #endif

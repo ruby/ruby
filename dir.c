@@ -648,7 +648,8 @@ dir_initialize(rb_execution_context_t *ec, VALUE dir, VALUE dirname, VALUE enc)
         rb_raise(rb_eTypeError, "already initialized %"PRIsVALUE, rb_obj_class(dir));
     }
     dp->enc = fsenc;
-    path = RSTRING_PTR(dirname);
+    VALUE tmp = rb_str_no_gvl_safe_acquire(dirname);
+    path = RSTRING_PTR(tmp);
     dp->dir = opendir_without_gvl(path);
     if (dp->dir == NULL) {
         int e = errno;
@@ -666,10 +667,12 @@ dir_initialize(rb_execution_context_t *ec, VALUE dir, VALUE dirname, VALUE enc)
         }
 #endif
         if (dp->dir == NULL) {
+            rb_str_no_gvl_safe_release(dirname, tmp);
             RB_GC_GUARD(dirname);
             rb_syserr_fail_path(e, orig);
         }
     }
+    rb_str_no_gvl_safe_release(dirname, tmp);
     RB_OBJ_WRITE(dir, &dp->path, orig);
 
     return dir;
@@ -1388,8 +1391,11 @@ nogvl_chdir(void *ptr)
 static void
 dir_chdir0(VALUE path)
 {
-    if (IO_WITHOUT_GVL_INT(nogvl_chdir, (void*)RSTRING_PTR(path)) < 0)
-        rb_sys_fail_path(path);
+    VALUE tmp = rb_str_no_gvl_safe_acquire(path);
+    int r = IO_WITHOUT_GVL_INT(nogvl_chdir, (void*)RSTRING_PTR(tmp));
+    int e = errno;
+    rb_str_no_gvl_safe_release(path, tmp);
+    if (r < 0) rb_syserr_fail_path(e, path);
 }
 
 static struct {
@@ -1491,10 +1497,11 @@ chdir_path(VALUE path, bool yield_path)
         return rb_ensure(chdir_yield, (VALUE)&args, chdir_restore, (VALUE)&args);
     }
     else {
-        char *p = RSTRING_PTR(path);
-        int r = IO_WITHOUT_GVL_INT(nogvl_chdir, p);
-        if (r < 0)
-            rb_sys_fail_path(path);
+        VALUE tmp = rb_str_no_gvl_safe_acquire(path);
+        int r = IO_WITHOUT_GVL_INT(nogvl_chdir, (void*)RSTRING_PTR(tmp));
+        int e = errno;
+        rb_str_no_gvl_safe_release(path, tmp);
+        if (r < 0) rb_syserr_fail_path(e, path);
     }
 
     return INT2FIX(0);
@@ -1873,8 +1880,11 @@ static VALUE
 dir_s_chroot(VALUE dir, VALUE path)
 {
     path = check_dirname(path, 0);
-    if (IO_WITHOUT_GVL_INT(nogvl_chroot, (void *)RSTRING_PTR(path)) == -1)
-        rb_sys_fail_path(path);
+    VALUE tmp = rb_str_no_gvl_safe_acquire(path);
+    int r = IO_WITHOUT_GVL_INT(nogvl_chroot, (void *)RSTRING_PTR(tmp));
+    int e = errno;
+    rb_str_no_gvl_safe_release(path, tmp);
+    if (r == -1) rb_syserr_fail_path(e, path);
 
     return INT2FIX(0);
 }
@@ -2072,7 +2082,9 @@ dir_s_rmdir(rb_execution_context_t *ec, VALUE self, VALUE dir, VALUE parents, VA
         r = IO_WITHOUT_GVL_INT(nogvl_rmdirs, &m);
     }
     else {
-        r = IO_WITHOUT_GVL_INT(nogvl_rmdir, RSTRING_PTR(dir));
+        VALUE tmp = rb_str_no_gvl_safe_acquire(dir);
+        r = IO_WITHOUT_GVL_INT(nogvl_rmdir, RSTRING_PTR(tmp));
+        rb_str_no_gvl_safe_release(dir, tmp);
     }
     RB_GC_GUARD(dir);
     if (r < 0) {
@@ -4320,29 +4332,37 @@ rb_dir_s_empty_p(VALUE obj, VALUE dirname)
     orig = rb_str_dup_frozen(dirname);
     dirname = rb_str_encode_ospath(dirname);
     dirname = rb_str_dup_frozen(dirname);
-    path = RSTRING_PTR(dirname);
+    VALUE tmp = rb_str_no_gvl_safe_acquire(dirname);
+    path = RSTRING_PTR(tmp);
 
 #if defined HAVE_GETATTRLIST && defined ATTR_DIR_ENTRYCOUNT
     {
         u_int32_t attrbuf[SIZEUP32(fsobj_tag_t)];
         struct attrlist al = {ATTR_BIT_MAP_COUNT, 0, ATTR_CMN_OBJTAG,};
         struct getattrlist_args args = GETATTRLIST_ARGS(&al, attrbuf, 0);
-        if (gvl_getattrlist(&args, path) != 0)
-            rb_sys_fail_path(orig);
+        if (gvl_getattrlist(&args, path) != 0) {
+            int e = errno;
+            rb_str_no_gvl_safe_release(dirname, tmp);
+            rb_syserr_fail_path(e, orig);
+        }
         if (*(const fsobj_tag_t *)(attrbuf+1) == VT_HFS) {
             al.commonattr = 0;
             al.dirattr = ATTR_DIR_ENTRYCOUNT;
             if (gvl_getattrlist(&args, path) == 0) {
+                rb_str_no_gvl_safe_release(dirname, tmp);
                 if (attrbuf[0] >= 2 * sizeof(u_int32_t))
                     return RBOOL(attrbuf[1] == 0);
                 if (false_on_notdir) return Qfalse;
             }
-            rb_sys_fail_path(orig);
+            int e = errno;
+            rb_str_no_gvl_safe_release(dirname, tmp);
+            rb_syserr_fail_path(e, orig);
         }
     }
 #endif
 
     result = (VALUE)IO_WITHOUT_GVL(nogvl_dir_empty_p, (void *)path);
+    rb_str_no_gvl_safe_release(dirname, tmp);
     if (FIXNUM_P(result)) {
         rb_syserr_fail_path((int)FIX2LONG(result), orig);
     }
