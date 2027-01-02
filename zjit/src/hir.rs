@@ -1971,7 +1971,9 @@ impl Insn {
             Insn::StringConcat { .. } => effects::Any,
             Insn::StringCoderange { .. } => Effect::read_write(abstract_heaps::Other, abstract_heaps::Other),
             Insn::StringGetbyte { .. } => Effect::read_write(abstract_heaps::Other, abstract_heaps::Empty),
-            Insn::StringByteslice { .. } => allocates.union(Effect::read(abstract_heaps::Other)),
+            // rb_str_byte_substr can share the receiver's buffer via str_subseq, setting
+            // STR_SHARED / STR_SHARED_ROOT flags and aux.shared on the receiver string.
+            Insn::StringByteslice { .. } => allocates.union(Effect::read_write(abstract_heaps::Other, abstract_heaps::Other)),
             Insn::StringSetbyteFixnum { .. } => effects::Any,
             Insn::StringAppend { .. } => effects::Any,
             Insn::StringAppendCodepoint { .. } => effects::Any,
@@ -7652,9 +7654,18 @@ impl Function {
                         compile_time_heap.retain(|(_, off), _| *off != offset);
                         insn_id
                     },
+                    &Insn::PushInlineFrame { .. } | &Insn::PopInlineFrame { .. } => {
+                        // Inline frame transitions only update VM frame state (ec->cfp, PC, SP,
+                        // locals, stack), not Ruby object fields. Only invalidate frame-relative
+                        // loads so object field forwarding across inlined calls is preserved.
+                        compile_time_heap.retain(|(recv, _), _| {
+                            !matches!(self.resolve(*recv).insn(self), Insn::LoadSP { .. } | Insn::GetEP { .. })
+                        });
+                        insn_id
+                    },
                     insn => {
                         // If an instruction affects memory and we haven't modeled it, the compile_time_heap is invalidated
-                        if insn.effects_of().includes(Effect::write(abstract_heaps::Memory)) {
+                        if insn.effects_of().write_bits().overlaps(abstract_heaps::Memory) {
                             compile_time_heap.clear();
                         }
                         insn_id
@@ -13128,6 +13139,78 @@ mod validation_tests {
             function.validate().is_ok(),
             "optimize_load_store failed to alias two loads with different, but compatible, return types: {:?}",
             function.validate(),
+        );
+    }
+
+    #[test]
+    fn optimize_load_store_preserves_object_fields_across_inline_frame_transitions() {
+        let mut function = Function::new(std::ptr::null());
+        let entry = function.entry_block;
+        let recv = function.push_insn(entry, Insn::Const { val: Const::Value(Qnil) });
+        let sp = function.push_insn(entry, Insn::LoadSP);
+        let obj_load_1 = function.load_field(entry, recv, FieldName::Id(ID(1)), ROBJECT_OFFSET_AS_ARY, types::BasicObject);
+        let sp_load_1 = function.load_field(entry, sp, FieldName::Id(ID(2)), 0, types::BasicObject);
+        let state = function.push_insn(entry, Insn::Const { val: Const::Value(Qnil) });
+        function.push_insn(entry, Insn::PopInlineFrame { iseq: std::ptr::null(), argc: 0, state });
+        let obj_load_2 = function.load_field(entry, recv, FieldName::Id(ID(1)), ROBJECT_OFFSET_AS_ARY, types::BasicObject);
+        let sp_load_2 = function.load_field(entry, sp, FieldName::Id(ID(2)), 0, types::BasicObject);
+        function.push_insn(entry, Insn::Return { val: obj_load_2 });
+        function.seal_entries();
+
+        function.infer_types();
+        function.optimize_load_store();
+
+        assert_eq!(
+            function.union_find.borrow_mut().find(obj_load_2),
+            obj_load_1,
+            "optimize_load_store should forward object field loads across PopInlineFrame",
+        );
+        assert_ne!(
+            function.union_find.borrow_mut().find(sp_load_2),
+            sp_load_1,
+            "optimize_load_store should invalidate LoadSP-based loads across PopInlineFrame",
+        );
+        assert!(
+            function.blocks[entry].insns.contains(&sp_load_2),
+            "optimize_load_store eliminated a LoadSP-based load after PopInlineFrame",
+        );
+    }
+
+    #[test]
+    fn string_byteslice_effects_narrow_write_set_to_other() {
+        let mut function = Function::new(std::ptr::null());
+        let entry = function.entry_block;
+        let recv = function.push_insn(entry, Insn::Const { val: Const::Value(Qnil) });
+        let first_load = function.load_field(entry, recv, FieldName::Id(ID(1)), ROBJECT_OFFSET_AS_ARY, types::BasicObject);
+        let byteslice = function.push_insn(entry, Insn::StringByteslice {
+            string: recv,
+            beg: recv,
+            len: recv,
+            state: recv,
+        });
+        let eff = function.insns[byteslice].effects_of();
+        assert!(eff.read_bits().includes(abstract_heaps::Other));
+        assert!(eff.write_bits().includes(abstract_heaps::Other));
+        assert!(eff.write_bits().includes(abstract_heaps::Allocator));
+        assert!(eff.write_bits().includes(abstract_heaps::PatchPoint));
+        assert!(!eff.write_bits().overlaps(abstract_heaps::Frame));
+        assert!(!eff.write_bits().overlaps(abstract_heaps::Control));
+        assert!(!eff.write_bits().overlaps(abstract_heaps::InterruptFlag));
+        assert!(!eff.write_bits().overlaps(abstract_heaps::Stats));
+
+        // StringByteslice writes Other (receiver flags/shared root), so optimize_load_store
+        // must not forward a cached field load across it.
+        let second_load = function.load_field(entry, recv, FieldName::Id(ID(1)), ROBJECT_OFFSET_AS_ARY, types::BasicObject);
+        function.push_insn(entry, Insn::Return { val: second_load });
+        function.seal_entries();
+
+        function.infer_types();
+        function.optimize_load_store();
+
+        assert_ne!(
+            function.union_find.borrow_mut().find(second_load),
+            first_load,
+            "optimize_load_store forwarded a cached load across StringByteslice",
         );
     }
 }

@@ -162,7 +162,7 @@ impl Effect {
         Effect { read: abstract_heaps::Any, write }
     }
 
-    /// This function accepts read and heaps read to Any
+    /// This function accepts read and heaps write to Any
     pub const fn read(read: AbstractHeap) -> Effect {
         Effect { read, write: abstract_heaps::Any }
     }
@@ -209,7 +209,7 @@ impl Effect {
     }
 
     pub const fn overlaps(&self, other: Effect) -> bool {
-        Effect::promote(abstract_heaps::Empty).includes(
+        !Effect::promote(abstract_heaps::Empty).includes(
             self.intersect(other)
         )
     }
@@ -415,6 +415,26 @@ mod tests {
             .union(Effect::read_write(abstract_heaps::Memory, abstract_heaps::Stack))),
             "Memory, Stack|PC"
         );
+    }
+
+    #[test]
+    fn effect_overlaps() {
+        assert!(!effects::Empty.overlaps(effects::Empty));
+        assert!(!effects::Empty.overlaps(effects::Any));
+        assert!(!effects::Any.overlaps(effects::Empty));
+        assert!(!effects::Memory.overlaps(effects::Control));
+        assert!(!Effect::read_write(abstract_heaps::Allocator, abstract_heaps::Other)
+            .overlaps(Effect::read_write(abstract_heaps::Stack, abstract_heaps::PC)));
+        assert!(!Effect::read_write(abstract_heaps::Memory, abstract_heaps::Empty)
+            .overlaps(Effect::read_write(abstract_heaps::Empty, abstract_heaps::Memory)));
+
+        assert!(effects::Any.overlaps(effects::Any));
+        assert!(effects::Frame.overlaps(effects::PC));
+        assert!(effects::Memory.overlaps(effects::Other));
+        assert!(Effect::read_write(abstract_heaps::Memory, abstract_heaps::Empty)
+            .overlaps(Effect::read_write(abstract_heaps::Other, abstract_heaps::Empty)));
+        assert!(Effect::read_write(abstract_heaps::Empty, abstract_heaps::Memory)
+            .overlaps(Effect::read_write(abstract_heaps::Empty, abstract_heaps::Other)));
     }
 
 }
