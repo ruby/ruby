@@ -341,6 +341,30 @@ class TestIO < Test::Unit::TestCase
     end)
   end
 
+  def test_gets_from_multiple_threads
+    bug22728 = '[ruby-core:127898] [Bug #22728]'
+    n = 20_000
+    expected = n.times.map { |i| "line #{i}\n" }
+    with_pipe do |r, w|
+      writer = Thread.new do
+        expected.each { |line| w.write(line) }
+        w.close
+      end
+      readers = 4.times.map do
+        Thread.new do
+          lines = []
+          while line = r.gets
+            lines << line
+          end
+          lines
+        end
+      end
+      lines = readers.flat_map(&:value)
+      writer.join
+      assert_equal(expected, lines.sort_by { |line| line[/\d+/].to_i }, bug22728)
+    end
+  end
+
   def test_gets_ff
     pipe(proc do |w|
       w.print "ab""\xff""cd".b
