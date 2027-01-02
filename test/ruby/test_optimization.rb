@@ -1356,6 +1356,21 @@ class TestRubyOptimization < Test::Unit::TestCase
     end;
   end
 
+  def test_side_effect_in_constant_condition
+    [
+      ["if [x << 1] || x << 2 then end", [1]],
+      ["if [x << 1] && x << 2 then end", [1, 2]],
+      ["if [x << 1] && [x << 2] || x << 3 then end", [1, 2]],
+      ['if "#{x << 1}" || x << 2 then end', [1]],
+      ["while [x << 1] || x << 2 do break end", [1]],
+    ].each do |code, expected|
+      [:compile_prism, :compile_parsey].each do |compile|
+        iseq = EnvUtil.suppress_warning {RubyVM::InstructionSequence.send(compile, "x = []; #{code}; x")}
+        assert_equal(expected, iseq.eval, "#{compile}: #{code}")
+      end
+    end
+  end
+
   def test_jump_elimination_with_optimized_out_block
     x = Object.new
     def x.bug(obj)
