@@ -1035,11 +1035,24 @@ load_prism_free_result(VALUE args_ptr)
     return Qnil;
 }
 
+static VALUE
+load_iseq_hook_in_box(VALUE fname, VALUE _)
+{
+    return (VALUE)rb_iseq_load_iseq(fname);
+}
+
 static inline void
 load_iseq_eval(rb_execution_context_t *ec, VALUE fname)
 {
     const rb_box_t *box = rb_loading_box();
-    const rb_iseq_t *iseq = rb_iseq_load_iseq(fname);
+    const rb_iseq_t *iseq;
+
+    if (rb_box_available() && box != rb_current_box()) {
+        iseq = (const rb_iseq_t *)rb_vm_call_cfunc_in_box(box->top_self, load_iseq_hook_in_box, fname, Qnil, fname, box);
+    }
+    else {
+        iseq = rb_iseq_load_iseq(fname);
+    }
 
     if (!iseq) {
         rb_execution_context_t *ec = GET_EC();
