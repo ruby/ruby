@@ -1076,8 +1076,11 @@ rb_free_method_entry(const rb_method_entry_t *me)
 #endif
 
 #if USE_YJIT
-    // YJIT rb_yjit_root_mark() roots CMEs in `Invariants`,
-    // to remove from `Invariants` here.
+    // Not limited to METHOD_ENTRY_CACHED() since code for `super` depends on
+    // the method entry of the frame, which isn't cached for e.g. Method#call.
+    if (rb_yjit_enabled_p) {
+        rb_yjit_cme_free((const rb_callable_method_entry_t *)me);
+    }
 #endif
 
     method_definition_release(me->def);

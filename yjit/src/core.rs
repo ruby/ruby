@@ -1653,7 +1653,7 @@ pub struct Block {
 
     // CME dependencies of this block, to help to remove all pointers to this
     // block in the system.
-    cme_dependencies: Box<[Cell<CmePtr>]>,
+    cme_dependencies: Box<[CmePtr]>,
 
     // Code address of an exit for `ctx` and `blockid`.
     // Used for block invalidation.
@@ -1829,6 +1829,9 @@ pub fn get_or_create_iseq_payload(iseq: IseqPtr) -> &'static mut IseqPayload {
             let new_payload = Box::into_raw(Box::new(new_payload));
             rb_iseq_set_jit_payload(iseq, new_payload as VoidPtr);
 
+            // rb_yjit_iseq_mark() pins method entries
+            rb_gc_register_pinning_obj(iseq.into());
+
             new_payload
         } else {
             payload as *mut IseqPayload
@@ -1977,9 +1980,9 @@ pub extern "C" fn rb_yjit_iseq_mark(payload: *mut c_void) {
     fn mark_block(block: &Block, cb: &CodeBlock) {
         unsafe { rb_gc_mark_movable(block.iseq.get().into()) };
 
-        // Mark method entry dependencies
-        for cme_dep in block.cme_dependencies.iter() {
-            unsafe { rb_gc_mark_movable(cme_dep.get().into()) };
+        // Mark method entry dependencies. Pin them since they are keys of Invariants::cme_validity.
+        for &cme_dep in block.cme_dependencies.iter() {
+            unsafe { rb_gc_mark(cme_dep.into()) };
         }
 
         // Mark outgoing branch entries
@@ -2060,11 +2063,12 @@ pub extern "C" fn rb_yjit_iseq_update_references(iseq: IseqPtr) {
     fn block_update_references(block: &Block, cb: &mut CodeBlock) {
         block.iseq.set(unsafe { rb_gc_location(block.iseq.get().into()) }.as_iseq());
 
-        // Update method entry dependencies
-        for cme_dep in block.cme_dependencies.iter() {
-            let cur_cme: VALUE = cme_dep.get().into();
+        // Method entry dependencies are pinned during marking so keys in Invariants::cme_validity stay valid
+        #[cfg(debug_assertions)]
+        for &cme_dep in block.cme_dependencies.iter() {
+            let cur_cme: VALUE = cme_dep.into();
             let new_cme = unsafe { rb_gc_location(cur_cme) }.as_cme();
-            cme_dep.set(new_cme);
+            assert_eq!(new_cme, cme_dep, "CME dependencies must stay pinned");
         }
 
         // Update outgoing branch entries
@@ -2420,7 +2424,7 @@ impl<'a> JITState<'a> {
             incoming: MutableBranchList(Cell::default()),
             gc_obj_offsets: gc_obj_offsets.into_boxed_slice(),
             entry_exit: self.get_block_entry_exit(),
-            cme_dependencies: self.method_lookup_assumptions.into_iter().map(Cell::new).collect(),
+            cme_dependencies: self.method_lookup_assumptions.into_iter().collect(),
             // Pending branches => actual branches
             outgoing: MutableBranchList(Cell::new(self.pending_outgoing.into_iter().map(|pending_out| {
                 let pending_out = Rc::try_unwrap(pending_out)
@@ -2445,8 +2449,8 @@ impl<'a> JITState<'a> {
             track_bop_assumption(blockref, bop);
         }
         // SAFETY: just allocated it above
-        for cme in unsafe { blockref.as_ref() }.cme_dependencies.iter() {
-            track_method_lookup_stability_assumption(blockref, cme.get());
+        for &cme in unsafe { blockref.as_ref() }.cme_dependencies.iter() {
+            track_method_lookup_stability_assumption(blockref, cme);
         }
         if let Some(const_path) = self.stable_constant_names_assumption {
             track_stable_constant_names_assumption(blockref, const_path);
@@ -2492,7 +2496,7 @@ impl Block {
 
     /// Get an immutable iterator over cme dependencies
     pub fn iter_cme_deps(&self) -> impl Iterator<Item = CmePtr> + '_ {
-        self.cme_dependencies.iter().map(Cell::get)
+        self.cme_dependencies.iter().copied()
     }
 
     // Push an incoming branch ref and shrink the vector

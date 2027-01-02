@@ -2459,6 +2459,90 @@ class TestYJIT < Test::Unit::TestCase
     RUBY
   end
 
+  # Assuming that a method entry stays valid must not keep it alive forever
+  def test_method_entry_assumption_does_not_leak_class
+    assert_compiles(<<~'RUBY', result: true, exits: :any)
+      class Base; end
+      100.times do
+        # Use eval to have ISEQs that are only reachable from the class
+        eval("Class.new(Base) { def foo = bar; def bar = 1 }.new.foo")
+      end
+      GC.start
+      Base.subclasses.size < 10
+    RUBY
+  end
+
+  def test_old_iseq_keeps_young_method_entry_alive
+    assert_compiles(<<~'RUBY', result: [3, 3], exits: :any)
+      class Base; end
+      def call_foo(obj) = obj.foo
+      def call_new_foo = call_foo(Class.new(Base) { class_eval("def foo = 1") }.new)
+      # Use another stack frame so that the stack has no references to the class
+      def deep(n) = n == 0 ? call_new_foo : deep(n - 1)
+
+      deep(20)
+      4.times { GC.start } # promote the ISEQ of call_foo
+      old_count = Base.subclasses.size
+
+      # The blocks of call_foo retain these young classes and their method entries
+      3.times { deep(20) }
+
+      counts = [false, true].map do |full_mark|
+        2.times { GC.start(full_mark:) }
+        GC.verify_internal_consistency
+        Base.subclasses.size - old_count
+      end
+      GC.compact if GC.respond_to?(:compact)
+      counts
+    RUBY
+  end
+
+  def test_method_entry_invalidation_after_compaction
+    omit "compaction is not supported on this platform" unless GC.respond_to?(:verify_compaction_references)
+
+    assert_compiles(<<~'RUBY', result: [1, 2], exits: :any)
+      def call_foo(obj) = obj.foo
+      klass = Class.new { def foo = 1 }
+      obj = klass.new
+      before = call_foo(obj)
+      GC.verify_compaction_references(expand_heap: true, toward: :empty)
+      klass.class_eval { def foo = 2 }
+      [before, call_foo(obj)]
+    RUBY
+  end
+
+  def test_method_entry_invalidation_after_compaction_with_garbage_callers
+    omit "compaction is not supported on this platform" unless GC.respond_to?(:compact)
+
+    assert_compiles(<<~'RUBY', result: :ok, exits: :any, mem_size: 1, code_gc: true)
+      classes = Array.new(200) { Class.new }
+
+      8.times do |i|
+        # Invalidate method entries that moved while garbage ISEQs were depending on them
+        classes.each { |klass| klass.class_eval("def foo = #{i}") }
+
+        classes.each do |klass|
+          ret = eval("->(obj) { obj.foo }").call(klass.new)
+          return :"wrong_#{ret}_#{i}" if ret != i
+        end
+
+        # The ISEQs above may be swept only after their method entries move
+        GC.compact
+        RubyVM::YJIT.code_gc if i == 5
+      end
+
+      GC.stress = true
+      classes.first(3).each do |klass|
+        klass.class_eval("def foo = :stress")
+        ret = eval("->(obj) { obj.foo }").call(klass.new)
+        return :"wrong_#{ret}" if ret != :stress
+      end
+      GC.stress = false
+
+      :ok
+    RUBY
+  end
+
   def test_stack_temps_beyond_temp_regs
     assert_separately(%w[--yjit-call-threshold=1 --yjit-temp-regs=3], <<~RUBY)
       def foo(a) = [a, a, a, a]

@@ -124,6 +124,7 @@ fn main() {
         .allowlist_function("rb_gc_mark_movable")
         .allowlist_function("rb_gc_location")
         .allowlist_function("rb_gc_writebarrier")
+        .allowlist_function("rb_gc_register_pinning_obj")
 
         // VALUE variables for Ruby class objects
         .allowlist_var("rb_cBasicObject")
